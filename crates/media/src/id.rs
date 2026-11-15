@@ -150,6 +150,8 @@ pub enum CodecId {
     VmdAudio,
     /// Bink Video (Bink 1).
     BinkVideo,
+    /// Cinepak video.
+    Cinepak,
     /// A codec this crate has no identifier for.
     Unknown,
 }
@@ -192,6 +194,7 @@ impl CodecId {
             CodecId::VmdVideo => "VMD video",
             CodecId::VmdAudio => "VMD audio",
             CodecId::BinkVideo => "Bink Video",
+            CodecId::Cinepak => "Cinepak",
             CodecId::Unknown => "unknown",
         }
     }
@@ -241,6 +244,7 @@ impl CodecId {
                 | CodecId::Apv
                 | CodecId::VmdVideo
                 | CodecId::BinkVideo
+                | CodecId::Cinepak
         )
     }
 }
