@@ -64,6 +64,9 @@ mod ffv1;
 #[path = "bink_oracle.rs"]
 mod bink_oracle;
 
+#[cfg(feature = "cinepak-decode")]
+mod cinepak;
+
 #[cfg(feature = "rawvideo")]
 #[path = "rawvideo.rs"]
 mod rawvideo;

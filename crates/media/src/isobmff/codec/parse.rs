@@ -48,6 +48,8 @@ fn is_video_fourcc(f: &[u8; 4]) -> bool {
             | b"AVdn"
             | b"AVdh"
             | b"mp4v"
+            | b"cvid"
+            | b"CVID"
             | b"encv"
             | b"raw "
             | b"2vuy"
@@ -181,6 +183,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
                 b"jpeg" | b"mjpa" | b"mjpb" => CodecConfig::Jpeg { fourcc: format },
                 b"AVdn" | b"AVdh" => CodecConfig::Dnx { fourcc: format },
                 b"apv1" => CodecConfig::Apv(ApvConfig::default()),
+                b"cvid" | b"CVID" => CodecConfig::Cinepak { fourcc: format },
                 _ => unknown(),
             },
         };
