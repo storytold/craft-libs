@@ -50,6 +50,7 @@ struct El {
     used: bool,
 }
 
+#[derive(Default)]
 struct TableB {
     rows: Vec<Vec<Cell>>,
     row: Option<Vec<Cell>>,
@@ -60,13 +61,41 @@ struct TableB {
     col_widths: Vec<Option<f32>>,
     /// Pending `<colgroup>`: `(span, width, has_child_cols)`.
     pending_colgroup: Option<(usize, Option<f32>, bool)>,
+    /// Its CSS `width` or `width` attribute.
+    width: Option<Size>,
+    /// Each row's height, points (its own `height`, or its tallest cell's): at least that.
+    heights: Vec<Option<f32>>,
+    /// The height of the row being read.
+    height: Option<f32>,
+    /// Each row's cells' percentage widths, one per cell (`None`: it gives none).
+    pcts: Vec<Vec<Option<f32>>>,
+    /// Those of the row being read.
+    pct_row: Vec<Option<f32>>,
 }
 
 impl TableB {
-    fn finish_row_group(&mut self) {
-        if let Some(row) = self.row.take() {
-            self.rows.push(row);
+    /// The row being read is complete: it goes into `rows`, with its height and percentages.
+    fn end_row(&mut self) {
+        if let Some(r) = self.row.take() {
+            self.rows.push(r);
+            let height = self.height.take();
+            let percentages = std::mem::take(&mut self.pct_row);
+            if self.rows.len() <= craft_wordmodel::table::MAX_ROWS {
+                self.heights.push(height);
+                self.pcts.push(percentages);
+            }
         }
+    }
+
+    /// Row height `h` (points) for the row being read: the tallest one stated.
+    fn grow(&mut self, h: Option<f32>) {
+        if let Some(h) = h {
+            self.height = Some(self.height.map_or(h, |o| o.max(h)));
+        }
+    }
+
+    fn finish_row_group(&mut self) {
+        self.end_row();
         let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
         if let Some(rows) = self.rows.get_mut(self.group_start..end) {
             let mut remaining = 0u32;
@@ -95,6 +124,29 @@ impl TableB {
             }
         }
     }
+}
+
+/// A length HTML gives a table, a row or a cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Size {
+    Pt(f32),
+    /// Percent of the room it is in.
+    Pct(f32),
+}
+
+/// Element `prop` (`width`, `height`) as its CSS states it, else as its attribute of that name
+/// does (a number is pixels, `%` a percentage). Lengths stay within 22 inches, percentages
+/// within 100; anything else states none.
+fn size(css: &[String], attrs: &[(String, String)], prop: &str) -> Option<Size> {
+    let pct = |v: &str| {
+        v.strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()).filter(|p| p.is_finite() && *p > 0.0).map(|p| Size::Pct(p.min(100.0)))
+    };
+    let pt = |v: f32| (v.is_finite() && v > 0.0 && v <= 1584.0).then_some(Size::Pt(v));
+    let from_css = decls(css).filter(|(k, _)| k == prop).filter_map(|(_, v)| pct(v).or_else(|| css_len_pt(v).and_then(pt))).last();
+    from_css.or_else(|| {
+        let v = attr(attrs, prop)?.trim();
+        pct(v).or_else(|| v.trim_end_matches("px").trim().parse::<f32>().ok().and_then(|px| pt(px * 0.75)))
+    })
 }
 
 struct ElementStyle {
@@ -175,6 +227,8 @@ pub(super) struct Builder<'r> {
     images: ImageLoader<'r>,
     containers: Vec<Vec<FBlock>>,
     cells: Vec<Cell>,
+    /// Percentage width of each open cell, parallel to the cell stack.
+    cell_pcts: Vec<Option<f32>>,
     tables: Vec<TableB>,
     stack: Vec<El>,
     para: Option<Para>,
@@ -571,6 +625,41 @@ fn cell_width(css: &[String], attrs: &[(String, String)]) -> Option<f32> {
     from_css.last().or_else(from_attr).filter(|w| w.is_finite() && *w > 1.0 && *w <= 1584.0)
 }
 
+/// The sizes an HTML table states (storytold/wordcraft#6925), as `ft`'s [`model::TableExtra`]:
+/// its width (points, or its percentage of the text width), each row's height (at least: a CSS
+/// or attribute height is a minimum), and its columns' percentage widths, from the first row that
+/// gives every column one, when no column has a width in points (they are then proportions,
+/// scaled to the table's width). A table that states none of them has none, and reads as before.
+/// It keeps the default table style: its borders come from it.
+fn table_sizes(ft: &mut FTable, width: Option<Size>, heights: Vec<Option<f32>>, pcts: &[Vec<Option<f32>>]) -> Option<model::TableExtra> {
+    let cols = ft.cols();
+    let mut relative = false;
+    if ft.widths.is_empty()
+        && (1..=MAX_TABLE_COLS).contains(&cols)
+        && let Some(row) = pcts.iter().find(|p| p.len() == cols && p.iter().all(Option::is_some))
+    {
+        ft.widths = row.iter().flatten().copied().collect();
+        relative = true;
+    }
+    let (mut width, mut width_pct) = match width {
+        Some(Size::Pt(w)) => (Some(w), None),
+        Some(Size::Pct(p)) => (None, Some(p)),
+        None => (None, None),
+    };
+    // Cells sharing out a table of no stated width: it is as wide as their shares add up to.
+    if relative && width.is_none() && width_pct.is_none() {
+        width_pct = Some(ft.widths.iter().sum::<f32>().min(100.0));
+    }
+    if width.is_some_and(|w| !w.is_finite()) {
+        width = None;
+    }
+    let heights: Vec<Option<(f32, bool)>> = heights.into_iter().map(|h| h.map(|h| (h, false))).collect();
+    if width.is_none() && width_pct.is_none() && !relative && heights.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(model::TableExtra { width, width_pct, heights, grid_style: true, relative_widths: relative, ..Default::default() })
+}
+
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
@@ -581,6 +670,7 @@ impl<'r> Builder<'r> {
             images,
             containers: vec![Vec::new()],
             cells: Vec::new(),
+            cell_pcts: Vec::new(),
             tables: Vec::new(),
             stack: Vec::new(),
             para: None,
@@ -923,17 +1013,17 @@ impl<'r> Builder<'r> {
                 self.flush();
                 let blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
                 let mut cell = self.cells.pop().unwrap_or_default();
+                let pct = self.cell_pcts.pop().flatten();
                 cell.blocks = blocks;
                 if let Some(t) = self.tables.last_mut() {
                     t.row.get_or_insert_with(Vec::new).push(cell);
+                    t.pct_row.push(pct);
                 }
             }
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                 }
             }
             ElKind::Table => {
@@ -946,9 +1036,20 @@ impl<'r> Builder<'r> {
                     let rows: Vec<_> = t.rows.into_iter().take(craft_wordmodel::table::MAX_ROWS).collect();
                     let mut ft = FTable { rows, widths: Vec::new(), borderless, extra: None, kept: None, wrap: None };
                     let col_widths = &t.col_widths;
+                    let mut heights = Vec::new();
+                    let mut pcts = Vec::new();
                     if !ft.rows.is_empty() {
                         ft.insert_covered();
-                        ft.rows.retain(|r| !r.is_empty());
+                        let mut sizes = t.heights.into_iter().zip(t.pcts);
+                        ft.rows.retain(|row| {
+                            let (height, percentages) = sizes.next().unwrap_or_default();
+                            if row.is_empty() {
+                                return false;
+                            }
+                            heights.push(height);
+                            pcts.push(percentages);
+                            true
+                        });
                     }
                     if !ft.rows.is_empty() {
                         if col_widths.iter().any(Option::is_some) && ft.cols() <= MAX_TABLE_COLS {
@@ -976,6 +1077,7 @@ impl<'r> Builder<'r> {
                         } else if ft.cols() <= MAX_TABLE_COLS {
                             ft.widths_from_cells();
                         }
+                        ft.extra = table_sizes(&mut ft, t.width, heights, &pcts).map(Box::new);
                         self.container().push(FBlock::Table(ft));
                     }
                 }
@@ -1290,20 +1392,18 @@ impl<'r> Builder<'r> {
         let css = self.css_of(name, attrs);
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
         match kind {
-            ElKind::Table => self.tables.push(TableB {
-                rows: Vec::new(),
-                row: None,
-                group_start: 0,
-                bordered: declares_border(attrs, &css, true),
-                col_widths: Vec::new(),
-                pending_colgroup: None,
-            }),
+            ElKind::Table => {
+                self.tables.push(TableB { bordered: declares_border(attrs, &css, true), width: size(&css, attrs, "width"), ..Default::default() })
+            }
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
                     t.commit_pending_colgroup();
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
+                    t.height = None;
+                    t.grow(match size(&css, attrs, "height") {
+                        Some(Size::Pt(h)) => Some(h),
+                        _ => None,
+                    });
                     t.row = Some(Vec::new());
                 }
             }
@@ -1316,13 +1416,21 @@ impl<'r> Builder<'r> {
                 }
                 if tb && let Some(t) = self.tables.last_mut() {
                     // A cell without a row: start one.
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));
                 let colspan = num("colspan").unwrap_or(1);
+                let (cell_height, cell_pct) = (size(&css, attrs, "height"), if colspan == 1 { size(&css, attrs, "width") } else { None });
+                if let Some(t) = self.tables.last_mut()
+                    && let Some(Size::Pt(h)) = cell_height
+                {
+                    t.grow(Some(h));
+                }
+                self.cell_pcts.push(match cell_pct {
+                    Some(Size::Pct(p)) => Some(p),
+                    _ => None,
+                });
                 let shading = block_background.or_else(|| {
                     for e in self.stack.iter().rev() {
                         if !self.page && matches!(e.name.as_str(), "body" | "html") {

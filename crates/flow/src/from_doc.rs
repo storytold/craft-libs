@@ -1301,6 +1301,8 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
             fixed: t.props.fixed,
             space: [t.props.space_before, t.props.space_after],
             header_rows: t.rows.iter().take_while(|r| r.props.header).count(),
+            grid_style: false,
+            relative_widths: false,
             rtl: t.props.bidi_visual,
         }
     });
