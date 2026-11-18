@@ -277,7 +277,7 @@ pub struct CurveGraphStyle {
     least: f32,
     most: f32,
     /// The side the graph narrows to, at the least, where it is offered less room than `least` (a narrow panel's
-    /// column): the standard plot height.
+    /// column), and the least height of a plot whose height the host sets: the standard plot height.
     narrowest: f32,
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
@@ -414,6 +414,10 @@ pub struct CurveGraph<'a> {
     /// A black and a white slider under the plot move the end points' inputs; their outputs stay.
     #[prop(flag)]
     input_sliders: bool,
+    /// The height of the plot, set by a host that sizes the graph to its panel: the graph then takes the width of
+    /// its room and this height, wider or taller than square. Without it the graph is a square.
+    #[prop]
+    plot_height: Option<f32>,
     /// Pencil mode: a drag draws one output per input level.
     #[prop(flag)]
     pencil: bool,
@@ -460,6 +464,7 @@ impl<'a> CurveGraph<'a> {
             sampler: None,
             bars: true,
             input_sliders: false,
+            plot_height: None,
             pencil: false,
             corners: false,
             handles: PointHandles::Square,
@@ -642,6 +647,11 @@ impl Component for CurveGraph<'_> {
             (_, Some(room)) if room < style.least => room.max(style.narrowest),
             _ => style.least,
         };
+        if let Some(height) = self.plot_height {
+            let edge = if self.bars { style.bar + style.bar_gap } else { 0.0 };
+            let height = if height.is_finite() { height.max(style.narrowest) } else { style.narrowest };
+            return Vec2::new(cx.picture_width(least, f32::INFINITY), height + edge + row);
+        }
         cx.picture_size(least, style.most, |width| width + row)
     }
 
