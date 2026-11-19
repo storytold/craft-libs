@@ -160,6 +160,10 @@ jobs:
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
+          # Keep the gate usable on branches without the raw-tooling suite.
+          if compgen -G 'crates/raw/docs/test_*.py' > /dev/null; then
+            python3 -m unittest discover -s crates/raw/docs -p 'test_*.py'
+          fi
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
