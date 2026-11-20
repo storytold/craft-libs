@@ -716,12 +716,25 @@ pub(crate) mod inherited_pipe_tests {
         });
         // The output is more than 8 MB, so a failure shows only its length.
         assert_eq!(result.map(|output| output.len()), Err(HelperFailure::Unfinished("the fixture didn't finish within 5 seconds".into())));
-        // Lets the descendant go and waits until it has closed its end. The read time limit set when
-        // it connected only stops a broken test. macOS refuses socket options once both directions
-        // are shut, which happens as soon as the descendant closes its end after this shutdown.
+        // Lets the descendant go and waits until it has closed its end. On macOS, its end may
+        // already be closed, in which case shutdown and read can report a closed-peer error.
         let mut holder = holder.expect("the direct child didn't exit while the descendant held its output");
-        holder.shutdown(std::net::Shutdown::Write).unwrap();
-        assert_eq!(holder.read_to_end(&mut Vec::new()).unwrap(), 0);
+        if let Err(e) = holder.shutdown(std::net::Shutdown::Write) {
+            let already_closed = matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidInput
+                    | std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+            );
+            assert!(already_closed, "unexpected shutdown error on holder socket: {e}");
+        }
+        holder.set_read_timeout(Some(HOLD)).unwrap();
+        match holder.read_to_end(&mut Vec::new()) {
+            Ok(n) => assert_eq!(n, 0),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(e) => panic!("unexpected read_to_end error on holder socket: {e}"),
+        }
     }
 }
 
