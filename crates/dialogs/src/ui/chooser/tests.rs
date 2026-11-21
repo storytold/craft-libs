@@ -309,3 +309,15 @@ fn an_empty_folder_says_there_are_no_items() {
     assert!(fixture.by_label("chapter.docx").is_some(), "the file is listed");
     assert!(fixture.by_label("No items to show.").is_none(), "the hint is gone");
 }
+
+// A request's default-button label replaces the kind's own ("Place" for "Open"; the title still reads
+// "Open"), and that button still accepts; without one the button keeps the kind's label.
+#[trial]
+fn a_request_s_accept_label_names_the_default_button() {
+    let mut place = Chooser::open(PickRequest::open("document").accept_label("Place").directory("/d"));
+    place.click("report.docx");
+    place.click("Place");
+    assert_eq!(place.answer(), picked("/d/report.docx"), "the relabelled button opens the selected file");
+    let open = Chooser::open(PickRequest::open("document").directory("/d"));
+    assert!(open.fixture.by_label("Place").is_none(), "no label, the kind's own button");
+}
