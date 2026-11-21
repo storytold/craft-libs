@@ -357,7 +357,7 @@ fn wheel_zoom_keeps_its_anchor_after_an_external_zoom_change() {
             navigation.wheel = WheelScheme::Acrobat;
             navigation.eased_wheel = true;
             let Rig { mut fixture, state, out, .. } =
-                rig_config(SmallPages(DemoPages::new(20)), PageViewState::default(), navigation, true, true, |_, _| ());
+                rig_config(SmallPages(DemoPages::new(20)), PageViewState::default(), LayoutOptions::ACROBAT, navigation, true, true, |_, _| ());
             fixture.room(vec2(1274.0, 900.0));
             fixture.idle(4);
             {
@@ -507,12 +507,13 @@ fn rig_with(
     settle: bool,
     body: impl FnMut(&mut egui::Ui, &PageBody<'_>) + 'static,
 ) -> Rig {
-    rig_config(source, start, navigation, settle, false, body)
+    rig_config(source, start, LayoutOptions::ACROBAT, navigation, settle, false, body)
 }
 
 fn rig_config(
     source: impl PageSource + 'static,
     start: PageViewState,
+    options: LayoutOptions,
     navigation: NavigationOptions,
     settle: bool,
     host_passthrough: bool,
@@ -526,7 +527,7 @@ fn rig_config(
         let mut now = kept.borrow().clone();
         let offset = now.offset;
         let keep = held.borrow().clone();
-        let page_view = PageView::new("Pages", &source, &mut now, PAPER).options(LayoutOptions::ACROBAT).navigation(navigation).keep(&keep);
+        let page_view = PageView::new("Pages", &source, &mut now, PAPER).options(options).navigation(navigation).keep(&keep);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(
@@ -569,7 +570,12 @@ fn rig(count: usize, start: PageViewState) -> Rig {
 
 /// A page view over `count` demo pages with the state it starts from, and what its last pass showed.
 fn layout_rig(count: usize, start: PageViewState) -> LayoutRig {
-    let Rig { fixture, state, out, .. } = rig(count, start);
+    layout_rig_with(count, start, LayoutOptions::ACROBAT)
+}
+
+/// [`layout_rig`] with these layout options.
+fn layout_rig_with(count: usize, start: PageViewState, options: LayoutOptions) -> LayoutRig {
+    let Rig { fixture, state, out, .. } = rig_config(DemoPages::new(count), start, options, NavigationOptions::default(), true, false, |_, _| ());
     (fixture, state, out)
 }
 
@@ -1257,6 +1263,30 @@ fn zoom_in_zooms_a_focused_view_with_animated_zoom() {
     fixture.key(Key::Equals, Modifiers::COMMAND);
     fixture.settle();
     assert!(state.borrow().zoom > before, "Zoom In zooms: {before} -> {}", state.borrow().zoom);
+}
+
+#[trial]
+fn a_capped_fit_shows_the_cap_and_zoom_in_goes_past_it() {
+    let options = LayoutOptions { max_fit_zoom: 1.0, ..LayoutOptions::ACROBAT };
+    let start = state_with(|s| {
+        s.fit = Fit::Width;
+        s.zoom = 0.5;
+    });
+    let (mut fixture, state, _) = layout_rig_with(3, start, options);
+    fixture.room(vec2(1800.0, 1200.0));
+    fixture.settle();
+    let fitted = state.borrow().clone();
+    assert!(
+        fitted.fit == Fit::Width && fitted.zoom == 1.0,
+        "Fit Width in a view wider than the page stops at the cap: {:?} at {}",
+        fitted.fit,
+        fitted.zoom
+    );
+    focus_canvas(&mut fixture);
+    fixture.key(Key::Equals, Modifiers::COMMAND);
+    fixture.settle();
+    let after = state.borrow().clone();
+    assert!(after.fit == Fit::None && after.zoom > 1.0, "Zoom In starts from the cap and is not capped: {:?} at {}", after.fit, after.zoom);
 }
 
 #[trial]
