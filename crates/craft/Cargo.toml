@@ -818,6 +818,7 @@ quit = ["dep:craft-quit"]
 raster-codecs = ["dep:craft-raster-codecs"]
 
 raster3d = ["dep:craft-raster3d"]
+raster3d-parallel = ["raster3d", "craft-raster3d/parallel"]
 
 raw = ["dep:craft-raw"]
 raw-arw = ["raw", "craft-raw/arw"]
