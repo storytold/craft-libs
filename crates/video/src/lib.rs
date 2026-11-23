@@ -9,7 +9,7 @@
 //! | `apv` | `apv` | APV (RFC 9924): decoder (`apv-decode`) and encoder (`apv-encode`) |
 //! | `vp8` | `vp8` | VP8 (RFC 6386): decoder (`vp8-decode`) and key-frame encoder (`vp8-encode`) |
 //! | `mpeg2` | `mpeg2` | MPEG-2 video (ITU-T H.262) and MPEG-1 video: decoder (`mpeg2-decode`) and MPEG-2 I/P/B encoder with CBR / VBR (`mpeg2-encode`) |
-//! | `mpeg4` | `mpeg4` | MPEG-4 Part 2 video (ISO/IEC 14496-2, Xvid/DivX): Simple profile encoder (`mpeg4-encode`) |
+//! | `mpeg4` | `mpeg4` | MPEG-4 Part 2 video (ISO/IEC 14496-2, Xvid/DivX): decoder (`mpeg4-decode`) and Simple profile encoder (`mpeg4-encode`) |
 //! | `ffv1` | `ffv1` | FFV1 lossless video (RFC 9043): version 3, range coder, decoder and encoder |
 //! | `rawvideo` | `rawvideo` | Uncompressed packed pictures: UYVY, YUYV, YVYU, v210, r210, R10k |
 //! | `hap` | `hap` | Vidvox Hap, Hap Alpha, Hap Q, Hap Q Alpha, Hap Alpha-Only: decoder and encoder |
@@ -49,6 +49,7 @@ pub use error::VideoError;
     feature = "vp9-decode",
     feature = "av1-decode",
     feature = "mpeg2-decode",
+    feature = "mpeg4-decode",
     feature = "prores",
     feature = "dnx",
     feature = "apv-decode",
@@ -63,6 +64,7 @@ mod track;
     feature = "vp9-decode",
     feature = "av1-decode",
     feature = "mpeg2-decode",
+    feature = "mpeg4-decode",
     feature = "prores",
     feature = "dnx",
     feature = "apv-decode",
@@ -87,7 +89,7 @@ pub mod vp8;
 #[cfg(feature = "mpeg2-decode")]
 pub mod mpeg2;
 
-#[cfg(feature = "mpeg4-encode")]
+#[cfg(any(feature = "mpeg4-decode", feature = "mpeg4-encode"))]
 pub mod mpeg4;
 
 #[cfg(feature = "ffv1")]
