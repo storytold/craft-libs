@@ -30,6 +30,12 @@ pub struct SystemPanel {
     session: Option<Box<dyn PanelSession>>,
 }
 
+impl Default for SystemPanel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SystemPanel {
     /// A slot whose sessions are the system's own `craft_window::color_panel` sessions.
     pub fn new() -> Self {

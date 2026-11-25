@@ -34,6 +34,9 @@ pub(super) use bar::{BarRecord, CHEVRON, ColumnGrip, bar_band, bar_name, bar_slo
 use sizing::group_sizes;
 pub use sizing::{GroupSize, column_cells, fit_widths, group_heights, scale_widths, stacked, width_bounds};
 
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
+
 const DIVIDER: PartKey = PartKey::new("divider");
 const EDGE: PartKey = PartKey::new("edge");
 
@@ -207,7 +210,7 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     card: Option<f32>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
-    source_key: Option<&'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>>,
+    source_key: Option<SourceKeyFn<'a, P>>,
     /// The plan `parts` laid out this pass, which update, paint and access read.
     laid: Option<Plan>,
     resized: Vec<(P, f32)>,

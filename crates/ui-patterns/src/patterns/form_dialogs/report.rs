@@ -137,7 +137,6 @@ impl<'a> ReportDialog<'a> {
 
     /// Gives the dialog node the automation key `key`; its OK and Copy buttons take `<key>.ok` and `<key>.copy`. Without
     /// a key nothing is keyed.
-    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self

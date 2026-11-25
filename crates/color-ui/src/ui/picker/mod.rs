@@ -386,7 +386,6 @@ impl<'a> ColorPicker<'a> {
 
 impl<'a> ColorPicker<'a> {
     /// The session slot of the `SystemPanel` layout, held by the host.
-    #[must_use]
     pub fn system_panel(self, slot: &'a mut SystemPanel) -> Self {
         let _ = slot;
         todo!("pf.C10c")

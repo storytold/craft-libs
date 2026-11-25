@@ -266,7 +266,6 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
 
     /// Gives the dialog node the automation key `key`; the footer's OK, Cancel and extra buttons take `<key>.ok`,
     /// `<key>.cancel` and `<key>.<part>` under it. Without a key nothing is keyed.
-    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self

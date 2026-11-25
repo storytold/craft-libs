@@ -508,7 +508,9 @@ impl<K> TabRoles<'_, K> {
 }
 
 /// The key of the overflow list's entry of the tab of a key: `TabStrip::entry_key`.
-pub struct TabEntryKeys<'a, K>(Box<dyn Fn(&K) -> Option<std::sync::Arc<str>> + 'a>);
+pub struct TabEntryKeys<'a, K>(EntryKeyFn<'a, K>);
+
+type EntryKeyFn<'a, K> = Box<dyn Fn(&K) -> Option<std::sync::Arc<str>> + 'a>;
 
 impl<'a, K> TabEntryKeys<'a, K> {
     /// The keys `keys` gives.

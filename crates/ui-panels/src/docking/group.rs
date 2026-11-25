@@ -243,6 +243,8 @@ pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
 
 type HeaderHookFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 type MenuRowsFn<'a> = Box<dyn FnMut() -> Vec<PanelRow> + 'a>;
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<Arc<str>>;
 
 /// The rows of a group's menu, built while the menu is open: the panel menu button and a context request on a tab open
 /// it.
@@ -412,7 +414,7 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     footer: Option<HeaderHookFn<'a>>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
-    source_key: Option<&'a dyn Fn(&super::sources::SourceKind<P>) -> Option<Arc<str>>>,
+    source_key: Option<SourceKeyFn<'a, P>>,
     /// The panels the tabs show, in tab order, which name the tab sources `source_key` keys:
     /// [`members`](DockGroup::members).
     members: &'a [P],

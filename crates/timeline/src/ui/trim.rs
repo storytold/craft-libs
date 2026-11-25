@@ -141,7 +141,6 @@ impl<'a> TrimMonitor<'a> {
     }
 
     /// The monitor's script name; each child is keyed `<key>.<part>`.
-    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self

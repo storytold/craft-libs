@@ -1202,7 +1202,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         };
         let rect = match at {
             GroupAt::Measure(width) => {
-                let measured = make(active, look.minimized).measure_in(ui, Proposal::Width(width), |ui, body| panel_body(&panels, shown, ui, body));
+                let measured = make(active, look.minimized).measure_in(ui, Proposal::Width(width), |ui, body| panel_body(panels, shown, ui, body));
                 return Some(measured.y);
             }
             GroupAt::Show(rect) => rect,
@@ -1222,7 +1222,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     None => {
                         let group = make(active, look.minimized);
                         let group = if focus.is_some() { group.take_focus() } else { group };
-                        Some(group.show_at(ui, rect, |ui, body| panel_body(&panels, shown, ui, body)).output)
+                        Some(group.show_at(ui, rect, |ui, body| panel_body(panels, shown, ui, body)).output)
                     }
                 }
             })
@@ -1248,7 +1248,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let at = members.iter().position(|member| member == panel).unwrap_or(active);
             let room = Vec2::new(rect.width(), scene.space.content_room());
             let measured = make(at, false).id(output.response.id).measure_in(ui, Proposal::Size(room), |ui, body| {
-                panel_body(&panels, &members[at], ui, body);
+                panel_body(panels, &members[at], ui, body);
             });
             Vec2::new(rect.width(), measured.y)
         };

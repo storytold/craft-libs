@@ -473,22 +473,6 @@ pub fn refuse(ctx: &Context) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.refused = true);
 }
 
-/// Queues an open request in the frame output (`FrameOutput::opened`).
-pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {
-    pass_state::with::<FrameState, _>(ctx, |state| state.output.opened.push(request));
-}
-
-/// Queues a late open failure in the frame output (`FrameOutput::open_failures`).
-pub(crate) fn push_open_failure(ctx: &Context, request: crate::runtime::open::OpenRequest, error: String) {
-    pass_state::with::<FrameState, _>(ctx, |state| state.output.open_failures.push((request, error)));
-}
-
-/// Takes only `FrameOutput::opened`, leaving every other field for `take_output`: the fixture reads the open requests
-/// while its trials read the rest of the output with their own `take_output` calls.
-pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenRequest> {
-    pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output.opened))
-}
-
 /// Everything accumulated since the last call, across passes and discarded passes.
 pub fn take_output(ctx: &Context) -> FrameOutput {
     let mut output = pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output));

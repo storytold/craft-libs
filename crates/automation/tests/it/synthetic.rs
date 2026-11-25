@@ -405,7 +405,8 @@ fn a_hovered_file_drag_stays_until_its_drop_or_release() {
     use std::path::PathBuf;
 
     // Per pass: the paths it saw hovered and how many files it saw dropped.
-    let passes: Rc<RefCell<Vec<(Vec<PathBuf>, usize)>>> = Rc::default();
+    type HoverAndDrops = (Vec<PathBuf>, usize);
+    let passes: Rc<RefCell<Vec<HoverAndDrops>>> = Rc::default();
     let rerun = Rc::new(Cell::new(false));
     let (seen, again) = (passes.clone(), rerun.clone());
     let mut fx = Fixture::new(move |ui| {

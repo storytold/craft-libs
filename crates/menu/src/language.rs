@@ -101,13 +101,13 @@ impl LanguageMenu {
         if self.automatic {
             let on = self.current == LanguageChoice::Automatic;
             let command = CommandRef::with_params(LANGUAGE_COMMAND, serde_json::json!({ "lang": "auto" }));
-            nodes.push(Node::Item(Item::new(command, labels.automatic.as_str()).radio(on)));
+            nodes.push(Node::Item(Box::new(Item::new(command, labels.automatic.as_str()).radio(on))));
             nodes.push(Node::Separator);
         }
         for row in &self.rows {
             let on = matches!(&self.current, LanguageChoice::Code(c) if c.eq_ignore_ascii_case(&row.code));
             let command = CommandRef::with_params(LANGUAGE_COMMAND, serde_json::json!({ "lang": row.code }));
-            nodes.push(Node::Item(Item::new(command, row.name.as_str()).radio(on)));
+            nodes.push(Node::Item(Box::new(Item::new(command, row.name.as_str()).radio(on))));
         }
         nodes
     }
