@@ -434,15 +434,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 // A hostile factor (NaN, infinite, not positive) zooms nowhere: it is left out.
                 Event::Zoom(factor) if factor.is_finite() && *factor > 0.0 => zoom *= *factor,
                 Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
-                    let points = match unit {
-                        MouseWheelUnit::Point => 1.0,
-                        MouseWheelUnit::Line => line,
-                        MouseWheelUnit::Page => page,
-                    };
-                    let factor = (zoom_speed * points * (delta.x + delta.y)).exp();
-                    if factor.is_finite() && factor > 0.0 {
-                        zoom *= factor;
-                    }
+                    zoom *= zoom_wheel_factor(*unit, *delta, line, page, zoom_speed);
                 }
                 _ => {}
             }
@@ -508,19 +500,53 @@ pub(crate) fn hit_targets(ctx: &Context) -> (Option<Id>, Option<Id>) {
     ctx.viewport(|viewport| (viewport.hits.click.map(|widget| widget.id), viewport.hits.drag.map(|widget| widget.id)))
 }
 
+/// The zoom factor of one wheel event under the zoom modifier: `exp(zoom_speed × points)` of its summed delta, with
+/// `line` and `page` points per line and page; 1 for a hostile delta.
+fn zoom_wheel_factor(unit: MouseWheelUnit, delta: Vec2, line: f32, page: f32, zoom_speed: f32) -> f32 {
+    let points = match unit {
+        MouseWheelUnit::Point => 1.0,
+        MouseWheelUnit::Line => line,
+        MouseWheelUnit::Page => page,
+    };
+    let factor = (zoom_speed * points * (delta.x + delta.y)).exp();
+    if factor.is_finite() && factor > 0.0 { factor } else { 1.0 }
+}
+
+/// The wheel input of one pass, as [`wheel_read`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WheelRead {
+    /// The summed scroll of the events without the zoom modifier, in points.
+    pub scroll: Vec2,
+    /// The last event's unit.
+    pub unit: WheelUnit,
+    /// The last event's phase.
+    pub phase: WheelPhase,
+    /// The last event's modifiers.
+    pub mods: Mods,
+    /// The device: fingers when any event of the pass came from them.
+    pub source: WheelSource,
+    /// The summed scroll of the events under the zoom modifier, in the same points. They zoom (`PointerFrame.zoom`)
+    /// unless a sideways zone takes them back as scroll (the wheel service, `runtime::wheel::begin`).
+    pub held: Vec2,
+    /// The factor those events add to `PointerFrame.zoom`.
+    pub held_zoom: f32,
+}
+
 /// The wheel input of the pass: the summed scroll in points (`line` and `page` points per line and page), the
-/// last event's unit, phase and modifiers, and the device: fingers when any event of the pass came from them. `None`
-/// when no wheel event arrived.
+/// last event's unit, phase and modifiers, the device (fingers when any event of the pass came from them), and the
+/// scroll and zoom of the events under the zoom modifier. `None` when no wheel event arrived.
 ///
 /// A wheel event's modifiers are the windowing layer's modifier state, which on Windows can miss a held Alt while the
 /// Alt key's own press and release still arrive: Alt counts as held from its key's press to its release, starting from
 /// whether it was down before the pass's first Alt key event (egui's held keys when the pass has none).
-pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, WheelUnit, WheelPhase, Mods, WheelSource)> {
+pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRead> {
     let os = crate::runtime::windows::os_of(ctx);
-    let zoom_modifier = ctx.options(|options| options.input_options.zoom_modifier);
+    let (zoom_modifier, zoom_line, zoom_speed) = ctx
+        .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
+    let zoom_page = ctx.content_rect().height();
     let is_alt = |key: &Key| matches!(key, Key::AltLeft | Key::AltRight);
     ctx.input(|input| {
-        let mut read: Option<(Vec2, WheelUnit, WheelPhase, Mods, WheelSource)> = None;
+        let mut read: Option<WheelRead> = None;
         // A repeat means the key was already down; a release means it was down until then.
         let mut alt_key = input
             .raw
@@ -537,8 +563,8 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
             {
                 alt_key = *pressed;
             }
-            if let Event::MouseWheel { unit, delta, modifiers, phase, source } = event {
-                let (unit, points) = match unit {
+            if let Event::MouseWheel { unit: egui_unit, delta, modifiers, phase, source } = event {
+                let (unit, points) = match egui_unit {
                     MouseWheelUnit::Point => (WheelUnit::Point, 1.0),
                     MouseWheelUnit::Line => (WheelUnit::Line, line),
                     MouseWheelUnit::Page => (WheelUnit::Page, page),
@@ -549,9 +575,15 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
                     TouchPhase::End => WheelPhase::End,
                     TouchPhase::Cancel => WheelPhase::Cancel,
                 };
-                // Wheel events under the zoom modifier zoom (`PointerFrame.zoom`) and never scroll.
-                let share = if modifiers.matches_any(zoom_modifier) { Vec2::ZERO } else { *delta * points };
-                let sum = read.map_or(Vec2::ZERO, |(sum, ..)| sum) + share;
+                let (mut scroll, mut held_scroll, mut held_zoom) =
+                    read.map_or((Vec2::ZERO, Vec2::ZERO, 1.0), |read| (read.scroll, read.held, read.held_zoom));
+                // Wheel events under the zoom modifier zoom (`PointerFrame.zoom`) and scroll nothing by themselves.
+                if modifiers.matches_any(zoom_modifier) {
+                    held_scroll += *delta * points;
+                    held_zoom *= zoom_wheel_factor(*egui_unit, *delta, zoom_line, zoom_page, zoom_speed);
+                } else {
+                    scroll += *delta * points;
+                }
                 let held = egui::Modifiers { alt: modifiers.alt || alt_key, ..*modifiers };
                 let source = match source {
                     MouseWheelSource::Unknown => WheelSource::Unknown,
@@ -560,10 +592,10 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<(Vec2, W
                     MouseWheelSource::Momentum => WheelSource::Momentum,
                 };
                 let source = match read {
-                    Some((.., before)) if before.fingers() && !source.fingers() => before,
+                    Some(before) if before.source.fingers() && !source.fingers() => before.source,
                     _ => source,
                 };
-                read = Some((sum, unit, phase, Mods::from_egui(&held, os), source));
+                read = Some(WheelRead { scroll, unit, phase, mods: Mods::from_egui(&held, os), source, held: held_scroll, held_zoom });
             }
         }
         read
