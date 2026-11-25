@@ -224,6 +224,13 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The end the offset follows, the end of the view short rows sit against, and whether a row's empty room lies
+    /// before the first row inside the scroll range.
+    pub fn placed(mut self, anchor: craft_ui::contract::ScrollAnchor, align: craft_ui::contract::ContentAlign, lead_room: bool) -> Self {
+        self.items = self.items.scroll_anchor(anchor).content_align(align).lead_room(lead_room);
+        self
+    }
+
     /// The arrows move the lead only.
     pub fn arrows_move_only(mut self) -> Self {
         self.items = self.items.arrows_select(false);

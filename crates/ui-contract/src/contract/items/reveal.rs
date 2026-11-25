@@ -99,8 +99,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 measured.push(row);
             }
-            let content = layout.content_size();
-            self.content = Vec2::new(content.x as f32, content.y as f32);
+            self.take_extent(&**layout, comp.items().lead_room);
         }
     }
 
@@ -110,9 +109,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
         if rect.min.y < 0.0 {
             self.offset += f64::from(rect.min.y);
+            self.follows_end = false;
         } else if rect.max.y > view {
             self.offset += f64::from(rect.max.y - view);
         }
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        self.offset = self.in_range(self.offset, view);
     }
 }

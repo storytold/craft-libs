@@ -17,7 +17,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && self.content.y > view.height()
+        self.scrolls && self.max_offset(view.height()) > self.min_offset(view.height())
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -33,8 +33,44 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
+    /// from `min_offset` to `max_offset`. The lead room lies before the first row, so the range starts at minus its
+    /// height; aligned to the end, rows shorter than the view sit against its end, at a lesser offset still.
+    pub(super) fn min_offset(&self, view: f32) -> f64 {
+        let lead = -f64::from(self.lead_room);
+        if self.end_align { lead.min(self.end_offset(view)) } else { lead }
+    }
+
     pub(super) fn max_offset(&self, view: f32) -> f64 {
-        f64::from((self.content.y - view).max(0.0))
+        let end = self.end_offset(view);
+        if self.end_align { end } else { end.max(-f64::from(self.lead_room)) }
+    }
+
+    /// The offset that puts the last row's end at the view's end.
+    fn end_offset(&self, view: f32) -> f64 {
+        f64::from(self.content.y - view)
+    }
+
+    /// `offset` within the scroll range of a view `view` high; the end while the offset follows it.
+    pub(super) fn in_range(&self, offset: f64, view: f32) -> f64 {
+        let (least, most) = (self.min_offset(view), self.max_offset(view));
+        if self.follows_end { most } else { offset.clamp(least, most) }
+    }
+
+    /// The scroll range of a view `view` high as a scroll span from its start: the extent and the offset's place in it,
+    /// which the scroll bar, the fades and the wheel read.
+    pub(super) fn scroll_extent(&self, view: f32) -> (f64, f64) {
+        let least = self.min_offset(view);
+        (self.max_offset(view) - least + f64::from(view), self.offset - least)
+    }
+
+    /// The content extent and the lead room of `layout`: the room is the first row's height when the props ask for it
+    /// and the rows scroll.
+    pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, lead_room: bool) {
+        let size = layout.content_size();
+        self.content = egui::Vec2::new(size.x as f32, size.y as f32);
+        let first = (lead_room && self.scrolls && !self.source.is_empty() && layout.shown(0)).then(|| layout.rect(0, ScrollPos::default()).height());
+        self.lead_room = first.unwrap_or(0.0).max(0.0);
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
