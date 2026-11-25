@@ -1527,7 +1527,7 @@ fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume) -> EditEve
         Text::new(words.mix.clone()).show(ui);
         NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
             .look(FieldLook::Inline)
-            .range(range)
+            .range(range.clone())
             .step(f64::from(volume.step))
             .unit("dB")
             .show(ui)

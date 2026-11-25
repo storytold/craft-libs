@@ -271,7 +271,7 @@ fn a_click_on_an_app_field_in_the_body_keeps_its_focus() {
 
 /// Tabs for `panels`, each keyed by its panel and named by `names`, so a group's members name its tabs.
 fn tabs_of(panels: &[usize], names: &[&str]) -> Vec<PanelTitle> {
-    panels.iter().zip(names).map(|(panel, name)| PanelTitle::new(PanelKey::of(panel), *name)).collect()
+    panels.iter().zip(names).map(|(panel, name)| PanelTitle::new(PanelKey::of(panel), name.to_string())).collect()
 }
 
 /// The panel menu's command rows, so the group shows its panel menu button and its menu has rows.
