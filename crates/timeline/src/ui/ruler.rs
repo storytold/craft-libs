@@ -464,7 +464,10 @@ impl<'a> TimelineRuler<'a> {
                     .pointer_only(reason);
             }
         }
-        let ends = [(IN_END, self.in_out.0.is_some(), column(a - grab / 2.0, in_inner)), (OUT_END, self.in_out.1.is_some(), column(out_inner, b + grab / 2.0))];
+        let ends = [
+            (IN_END, self.in_out.0.is_some(), column(a - grab / 2.0, in_inner)),
+            (OUT_END, self.in_out.1.is_some(), column(out_inner, b + grab / 2.0)),
+        ];
         for (key, set, zone) in ends {
             if set && zone.width() > 0.0 {
                 cx.part(key, zone)
@@ -740,7 +743,10 @@ impl Component for TimelineRuler<'_> {
                 }
                 // The second press of a double click sets the visible span; its drag does nothing.
                 let press = cx.part(key).press;
-                if grab == RangeGrab::Move && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary) && press.double_pressed() {
+                if grab == RangeGrab::Move
+                    && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+                    && press.double_pressed()
+                {
                     self.work = Some(DragEvent::Set(TimeRange::from_bounds(axis.view.start, axis.tick_at(rect.right(), left))));
                     continue;
                 }
@@ -912,7 +918,14 @@ impl Component for TimelineRuler<'_> {
             // The Out mark names its own frame; the range ends after it.
             let out_text = at(mark_out.unwrap_or(range.end()));
             let parts = [
-                (IN_OUT_BAND, mark_in.is_some() && mark_out.is_some(), &words.in_out_range, start, latest, format!("{} \u{2013} {out_text}", at(range.start))),
+                (
+                    IN_OUT_BAND,
+                    mark_in.is_some() && mark_out.is_some(),
+                    &words.in_out_range,
+                    start,
+                    latest,
+                    format!("{} \u{2013} {out_text}", at(range.start)),
+                ),
                 (IN_END, mark_in.is_some(), &words.in_point, start, end.max(start), at(range.start)),
                 (OUT_END, mark_out.is_some(), &words.out_point, stop, end.max(stop), out_text.clone()),
             ];

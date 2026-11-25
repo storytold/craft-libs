@@ -228,10 +228,7 @@ fn status_progress_with_time_left(ui: &mut Ui, _: &mut StoryData) -> StoryOutput
         ui.set_max_width(STATUS_WIDTH.min(ui.available_width()));
         Bar::new("Status", BarKind::Status)
             .trailing(|ui, _| {
-                StatusProgress::new("Exporting", Some(0.46))
-                    .remaining(Some(std::time::Duration::from_secs(5395)))
-                    .cancel("Cancel")
-                    .show(ui);
+                StatusProgress::new("Exporting", Some(0.46)).remaining(Some(std::time::Duration::from_secs(5395))).cancel("Cancel").show(ui);
             })
             .show(ui, |_, _| {})
             .output

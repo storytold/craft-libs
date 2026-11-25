@@ -454,9 +454,11 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
         let edit = Field::new(words.name.clone())
             .id_salt("name")
             .show(ui, |ui, _| {
-                let bind = Bind::given(draft.text.clone()).check_with(&naming, |naming, text| match naming.problem(&effective_name(text, naming.fallback)) {
-                    Some(message) => Validity::Refuse(Message::new(message)),
-                    None => Validity::Ok,
+                let bind = Bind::given(draft.text.clone()).check_with(&naming, |naming, text| {
+                    match naming.problem(&effective_name(text, naming.fallback)) {
+                        Some(message) => Validity::Refuse(Message::new(message)),
+                        None => Validity::Ok,
+                    }
                 });
                 TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits().show(ui)
             })

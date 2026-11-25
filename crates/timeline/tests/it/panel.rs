@@ -1073,7 +1073,8 @@ fn a_compact_clip_face_gives_the_picture_the_whole_body_and_a_tall_one_the_part_
             sequence.faces = Some(faces.clone());
             sequence.height = Some(height);
         });
-        let face = faces.borrow().iter().rev().find(|(clip, _)| *clip == ClipId(1)).map(|(_, face)| face.clone()).expect("the content painted clip 1");
+        let face =
+            faces.borrow().iter().rev().find(|(clip, _)| *clip == ClipId(1)).map(|(_, face)| face.clone()).expect("the content painted clip 1");
         (face, panel.shown_row(V1).rect)
     };
 

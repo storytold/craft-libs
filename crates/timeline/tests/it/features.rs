@@ -233,7 +233,10 @@ fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
     fixture.settle();
     let below = pane(&fixture, "Audio").top() + DIVIDER_CLEAR;
     let v1_top = row_named(&fixture, "V1").top();
-    assert!(v1_top > v1.top() && v1_top + v1.height() > below, "premise: V1's hidden foot reaches past the divider to {below}: V1 from {v1:?} to {v1_top}");
+    assert!(
+        v1_top > v1.top() && v1_top + v1.height() > below,
+        "premise: V1's hidden foot reaches past the divider to {below}: V1 from {v1:?} to {v1_top}"
+    );
     seen.borrow_mut().edits.clear();
     let gamma = clip_rect(&fixture, "gamma").intersect(video);
     fixture.drag_at(gamma.center(), vec2(0.0, below - gamma.center().y));

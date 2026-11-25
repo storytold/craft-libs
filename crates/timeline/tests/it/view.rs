@@ -33,13 +33,7 @@ struct Setup {
 
 impl Setup {
     fn new(end_seconds: f64, points_per_second: f64) -> Self {
-        Setup {
-            end: Tick::from_seconds_f64(end_seconds),
-            points_per_second,
-            wheel: WheelScroll::Tracks,
-            pane: false,
-            room: vec2(600.0, 200.0),
-        }
+        Setup { end: Tick::from_seconds_f64(end_seconds), points_per_second, wheel: WheelScroll::Tracks, pane: false, room: vec2(600.0, 200.0) }
     }
 }
 
@@ -108,7 +102,13 @@ impl Rig {
 
     /// One wheel turn of `dy` points at `at` with `modifiers` held, then a pause that ends the gesture and the ease.
     fn turn(&mut self, at: Pos2, dy: f32, modifiers: Modifiers) {
-        let turn = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: Vec2::Y * dy, phase: TouchPhase::Move, modifiers, source: MouseWheelSource::Wheel };
+        let turn = Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::Y * dy,
+            phase: TouchPhase::Move,
+            modifiers,
+            source: MouseWheelSource::Wheel,
+        };
         self.fixture.hold(modifiers);
         self.fixture.frame(vec![pointer::moved(at)]);
         self.fixture.frame(vec![turn]);

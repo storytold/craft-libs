@@ -316,7 +316,8 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
 
     /// Shows the group's strip.
     pub fn show(self, ui: &mut Ui) -> DocumentTabsOutput<D> {
-        let DocumentTabs { label, tabs, selected, reorderable, tear_off, leading, trailing, large, takes_files, wheel_selects, key: strip_key } = self;
+        let DocumentTabs { label, tabs, selected, reorderable, tear_off, leading, trailing, large, takes_files, wheel_selects, key: strip_key } =
+            self;
         let source = keyed(tabs, |tab: &DocumentTab<D>| tab.id.clone()).with_text(|tab| Cow::Borrowed(tab.label.as_str()));
         let make_strip = || {
             let mut strip = TabStrip::new(label.clone())
@@ -366,10 +367,8 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 };
                 let mut tab = Tab::new(document.label.clone()).closable(document.closable);
                 // A tab's own key is whole; a tab without one is named by its place under the strip's key.
-                let tab_key = document
-                    .key
-                    .clone()
-                    .or_else(|| strip_key.as_deref().map(|strip| crate::runtime::access::part_key(strip, &index.to_string())));
+                let tab_key =
+                    document.key.clone().or_else(|| strip_key.as_deref().map(|strip| crate::runtime::access::part_key(strip, &index.to_string())));
                 if let Some(tab_key) = tab_key {
                     tab = tab.automation_key(tab_key);
                 }

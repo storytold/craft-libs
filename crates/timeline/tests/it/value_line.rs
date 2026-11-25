@@ -262,7 +262,11 @@ fn value_line_drags_levels_keys_and_ranks_between_body_and_edges() {
     // Clicks on the line while not adding are the clip's.
     seen.borrow_mut().edits.clear();
     fixture.click_at(place.at(4.0));
-    let picked = seen.borrow().edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(clips), .. } if clips == &vec![ALPHA]));
+    let picked = seen
+        .borrow()
+        .edits
+        .iter()
+        .any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(clips), .. } if clips == &vec![ALPHA]));
     assert!(picked, "a click on the line picks the clip under it");
     secondary_click(&mut fixture, place.at(4.0));
     let menu = seen

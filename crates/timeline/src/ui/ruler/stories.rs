@@ -2,11 +2,11 @@
 //! playhead that differs across a selection, one the check refuses, and a monitor's ruler with and without In and Out.
 
 use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, SplitMarks, TimelineRuler, TimelineRulerResponse};
-use crate::ui::DragEvent;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
+use crate::ui::DragEvent;
 use crate::ui::markers::MarkerStrip;
 use crate::ui::view::TimelineView;
 use craft_behavior::Mixed;
