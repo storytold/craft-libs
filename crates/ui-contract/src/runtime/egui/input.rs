@@ -545,6 +545,16 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
         .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
     let zoom_page = ctx.content_rect().height();
     let is_alt = |key: &Key| matches!(key, Key::AltLeft | Key::AltRight);
+    let folded: Vec<(Event, f32)> = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| {
+        state
+            .folded
+            .iter()
+            .map(|fold| {
+                let Folded { unit, delta, factor, modifiers, phase, source } = *fold;
+                (Event::MouseWheel { unit, delta, phase, modifiers, source }, factor)
+            })
+            .collect()
+    });
     ctx.input(|input| {
         let mut read: Option<WheelRead> = None;
         // A repeat means the key was already down; a release means it was down until then.
@@ -557,7 +567,11 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
                 _ => None,
             })
             .unwrap_or_else(|| input.key_down(Key::AltLeft) || input.key_down(Key::AltRight));
-        for event in &input.raw.events {
+        // A Ctrl+wheel the input hook folded into a pinch step (`fold_legacy_pinch`) still reads as the wheel turn it
+        // was, under the zoom modifier, while its pinch step reaches this pass.
+        let pinch_steps = input.raw.events.iter().any(|event| matches!(event, Event::Zoom(_)));
+        let folded = folded.iter().filter(|_| pinch_steps).map(|(event, factor)| (event, Some(*factor)));
+        for (event, folded_factor) in input.raw.events.iter().map(|event| (event, None)).chain(folded) {
             if let Event::Key { key, pressed, .. } = event
                 && is_alt(key)
             {
@@ -577,8 +591,12 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
                 };
                 let (mut scroll, mut held_scroll, mut held_zoom) =
                     read.map_or((Vec2::ZERO, Vec2::ZERO, 1.0), |read| (read.scroll, read.held, read.held_zoom));
-                // Wheel events under the zoom modifier zoom (`PointerFrame.zoom`) and scroll nothing by themselves.
-                if modifiers.matches_any(zoom_modifier) {
+                // Wheel events under the zoom modifier zoom (`PointerFrame.zoom`) and scroll nothing by themselves; a
+                // folded one zoomed by the pinch step it became.
+                if let Some(factor) = folded_factor {
+                    held_scroll += *delta * points;
+                    held_zoom *= factor;
+                } else if modifiers.matches_any(zoom_modifier) {
                     held_scroll += *delta * points;
                     held_zoom *= zoom_wheel_factor(*egui_unit, *delta, zoom_line, zoom_page, zoom_speed);
                 } else {
@@ -724,14 +742,16 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
     let now = input.time;
     let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        // The hook runs once per pass: what an earlier pass folded is not this pass's wheel.
+        state.folded.clear();
         // A device that reports its own pinch sends `Event::Zoom`: nothing here is a legacy pinch.
         if events.iter().any(|event| matches!(event, Event::Zoom(_))) {
             state.last_pinch = None;
             return;
         }
         for event in events.iter_mut() {
-            let Event::MouseWheel { unit, delta, modifiers, .. } = event else { continue };
-            let (unit, delta, modifiers) = (*unit, *delta, *modifiers);
+            let Event::MouseWheel { unit, delta, modifiers, phase, source } = event else { continue };
+            let (unit, delta, modifiers, phase, source) = (*unit, *delta, *modifiers, *phase, *source);
             if !modifiers.ctrl || modifiers.alt || modifiers.shift {
                 continue;
             }
@@ -746,10 +766,23 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
                 continue;
             }
             let points = if unit == MouseWheelUnit::Line { delta * line } else { delta };
-            *event = Event::Zoom((speed * (points.x + points.y)).exp());
+            let factor = (speed * (points.x + points.y)).exp();
+            *event = Event::Zoom(factor);
+            state.folded.push(Folded { unit, delta, factor, modifiers, phase, source });
             state.last_pinch = now.or(state.last_pinch);
         }
     });
+}
+
+/// A Ctrl+wheel event `fold_legacy_pinch` turned into `Event::Zoom(factor)`, as it arrived.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Folded {
+    unit: MouseWheelUnit,
+    delta: Vec2,
+    factor: f32,
+    modifiers: egui::Modifiers,
+    phase: TouchPhase,
+    source: MouseWheelSource,
 }
 
 /// The raw-input state of one viewport that `prepare` keeps: the legacy pinch's run and the Control-click remap.
@@ -757,6 +790,9 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
 pub(crate) struct RawState {
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
+    /// The wheel events this pass's hook folded into pinch steps: [`wheel_read`] reports them as wheel turns under the
+    /// zoom modifier, so a sideways zone takes them back as scroll as it does a Cmd+wheel.
+    folded: Vec<Folded>,
     control_click: ControlClick,
     /// The Alt+numpad entry in progress.
     alt_code: super::alt_code::AltCodeEntry,
