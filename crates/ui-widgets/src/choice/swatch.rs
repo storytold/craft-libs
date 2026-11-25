@@ -256,7 +256,11 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
 /// round, or a hexagon, a cell of a honeycomb.
 #[derive(crate::contract::Component, crate::contract::Props)]
-#[component(content_painter, probe(Swatch<u8>))]
+#[component(
+    content_painter,
+    probe(Swatch<u8>),
+    exempt(case = "state:Invalid", reason = "A host refuses a chip by not applying `toggled`; production's filter chip has no refused look.")
+)]
 pub struct Swatch<T: Value + 'static = ()> {
     #[common]
     common: Common,
