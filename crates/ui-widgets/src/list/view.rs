@@ -188,6 +188,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
+    /// Which end of the view rows shorter than it sit against: `End` sets them against the view's end.
+    #[must_use]
+    pub fn content_align(mut self, align: crate::contract::ContentAlign) -> Self {
+        self.items.content_align = align;
+        self
+    }
+
     /// A row drag carries `map` of it, for the drop targets of type `P`; a row the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]

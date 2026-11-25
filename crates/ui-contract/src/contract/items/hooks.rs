@@ -151,6 +151,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.offset_at_read = self.offset;
         self.offset_x_at_read = self.offset_x;
         self.end_anchor = self.scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
+        self.end_align = self.scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
         self.follows_end = self.end_anchor && !stage.session::<LeftEnd>(sub(id, "left_end")).0;
         if self.scrolls {
             let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);

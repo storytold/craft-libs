@@ -23,9 +23,9 @@ use craft_behavior::{
 use craft_theme::{ControlSize, Opacity};
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component, ContainerProps, Cx, Edit as _,
-    ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Scroll, ScrollAnchor, SelectMode,
-    Show as _, Sizing, ToggleColumn, WordSetCx as _,
+    Access, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component, ContainerProps, ContentAlign,
+    Cx, Edit as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Scroll, ScrollAnchor,
+    SelectMode, Show as _, Sizing, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
@@ -434,7 +434,7 @@ impl<'a> TrackStack<'a> {
     /// added, and its scroll range holds one empty track of room above the top row, where a drop adds a track.
     #[must_use]
     pub fn anchored_at_end(mut self) -> Self {
-        self.items = self.items.scroll_anchor(ScrollAnchor::End).lead_room(true);
+        self.items = self.items.content_align(ContentAlign::End).scroll_anchor(ScrollAnchor::End).lead_room(true);
         self
     }
 

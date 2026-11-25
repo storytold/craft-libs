@@ -253,9 +253,10 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The empty room before the first row, inside the scroll range (`CollectionProps::lead_room`): the rows' offset
     /// runs from minus it.
     lead_room: f32,
-    /// The rows stay at the end of the view (`CollectionProps::scroll_anchor`): rows shorter than the view sit against
-    /// its end.
+    /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
+    /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
+    end_align: bool,
     /// The offset sits at the end this pass: the collection is end-anchored and the user did not leave the end.
     follows_end: bool,
     /// The scroll position named by content, kept with an offset the framework holds (`Scrolled`).
@@ -334,6 +335,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x_at_read: 0.0,
             lead_room: 0.0,
             end_anchor: false,
+            end_align: false,
             follows_end: false,
             anchor: None,
             anchor_at_read: None,

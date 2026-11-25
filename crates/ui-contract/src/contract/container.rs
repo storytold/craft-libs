@@ -555,6 +555,17 @@ pub enum ScrollAnchor {
     End,
 }
 
+/// Which end of its view content shorter than the view sits against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentAlign {
+    /// The start: short content begins at the view's start.
+    #[default]
+    Start,
+    /// The end: short content sits against the view's end (a timeline's video tracks against the divider).
+    End,
+}
+
 /// The distance of one wheel notch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

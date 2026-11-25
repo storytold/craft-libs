@@ -224,9 +224,10 @@ impl<'a> List<'a> {
         self
     }
 
-    /// The rows stay at the view's end, with a row's empty room before the first row inside the scroll range.
-    pub fn anchored_at_end(mut self) -> Self {
-        self.items = self.items.scroll_anchor(craft_ui::contract::ScrollAnchor::End).lead_room(true);
+    /// The end the offset follows, the end of the view short rows sit against, and whether a row's empty room lies
+    /// before the first row inside the scroll range.
+    pub fn placed(mut self, anchor: craft_ui::contract::ScrollAnchor, align: craft_ui::contract::ContentAlign, lead_room: bool) -> Self {
+        self.items = self.items.scroll_anchor(anchor).content_align(align).lead_room(lead_room);
         self
     }
 

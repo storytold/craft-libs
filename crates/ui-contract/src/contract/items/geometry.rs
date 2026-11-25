@@ -35,15 +35,15 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
     /// from `min_offset` to `max_offset`. The lead room lies before the first row, so the range starts at minus its
-    /// height; under an end anchor, rows shorter than the view sit against its end, at a lesser offset still.
+    /// height; aligned to the end, rows shorter than the view sit against its end, at a lesser offset still.
     pub(super) fn min_offset(&self, view: f32) -> f64 {
         let lead = -f64::from(self.lead_room);
-        if self.end_anchor { lead.min(self.end_offset(view)) } else { lead }
+        if self.end_align { lead.min(self.end_offset(view)) } else { lead }
     }
 
     pub(super) fn max_offset(&self, view: f32) -> f64 {
         let end = self.end_offset(view);
-        if self.end_anchor { end } else { end.max(-f64::from(self.lead_room)) }
+        if self.end_align { end } else { end.max(-f64::from(self.lead_room)) }
     }
 
     /// The offset that puts the last row's end at the view's end.

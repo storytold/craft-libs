@@ -2,7 +2,7 @@
 
 use super::columns::{ColumnSort, ColumnSpec};
 use super::events::ListDrag;
-use crate::contract::{Notch, ScrollAnchor};
+use crate::contract::{ContentAlign, Notch, ScrollAnchor};
 pub use crate::runtime::env::RowPressed;
 use crate::runtime::env::{Counted, Label};
 use crate::style::StyleCx;
@@ -309,9 +309,12 @@ pub struct CollectionProps {
     /// While a drag whose payload is neither the collection's own nor one of its drop kinds rests over an item that is
     /// not selected, the item becomes the lead and the selection in that pass.
     pub select_under_drag: bool,
-    /// Which end of the view the rows of a collection that scrolls its own rows stay at. `End` sets rows shorter than
-    /// the view against its end, and keeps the offset at the end while rows change, as long as the user left it there.
+    /// Which end of the rows a collection that scrolls its own rows follows while rows change; `End` keeps the offset
+    /// at the end as long as the user left it there. It does not move rows shorter than the view (`content_align`).
     pub scroll_anchor: ScrollAnchor,
+    /// Which end of the view the rows of a collection that scrolls its own rows sit against when they are shorter than
+    /// it.
+    pub content_align: ContentAlign,
     /// The scroll range of a collection that scrolls its own rows begins with empty room before the first row, as tall
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
@@ -405,14 +408,22 @@ impl CollectionProps {
             picks_beside_current: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
+            content_align: ContentAlign::Start,
             lead_room: false,
         }
     }
 
-    /// The end of the view the rows stay at (`scroll_anchor`).
+    /// The end of the rows the offset follows while rows change (`scroll_anchor`).
     #[must_use]
     pub const fn scroll_anchor(mut self, anchor: ScrollAnchor) -> Self {
         self.scroll_anchor = anchor;
+        self
+    }
+
+    /// The end of the view rows shorter than it sit against (`content_align`).
+    #[must_use]
+    pub const fn content_align(mut self, align: ContentAlign) -> Self {
+        self.content_align = align;
         self
     }
 
