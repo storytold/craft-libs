@@ -9,6 +9,7 @@ use craft_timeline::{
     ClipEdit, ClipId, ClipInfo, FrameRate, Marker, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind,
 };
 use craft_ui::contract::Role;
+use craft_ui::testing::pointer::{moved, wheel};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
@@ -69,7 +70,7 @@ impl TimelineModel for Model {
                 enabled: None,
                 muted: None,
                 solo: None,
-                source_patch: None, // P3(timeline-w4): tl.T9
+                source_patch: None,
                 actions: &[],
                 detail: None,
             })
@@ -142,6 +143,17 @@ fn rows(fixture: &Fixture) -> Vec<Rect> {
         .collect()
 }
 
+/// The rect of the track row named `name`.
+fn row_named(fixture: &Fixture, name: &str) -> Rect {
+    let tree = fixture.tree();
+    fixture.by_role(Role::ROW).into_iter().find(|row| tree.name_of(row.node) == Some(name)).unwrap_or_else(|| panic!("row {name} is shown")).rect
+}
+
+/// The rect of the pane named `name`.
+fn pane(fixture: &Fixture, name: &str) -> Rect {
+    fixture.by_label(name).unwrap_or_else(|| panic!("the {name} pane shows")).rect
+}
+
 fn clip_rect(fixture: &Fixture, name: &str) -> Rect {
     fixture.by_label(name).unwrap_or_else(|| panic!("clip {name} is in view")).rect
 }
@@ -165,8 +177,19 @@ fn committed(seen: &Seen) -> Option<(i32, bool)> {
     })
 }
 
+/// How far past the last track of a kind a drop is aimed.
+const NEW_TRACK_REACH: f32 = 6.0;
+/// The video pane's height as a share of V2 and V1 together, when it is shortened.
+const SHORT_PANE: f32 = 0.75;
+/// How far past the divider, or inside a pane's top, a drop is aimed.
+const DIVIDER_CLEAR: f32 = 4.0;
+/// A wheel turn of this many times V2 and V1 together scrolls a pane to its end.
+const SCROLL_PAST: f32 = 4.0;
+
 /// A clip dragged to another track of its kind moves there, and the move shows the change while it runs. Over the other
-/// kind it stays, and past the last track of its kind a drop adds one.
+/// kind it stays, and past the last track of its kind a drop adds one: below the last audio track, above the top video
+/// track. A pane too short for its rows scrolls: the part of a row scrolled out of its pane takes no drop, and scrolled
+/// to its top the video pane keeps room above its top row for a drop that adds a track.
 #[trial]
 fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
     let (mut fixture, _, seen) = panel(Vec::new(), Vec::new());
@@ -190,4 +213,38 @@ fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
     let beta = clip_rect(&fixture, "beta");
     fixture.drag_at(beta.center(), vec2(0.0, rows[2].bottom() + 6.0 - beta.center().y));
     assert_eq!(committed(&seen.borrow()), Some((0, true)), "below the last audio track a drop adds one");
+
+    seen.borrow_mut().edits.clear();
+    let alpha = clip_rect(&fixture, "alpha");
+    fixture.drag_at(alpha.center(), vec2(0.0, rows[0].top() - NEW_TRACK_REACH - alpha.center().y));
+    assert_eq!(committed(&seen.borrow()).map(|(_, new_track)| new_track), Some(true), "above the top video track a drop adds one");
+
+    // The divider shortens the video pane below V2 and V1 together: V1 stands at its foot, V2 partly hidden above.
+    let both = rows[0].height() + rows[1].height();
+    let room = pane(&fixture, "Video").height() + pane(&fixture, "Audio").height();
+    seen.borrow_mut().divider = Some(both * SHORT_PANE / room);
+    fixture.settle();
+    let video = pane(&fixture, "Video");
+    assert!(video.height() < both, "premise: the video pane is too short for V2 and V1: {video:?}");
+
+    // Scrolled up by half a row, V1's foot hides under the divider, over the audio pane's top.
+    let v1 = row_named(&fixture, "V1");
+    fixture.frame(vec![moved(video.center()), wheel(v1.height() / 2.0)]);
+    fixture.settle();
+    let below = pane(&fixture, "Audio").top() + DIVIDER_CLEAR;
+    let v1_top = row_named(&fixture, "V1").top();
+    assert!(v1_top > v1.top() && v1_top + v1.height() > below, "premise: V1's hidden foot reaches past the divider to {below}: V1 from {v1:?} to {v1_top}");
+    seen.borrow_mut().edits.clear();
+    let gamma = clip_rect(&fixture, "gamma").intersect(video);
+    fixture.drag_at(gamma.center(), vec2(0.0, below - gamma.center().y));
+    assert_eq!(committed(&seen.borrow()), Some((0, false)), "below the divider the audio row takes the pointer, not V1's hidden foot");
+
+    // Scrolled to its top, the full video pane shows room above V2.
+    fixture.frame(vec![moved(video.center()), wheel(both * SCROLL_PAST)]);
+    fixture.settle();
+    seen.borrow_mut().edits.clear();
+    let gamma = clip_rect(&fixture, "gamma").intersect(video);
+    assert!(gamma.height() > 0.0, "premise: gamma still shows in the video pane: {gamma:?}");
+    fixture.drag_at(gamma.center(), vec2(0.0, video.top() + DIVIDER_CLEAR - gamma.center().y));
+    assert_eq!(committed(&seen.borrow()).map(|(_, new_track)| new_track), Some(true), "the room above V2 at the pane's top adds a track");
 }
