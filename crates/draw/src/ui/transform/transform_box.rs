@@ -1400,7 +1400,8 @@ impl Component for TransformBox<'_> {
         }
         let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
         self.run_pointer(cx, &space, &shown);
-        if let Some(line) = self.line.filter(|line| line.ends == LineEnds::Free) {
+        // A free end's drag goes to the host, past the box's value, so a read-only box takes none.
+        if let Some(line) = self.line.filter(|line| line.ends == LineEnds::Free && !cx.resolved.read_only) {
             self.run_line_ends(cx, &space, &line);
         }
         self.pivot_held = cx.press_slot::<Grip>().is_some_and(|grip| grip.part == BoxPart::Pivot);
