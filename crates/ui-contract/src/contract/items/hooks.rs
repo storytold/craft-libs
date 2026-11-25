@@ -160,12 +160,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();
         let app_set = bound && end.settled.is_none_or(|settled| (settled - scrolled.y).abs() > SETTLED_SLACK);
         self.follows_end = self.end_anchor && !end.left && !app_set;
-        if let Some(name) = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
-            eprintln!(
-                "DIAG {name}: read {id:?} bound {bound} y {} settled {:?} left {} app_set {app_set} follows {} end_anchor {} own_wheel {} scrolls {}",
-                scrolled.y, end.settled, end.left, self.follows_end, self.end_anchor, self.own_wheel, self.scrolls
-            );
-        }
         if self.scrolls {
             let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
             let taken = if self.own_wheel {
@@ -175,9 +169,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             } else {
                 wheel::take(&ctx, id)
             };
-            if let Some(name) = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
-                eprintln!("DIAG {name}: wheel {id:?} quiet {quiet} taken {:?}", taken.as_ref().map(|share| share.scroll));
-            }
             if let Some(share) = taken {
                 self.offset -= f64::from(share.scroll.y);
                 self.follows_end &= share.scroll.y == 0.0;
@@ -782,9 +773,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     (scrolled.y, scrolled.x, scrolled.anchor) = (self.offset, self.offset_x, self.anchor);
                 }
             }
-        }
-        if let Some(name) = cx.core.ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
-            eprintln!("DIAG {name}: offsets {id:?} read {} now {} scrolls {}", self.offset_at_read, self.offset, self.scrolls);
         }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
         if self.end_anchor {

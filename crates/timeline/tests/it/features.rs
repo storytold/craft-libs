@@ -216,7 +216,6 @@ fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
 
     seen.borrow_mut().edits.clear();
     let alpha = clip_rect(&fixture, "alpha");
-    eprintln!("DIAG a_clip_dragged_to_another_track_of_its_kind_moves_there: video pane {:?}, rows {rows:?}", pane(&fixture, "Video"));
     fixture.drag_at(alpha.center(), vec2(0.0, rows[0].top() - NEW_TRACK_REACH - alpha.center().y));
     assert_eq!(committed(&seen.borrow()).map(|(_, new_track)| new_track), Some(true), "above the top video track a drop adds one");
 
@@ -230,11 +229,8 @@ fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
 
     // Scrolled up by half a row, V1's foot hides under the divider, over the audio pane's top.
     let v1 = row_named(&fixture, "V1");
-    eprintln!("DIAG a_clip_dragged_to_another_track_of_its_kind_moves_there: wheel at {:?} over video {video:?}", video.center());
-    fixture.ctx().data_mut(|data| data.insert_temp(egui::Id::new("DIAG"), "a_clip_dragged_to_another_track_of_its_kind_moves_there"));
     fixture.frame(vec![moved(video.center()), wheel(v1.height() / 2.0)]);
     fixture.settle();
-    fixture.ctx().data_mut(|data| data.remove::<&'static str>(egui::Id::new("DIAG")));
     let below = pane(&fixture, "Audio").top() + DIVIDER_CLEAR;
     let v1_top = row_named(&fixture, "V1").top();
     assert!(
