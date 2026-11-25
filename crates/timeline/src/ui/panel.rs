@@ -1218,7 +1218,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         });
                     edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
                 }
-                let placed = placed_rows(&panes, &tracks, &reports.shown);
+                let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
                 let axis = time_axis(&Env::of(ui).view());
                 let lane_left = reports.shown.iter().find_map(lane_left_of);
                 // Track Select picks at the press's `Down` and holds the picks until the release, so its drag moves them.
@@ -1451,11 +1451,20 @@ impl<M: TimelineModel> Timeline<'_, M> {
     }
 }
 
-/// Where each pane's rows are, as the collections laid them out. A row the collection did not build (scrolled out of
-/// the pane) has no rect: it still ranks and may be locked, but no pointer is over it.
-fn placed_rows(panes: &[(Side, Vec<usize>); 3], tracks: &[TrackInfo<'_>], shown: &[ShownRow<TrackId>]) -> Vec<PlacedRow> {
+/// Where each pane's rows are, as the collections laid them out, cut to their pane (`pane_rects`): the part of a row
+/// scrolled out of its pane, under the divider or past the pane's edge, takes no pointer. A row the collection did not
+/// build (scrolled out of the pane) has no rect: it still ranks and may be locked, but no pointer is over it.
+fn placed_rows(
+    panes: &[(Side, Vec<usize>); 3],
+    tracks: &[TrackInfo<'_>],
+    shown: &[ShownRow<TrackId>],
+    pane_rects: &[(Side, Rect)],
+) -> Vec<PlacedRow> {
     let mut placed = Vec::new();
     for (side, indices) in panes {
+        let pane = pane_rects.iter().find(|(of, _)| of == side).map(|(_, rect)| *rect);
+        // A row's edges within its pane: a row wholly out of it keeps a zero span at the edge it left by.
+        let within = |y: f32| pane.map_or(y, |pane| y.clamp(pane.top(), pane.bottom()));
         for (at, &track) in indices.iter().enumerate() {
             let kind = tracks[track].kind;
             let same = |other: &usize| tracks[indices[*other]].kind == kind;
@@ -1463,7 +1472,7 @@ fn placed_rows(panes: &[(Side, Vec<usize>); 3], tracks: &[TrackInfo<'_>], shown:
             let rank = if *side == Side::Upper { (at + 1..indices.len()).filter(same).count() } else { (0..at).filter(same).count() };
             let shown = shown.iter().find(|row| row.key == tracks[track].id).cloned();
             let mut geom = match &shown {
-                Some(row) => RowGeom::new(kind, *side, rank as i32, row.rect.top(), row.rect.bottom()),
+                Some(row) => RowGeom::new(kind, *side, rank as i32, within(row.rect.top()), within(row.rect.bottom())),
                 None => RowGeom::unbuilt(kind, *side, rank as i32),
             };
             if tracks[track].locked == Some(true) {
