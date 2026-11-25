@@ -187,8 +187,8 @@ pub enum Cell {
 }
 
 /// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`](super::TimelineView): the `LIST`
-/// column resizable and frozen, the `LANE` column filling; every property row's lane joins one [`KeyGroup`]
-/// (super::KeyGroup) and the marquee is resolved after the rows.
+/// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
+/// [`KeyGroup`](super::KeyGroup) and the marquee is resolved after the rows.
 #[allow(dead_code)] // P3(effects-w2): ef.C15
 pub struct PropertyRows<'a> {
     label: Label,
