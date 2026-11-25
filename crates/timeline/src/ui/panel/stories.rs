@@ -12,10 +12,12 @@ use crate::timecode::TimeFormat;
 use crate::ui::clips::TimelineTool;
 use crate::ui::drops::{DropHover, DropPreview};
 use crate::ui::transition::{TransitionEdit, TransitionInfo};
-use craft_behavior::{ColumnWidth, Proposal, Selection, SelectionModel as _};
+use craft_behavior::{ColumnWidth, IconId, Proposal, Selection, SelectionModel as _};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::drag::OsFiles;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Rect, Ui};
@@ -399,33 +401,36 @@ fn timeline_value_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     plain_story(ui, data, with_lines)
 }
 
-/// The tools a press in the lanes changes with, picked from lead members of the toolbar.
-const TOOLS: [(TimelineTool, &str); 6] = [
-    (TimelineTool::TrackSelectForward, "Track Select Forward"),
-    (TimelineTool::TrackSelectBackward, "Track Select Backward"),
-    (TimelineTool::Remix, "Remix"),
-    (TimelineTool::Pen, "Pen"),
-    (TimelineTool::Hand, "Hand"),
-    (TimelineTool::Zoom, "Zoom"),
+/// The tools a press in the lanes changes with: each tool's name and icon. The catalog has no track-select or remix
+/// glyph yet, so those three show the nearest catalog icons.
+const TOOLS: [(TimelineTool, &str, &str); 6] = [
+    (TimelineTool::TrackSelectForward, "Track Select Forward", "chevrons_right"),
+    (TimelineTool::TrackSelectBackward, "Track Select Backward", "chevrons_left"),
+    (TimelineTool::Remix, "Remix", "gauge"),
+    (TimelineTool::Pen, "Pen", "pen_tool"),
+    (TimelineTool::Hand, "Hand", "hand"),
+    (TimelineTool::Zoom, "Zoom", "zoom_in"),
 ];
 
-/// One toggle per tool in [`TOOLS`]; turning one on picks it.
+/// One icon toggle per tool in [`TOOLS`]; turning one on picks it.
 fn tool_choice(ui: &mut Ui, chosen: &Cell<TimelineTool>) {
-    for (tool, name) in TOOLS {
-        let shown = ToggleButton::new(name, Bind::given(chosen.get() == tool)).show(ui);
+    for (tool, name, icon) in TOOLS {
+        let shown = ToggleButton::new(name, Bind::given(chosen.get() == tool)).icon(IconSpec::svg(IconId::new(icon))).icon_only().show(ui);
         if shown.value() == Some(&true) {
             chosen.set(tool);
         }
     }
 }
 
-/// The tools beyond Selection over the sample with value lines: the toolbar's lead members pick the tool.
+/// The tools beyond Selection over the sample with value lines: a row of tool toggles over the panel picks the tool,
+/// as an app's tools panel does; the panel's own toolbar keeps only its own members.
 #[story(Timeline<'static, super::EmptySequence>, covers = [], drive = Drive::Never, title = "Tools (Track Select, Remix, Pen, Hand, Zoom)")]
 fn timeline_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let chosen = Cell::new(*data.value("tool", TimelineTool::TrackSelectForward));
+    Row::new().show(ui, |ui, _| tool_choice(ui, &chosen));
     let (room, shared) = staged(ui, data, with_lines);
     let mut sequence = lock(&shared);
-    let out = panel(&mut sequence).tool(chosen.get()).toolbar_lead(|ui: &mut egui::Ui| tool_choice(ui, &chosen)).show_at(ui, room);
+    let out = panel(&mut sequence).tool(chosen.get()).show_at(ui, room);
     apply_all(&mut sequence, &out.edits);
     *data.value("tool", TimelineTool::TrackSelectForward) = chosen.get();
     out.into()
