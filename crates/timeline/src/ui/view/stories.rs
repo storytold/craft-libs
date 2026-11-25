@@ -85,11 +85,15 @@ fn strip_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip_with_bar_around_a_ruler(ui, data, true)
 }
 
+/// A ruler in the time area shows the times the wheel scrolled to.
 #[story(TimelineView<'static>, covers = [], title = "Wheel scrolls time", drive = Drive::Custom(scroll_the_time_area))]
 fn wheel_scrolls_time(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (view, view_at) = data.value_at("view", TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
-    let out = TimelineView::new("Time", view_at.bind(view), format(), Tick::from_seconds_f64(END_SECONDS))
-        .wheel_scroll(WheelScroll::Time)
-        .show(ui, |_, _| {});
+    let out = TimelineView::new("Time", view_at.bind(view), format(), Tick::from_seconds_f64(END_SECONDS)).wheel_scroll(WheelScroll::Time).show(
+        ui,
+        |ui, _| {
+            TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+        },
+    );
     out.output.into()
 }

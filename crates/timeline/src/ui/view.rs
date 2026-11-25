@@ -710,31 +710,20 @@ impl Component for TimelineView<'_> {
         values.set(InTimeline(Some(TimeAxis { view: self.shown(cx), format: self.format, end: self.end })));
     }
 
-    /// The sunken time area under the panes, from the end of the headers to the end edge, and the bar over its bottom.
+    /// The sunken time area under the panes, from the end of the headers to the end edge.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let chrome = self.chrome();
-        if chrome == Chrome::Full {
+        if self.chrome() == Chrome::Full {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
             ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
         }
-        if !self.shows_bar() {
-            return;
-        }
-        let Some(view) = cx.value().copied() else { return };
-        let width = self.width(cx.rect);
-        if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
-            return;
-        }
-        let style = cx.style;
-        let track = self.bar_track(cx.rect, cx.flow, style);
-        let span = self.span(&view, width);
-        ui.draw().scroll_bar(&style.look, track, Axis::X, cx.flow.is_rtl(), &span, &cx.scroll_bar_state(BAR));
     }
 
-    /// The lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has
-    /// reported them.
+    /// The bar over the bottom of the body, so a body that fills the view (a strip's ruler) does not hide it; then the
+    /// lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has reported
+    /// them.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.paint_bar(ui, cx);
         let Some(overlay) = self.overlay else { return };
         let Some((panes, left)) = overlay.panes.get() else { return };
         let axis = TimeAxis { view: self.shown(cx), format: self.format, end: self.end };
@@ -801,6 +790,22 @@ impl Component for TimelineView<'_> {
 }
 
 impl TimelineView<'_> {
+    /// The horizontal bar along the bottom edge, when the view shows it.
+    fn paint_bar(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if !self.shows_bar() {
+            return;
+        }
+        let Some(view) = cx.value().copied() else { return };
+        let width = self.width(cx.rect);
+        if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
+            return;
+        }
+        let style = cx.style;
+        let track = self.bar_track(cx.rect, cx.flow, style);
+        let span = self.span(&view, width);
+        ui.draw().scroll_bar(&style.look, track, Axis::X, cx.flow.is_rtl(), &span, &cx.scroll_bar_state(BAR));
+    }
+
     /// The bar's rect: the bottom edge of `rect`, from the end of the headers to the end edge.
     fn bar_track(&self, rect: Rect, flow: craft_behavior::Flow, style: &TimelineViewStyle) -> Rect {
         let (inset, thickness) = (self.inset(), style.look.thickness);
