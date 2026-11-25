@@ -52,6 +52,10 @@ mod vp9_decode;
 #[path = "h263_decode/main.rs"]
 mod h263_decode;
 
+#[cfg(feature = "h263-encode")]
+#[path = "h263_encode/main.rs"]
+mod h263_encode;
+
 #[cfg(feature = "mpeg4-decode")]
 #[path = "mpeg4_decode/main.rs"]
 mod mpeg4_decode;
