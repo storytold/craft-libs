@@ -864,7 +864,6 @@ pub(crate) struct MemberNode {
     /// The collection has a node this pass: the member's sub-node is written under it.
     pub reported: bool,
     /// The item component's `Props::automation_key`, written as the author id of the member node.
-    #[allow(dead_code)] // P3(project-w1): pj.P33
     pub automation_key: Option<std::sync::Arc<str>>,
 }
 
@@ -968,6 +967,10 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
     sub.flags = node.flags;
+    // The item's own key names the member node whole: the item has no node of its own to carry it.
+    if let Some(key) = &node.automation_key {
+        sub.full_key(key.clone());
+    }
     let decl = SubDecl {
         owner: node.owner,
         component: "",
