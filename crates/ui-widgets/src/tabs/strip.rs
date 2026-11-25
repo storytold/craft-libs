@@ -21,8 +21,8 @@ use crate::buttons::IconButton;
 use crate::contract::{
     Access, Animate as _, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps,
     ContextMenuRequest, Cx, DropKind, DropMark, Entry, ListDrag, Meta, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, ShowContainer as _, ShowShape, Sizing, WindowDropTarget,
-    WordSetCx as _, spec,
+    Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, Show as _, ShowContainer as _, ShowShape, Sizing,
+    WindowDropTarget, WordSetCx as _, spec,
 };
 use crate::list::{DropTest, RowTest};
 use crate::menu::Menu;
@@ -674,6 +674,22 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     pub fn takes_drop(mut self, kind: DropKind<'a, K>) -> Self {
         self.drops.push(kind);
         self
+    }
+
+    /// The width the strip takes to show every tab of `tabs` whole, side by side at its ideal width after the room
+    /// before the first: a measure that runs nothing and allocates nothing, so a host that shares a line with the strip
+    /// can size its neighbours before the strip runs. The tabs are dressed as the strip dresses its items; end items are
+    /// not counted.
+    pub fn ideal_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>) -> f32 {
+        let env = crate::runtime::env::Env::of(ui);
+        let gap = if self.kind.shrinks_in(env.get::<super::DocumentTabLook>()) { env.tokens.space.gap.inline } else { 0.0 };
+        let mut width = strip_lead(self.kind, &env.tokens);
+        let mut count = 0usize;
+        for tab in tabs {
+            width += Collection::dress(self, tab, &RowState::default()).measure_in(ui, craft_behavior::Proposal::Ideal).x;
+            count += 1;
+        }
+        width + gap * count.saturating_sub(1) as f32
     }
 
     /// With `wheel_selects`, the wheel's whole notches step the shown tab through the tabs in the source's order:

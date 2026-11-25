@@ -141,9 +141,10 @@ pub enum HeaderPlace {
     /// Before the tab strip.
     #[default]
     Start,
-    /// After the tab strip and before the panel-menu button, in at most `share` of the header's line.
+    /// After the tab strip and before the panel-menu button, at their own widths where the tabs at their ideal widths
+    /// leave the room, else in at most `share` of the header's line.
     End {
-        /// The most of the line the items take, between 0 and 1.
+        /// The most of the line the items take when the tabs need the room, between 0 and 1.
         share: f32,
     },
 }
