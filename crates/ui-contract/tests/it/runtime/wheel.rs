@@ -5,7 +5,8 @@ use craft_behavior::{GESTURE_GAP, Sense, Wheel, WheelNotch, WheelPhase, WheelTak
 use craft_host::target::Os;
 use craft_ui::contract::overlay::{Anchor, Place};
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Mount, Overlay, Pointer as _, Props as _, Role,
+    Show as _, ShowContainer as _, Sizing,
 };
 use craft_ui::runtime::env::{RootEnv, WheelSpeed};
 use craft_ui::style::StyleCx;
@@ -48,6 +49,96 @@ fn a_press_arms_a_gated_taker_until_the_pointer_leaves() {
     frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0))], &mut show_frame);
     frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
     assert_eq!(read.get(), (scroll, None), "once the pointer leaves, the panel takes it again");
+}
+
+/// A leaf over a `u8` binding the wheel steps: a bound value control.
+#[derive(craft_ui::contract::Component)]
+struct Stepped<'a> {
+    #[common]
+    common: Common,
+    value: Bind<'a, u8>,
+}
+
+impl Component for Stepped<'_> {
+    const ROLE: Role = Role::None;
+    type Style = PlainStyle;
+    type Output = EditResponse<u8>;
+
+    fn style(_: &StyleCx<'_>, _: SteppedStyleKey) -> PlainStyle {
+        PlainStyle::min(CONTROL_SIZE)
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, u8>> {
+        Some(self.value.reborrow())
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<u8> {
+        cx.edit_response()
+    }
+}
+
+/// A leaf over a `u8` binding that only drags edit: the wheel never steps it.
+#[derive(craft_ui::contract::Component)]
+struct DragOnly<'a> {
+    #[common]
+    common: Common,
+    value: Bind<'a, u8>,
+}
+
+impl Component for DragOnly<'_> {
+    const ROLE: Role = Role::None;
+    const WHEEL_STEPS: bool = false;
+    type Style = PlainStyle;
+    type Output = EditResponse<u8>;
+
+    fn style(_: &StyleCx<'_>, _: DragOnlyStyleKey) -> PlainStyle {
+        PlainStyle::min(CONTROL_SIZE)
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, u8>> {
+        Some(self.value.reborrow())
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<u8> {
+        cx.edit_response()
+    }
+}
+
+/// The size of a control in the wheel-steps trial.
+const CONTROL_SIZE: Vec2 = Vec2::new(100.0, 20.0);
+
+/// Presses the control `show` draws over a scroll region and turns the wheel over it: what the region and the control
+/// each took.
+fn wheel_after_press(mut show: impl FnMut(&mut Ui, &mut u8) -> Response) -> (Option<Vec2>, Option<Vec2>) {
+    let region = Id::unique("steps_region");
+    let mut value = 0u8;
+    let control = Cell::new((Id::NULL, Rect::NOTHING));
+    let read = Cell::new((None, None));
+    let mut show_frame = |ui: &mut Ui| {
+        let response = show(ui, &mut value);
+        control.set((response.id, response.rect));
+        register(ui.ctx(), WheelTaker::new(region, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
+        read.set((take(ui.ctx(), region), take(ui.ctx(), control.get().0)));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let on = control.get().1.center();
+    frames.frame(vec![pointer::moved(on)], &mut show_frame);
+    frames.frame(vec![pointer::press(on)], &mut show_frame);
+    frames.frame(vec![pointer::release(on)], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    read.get()
+}
+
+/// A bound component takes the wheel once a press arms it, to step its value; one whose value the wheel never steps
+/// (`WHEEL_STEPS` false) leaves it, pressed and bound as it is, to the scroll region around it.
+#[trial]
+fn a_bound_component_the_wheel_never_steps_leaves_the_wheel_to_the_region_around_it() {
+    let stepped = wheel_after_press(|ui, value| Stepped { common: Common::new(), value: Bind::bound(value) }.id_salt("stepped").show(ui).response);
+    assert!(stepped.0.is_none() && stepped.1.is_some(), "premise: a pressed value control takes the wheel from the region: {stepped:?}");
+    let drag_only =
+        wheel_after_press(|ui, value| DragOnly { common: Common::new(), value: Bind::bound(value) }.id_salt("drag_only").show(ui).response);
+    assert!(drag_only.0.is_some() && drag_only.1.is_none(), "the region scrolls under a control the wheel never steps: {drag_only:?}");
 }
 
 /// A wheel event of `delta` in `unit` with `modifiers`, in device phase `phase`.

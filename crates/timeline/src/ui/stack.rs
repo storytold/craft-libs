@@ -623,6 +623,8 @@ impl Component for TrackRow<'_> {
     /// Delete and Backspace reach the row: the focus of a value line's key is in the row, and Delete removes it.
     const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_deletes();
     const OVERLAYS: bool = false;
+    /// The row's clip edit is made by drags only: the wheel over a row scrolls its pane.
+    const WHEEL_STEPS: bool = false;
     type Style = TrackRowStyle;
     type Output = TrackOut;
 
