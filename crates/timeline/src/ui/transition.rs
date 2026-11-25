@@ -138,6 +138,10 @@ pub struct TransitionSpanEvents {
     pub select: Option<SelectionChange<u64>>,
     /// A double click opened this transition.
     pub open: Option<u64>,
+    /// A secondary click on this transition's span asked for its menu: the transition, the span's rect and the press
+    /// point.
+    // owed by effects-w4: ef.C30 (the span senses `CONTEXT_CLICK` and fills this; until then it stays `None`).
+    pub context: Option<(u64, egui::Rect, Option<egui::Pos2>)>,
 }
 
 /// The one span part for [`ClipLane`](super::ClipLane) and [`TransitionLane`], drawn below the row's top inset: end
