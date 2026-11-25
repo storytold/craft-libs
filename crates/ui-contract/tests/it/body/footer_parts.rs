@@ -48,7 +48,8 @@ impl Component for Banded<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let phase = cx.part(BAR).press.phase;
+        // The bar is declared only in a band: a container that keeps none has no bar part.
+        let Some(phase) = cx.part_if_declared(BAR).map(|bar| bar.press.phase) else { return };
         if phase.is_press() {
             self.bar.borrow_mut().press.push(phase);
         }
