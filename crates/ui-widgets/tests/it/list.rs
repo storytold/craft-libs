@@ -114,6 +114,29 @@ fn a_rename_draft_opens_the_field_with_it_and_without_one_the_field_holds_the_na
     assert_eq!(opened_with(empty_for_first, 1).as_deref(), Some(NAMES[1]), "a row without a draft opens with its name");
 }
 
+/// The rename field caps no name length: a name typed past the text field's usual 1,024 characters is kept whole, and
+/// Enter commits all of it.
+#[trial]
+fn the_rename_field_accepts_a_name_longer_than_a_thousand_characters() {
+    const LONG: usize = 1_500;
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    fixture.type_text(&"x".repeat(LONG));
+    fixture.settle();
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE);
+    fixture.settle();
+    let committed: Vec<usize> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.chars().count()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, [LONG], "the whole name was committed, none of it cut");
+}
+
 /// The shapes drawn wholly inside a small square around `at`: an icon's, not a row fill's.
 fn drawn_at(shapes: &[egui::Shape], at: egui::Pos2) -> usize {
     let square = egui::Rect::from_center_size(at, Vec2::splat(24.0));
@@ -1681,6 +1704,33 @@ fn a_filter_matches_any_of_a_rows_texts_and_keeps_the_ancestors_of_a_match() {
     }
 }
 
+/// A group row's triangle is named after the row as a screen reader hears it: a row drawn "March" whose accessible
+/// name is "March 2025" has the triangle "Expand March 2025", so two rows with one caption are told apart. A row
+/// without an accessible name keeps naming its triangle after its label.
+#[trial]
+fn a_triangle_is_named_after_the_rows_accessible_name() {
+    const MONTHS: [(&str, Option<&str>); 3] = [("March", Some("March 2025")), ("March", Some("March 2026")), ("April", None)];
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let list = List::new("Months").tree(true);
+        let _ = list.show_items(ui, &source, &mut |key, _| {
+            let (title, name) = MONTHS[*key];
+            let row = ListRow::new(title).depth(0).group(false);
+            match name {
+                Some(name) => row.accessible_name(name),
+                None => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    assert!(fixture.by_label("Expand March 2025").is_some(), "the first March's triangle names its year");
+    assert!(fixture.by_label("Expand March 2026").is_some(), "the second March's triangle names its year");
+    assert!(fixture.by_label("Expand March").is_none(), "no triangle is named by the drawn caption alone");
+    assert!(fixture.by_label("Expand April").is_some(), "a row without an accessible name names its triangle after its label");
+}
+
 /// A row that a rename request names stays listed while its rename runs, though the query excludes it, and goes when
 /// the rename ends.
 #[trial]
@@ -1876,4 +1926,28 @@ fn page_down_on_a_control_in_a_row_pages_the_capped_list() {
     assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), segment.node, "the first row's segment took the focus");
     fixture.key(Key::PageDown, Modifiers::NONE).settle();
     assert!(!in_view(&fixture, "Layer 0") && in_view(&fixture, "Layer 8"), "PageDown on the row's control paged the rows");
+}
+
+/// The height of a thumbnail row and how far a nested row's label starts after a top-level one's, under `rows`.
+fn thumb_row_geometry(rows: craft_ui::list::ThumbRows) -> (f32, f32) {
+    use craft_ui::list::ThumbSize;
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).depth(*key).thumb(ThumbSize::Medium, |_, _| {}));
+    });
+    fixture.root_value(rows).room(Vec2::new(300.0, 200.0)).settle();
+    let label_x = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its label").rect.left();
+    let height = fixture.by_label(NAMES[0]).expect("the top-level row").rect.height();
+    (height, label_x(NAMES[1]) - label_x(NAMES[0]))
+}
+
+/// A list under `ThumbRows::Tight` (VectorCraft's Layers panel) stands its thumbnail rows lower, the thumbnail with a
+/// tight gap and no control-and-padding floor, and indents a level by less than an icon slot.
+#[trial]
+fn tight_thumbnail_rows_stand_lower_and_indent_less() {
+    use craft_ui::list::ThumbRows;
+    let ((roomy_height, roomy_indent), (tight_height, tight_indent)) = (thumb_row_geometry(ThumbRows::Roomy), thumb_row_geometry(ThumbRows::Tight));
+    assert!(tight_height < roomy_height, "the tight row ({tight_height}) is lower than the roomy one ({roomy_height})");
+    assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }

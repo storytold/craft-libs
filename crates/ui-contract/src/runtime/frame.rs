@@ -32,6 +32,12 @@ pub struct FrameInput {
     pub host: Option<Arc<Host>>,
     /// The modifiers the app's own tablet or latched-key reader holds down beyond the window's input.
     pub latched: Mods,
+    /// The window in which the app's own egui code shows a modal this frame (a dialog the app draws itself, not a
+    /// framework layer). It blocks the app's other windows as a framework app-modal layer open in it does: their
+    /// presses, keys, wheel and text go nowhere, a press there brings the modal's window forward, and they refuse to
+    /// close. A panel floated into a window of its own is one of them. `None` (the default) when the app shows no such
+    /// modal; set every frame from the app's own state.
+    pub app_modal: Option<ViewportId>,
     /// Whether the window system's input reaches the OS windows the runtime hosts.
     pub window_input: WindowInput,
 }
@@ -54,7 +60,7 @@ pub enum WindowInput {
 impl FrameInput {
     /// A frame with `root` and no host.
     pub fn new(root: RootEnv) -> Self {
-        FrameInput { root, commands: CommandInput::new(), host: None, latched: Mods::NONE, window_input: WindowInput::Live }
+        FrameInput { root, commands: CommandInput::new(), host: None, latched: Mods::NONE, app_modal: None, window_input: WindowInput::Live }
     }
 
     /// Sets whether the window system's input reaches the hosted windows.
@@ -72,6 +78,12 @@ impl FrameInput {
     /// Sets the modifiers latched beyond the window's input.
     pub fn latched(mut self, mods: Mods) -> Self {
         self.latched = mods;
+        self
+    }
+
+    /// Sets the window in which the app's own egui code shows a modal ([`FrameInput::app_modal`](Self::app_modal)).
+    pub fn app_modal(mut self, viewport: Option<ViewportId>) -> Self {
+        self.app_modal = viewport;
         self
     }
 
@@ -168,6 +180,11 @@ pub struct FrameOutput {
 #[derive(Default)]
 pub(crate) struct FrameState {
     input: Option<FrameInput>,
+    /// The root pass number when `set_input` was last called, so test drivers know whether a frame's input is set.
+    input_pass: Option<u64>,
+    /// The window of `FrameInput::app_modal` and the root frame its modal first showed in: its place in the modal stack
+    /// (`overlay::modal_viewport`). It stays while the app names the same window frame after frame.
+    app_modal: Option<(ViewportId, u64)>,
     /// The pointer tolerances of the app's resolved tokens (`tokens.size.hit`) and the `sizes` they came from:
     /// the input hook writes the slop before any `Env` exists, and the press lifecycle reads the hit target.
     hit: Option<(Arc<AppSizes>, HitSizes)>,
@@ -180,6 +197,7 @@ pub(crate) struct FrameState {
     passes_open: u32,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
+    /// What drops the records of closed viewports as a frame begins.
     prunes: HashMap<TypeId, fn(&Context, &[ViewportId])>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
@@ -209,8 +227,8 @@ struct PendingToggle {
 /// How many passes a shell has to take its toggle before the toggle is dropped.
 const TOGGLE_PASSES: u64 = 2;
 
-/// Records of one runtime service, one per viewport. A viewport egui stops reporting has its record dropped
-/// at once, by the frame loop's end hook.
+/// Records of one runtime service, one per viewport, kept from the viewport's first pass until it closes: the root's
+/// begin hook drops the records of the viewports egui no longer reports as a frame begins.
 #[doc(hidden)]
 pub struct PerViewport<T> {
     /// One or two entries: a linear search beats hashing.
@@ -364,11 +382,23 @@ impl<T: Stored> PerViewport<Stamped<T>> {
     }
 }
 
-/// Registers the end hook's prune of a service's per-viewport records, once per service type.
+/// Registers the prune of a service's per-viewport records to the open viewports ([`prune_closed`]), once per service
+/// type.
 pub(crate) fn register_prune(ctx: &Context, key: TypeId, prune: fn(&Context, &[ViewportId])) {
     pass_state::with::<FrameState, _>(ctx, |state| {
         state.prunes.entry(key).or_insert(prune);
     });
+}
+
+/// Drops the records of the viewports that have closed, at the start of a frame. A pass's list of viewports dates from
+/// the start of its frame, so only there does it name every viewport with a record that is still open: later in the
+/// frame it lacks the ones the frame opened.
+fn prune_closed(ctx: &Context) {
+    let live = pass::live_viewports(ctx);
+    let prunes: Vec<fn(&Context, &[ViewportId])> = pass_state::with::<FrameState, _>(ctx, |state| state.prunes.values().copied().collect());
+    for prune in prunes {
+        prune(ctx, &live);
+    }
 }
 
 /// Registers a sweep the end hook runs for the running viewport's pass, once per service type.
@@ -398,7 +428,12 @@ pub fn set_input(ctx: &Context, input: FrameInput) {
         if !state.hit.as_ref().is_some_and(|(sizes, _)| Arc::ptr_eq(sizes, &input.root.sizes)) {
             state.hit = Some((input.root.sizes.clone(), resolved_hit(&input.root.sizes)));
         }
+        state.app_modal = match (input.app_modal, state.app_modal) {
+            (Some(viewport), Some((shown, since))) if shown == viewport => Some((viewport, since)),
+            (viewport, _) => viewport.map(|viewport| (viewport, pass::root_frame_nr(ctx))),
+        };
         state.input = Some(input);
+        state.input_pass = Some(root_passes);
         ran
     });
     commands::set_input(ctx, &commands);
@@ -406,6 +441,14 @@ pub fn set_input(ctx: &Context, input: FrameInput) {
     windows::set_input(ctx);
     debug_assert!(hooks_ran, "the runtime plugin's hooks did not run for the previous pass: drive frames with `Context::run_ui` or `run_pass`");
     scale::set_interface_scale(ctx, scale.0);
+}
+
+/// Whether [`set_input`] has already run for the upcoming root pass.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn input_pending(ctx: &Context) -> bool {
+    let root_passes = pass::pass_nr(ctx, ViewportId::ROOT);
+    pass_state::with::<FrameState, _>(ctx, |state| state.input_pass == Some(root_passes))
 }
 
 /// The tokens the app's `sizes` give the default density: the built-in sets and the overrides apply in
@@ -439,9 +482,30 @@ fn frame_hit(ctx: &Context) -> HitSizes {
     pass_state::with::<FrameState, _>(ctx, |state| state.hit.as_ref().map(|(_, hit)| *hit)).unwrap_or_else(|| resolved_hit(&AppSizes::default()))
 }
 
-/// The wheel speed and Alt-code pages of the frame's root values; the defaults before the app sets any input.
-pub(crate) fn root_input(ctx: &Context) -> (WheelSpeed, AltCodePages) {
-    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| (input.root.wheel, input.root.alt_codes))).unwrap_or_default()
+/// What the raw-input step reads of the frame's root values (`RootEnv`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RootInput {
+    pub(crate) wheel: WheelSpeed,
+    pub(crate) alt_codes: AltCodePages,
+    pub(crate) ctrl_wheel_pinch: bool,
+}
+
+impl RootInput {
+    fn of(root: &RootEnv) -> Self {
+        RootInput { wheel: root.wheel, alt_codes: root.alt_codes, ctrl_wheel_pinch: root.ctrl_wheel_pinch }
+    }
+}
+
+/// The raw-input values of the frame's root values; the defaults before the app sets any input.
+pub(crate) fn root_input(ctx: &Context) -> RootInput {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| RootInput::of(&input.root)))
+        .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
+}
+
+/// The window in which the app's own egui code shows a modal this frame (`FrameInput::app_modal`), and the root frame
+/// that modal first showed in.
+pub(crate) fn app_modal(ctx: &Context) -> Option<(ViewportId, u64)> {
+    pass_state::with::<FrameState, _>(ctx, |state| state.app_modal)
 }
 
 /// The policy the running frame's `FrameInput` gave; `Live` outside a frame. A layer that reads window input of its
@@ -482,9 +546,12 @@ pub fn take_output(ctx: &Context) -> FrameOutput {
     output.declined = commands::take_declined(ctx);
     // The menu, palette and automation fires of the chrome and nav commands reach the app as ordinary fires with no
     // window: the focused window's shell takes a toggle, and its focus service a pane move, in the next pass. A key fire
-    // already acted in the key stage.
+    // already acted in the key stage. Quit, from any source, asks the root window to close through its close path.
     let focused = crate::runtime::egui::viewports::reported(ctx).into_iter().find(|(_, facts)| facts.focused).map(|(viewport, _)| viewport);
     for fired in &output.fired {
+        if fired.phase == commands::FirePhase::Press && commands::QuitCommand::from_ref(&fired.command).is_some() {
+            windows::act(ctx, ViewportId::ROOT, windows::WindowAction::Close);
+        }
         if fired.source == commands::FireSource::Key {
             continue;
         }
@@ -543,6 +610,14 @@ pub fn request_repaint_after(ctx: &Context, seconds: f64) {
 /// in the last one is ignored, so what that pass shows paints.
 pub fn discardable(ctx: &Context) -> bool {
     crate::runtime::egui::sizing::discardable(ctx)
+}
+
+/// Whether egui will run the running pass again, so nothing of it paints: egui's `Context::will_discard`, or a discard
+/// pass that layout memory asked for in this pass and requests from egui only at the pass's end. Host code that does
+/// work once per shown frame (a frame count, a settle count) skips it while this is true; `will_discard` alone is still
+/// false during the app's UI in a pass that a changed size runs again.
+pub fn will_rerun(ctx: &Context) -> bool {
+    ctx.will_discard() || crate::runtime::layout_memory::discard_pending(ctx)
 }
 
 /// Discards the running pass, so nothing of it paints, and runs it again, when [`discardable`]: for a host that learns
@@ -777,6 +852,9 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         running.push(RunningPass { ctx: ctx.clone(), facts: PassFacts { viewport, pass_nr, frame_nr, now, elapsed } });
     });
     pass_state::hold(&ctx);
+    if root_pass.is_some() && pass::first_of_frame(&ctx) {
+        prune_closed(&ctx);
+    }
     if cancelled {
         raw_input::stop_dragging(&ctx);
     }
@@ -826,6 +904,8 @@ pub(crate) fn end_pass(ui: &mut Ui) {
         paint_frame_layers(&ctx);
     }
     toast::end_pass(&ctx);
+    // Every taker of the pass has run, and the layers and the focus are the pass's still.
+    keys::hand_on_cancel(&ctx);
     overlay::end_pass(&ctx);
     focus::end(&ctx);
     let sweeps: Vec<fn(&Context)> = pass_state::with::<FrameState, _>(&ctx, |state| state.sweeps.values().copied().collect());
@@ -838,14 +918,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     motion::end_pass(&ctx);
     windows::end(&ctx);
     ime::end_pass(&ctx);
-    let live = pass::live_viewports(&ctx);
-    let prunes: Vec<fn(&Context, &[ViewportId])> = pass_state::with::<FrameState, _>(&ctx, |state| {
-        state.passes_open = state.passes_open.saturating_sub(1);
-        state.prunes.values().copied().collect()
-    });
-    for prune in prunes {
-        prune(&ctx, &live);
-    }
+    pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]
     crate::runtime::egui::access::check_parents_acyclic(&ctx);
     RUNNING.with(|running| {

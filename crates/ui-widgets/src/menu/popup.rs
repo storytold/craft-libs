@@ -350,7 +350,7 @@ impl<'a> Menu<'a> {
     /// [`submenu_row`](Menu::submenu_row) with `enabled`: a row with it false draws disabled and does not open (a
     /// submenu none of whose rows can run).
     pub fn submenu_row_enabled(ui: &mut Ui, label: impl Into<Label>, enabled: bool, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
-        Menu::submenu_row_with(ui, label.into(), None, enabled, body)
+        Menu::submenu_row_with(ui, label.into(), None, enabled, None, body)
     }
 
     /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key`.
@@ -361,22 +361,37 @@ impl<'a> Menu<'a> {
         enabled: bool,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        Menu::submenu_row_with(ui, label.into(), Some(key.into()), enabled, body)
+        Menu::submenu_row_with(ui, label.into(), Some(key.into()), enabled, None, body)
     }
 
-    /// The one submenu row: its head, keyed `key` when given, and the submenu it opens.
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) whose row takes `mnemonic` in place of the level's pick
+    /// ([`MenuItem::mnemonic`]).
+    pub fn submenu_row_lettered(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        enabled: bool,
+        mnemonic: Option<char>,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        Menu::submenu_row_with(ui, label.into(), None, enabled, mnemonic, body)
+    }
+
+    /// The one submenu row: its head, keyed `key` and lettered `mnemonic` when given, and the submenu it opens.
     fn submenu_row_with(
         ui: &mut Ui,
         label: Label,
         key: Option<Arc<str>>,
         enabled: bool,
+        mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        let head = MenuItem::submenu(label.clone()).enabled(enabled);
-        let head = match key {
-            Some(key) => head.automation_key(key),
-            None => head,
-        };
+        let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
+        if let Some(key) = key {
+            head = head.automation_key(key);
+        }
+        if let Some(letter) = mnemonic {
+            head = head.mnemonic(letter);
+        }
         let head = head.show(ui);
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
