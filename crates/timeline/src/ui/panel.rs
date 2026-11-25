@@ -6,32 +6,32 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::clips::{ClipContent, ClipLane, ContextTarget, LineOwner, TimelineTool};
-use super::drops::{DropHover, DropPreview, TimelineDrop};
+use super::clips::{ClipContent, ClipLane, ClipLook, ContextTarget, LineOwner, TimelineTool, context_menu};
+use super::drops::{DropHover, DropPreview, TimelineDrop, register};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
     HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SYNC_LOCK, Side, TARGET, TrackEvent, TrackRow, TrackStack,
     Tracks, resolve_move, set_event,
 };
-use super::transition::TransitionEdit;
+use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
 use super::view::{Overlay, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
 use crate::markers::{MarkerColor, MarkerId};
-use crate::model::{ActionId, ClipId, ClipInfo, EditPointInfo, TimelineModel, TrackId, TrackInfo, TrackKind};
+use crate::model::{ActionId, ClipId, ClipInfo, EditPointInfo, MasterVolume, TimelineModel, TrackId, TrackInfo, TrackKind, TrackPane, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
 use crate::timecode::TimeFormat;
 use craft_behavior::{
-    Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, Proposal,
-    SelectionChange,
+    Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, PartKey,
+    Proposal, ScrollPos, SelectionChange, Sense,
 };
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx, EditResponse, Gap,
-    NoValue, Outcome, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, SizeLimits, Sizing,
+    NoValue, Outcome, PartsCx, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, SizeLimits, Sizing,
     SweepApply, SweepStep,
 };
 use craft_ui::display::Text;
@@ -41,9 +41,12 @@ use craft_ui::docking::tree::FrameRules;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
+use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::pointer as pointer_state;
 use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Pos2, Rect, Response, Ui};
+use craft_ui::text::{FieldLook, NumberField};
+use egui::{Pos2, Rect, Response, Ui, Vec2};
 
 /// A track header switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,10 +116,10 @@ pub enum TimelineEdit {
     /// The name column dragged: its new width. A view setting the app keeps beside the `TimeView`, never in
     /// undo.
     HeaderWidth(EditEvent<ColumnWidth>),
-    /// A click on a clip or empty track space, or a marquee: Premiere's picks (a click replaces, Shift+click toggles
-    /// the clip, a Shift marquee adds; a click on empty space clears). `unlinked` with Cmd or Ctrl: the app leaves the
-    /// clip's linked partners out. The app expands linked partners when Linked Selection is on, and keeps the
-    /// selection ([`TimelineModel::selection`]).
+    /// A click on a clip or empty track space, a marquee or a Track Select press: Premiere's picks (a click replaces,
+    /// Shift+click toggles the clip, a Shift marquee adds; a click on empty space clears). `unlinked` with Cmd or Ctrl,
+    /// and for an Alt marquee: the app leaves the clips' linked partners out. The app expands linked partners when
+    /// Linked Selection is on, and keeps the selection ([`TimelineModel::selection`]).
     #[non_exhaustive]
     Select {
         /// The change of the clip selection.
@@ -301,33 +304,31 @@ pub struct Timeline<'a, M: TimelineModel> {
     content: Option<ClipContent<'a>>,
     /// What a plain wheel over the time area scrolls.
     #[prop]
-    #[allow(dead_code)] // P3(timeline-w3): tl.T41
     wheel_scroll: WheelScroll,
-    /// Lead members of the toolbar, before Snap.
+    /// Lead members of the toolbar, before Snap; they count in the width the headers keep for the toolbar. Each
+    /// member keys itself through `Props::automation_key`.
     #[prop(func = "Fn(&mut egui::Ui)")]
-    #[allow(dead_code)] // P3(timeline-w3): tl.T41
     toolbar_lead: Option<ToolbarLead<'a>>,
     /// The render bar along the ruler's bottom edge.
     #[prop]
-    #[allow(dead_code)] // P3(timeline-w3): tl.T41
     render_bar: &'a [RenderSpan],
     /// The split-edit brackets.
     #[prop]
-    #[allow(dead_code)] // P3(timeline-w3): tl.T41
     split_marks: SplitMarks,
     /// The tooltip of the work-area parts.
     #[prop(into)]
-    #[allow(dead_code)] // P3(timeline-w3): tl.T41
     work_area_tooltip: Option<Label>,
-    /// The tip of the running gesture, drawn below the pointer.
+    /// The tip of the running gesture, drawn below the pointer in the pass the host sets it.
     #[prop(into)]
-    #[allow(dead_code)] // P3(timeline-w3): tl.T41
     drag_tip: Option<String>,
+    /// One registration per [`drops`](Self::drops) call.
+    drops: Vec<DropRule<'a>>,
+    /// The panel's automation key, under which its toolbar buttons and timecode are keyed.
+    key: Option<Arc<str>>,
 }
 
 /// Lead members the host puts in the toolbar before Snap.
 #[derive(Clone)]
-#[allow(dead_code)] // P3(timeline-w3): tl.T41
 pub struct ToolbarLead<'a>(Rc<dyn Fn(&mut egui::Ui) + 'a>);
 
 impl<'a> ToolbarLead<'a> {
@@ -343,6 +344,8 @@ impl<'a> ToolbarLead<'a> {
 pub struct TimelineRow {
     /// The track the row shows.
     pub track: TrackId,
+    /// The kind of the track the row shows.
+    pub kind: TrackKind,
     /// The row's rect.
     pub rect: Rect,
     /// The left edge of the row's lane.
@@ -370,6 +373,8 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             split_marks: SplitMarks::default(),
             work_area_tooltip: None,
             drag_tip: None,
+            drops: Vec::new(),
+            key: None,
         }
     }
 
@@ -380,12 +385,175 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
         self
     }
 
-    /// Takes the drops of payload type `P` over the panes: `rule` answers each hover with its preview (`None`
-    /// refuses), and a release is reported as [`TimelineEdit::Drop`]. Callable once per payload type.
-    pub fn drops<P: Clone + Send + Sync + 'static>(self, rule: impl Fn(&DropHover<'_, P>) -> Option<DropPreview> + 'a) -> Self {
-        let _ = (self, rule);
-        todo!("tl.T41")
+    /// The panel's automation key: the toolbar buttons are `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker`
+    /// and `.toggle.settings`, the large timecode `<key>.timecode`. Without a key they have none.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
+
+    /// Takes the drops of payload type `P` over the panes: `rule` answers each hover with its preview (`None`
+    /// refuses), and a release is reported as [`TimelineEdit::Drop`] with the payload boxed. Callable once per payload
+    /// type: a host that takes its own items and the OS's files (`OsFiles`) calls it twice.
+    pub fn drops<P: Clone + Send + Sync + 'static>(mut self, rule: impl Fn(&DropHover<'_, P>) -> Option<DropPreview> + 'a) -> Self {
+        self.drops.push(Box::new(move |cx: &mut Cx<'_, DropLayer<'_>>, args: &DropArgs<'_>| {
+            let drop = register::<P>(cx, &rule, args.area, args.rows, &args.axis, args.targets, args.overlay)?;
+            let TimelineDrop { payload, track, new_track, at, op, mods } = drop;
+            let payload: Arc<dyn Any + Send + Sync> = Arc::new(payload);
+            Some(TimelineDrop { payload, track, new_track, at, op, mods })
+        }));
+        self
+    }
+}
+
+/// A drop of whichever payload type a [`Timeline::drops`] rule took, its payload boxed.
+type ErasedDrop = TimelineDrop<Arc<dyn Any + Send + Sync>>;
+
+/// One [`Timeline::drops`] registration: it registers its payload type's target from the drop layer's `update`.
+type DropRule<'a> = Box<dyn Fn(&mut Cx<'_, DropLayer<'_>>, &DropArgs<'_>) -> Option<ErasedDrop> + 'a>;
+
+/// What the drop rules see of the pass: the panes' rect, the shown rows, the axis, the snap targets and the overlay
+/// the bands are drawn into.
+struct DropArgs<'d> {
+    area: Rect,
+    rows: &'d [TimelineRow],
+    axis: TimeAxis,
+    targets: &'d SnapTargets,
+    overlay: &'d Overlay,
+}
+
+/// The panes' drop target: shown over the panes after them, so the rows, the axis and the snap targets are this
+/// pass's. It has no parts and senses nothing, so every press goes to the rows beneath.
+#[derive(Component)]
+#[component(unregistered)]
+struct DropLayer<'d> {
+    #[common]
+    common: Common,
+    rules: &'d [DropRule<'d>],
+    args: DropArgs<'d>,
+    dropped: Vec<ErasedDrop>,
+}
+
+impl<'d> DropLayer<'d> {
+    fn new(rules: &'d [DropRule<'d>], args: DropArgs<'d>) -> Self {
+        DropLayer { common: Common::new(), rules, args, dropped: Vec::new() }
+    }
+}
+
+/// The drop layer has no look of its own: the view's overlay draws the bands.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct DropLayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+impl Component for DropLayer<'_> {
+    const ROLE: Role = Role::None;
+    const OVERLAYS: bool = false;
+    type Style = DropLayerStyle;
+    type Output = LayerOutput;
+
+    fn style(_: &StyleCx<'_>, _: DropLayerStyleKey) -> DropLayerStyle {
+        DropLayerStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        for rule in self.rules {
+            if let Some(drop) = rule(cx, &self.args) {
+                self.dropped.push(drop);
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> LayerOutput {
+        LayerOutput { response: cx.response.clone(), edits: self.dropped.into_iter().map(TimelineEdit::Drop).collect() }
+    }
+}
+
+/// The header column's empty room below a pane's rows.
+const HEADER_ROOM: PartKey = PartKey::new("headerRoom");
+
+/// The header column's empty room below a pane's rows: a secondary click there asks for the panel's menu with no
+/// track and no target.
+#[derive(Component)]
+#[component(unregistered)]
+struct HeaderRoom {
+    #[common]
+    common: Common,
+    asked: Option<(Rect, Option<Pos2>)>,
+}
+
+impl HeaderRoom {
+    fn new() -> Self {
+        HeaderRoom { common: Common::new(), asked: None }
+    }
+}
+
+/// The empty room has no look of its own.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct HeaderRoomStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+impl Component for HeaderRoom {
+    const ROLE: Role = Role::None;
+    const OVERLAYS: bool = false;
+    type Style = HeaderRoomStyle;
+    type Output = LayerOutput;
+
+    fn style(_: &StyleCx<'_>, _: HeaderRoomStyleKey) -> HeaderRoomStyle {
+        HeaderRoomStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.part(HEADER_ROOM, rect)
+            .sense(Sense::CONTEXT_CLICK)
+            .pointer_only("the Menu key and Shift+F10 with the time area focused ask for the panel's menu");
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some((at, by_pointer)) = context_menu(cx, HEADER_ROOM) {
+            self.asked = Some((cx.rect, by_pointer.then_some(at)));
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> LayerOutput {
+        let edits = self.asked.map(|(anchor, pointer)| TimelineEdit::ContextMenu { track: None, target: None, anchor, pointer });
+        LayerOutput { response: cx.response.clone(), edits: edits.into_iter().collect() }
+    }
+}
+
+/// What a layer the panel shows over its panes reported.
+struct LayerOutput {
+    response: Response,
+    edits: Vec<TimelineEdit>,
+}
+
+impl Outcome for LayerOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// The empty part of the header column below the rows of a pane `pane` showed, `extent` wide; `None` when the rows
+/// fill the pane.
+fn header_room(pane: Rect, shown: &[ShownRow<TrackId>], extent: f32) -> Option<Rect> {
+    let top = shown.iter().map(|row| row.rect.bottom()).fold(pane.top(), f32::max);
+    let room = Rect::from_min_max(Pos2::new(pane.left(), top), Pos2::new(pane.left() + extent, pane.bottom()));
+    room.is_positive().then_some(room)
 }
 
 /// What the panel keeps between passes, in its root container's slot.
@@ -401,6 +569,64 @@ struct Memory {
     before_show_only: Vec<(TrackId, bool)>,
     /// The running clip gesture's last reported Update, with the track fields the panel gave it.
     moving: Option<(GestureId, ClipEdit)>,
+    /// The header button whose entry menu is open: its track, its id and the rect of the click that opened it.
+    action_menu: Option<(TrackId, ActionId, Rect)>,
+    /// Whether that menu shows.
+    action_open: bool,
+}
+
+/// What a press holds from its `Down` to its release or cancel, in the panel body's press slot.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    /// The clips a Track Select press picked: its drag moves them.
+    track_select: Option<Vec<ClipId>>,
+    /// Where the running marquee began, in the content's terms.
+    marquee: Option<MarqueeAnchor>,
+}
+
+/// Where a marquee began, in terms that survive a scroll or a zoom: the time under it and the row it was over with the
+/// offset into that row, else its last screen y.
+#[derive(Clone, Copy, Debug)]
+struct MarqueeAnchor {
+    at: Tick,
+    row: Option<(TrackId, f32)>,
+    y: f32,
+}
+
+impl MarqueeAnchor {
+    /// The anchor of a marquee that began at `origin` over the rows `placed`.
+    fn new(origin: Pos2, axis: &TimeAxis, lane_left: f32, placed: &[PlacedRow], tracks: &[TrackInfo<'_>]) -> Self {
+        let row = placed.iter().find_map(|row| {
+            let rect = row.shown.as_ref()?.rect;
+            (rect.top() <= origin.y && origin.y < rect.bottom()).then(|| (tracks[row.track].id, origin.y - rect.top()))
+        });
+        MarqueeAnchor { at: axis.tick_at(origin.x, lane_left), row, y: origin.y }
+    }
+
+    /// Where the anchor is in this pass's geometry, kept inside `pane`, the pane the marquee began in: the row's new
+    /// place while it is shown, else the last y it had.
+    fn origin(&mut self, axis: &TimeAxis, lane_left: f32, placed: &[PlacedRow], tracks: &[TrackInfo<'_>], pane: Rect) -> Pos2 {
+        if let Some((track, offset)) = self.row
+            && let Some(top) =
+                placed.iter().find(|row| tracks[row.track].id == track).and_then(|row| row.shown.as_ref()).map(|shown| shown.rect.top())
+        {
+            self.y = top + offset;
+        }
+        Pos2::new(axis.x_of(self.at, lane_left), self.y).clamp(pane.min, pane.max)
+    }
+}
+
+/// A marquee a pane reported in a pass.
+struct MarqueeReport {
+    marquee: MarqueeSelect<ClipId>,
+    /// It was released in this pass.
+    ended: bool,
+    /// It leaves linked partners out (Alt).
+    unlinked: bool,
+    /// The pane it runs in.
+    side: Side,
+    /// Where the press that sweeps it began, when the pane holds it.
+    origin: Option<Pos2>,
 }
 
 /// What the panes reported in a pass that the panel works out across all of them.
@@ -408,13 +634,34 @@ struct Memory {
 struct Reports {
     /// The row a clip move drag runs in, with the pointer over it.
     drag: Option<(TrackId, MovePointer)>,
-    /// The marquee under way, and whether it ended in this pass.
-    marquee: Option<(MarqueeSelect<ClipId>, bool)>,
+    /// The marquee under way.
+    marquee: Option<MarqueeReport>,
     /// Where a drag snapped.
     snapped: Option<Tick>,
     /// The rows the collections showed this pass.
     shown: Vec<ShownRow<TrackId>>,
+    /// A Track Select press: the row's track, the time and whether the tool selects backward.
+    track_select: Option<(TrackId, Tick, bool)>,
+    /// A Zoom tool click: the time and whether it zooms out.
+    zoom: Option<(Tick, bool)>,
+    /// The rows' pan steps, summed.
+    pan: Vec2,
+    /// Each pan step's vertical part, with the pane whose rows took the press.
+    scroll: Vec<(Side, f32)>,
+    /// A row refused a press (a locked track).
+    refused: bool,
 }
+
+/// The panes in show order, with the pane each is to the model.
+const PANES: [(Side, TrackPane); 3] = [(Side::Caption, TrackPane::Caption), (Side::Upper, TrackPane::Video), (Side::Lower, TrackPane::Audio)];
+
+/// The place of `side` in [`PANES`].
+fn pane_index(side: Side) -> usize {
+    PANES.iter().position(|(pane, _)| *pane == side).unwrap_or(0)
+}
+
+/// What a Zoom tool click multiplies the zoom by, or divides it by with Alt (FilmCraft `interact.rs:456-459`).
+const ZOOM_TOOL_FACTOR: f64 = 2.0;
 
 /// A track's row in the time area.
 struct PlacedRow {
@@ -434,12 +681,35 @@ struct Panes<'p, 'a> {
     tool: TimelineTool,
     no_modifier_trims: bool,
     content: Option<&'p ClipContent<'a>>,
+    /// The clips of each of the model's tracks, by its place in the model's tracks.
     clips: &'p [Vec<ClipInfo<'p>>],
+    /// The transitions of each track, by its place.
+    transitions: &'p [Vec<TransitionInfo>],
+    /// The picked edit points.
+    edit_points: &'p [EditPointInfo],
+    /// The picked gap and its track.
+    gap: Option<(TrackId, TimeRange)>,
+    /// The In to Out range, when both are set.
+    in_out: Option<TimeRange>,
+    /// The line of each shown clip that has one.
+    clip_lines: &'p [(ClipId, ValueLineInfo<'p>)],
+    /// The track line of each track, by its place.
+    track_lines: &'p [Option<ValueLineInfo<'p>>],
+    /// The panel's key, which each track row is keyed under.
+    key: Option<&'p str>,
 }
 
 impl Panes<'_, '_> {
-    /// Shows one pane: the tracks `indices` of the model, as `pane`.
-    fn show(&self, ui: &mut Ui, side: Side, pane: &[TrackInfo<'_>], indices: &[usize]) -> CollectionResponse<TrackId, TrackEvent> {
+    /// Shows one pane: the tracks `indices` of the model, as `pane`, its vertical scroll bound to `scroll` when the
+    /// model keeps it.
+    fn show(
+        &self,
+        ui: &mut Ui,
+        side: Side,
+        pane: &[TrackInfo<'_>],
+        indices: &[usize],
+        scroll: Option<&mut ScrollPos>,
+    ) -> CollectionResponse<TrackId, TrackEvent> {
         let label = match side {
             Side::Caption => "Captions",
             Side::Upper => "Video",
@@ -452,22 +722,38 @@ impl Panes<'_, '_> {
             Side::Caption => stack = stack.sized_to_rows(),
             Side::Lower => {}
         }
+        if let Some(scroll) = scroll {
+            stack = stack.scroll(Bind::bound(scroll));
+        }
+        let clip_lines = self.clip_lines;
+        // The lane borrows the lookup for its own rows' lifetime, so the line is handed out at that lifetime.
+        let clip_line = move |clip: ClipId| {
+            let line: Option<ValueLineInfo<'_>> = clip_lines.iter().find(|(id, _)| *id == clip).map(|(_, line)| line.clone());
+            line
+        };
         let source = Tracks::new(pane);
         stack.show_items(ui, &source, &mut |key, icx| {
             let at = pane.iter().position(|track| track.id == *key).unwrap_or(0);
             let track = &pane[at];
-            let lane = ClipLane::new(&self.clips[indices[at]])
+            let index = indices[at];
+            let lane = ClipLane::new(&self.clips[index])
                 .tool(self.tool)
                 .no_modifier_trims(self.no_modifier_trims)
                 .snap(self.targets)
                 .locked(track.locked.unwrap_or(false))
                 .selection(self.selection)
-                .track_label(track.label);
+                .track_label(track.label)
+                .edit_points(self.edit_points)
+                .gap(self.gap.filter(|(on, _)| *on == track.id).map(|(_, range)| range))
+                .in_out(self.in_out)
+                .transitions(&self.transitions[index])
+                .lines(&clip_line, self.track_lines[index].clone());
             let lane = match self.content {
                 Some(content) => lane.content(content.clone()),
                 None => lane,
             };
-            TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0)
+            let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
+            keyed(row, self.key, &part_key("track", track.name))
         })
     }
 }
@@ -475,14 +761,23 @@ impl Panes<'_, '_> {
 /// What turns a pane's events into edits.
 struct Mapping<'p> {
     pane: &'p [TrackInfo<'p>],
+    side: Side,
     words: &'p TimelineWords,
     header: &'p HeaderColumns,
     palette: &'p LabelPalette,
 }
 
 impl Mapping<'_> {
-    /// Maps what a pane reported to edits; a track whose colour strip was clicked opens the label menu.
-    fn collect(&self, out: &CollectionResponse<TrackId, TrackEvent>, edits: &mut Vec<TimelineEdit>, memory: &mut Memory, reports: &mut Reports) {
+    /// Maps what a pane reported to edits; a track whose colour strip was clicked opens the label menu. `press` is
+    /// where the press a row of the pane holds began.
+    fn collect(
+        &self,
+        out: &CollectionResponse<TrackId, TrackEvent>,
+        press: Option<Pos2>,
+        edits: &mut Vec<TimelineEdit>,
+        memory: &mut Memory,
+        reports: &mut Reports,
+    ) {
         reports.shown.extend(out.shown.iter().cloned());
         let mut with_clip: Vec<TrackId> = Vec::new();
         for event in &out.events {
@@ -555,8 +850,33 @@ impl Mapping<'_> {
                     edits.extend(row.open.map(TimelineEdit::OpenClip));
                     if let Some((target, anchor, pointer)) = row.context.clone() {
                         with_clip.push(*track);
-                        edits.push(TimelineEdit::ContextMenu { track: Some(*track), target: Some(target), anchor, pointer }); // P3(timeline-w3): tl.T43
+                        // The lane resolved what was asked about; the panel passes it on unchanged.
+                        edits.push(TimelineEdit::ContextMenu { track: Some(*track), target: Some(target), anchor, pointer });
                     }
+                    if let Some((action, anchor, secondary)) = row.action {
+                        self.track_action(*track, action, anchor, secondary, edits, memory);
+                    }
+                    if let Some((point, add)) = row.edit_point.clone() {
+                        edits.push(TimelineEdit::EditPoint { point, add });
+                    }
+                    if let Some(at) = row.gap {
+                        edits.push(TimelineEdit::Gap { track: *track, at });
+                    }
+                    if let Some((at, backward)) = row.track_select {
+                        reports.track_select = Some((*track, at, backward));
+                    }
+                    reports.zoom = row.zoom.or(reports.zoom);
+                    if let Some(step) = row.pan {
+                        reports.pan += step;
+                        reports.scroll.push((self.side, step.y));
+                    }
+                    edits.extend(row.transitions.edit.clone().map(TimelineEdit::Transition));
+                    edits.extend(row.transitions.select.clone().map(TimelineEdit::SelectTransitions));
+                    edits.extend(row.transitions.open.map(TimelineEdit::OpenTransition));
+                    if let Some((owner, edit)) = row.line.clone() {
+                        edits.push(TimelineEdit::Line { owner, edit });
+                    }
+                    reports.refused |= row.refused;
                     edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height }));
                     if row.label_menu {
                         memory.label_menu = Some(*track);
@@ -567,7 +887,8 @@ impl Mapping<'_> {
                     }
                     reports.snapped = reports.snapped.or(row.snapped_at);
                     if let Some(marquee) = row.marquee.clone() {
-                        reports.marquee = Some((marquee, row.marquee_ended));
+                        reports.marquee =
+                            Some(MarqueeReport { marquee, ended: row.marquee_ended, unlinked: row.unlinked, side: self.side, origin: press });
                     }
                 }
                 _ => {}
@@ -577,8 +898,54 @@ impl Mapping<'_> {
             let CollectionEvent::ContextMenu(request) = event else { continue };
             if !with_clip.contains(&request.key) && self.pane.iter().any(|track| track.id == request.key) {
                 let Some(anchor) = out.shown.iter().find(|row| row.key == request.key).map(|row| row.rect) else { continue };
-                edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: Some(request.at) }); // P3(timeline-w3): tl.T43
+                edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: Some(request.at) });
             }
+        }
+    }
+
+    /// A click on a header button: a secondary click on a button with entries opens them, anchored at the click's
+    /// rect; any other click reports the button's own id, with `secondary` as the click was.
+    fn track_action(&self, track: TrackId, action: ActionId, anchor: Rect, secondary: bool, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
+        let has_menu = self.action(track, action).is_some_and(|button| !button.menu.is_empty());
+        if secondary && has_menu {
+            memory.action_menu = Some((track, action, anchor));
+            memory.action_open = true;
+        } else {
+            edits.push(TimelineEdit::TrackAction { track, action, anchor, secondary });
+        }
+    }
+
+    /// The header button `action` of `track` in this pane.
+    fn action(&self, track: TrackId, action: ActionId) -> Option<&crate::model::TrackAction<'_>> {
+        self.pane.iter().find(|info| info.id == track)?.actions.iter().find(|button| button.id == action)
+    }
+
+    /// The entry menu of the header button in this pane that asked for it: a chosen entry reports its own id with the
+    /// click's rect, and `secondary: false`.
+    fn action_menu(&self, ui: &mut Ui, anchor: &Response, shown: &[ShownRow<TrackId>], memory: &mut Memory, edits: &mut Vec<TimelineEdit>) {
+        let Some((track, id, rect)) = memory.action_menu else { return };
+        let Some(button) = self.action(track, id) else { return };
+        let row_key = shown.iter().find(|row| row.key == track).and_then(|row| row.automation_key.clone());
+        let menu = Menu::context(button.label.to_owned(), anchor).open(Bind::bound(&mut memory.action_open)).show(ui, |ui, _| {
+            let mut chosen = None;
+            for (entry, label) in button.menu {
+                let item = MenuItem::new((*label).to_owned());
+                let item = match &row_key {
+                    Some(row_key) => item.automation_key(part_key(row_key, entry.0)),
+                    None => item,
+                };
+                if item.show(ui).ran {
+                    chosen = Some(*entry);
+                }
+            }
+            chosen
+        });
+        if let Some(entry) = menu.inner.flatten() {
+            edits.push(TimelineEdit::TrackAction { track, action: entry, anchor: rect, secondary: false });
+        }
+        if menu.output.closed.is_some() {
+            memory.action_menu = None;
+            memory.action_open = false;
         }
     }
 
@@ -635,35 +1002,79 @@ impl<M: TimelineModel> Timeline<'_, M> {
     }
 
     fn show_in(self, ui: &mut Ui, at: Option<Rect>) -> TimelineOutput {
-        let Timeline { label, model, tool, snap, linked_selection, no_modifier_trims, follow, playing, header_width, divider, content, .. } = self; // P3(timeline-w3): tl.T41
+        let Timeline {
+            label,
+            model,
+            tool,
+            snap,
+            linked_selection,
+            no_modifier_trims,
+            follow,
+            playing,
+            header_width,
+            divider,
+            content,
+            wheel_scroll,
+            toolbar_lead,
+            render_bar,
+            split_marks,
+            work_area_tooltip,
+            drag_tip,
+            drops,
+            key,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<TimelineWords>();
+        let zones = ClipLook::of(&StyleCx::of_env(ui.ctx(), &env)).zones;
         let mut edits: Vec<TimelineEdit> = Vec::new();
         let mut toolbar: Option<TimelineToolbar> = None;
         let view = *model.view();
+        let duration = model.duration();
+        // The panes' scrolls the model keeps: read before the panes show, bound to them, and written back after them in
+        // the same pass, as the view is.
+        let mut scrolls: [Option<ScrollPos>; 3] = PANES.map(|(_, pane)| model.pane_scroll(pane).map(|y| ScrollPos { x: 0.0, y: f64::from(*y) }));
 
         let mut selected_clip: Option<(TrackId, Rect)> = None;
-        let output = {
+        let mut zoom: Option<(Tick, bool)> = None;
+        let mut pan = Vec2::ZERO;
+        let mut shown_rows: Vec<TimelineRow> = Vec::new();
+        let mut shown_axis: Option<TimeAxis> = None;
+        let (output, header_extent) = {
             let model: &M = &*model;
             let tracks = model.tracks();
             let format = model.format();
-            let (duration, playhead) = (model.duration(), model.playhead());
+            let playhead = model.playhead();
             let selection = model.selection().to_vec();
             let points = model.edit_points();
+            let picked_points = model.edit_point_selection();
+            let gap = model.selected_gap();
             let markers = model.markers();
             let (mark_in, mark_out) = model.in_out();
+            let in_out = match (mark_in, mark_out) {
+                (Some(start), Some(end)) if start < end => Some(TimeRange::from_bounds(start, end)),
+                _ => None,
+            };
             let work_area = model.work_area();
+            let master = model.master_volume();
             let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
             let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
+            let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
+            let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
+            let clip_lines: Vec<(ClipId, ValueLineInfo<'_>)> =
+                clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))).collect();
             let targets = snap.then(|| {
                 let mut targets = SnapTargets::new();
-                targets.ranges(clips.iter().flatten().map(|clip| clip.range));
+                // Clip edges keep their clip, so a drag skips the edges of what it moves.
+                for clip in clips.iter().flatten() {
+                    targets.owned(clip.id, clip.range);
+                }
                 targets.push(playhead);
                 targets.extend(markers.iter().map(|marker| marker.start));
                 targets.extend(mark_in.into_iter().chain(mark_out));
                 targets.ranges(work_area);
                 targets
             });
+            let no_targets = SnapTargets::new();
             let of_kind = |keep: fn(TrackKind) -> bool| -> Vec<usize> { (0..tracks.len()).filter(|&i| keep(tracks[i].kind)).collect() };
             let panes = [
                 (Side::Caption, of_kind(|kind| kind == TrackKind::Caption)),
@@ -672,7 +1083,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
             ];
             // The head block over the headers sets their least width; the headers are worked out before the view shows,
             // since its inset and every pane's columns take them.
-            let least = Stack::new().measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &words, playhead, format, snap, linked_selection)).x;
+            let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref() };
+            let least = Stack::new().measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
             let header = HeaderColumns::measure(ui, &tracks, header_width, least);
             let shared = Panes {
                 words: &words,
@@ -683,6 +1095,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 no_modifier_trims,
                 content: content.as_ref(),
                 clips: &clips,
+                transitions: &transitions,
+                edit_points: &picked_points,
+                gap,
+                in_out,
+                clip_lines: &clip_lines,
+                track_lines: &track_lines,
+                key: key.as_deref(),
             };
             let palette = label_palette(&env.view());
             let mut timecode_edit = EditEvents::new();
@@ -694,11 +1113,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)
                 .edit_points(&points)
+                .wheel_scroll(wheel_scroll)
                 .overlay(&overlay);
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
-                        (timecode_edit, toolbar) = head_block(ui, &words, playhead, format, snap, linked_selection);
+                        (timecode_edit, toolbar) = head_block(ui, &head);
                     });
                     // The marker strip and the ruler fill the cell over the time area.
                     Stack::new().fill_width().show(ui, |ui, _| {
@@ -708,31 +1128,54 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             None => strip,
                         };
                         let strip = strip.show(ui);
+                        if let Some(marker) = strip.context {
+                            let anchor = strip.response.rect;
+                            ruler_edits.push(TimelineEdit::MarkerMenu { marker, anchor, pointer: strip.response.hover_pos() });
+                        }
                         ruler_edits.extend(strip.span.map(TimelineEdit::MarkerSpan));
                         ruler_edits.extend(strip.edits.into_iter().map(TimelineEdit::Marker));
-                        let ruler = TimelineRuler::new(words.overview.clone(), Bind::given(playhead)).in_out((mark_in, mark_out));
-                        let ruler = match work_area {
-                            Some(range) => ruler.work_area(range),
-                            None => ruler,
-                        };
+                        let mut ruler = TimelineRuler::new(words.overview.clone(), Bind::given(playhead))
+                            .in_out((mark_in, mark_out))
+                            .render_bar(render_bar)
+                            .split_marks(split_marks);
+                        if let Some(range) = work_area {
+                            ruler = ruler.work_area(range);
+                        }
+                        if let Some(tooltip) = work_area_tooltip.clone() {
+                            ruler = ruler.work_area_tooltip(tooltip);
+                        }
                         let ruler = ruler.show(ui);
+                        // The scrub part and the work-area bar both report a secondary click here.
+                        if let Some(at) = ruler.context {
+                            let response = &ruler.playhead.response;
+                            ruler_edits.push(TimelineEdit::RulerMenu { at, anchor: response.rect, pointer: response.hover_pos() });
+                        }
                         ruler_edits.extend(ruler.playhead.events.into_iter().map(TimelineEdit::Playhead));
                         ruler_edits.extend(ruler.work_area.map(TimelineEdit::WorkArea));
                         ruler_snapped = ruler.snapped_at;
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
+                let mut held = cx.press_slot::<Held>().take().unwrap_or_default();
                 let mut reports = Reports { snapped: ruler_snapped, ..Reports::default() };
-                let mut pane_rects: Vec<Rect> = Vec::new();
+                let mut pane_rects: Vec<(Side, Rect)> = Vec::new();
+                let mut pressed = false;
                 let both = !panes[1].1.is_empty() && !panes[2].1.is_empty();
                 let share = divider.filter(|share| share.is_finite()).map_or(DIVIDER_SHARE_DEFAULT, |share| share.clamp(0.0, 1.0));
                 let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize]| {
                     let pane: Vec<TrackInfo<'_>> = indices.iter().map(|&i| tracks[i].clone()).collect();
-                    let out = shared.show(ui, side, &pane, indices);
-                    pane_rects.push(out.response.rect);
-                    let mapping = Mapping { pane: &pane, words: &words, header: &header, palette: &palette };
-                    mapping.collect(&out, &mut edits, &mut memory, &mut reports);
+                    let out = shared.show(ui, side, &pane, indices, scrolls[pane_index(side)].as_mut());
+                    pane_rects.push((side, out.response.rect));
+                    // A state query, not this pass's input: a second pass in a frame reads the same press.
+                    let press = pointer_state::held_press_in(ui.ctx(), out.response.id);
+                    pressed |= press.is_some();
+                    let mapping = Mapping { pane: &pane, side, words: &words, header: &header, palette: &palette };
+                    mapping.collect(&out, press.map(|press| press.origin), &mut edits, &mut memory, &mut reports);
                     mapping.label_menu(ui, &out.response, &mut memory, &mut edits);
+                    mapping.action_menu(ui, &out.response, &out.shown, &mut memory, &mut edits);
+                    if let Some(room) = header_room(out.response.rect, &out.shown, header.extent()) {
+                        edits.extend(HeaderRoom::new().show_at(ui, room).edits);
+                    }
                 };
                 // The video and audio panes are the two bodies of one split area: its divider shares the room.
                 let limits = |_: &Side| SizeLimits::default();
@@ -756,10 +1199,36 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown);
+                let axis = time_axis(&Env::of(ui).view());
+                let lane_left = reports.shown.iter().find_map(lane_left_of);
+                // Track Select picks at the press's `Down` and holds the picks until the release, so its drag moves them.
+                if let Some((track, at, backward)) = reports.track_select {
+                    let only_track = pointer_state::mods(ui.ctx()).shift;
+                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+                    let picked: Vec<ClipId> = tracks
+                        .iter()
+                        .filter(|info| info.locked != Some(true) && (!only_track || info.id == track))
+                        .flat_map(|info| model.clips(info.id, everything))
+                        .filter(|clip| if backward { clip.range.start < at } else { clip.range.end() > at })
+                        .map(|clip| clip.id)
+                        .collect();
+                    let change = if picked.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(picked.clone()) };
+                    edits.push(TimelineEdit::Select { change, unlinked: false });
+                    held.track_select = Some(picked);
+                }
+                if let Some(picked) = &held.track_select {
+                    for edit in &mut edits {
+                        if let TimelineEdit::Clip(event) = edit
+                            && let Some(ClipEdit::Move { clips, .. }) = carried_edit(event)
+                        {
+                            clips.clone_from(picked);
+                        }
+                    }
+                }
                 if let Some((dragged, pointer)) = reports.drag {
                     let bounds = pane_rects
                         .iter()
-                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), rect| (top.min(rect.top()), bottom.max(rect.bottom())));
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), (_, rect)| (top.min(rect.top()), bottom.max(rect.bottom())));
                     let moved = edits
                         .iter()
                         .find_map(|edit| match edit {
@@ -805,6 +1274,15 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         }
                     }
                 }
+                // An update the model does not allow is never reported: the drag shows not-allowed instead.
+                let proposed = edits.len();
+                edits.retain(|edit| match edit {
+                    TimelineEdit::Clip(EditEvent::Update { value, .. }) => model.allows(value),
+                    _ => true,
+                });
+                if edits.len() < proposed || reports.refused {
+                    cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
+                }
                 for edit in &edits {
                     match edit {
                         TimelineEdit::Clip(EditEvent::Update { id, value, .. }) => memory.moving = Some((*id, value.clone())),
@@ -813,10 +1291,18 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     }
                 }
                 let mut marquee_rect = None;
-                if let Some((marquee, ended)) = &reports.marquee {
-                    let inner = Env::of(ui);
-                    if let Some(axis) = time_axis(&inner.view()) {
-                        let axis = &axis;
+                match (&reports.marquee, &axis, lane_left) {
+                    (Some(report), Some(axis), Some(lane_left)) => {
+                        let mut marquee = report.marquee.clone();
+                        // The marquee's fixed corner stays on the content it began over while the pane scrolls or the
+                        // view zooms: its anchor is kept in content terms from the first pass that sees it.
+                        if held.marquee.is_none() {
+                            held.marquee = report.origin.map(|origin| MarqueeAnchor::new(origin, axis, lane_left, &placed, &tracks));
+                        }
+                        let pane = pane_rects.iter().find(|(side, _)| *side == report.side).map(|(_, rect)| *rect);
+                        if let (Some(anchor), Some(pane)) = (held.marquee.as_mut(), pane) {
+                            marquee.re_anchor(anchor.origin(axis, lane_left, &placed, &tracks, pane));
+                        }
                         let items =
                             placed.iter().filter_map(|row| Some((row, row.shown.as_ref()?, row.lane_left()?))).flat_map(|(row, shown, lane_left)| {
                                 let (top, bottom) = (shown.rect.top(), shown.rect.bottom());
@@ -828,12 +1314,21 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         let keys = marquee.selection(items);
                         if keys != selection {
                             let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
-                            edits.push(TimelineEdit::Select { change, unlinked: false });
+                            edits.push(TimelineEdit::Select { change, unlinked: report.unlinked });
+                        }
+                        marquee_rect = (!report.ended).then(|| marquee.rect());
+                        if report.ended {
+                            held.marquee = None;
                         }
                     }
-                    marquee_rect = (!ended).then(|| marquee.rect());
+                    // The lane reports its marquee in every pass it runs, so a pass without one has none running.
+                    _ => held.marquee = None,
                 }
-                if let (Some(last), Some(axis)) = (selection.last(), time_axis(&Env::of(ui).view())) {
+                // The picks go with the press: a pass with no press held and no new pick has none.
+                if !pressed && reports.track_select.is_none() {
+                    held.track_select = None;
+                }
+                if let (Some(last), Some(axis)) = (selection.last(), &axis) {
                     selected_clip = placed.iter().find_map(|row| {
                         let (shown, lane_left) = (row.shown.as_ref()?, row.lane_left()?);
                         let clip = clips[row.track].iter().find(|clip| clip.id == *last)?;
@@ -843,16 +1338,38 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 overlay.snapped(reports.snapped);
                 overlay.marquee(marquee_rect);
-                let lane_left = reports.shown.iter().find_map(lane_left_of);
-                if let (Some(lane_left), Some(panes)) = (lane_left, pane_rects.iter().copied().reduce(Rect::union)) {
+                overlay.tip(drag_tip.clone().and_then(|tip| Some((tip, pointer_state::frame(ui.ctx()).pos?))));
+                let panes_rect = pane_rects.iter().map(|(_, rect)| *rect).reduce(Rect::union);
+                if let (Some(lane_left), Some(panes)) = (lane_left, panes_rect) {
                     overlay.panes(panes, lane_left);
                 }
-                if let Some(db) = model.master_volume_db() {
-                    mix_row(ui, &words, &env.view().format().number(f64::from(db), 1));
+                shown_rows = placed
+                    .iter()
+                    .filter_map(|row| {
+                        let track = &tracks[row.track];
+                        Some(TimelineRow { track: track.id, kind: track.kind, rect: row.shown.as_ref()?.rect, lane_left: row.lane_left()? })
+                    })
+                    .collect();
+                if let (false, Some(area), Some(axis)) = (drops.is_empty(), panes_rect, axis) {
+                    let targets = shared.targets.unwrap_or(&no_targets);
+                    let args = DropArgs { area, rows: &shown_rows, axis, targets, overlay: &overlay };
+                    edits.extend(DropLayer::new(&drops, args).show_at(ui, area).edits);
+                }
+                shown_axis = axis;
+                zoom = reports.zoom;
+                pan = reports.pan;
+                for (side, step) in &reports.scroll {
+                    if let Some(scroll) = scrolls[pane_index(*side)].as_mut() {
+                        scroll.y = (scroll.y - f64::from(*step)).max(0.0);
+                    }
+                }
+                if let Some(volume) = &master {
+                    edits.extend(mix_row(ui, &words, volume).into_iter().map(TimelineEdit::MasterVolume));
                 }
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
                 }
+                *cx.press_slot::<Held>() = (held.track_select.is_some() || held.marquee.is_some()).then_some(held);
                 *cx.keep::<Memory>() = memory;
             };
             let shown = match at {
@@ -861,11 +1378,27 @@ impl<M: TimelineModel> Timeline<'_, M> {
             };
             edits.extend(timecode_edit.into_iter().map(TimelineEdit::Playhead));
             edits.extend(ruler_edits);
-            shown.output
+            (shown.output, header.extent())
         };
         edits.extend(output.playhead.clone().map(TimelineEdit::Playhead));
         if let Some(next) = output.view.events.value() {
             *model.view() = *next;
+        }
+        let width = (output.view.response.rect.width() - header_extent).max(0.0);
+        // The Zoom tool's click zooms about the time it was at, within the one zoom range every path takes.
+        if let Some((at, out)) = zoom {
+            let factor = if out { 1.0 / ZOOM_TOOL_FACTOR } else { ZOOM_TOOL_FACTOR };
+            model.view().zoom_about(factor, at, width, duration);
+        }
+        // The rows' horizontal pan goes through the one scroll rule of the value; the view read `start` earlier in the
+        // frame, so the recorded-read rerun redraws it.
+        if pan.x != 0.0 {
+            model.view().scroll_by(-pan.x, duration, width);
+        }
+        for (&(_, pane), scroll) in PANES.iter().zip(scrolls) {
+            if let (Some(scroll), Some(kept)) = (scroll, model.pane_scroll(pane)) {
+                *kept = scroll.y as f32;
+            }
         }
         if output.context_menu {
             let tracks = model.tracks();
@@ -877,10 +1410,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     (targeted.map(|track| track.id), output.view.response.rect)
                 }
             };
-            edits.push(TimelineEdit::ContextMenu { track, target: clip.map(ContextTarget::Clip), anchor, pointer: None }); // P3(timeline-w3): tl.T43
+            edits.push(TimelineEdit::ContextMenu { track, target: clip.map(ContextTarget::Clip), anchor, pointer: None });
         }
-        // P3(timeline-w3): tl.T40
-        TimelineOutput { response: output.view.response, edits, toolbar, rows: Vec::new(), axis: None, zones: EdgeZones { edge: 0.0, roll: 0.0 } }
+        TimelineOutput { response: output.view.response, edits, toolbar, rows: shown_rows, axis: shown_axis, zones }
     }
 }
 
@@ -919,54 +1451,91 @@ impl PlacedRow {
     }
 }
 
+/// The edit a clip event carries: an update's proposal, a commit's or a set's new value. The panel fills the fields
+/// the lane cannot know (the track change, a Track Select's picks) into it.
+fn carried_edit(event: &mut EditEvent<ClipEdit>) -> Option<&mut ClipEdit> {
+    match event {
+        EditEvent::Update { value, .. } => Some(value),
+        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
+        _ => None,
+    }
+}
+
 /// Sets the track fields of a clip move event.
 fn retarget(event: &mut EditEvent<ClipEdit>, target: MoveTarget) {
-    let value = match event {
-        EditEvent::Update { value, .. } => value,
-        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => after,
-        _ => return,
-    };
-    if let ClipEdit::Move { track_delta, new_track, .. } = value {
+    if let Some(ClipEdit::Move { track_delta, new_track, .. }) = carried_edit(event) {
         *track_delta = target.track_delta;
         *new_track = target.new_track;
     }
 }
 
-/// The toolbar under the timecode: Snap, Linked Selection, Add Marker and the display settings.
-/// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
-/// headers' least width and shows it in the top strip's head cell.
-fn head_block(
-    ui: &mut Ui,
-    words: &TimelineWords,
+/// What the block over the headers shows: the large timecode and the toolbar with the host's lead members, keyed
+/// under the panel's key.
+struct Head<'h, 'a> {
+    words: &'h TimelineWords,
     playhead: Tick,
     format: TimeFormat,
     snap: bool,
     linked_selection: bool,
-) -> (EditEvents<Tick>, Option<TimelineToolbar>) {
-    let field = TimecodeField::new(words.panel.clone(), Bind::given(playhead), format).large().show(ui);
-    (field.edit.events, toolbar_row(ui, words, snap, linked_selection))
+    lead: Option<&'h ToolbarLead<'a>>,
+    key: Option<&'h str>,
 }
 
-fn toolbar_row(ui: &mut Ui, words: &TimelineWords, snap: bool, linked_selection: bool) -> Option<TimelineToolbar> {
+/// `component` keyed `<key>.<child>` under the panel's key; unkeyed when the panel has none.
+fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
+    match key {
+        Some(key) => component.automation_key(part_key(key, child)),
+        None => component,
+    }
+}
+
+/// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
+/// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
+fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<TimelineToolbar>) {
+    let field = keyed(TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).large(), head.key, "timecode").show(ui);
+    (field.edit.events, toolbar_row(ui, head))
+}
+
+/// The toolbar under the timecode: the host's lead members, then Snap, Linked Selection, Add Marker and the display
+/// settings, keyed `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker` and `.toggle.settings`.
+fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
+    let words = head.words;
     let shown = Row::new().show(ui, |ui, _| {
-        let snap = ToggleButton::new(words.snap.clone(), Bind::given(snap)).icon(IconSpec::svg(IconId::new("snap"))).icon_only().show(ui);
-        let linked = ToggleButton::new(words.linked_selection.clone(), Bind::given(linked_selection))
+        // Each lead member keys itself; the panel only places them.
+        if let Some(lead) = head.lead {
+            (lead.0)(ui);
+        }
+        let snap = ToggleButton::new(words.snap.clone(), Bind::given(head.snap)).icon(IconSpec::svg(IconId::new("snap"))).icon_only();
+        let snap = keyed(snap, head.key, "toggle.snap").show(ui);
+        let linked = ToggleButton::new(words.linked_selection.clone(), Bind::given(head.linked_selection))
             .icon(IconSpec::svg(IconId::new("linked_selection")))
-            .icon_only()
-            .show(ui);
-        let add_marker = IconButton::new(IconSpec::svg(IconId::new("flag"))).label(words.add_marker.clone()).show(ui).response;
-        let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone()).show(ui).response;
+            .icon_only();
+        let linked = keyed(linked, head.key, "toggle.linked").show(ui);
+        let add_marker = IconButton::new(IconSpec::svg(IconId::new("flag"))).label(words.add_marker.clone());
+        let add_marker = keyed(add_marker, head.key, "toggle.marker").show(ui).response;
+        let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone());
+        let settings = keyed(settings, head.key, "toggle.settings").show(ui).response;
         (snap, linked, add_marker, settings)
     });
     shown.inner.map(|(snap, linked_selection, add_marker, settings)| TimelineToolbar { snap, linked_selection, add_marker, settings })
 }
 
-/// The Mix row: its name and the master volume in dB.
-fn mix_row(ui: &mut Ui, words: &TimelineWords, value: &str) {
-    Row::new().show(ui, |ui, _| {
+/// The Mix row: its name and the master volume as an inline field in dB, whose edits are the volume's gesture.
+fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume) -> EditEvents<f32> {
+    let range = f64::from(*volume.range.start())..=f64::from(*volume.range.end());
+    let shown = Row::new().show(ui, |ui, _| {
         Text::new(words.mix.clone()).show(ui);
-        Text::new(value.to_owned()).show(ui);
+        NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
+            .look(FieldLook::Inline)
+            .range(range)
+            .step(f64::from(volume.step))
+            .unit("dB")
+            .show(ui)
+            .edit
+            .events
     });
+    // An emptied field has no volume to report, so its events are dropped.
+    shown.inner.map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
 }
 
 /// The top strip: the head block over the headers, then the marker strip and the ruler over the time area. Its head
