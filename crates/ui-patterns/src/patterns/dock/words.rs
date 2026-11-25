@@ -1,7 +1,8 @@
 //! Built-in words of the dock family.
 
 craft_ui::words! {
-    /// The words of New Workspace and Delete Workspace beside the common OK and Cancel.
+    /// The words of New Workspace, Delete Workspace and Edit Workspaces beside the common OK, Cancel and Close and the
+    /// list manager's Rename and Delete.
     pub struct WorkspaceDialogWords {
         new_title: "newWorkspaceDialog.title" = "New Workspace";
         name: "newWorkspaceDialog.name" = "Name";
@@ -14,9 +15,7 @@ craft_ui::words! {
         toolbar: "newWorkspaceDialog.toolbar" = "Toolbar";
         delete_title: "deleteWorkspaceDialog.title" = "Delete Workspace";
         workspace: "deleteWorkspaceDialog.workspace" = "Workspace";
-        current: "deleteWorkspaceDialog.current" = "The current workspace can't be deleted.";
         edit_title: "editWorkspacesDialog.title" = "Edit Workspaces";
-        rename: "editWorkspacesDialog.rename" = "Rename";
         restore_original: "editWorkspacesDialog.restoreOriginal" = "Restore Original";
     }
 }

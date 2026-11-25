@@ -1,5 +1,5 @@
-//! `NewWorkspaceDialog` and `DeleteWorkspaceDialog`: the questions `run_workspace` returns as `WorkspaceAsk::Name`
-//! and `WorkspaceAsk::Which`.
+//! `NewWorkspaceDialog`, `DeleteWorkspaceDialog` and `EditWorkspacesDialog`: the questions `run_workspace` returns as
+//! `WorkspaceAsk::Name`, `WorkspaceAsk::Which` and `WorkspaceAsk::Edit`.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -10,10 +10,15 @@ use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, Show
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
-use crate::patterns::form_dialogs::{FormDialog, HostedListManager};
+use crate::patterns::form_dialogs::form::{read_bind, write_bind};
+use crate::patterns::form_dialogs::list_manager::DELETE as LIST_DELETE;
+use crate::patterns::form_dialogs::{
+    ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerWords,
+};
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
+use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
 use crate::style::TypeRole;
 use crate::text::TextField;
@@ -152,10 +157,10 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 
 /// Window › Workspace › Delete Workspace…: one of the saved workspaces.
 ///
-/// - The list holds the saved workspaces; the current one shows disabled with its reason, since
-///   `WorkspaceSet::delete` refuses it. The pick starts on the first saved workspace that is not current.
+/// - The list holds the saved workspaces, the current one too. The pick starts on the first saved workspace.
 /// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
-/// - The host deletes the answer with `WorkspaceSet::delete`.
+/// - The host deletes the answer with `WorkspaceSet::delete`, passing its live workspace, which switches to the first
+///   built-in when the answer is the current workspace.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 #[pattern(probe(DeleteWorkspaceDialog<'static, u32>))]
@@ -179,15 +184,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
     pub fn show(self, ui: &mut Ui) -> DeleteWorkspaceDialogOutput {
         let DeleteWorkspaceDialog { set, open, bound } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
-        let deletable = |id: &str| id != set.current;
-        let entries: Vec<Entry<String>> = set
-            .saved
-            .iter()
-            .map(|w| {
-                let entry = Entry::new(w.id.clone(), w.name.clone());
-                if deletable(&w.id) { entry } else { entry.enabled(false).disabled_reason(words.current.clone()) }
-            })
-            .collect();
+        let entries: Vec<Entry<String>> = set.saved.iter().map(|w| Entry::new(w.id.clone(), w.name.clone())).collect();
         // A host that binds the value seeds it; only the dialog's own value starts on the first deletable workspace.
         let owns = bound.is_none();
         let mut form = match bound {
@@ -227,14 +224,15 @@ pub struct HostedNewWorkspace<P> {
     open: bool,
 }
 
-/// The id of the first saved workspace that is not current: where Delete Workspace starts.
+/// The id of the first deletable workspace: where Delete Workspace starts.
 fn first_deletable<P>(set: &WorkspaceSet<P>) -> Option<&String> {
-    set.saved.iter().map(|w| &w.id).find(|id| **id != set.current)
+    set.saved.iter().map(|w| &w.id).find(|id| can_delete(set, id))
 }
 
-/// Whether `id` names a saved workspace other than the current one: what `WorkspaceSet::delete` accepts.
+/// Whether `id` names a saved workspace, the current one included: what `WorkspaceSet::delete` accepts. Delete
+/// Workspace, its hosted form and Edit Workspaces offer Delete by this one rule.
 fn can_delete<P>(set: &WorkspaceSet<P>, id: &str) -> bool {
-    id != set.current && set.saved.iter().any(|w| w.id == id)
+    set.saved.iter().any(|w| w.id == id)
 }
 
 /// The `Rejects` message of `field` for `value`.
@@ -362,7 +360,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         Some(DELETE_KEY)
     }
 
-    /// The answer OK gives: the picked id while it is a saved workspace other than the current one.
+    /// The answer OK gives: the picked id while it is a saved workspace.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
         can_delete(&self.set, &self.value).then(|| self.value.clone())
     }
@@ -388,11 +386,10 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
     }
 }
 
-/// What [`EditWorkspacesDialog`] edits: the workspace picked in its list and the name in its name box.
+/// What [`EditWorkspacesDialog`] edits: the name in its name box, which is also the list's selection (the list picks
+/// the workspace the box names).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditWorkspaces {
-    /// The id of the picked workspace, if any.
-    pub selected: Option<String>,
     /// The name box's text.
     pub name: String,
 }
@@ -431,9 +428,14 @@ impl Outcome for EditWorkspacesOutput {
     }
 }
 
-/// Edit Workspaces…: the workspaces of the set in a list manager with Rename, Delete, Restore Original and Close. It
-/// stays open after an action and reports it; the host runs it on the set. Delete is offered where the set allows
-/// deleting, as in [`DeleteWorkspaceDialog`].
+/// Edit Workspaces…: the workspaces of the set in a list manager with Rename, Close, Delete and Restore Original.
+///
+/// - A saved workspace offers Rename and Delete (the current one too, by the rule [`DeleteWorkspaceDialog`] uses);
+///   a built-in workspace offers neither, and Restore Original while the set holds an override for it.
+/// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action.
+/// - The dialog stays open after an action and reports it in [`EditWorkspacesOutput::action`] for that pass; the
+///   host runs it on the set (`WorkspaceSet::rename`, `delete` and `restore_original` with its live workspace) and
+///   shows the dialog over the changed set from the next pass. Close or Escape ends it.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 #[pattern(probe(EditWorkspacesDialog<'static, u32>))]
@@ -442,7 +444,7 @@ pub struct EditWorkspacesDialog<'a, P> {
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
-    /// Binds the picked workspace and the name box to `value`.
+    /// Binds the name box to `value`; without it the dialog keeps the text.
     #[prop(name = "value")]
     bound: Option<Bind<'a, EditWorkspaces>>,
 }
@@ -455,15 +457,88 @@ impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
 
     /// Shows the dialog and reports the action run.
     pub fn show(self, ui: &mut Ui) -> EditWorkspacesOutput {
-        let EditWorkspacesDialog { set, open, bound } = self;
-        let _ = (ui, set, open, bound);
-        todo!("sh.C9")
+        let EditWorkspacesDialog { set, open, mut bound } = self;
+        let env = Env::of(ui);
+        let words = env.words::<WorkspaceDialogWords>();
+        let actions = edit_actions(&env.words::<ListManagerWords>(), &words);
+        let close = env.words::<CommonWords>().close.clone();
+        // A binding that holds a value lends its name to the name box for the pass; a kept one leaves the text to the
+        // list manager's own memory.
+        let mut name = bound.as_mut().and_then(read_bind).map(|value| value.name);
+        let mut list = ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..]).cancel_label(close);
+        if let Some(open) = open {
+            list = list.opened(open);
+        }
+        if let Some(name) = name.as_mut() {
+            list = list.name_box(Bind::bound(name));
+        }
+        let shown = list.show(ui);
+        if let (Some(bind), Some(name)) = (bound.as_mut(), name)
+            && read_bind(bind).is_none_or(|before| before.name != name)
+        {
+            write_bind(bind, EditWorkspaces { name });
+        }
+        EditWorkspacesOutput { response: shown.response, action: shown.choice.and_then(action_of) }
     }
 }
 
+/// The kind of a built-in workspace's entry: no action takes it.
+const BUILT_IN: u32 = 0;
+/// The kind of a saved workspace's entry: Rename and Delete take it.
+const SAVED: u32 = 1;
+/// The kind of a built-in workspace's entry while the set holds an override for it: Restore Original takes it.
+const OVERRIDDEN: u32 = 2;
+/// The id of the Restore Original action.
+const RESTORE: &str = "restoreOriginal";
+
+/// The rows of Edit Workspaces: the built-in workspaces, then the saved ones, each with its kind. A saved row is one
+/// [`can_delete`] accepts, so Delete follows the one delete rule.
+fn edit_entries<P>(set: &WorkspaceSet<P>) -> Vec<ListManagerEntry> {
+    set.builtin
+        .iter()
+        .chain(&set.saved)
+        .map(|w| {
+            let kind = if can_delete(set, &w.id) {
+                SAVED
+            } else if set.overrides.contains_key(&w.id) {
+                OVERRIDDEN
+            } else {
+                BUILT_IN
+            };
+            ListManagerEntry::new(w.id.clone(), w.name.clone()).kind(kind)
+        })
+        .collect()
+}
+
+/// The buttons of Edit Workspaces. The list manager lays out the first, then Close, then the rest, and Enter and a
+/// double click run the first: Rename, Close, Delete, Restore Original. Every one keeps the dialog open.
+fn edit_actions(list: &ListManagerWords, words: &WorkspaceDialogWords) -> Vec<ListManagerAction> {
+    vec![
+        ListManagerAction::rename(list).kind(SAVED),
+        ListManagerAction::delete(list).kind(SAVED),
+        ListManagerAction::new(RESTORE, words.restore_original.clone(), ActionEnabled::OnEntry { kind: Some(OVERRIDDEN) }).keeps_open(),
+    ]
+}
+
+/// The action a list manager choice of Edit Workspaces asks the host to run; `None` for a choice with no entry.
+fn action_of(choice: ListManagerChoice) -> Option<EditWorkspacesAction> {
+    let id = choice.entry?;
+    match choice.action.as_str() {
+        ListManagerChoice::RENAME => Some(EditWorkspacesAction::Rename { id, name: choice.name }),
+        LIST_DELETE => Some(EditWorkspacesAction::Delete(id)),
+        RESTORE => Some(EditWorkspacesAction::RestoreOriginal(id)),
+        _ => None,
+    }
+}
+
+/// The command id of `WorkspaceCommands::Edit`, which the hosted dialog answers for.
+const EDIT_KEY: &str = "workspace.edit";
+
 /// An [`EditWorkspacesDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set and
-/// a [`HostedListManager`].
-#[allow(dead_code)] // P3(shell-w3): sh.C9
+/// a [`HostedListManager`]. Each action keeps it open and waits for
+/// [`take_action`](HostedEditWorkspaces::take_action); the host runs it on its set and hands the changed set back with
+/// [`refresh`](HostedEditWorkspaces::refresh). Close ends it as Cancel, or as OK with the action when one (a rename's
+/// commit) arrives in the pass it closes, since the host can no longer take it from the closed dialog.
 pub struct HostedEditWorkspaces<P> {
     list: HostedListManager,
     set: WorkspaceSet<P>,
@@ -472,7 +547,58 @@ pub struct HostedEditWorkspaces<P> {
 impl<P: Clone> HostedEditWorkspaces<P> {
     /// Edit Workspaces over a copy of `set`.
     pub fn new(set: &WorkspaceSet<P>) -> Self {
-        let _ = set;
-        todo!("sh.C9")
+        let words = WorkspaceDialogWords::default();
+        let list = HostedListManager::new(EDIT_KEY, words.edit_title.clone(), words.name.clone(), edit_actions(&ListManagerWords::default(), &words))
+            .cancel_label(CommonWords::default().close.clone())
+            .entries(edit_entries(set));
+        HostedEditWorkspaces { list, set: set.clone() }
+    }
+
+    /// The action the user ran since the last call, once.
+    pub fn take_action(&mut self) -> Option<EditWorkspacesAction> {
+        self.list.take_choice().and_then(action_of)
+    }
+
+    /// Shows `set`, as the host left it after running an action, in the open dialog; the name box keeps its text.
+    pub fn refresh(&mut self, set: &WorkspaceSet<P>) {
+        self.set = set.clone();
+        self.list.set_entries(edit_entries(set));
+    }
+}
+
+impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces<P> {
+    type Result = EditWorkspacesAction;
+
+    fn id(&self) -> DialogId {
+        self.list.id()
+    }
+
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<EditWorkspacesAction>> {
+        // Every action keeps the dialog open, so it ends only by Close, Escape or the close box; a choice the list
+        // manager reports in that closing pass is the answer.
+        self.list.show(ui, stack).map(|answer| match answer.ok().and_then(action_of) {
+            Some(action) => DialogResult::Ok(action),
+            None => DialogResult::Cancel,
+        })
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some(EDIT_KEY)
+    }
+
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "name": self.list.name() }))
+    }
+
+    /// `name` puts a workspace of the set, by name or id, in the name box, which picks its row.
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if field != "name" {
+            return Err(FieldRefusal::Unknown.message(field));
+        }
+        let serde_json::Value::String(wanted) = &value else { return Err(rejected(field, &value)) };
+        let named = self.set.builtin.iter().chain(&self.set.saved).find(|w| w.id == *wanted || w.name == *wanted);
+        let Some(w) = named else { return Err(rejected(field, &value)) };
+        self.list.set_name(w.name.clone());
+        Ok(())
     }
 }

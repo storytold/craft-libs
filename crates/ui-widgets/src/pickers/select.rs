@@ -71,6 +71,27 @@ pub enum SelectLook {
     /// and padding): at least `size.length.short`, at most a field length, where a longer text elides. It changes
     /// width with the pick (a workspace switcher at the end of an app bar).
     Quiet,
+    /// The quiet box and width, with the face's text in the caption type role (a compact workspace switcher in an
+    /// app's header).
+    Caption,
+}
+
+impl SelectLook {
+    /// Whether the box is as wide as the entry it shows rather than its widest one.
+    fn fits_pick(self) -> bool {
+        match self {
+            SelectLook::Field => false,
+            SelectLook::Quiet | SelectLook::Caption => true,
+        }
+    }
+
+    /// The type role of the face's text.
+    fn role(self) -> TypeRole {
+        match self {
+            SelectLook::Field | SelectLook::Quiet => TypeRole::Body,
+            SelectLook::Caption => TypeRole::Caption,
+        }
+    }
 }
 
 /// The icon of the button in the popup header that opens the header menu.
@@ -196,14 +217,14 @@ impl<'a, T: Value + 'static> Select<'a, T> {
         }
     }
 
-    /// Whether the faces fit their text: a quiet select, and the selects `fits` names.
+    /// Whether the faces fit their text: a quiet or caption select, and the selects `fits` names.
     fn fits(&self, sizing: Option<Sizing>, in_bar: bool) -> bool {
-        self.look == SelectLook::Quiet || fits(sizing, in_bar)
+        self.look.fits_pick() || fits(sizing, in_bar)
     }
 
     /// The face of `text`, with the picture's room before it, or the picture alone, when the select has a picture.
     fn sized_face(&self, text: Label, picture: bool, fit: bool) -> SelectFace<'static> {
-        let face = SelectFace::new(text).fit(fit);
+        let face = SelectFace::new(text).fit(fit).role(self.look.role());
         if self.picture.is_some() && picture { face.thumb(ThumbAspect::SQUARE, |_, _| {}).name(!self.picture_only) } else { face }
     }
 
@@ -294,13 +315,14 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let (ink, muted) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.faint));
         let (surface, least_width) = match key.look {
             SelectLook::Field => (cx.dropdown(), 0.0),
-            SelectLook::Quiet => (quiet(cx), cx.tokens.size.length.short),
+            SelectLook::Quiet | SelectLook::Caption => (quiet(cx), cx.tokens.size.length.short),
         };
+        let role = key.look.role();
         SelectStyle {
             surface,
             metrics: Metrics::new(),
-            text: TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
-            muted: TextLook::new(TypeRole::Body, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
+            text: TextLook::new(role, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
+            muted: TextLook::new(role, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
             least_width,
         }
     }
@@ -316,7 +338,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mixed = cx.words::<PickerWords>().mixed.clone();
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
         let face = |(text, picture): (&Label, bool)| cx.face(self.sized_face(cx.env.resolve(text), picture, fit));
-        let size = if self.look == SelectLook::Quiet {
+        let size = if self.look.fits_pick() {
             let (text, muted) = self.shown(cx.value(), &mixed);
             face((text.unwrap_or(&Label::Empty), !muted))
         } else {
@@ -495,7 +517,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let mixed = cx.words::<PickerWords>().mixed.clone();
         let (text, muted) = self.shown(cx.value(), &mixed);
         let text = text.map_or(Label::Empty, |text| cx.env.resolve(text));
-        let mut face = SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0));
+        let mut face = SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0)).role(self.look.role());
         if let Some(icon) = held.and_then(|at| self.entries[at].icon_spec()) {
             face = face.leading(icon.clone());
         }

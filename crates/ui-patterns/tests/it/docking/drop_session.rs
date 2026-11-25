@@ -177,6 +177,26 @@ fn a_header_drag_shows_the_drop_mark_over_a_group_side_and_docks_on_release() {
     assert_eq!(groups(&layout.borrow())[1], panels(&["Layers", "Channels"]));
 }
 
+// A group drag released where no dock target lies (outside the dock, in a room larger than it) is dropped: the layout
+// keeps every group where it was and the drag ends.
+#[trial]
+fn a_release_over_no_target_changes_nothing() {
+    let (mut fixture, layout, taken) = bed(wide_left_group());
+    fixture.room(AREA * 2.0).settle();
+    let before = layout.borrow().clone();
+    let grip = left_grip(&fixture);
+    // Below and right of the dock, which takes AREA from the room's origin, inside the room.
+    let nowhere = fixture.shown().min + AREA * 1.5;
+    hold_and_move(&mut fixture, grip, nowhere);
+    assert!(drag::active::<GroupDrag<String>>(fixture.ctx()).is_some(), "the header drag started a group drag");
+    assert!(drag::mark(fixture.ctx()).is_none(), "no target takes the drag outside the dock");
+    fixture.frame(vec![release(nowhere)]);
+    fixture.idle(2);
+    assert!(taken.borrow().is_empty(), "no target took a drop");
+    assert!(*layout.borrow() == before, "the layout is as it was before the drag");
+    assert!(drag::active::<GroupDrag<String>>(fixture.ctx()).is_none(), "the release ended the drag");
+}
+
 /// Panels with no body: the drag is all the trial needs.
 #[derive(PlainData)]
 struct Named;

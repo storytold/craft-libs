@@ -22,8 +22,13 @@ fn entries() -> Vec<ListManagerEntry> {
 #[story(ListManager<'static>, covers = [], drive = Drive::Never)]
 fn list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let words = Env::of(ui).words::<ListManagerWords>();
-    let actions =
-        vec![ListManagerAction::run(&words), ListManagerAction::edit(&words), ListManagerAction::create(&words), ListManagerAction::delete(&words)];
+    let actions = vec![
+        ListManagerAction::run(&words),
+        ListManagerAction::edit(&words),
+        ListManagerAction::rename(&words),
+        ListManagerAction::create(&words),
+        ListManagerAction::delete(&words),
+    ];
     ListManager::new("Macros", "Macro name:", entries(), actions)
         .name("Batch Export")
         .searchable(true)

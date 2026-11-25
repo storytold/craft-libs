@@ -2,6 +2,7 @@
 
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    request_rename,
 };
 use crate::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog};
 use crate::display::{Shade, Text};
@@ -41,7 +42,7 @@ craft_ui::words! {
 }
 
 /// The id of the standard delete action, which Delete in the list runs.
-const DELETE: &str = "delete";
+pub(crate) const DELETE: &str = "delete";
 
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,11 +153,11 @@ impl ListManagerAction {
         Self::new(DELETE, words.delete.clone(), ActionEnabled::OnEntry { kind: None }).keeps_open()
     }
 
-    /// The standard rename action (id [`ListManagerChoice::RENAME`]): it starts the named entry's in-place rename and
-    /// keeps the dialog open.
+    /// The standard rename action (id [`ListManagerChoice::RENAME`]), enabled on an entry: it starts the named entry's
+    /// in-place rename and keeps the dialog open. The press reports nothing; the rename's commit reports the `RENAME`
+    /// choice. Its [`kind`](ListManagerAction::kind) also limits which rows rename in place.
     pub fn rename(words: &ListManagerWords) -> Self {
-        let _ = words;
-        todo!("sh.C9")
+        Self::new(ListManagerChoice::RENAME, words.rename.clone(), ActionEnabled::OnEntry { kind: None }).keeps_open()
     }
 
     /// Tells `reason` while the button is disabled.
@@ -203,7 +204,8 @@ pub struct ListManagerChoice {
 }
 
 impl ListManagerChoice {
-    /// The action id of an in-place rename ([`ListManager::renames`]). An app's own action must not use this id.
+    /// The action id of an in-place rename ([`ListManager::renames`], [`ListManagerAction::rename`]). An app's own
+    /// action must not use this id.
     pub const RENAME: &'static str = "rename";
 
     /// Whether the choice is an in-place rename.
@@ -244,6 +246,7 @@ pub struct HostedListManager {
     entries: Vec<ListManagerEntry>,
     actions: Vec<ListManagerAction>,
     renames: Option<u32>,
+    cancel_label: Option<Label>,
     /// The name box's text, kept by the dialog.
     name: String,
     open: bool,
@@ -264,10 +267,29 @@ impl HostedListManager {
             entries: Vec::new(),
             actions,
             renames: None,
+            cancel_label: None,
             name: String::new(),
             open: true,
             choice: None,
         }
+    }
+
+    /// The second button's label when it is not Cancel, as [`ListManager`]'s `cancel_label` (Close for a dialog whose
+    /// actions all keep it open).
+    #[must_use]
+    pub fn cancel_label(mut self, label: impl Into<Label>) -> Self {
+        self.cancel_label = Some(label.into());
+        self
+    }
+
+    /// The name box's text.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Puts `name` in the name box, which selects the entry it names, as typing it would.
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
     }
 
     /// The entries the list opens with.
@@ -309,6 +331,10 @@ impl StackDialog for HostedListManager {
             .opened(Bind::bound(&mut self.open));
         let list = match self.renames {
             Some(kind) => list.renames(kind),
+            None => list,
+        };
+        let list = match &self.cancel_label {
+            Some(label) => list.cancel_label(label.clone()),
             None => list,
         };
         let shown = list.show(ui);
@@ -370,6 +396,11 @@ fn accepts(action: &ListManagerAction, entry: &ListManagerEntry) -> bool {
     }
 }
 
+/// Whether `entry` renames in place: its kind is the `renames` kind, or the standard rename action accepts it.
+fn renames_in_place(entry: &ListManagerEntry, renames: Option<u32>, rename_action: Option<&ListManagerAction>) -> bool {
+    renames == Some(entry.kind) || rename_action.is_some_and(|action| accepts(action, entry))
+}
+
 /// The action's button state for the name box's text. `OnValidName` follows `name_check` on the trimmed name, and is
 /// "not empty" without one, so it holds for a name an entry already has (unlike `OnNewName`).
 fn is_enabled(action: &ListManagerAction, entries: &[ListManagerEntry], folder: &Folder, name: &str, name_check: Option<fn(&str) -> bool>) -> bool {
@@ -395,9 +426,10 @@ fn is_enabled(action: &ListManagerAction, entries: &[ListManagerEntry], folder: 
 ///   given order. The app replaces `entries` between passes; the name box keeps its text.
 /// - The name box's text is one binding: the caller's with [`name_box`](ListManager::name_box), else the dialog's
 ///   memory, which each open starts from the `name` prop.
-/// - Rename: with `renames`, F2 on an entry of that kind edits its name in the row. A commit puts the name in the name
-///   box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog open; Escape reports
-///   nothing.
+/// - Rename: with `renames`, F2 on an entry of that kind edits its name in the row; with a
+///   [`ListManagerAction::rename`] action, its press (or F2) does so for the entries the action accepts. A commit puts
+///   the name in the name box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog
+///   open; Escape reports nothing.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct ListManager<'a> {
@@ -494,6 +526,7 @@ impl<'a> ListManager<'a> {
         let list_id = ui.scope_id().with("list-manager-rows");
         let entries: &[ListManagerEntry] = &entries;
         let actions: &[ListManagerAction] = &actions;
+        let rename_action = actions.iter().find(|action| action.id == ListManagerChoice::RENAME);
 
         let mut buttons: Vec<FooterButton> = actions
             .iter()
@@ -572,8 +605,8 @@ impl<'a> ListManager<'a> {
                     if searchable {
                         list = list.filter(text.as_str(), |at| vec![Label::from(entries[*at].name.clone())]);
                     }
-                    if let Some(kind) = renames {
-                        list = list.rename(true).can_rename(move |at| entries[*at].kind == kind);
+                    if renames.is_some() || rename_action.is_some() {
+                        list = list.rename(true).can_rename(move |at| renames_in_place(&entries[*at], renames, rename_action));
                     }
                     let events = list
                         .show_items(ui, &source, &mut |at, _| {
@@ -631,11 +664,23 @@ impl<'a> ListManager<'a> {
 
         let DialogOutput { response, closed, picked } = shown.output;
         let at = picked.filter(|at| *at < actions.len()).or(activated.get());
-        let choice = at.map(|at| {
-            let typed = typed.take();
-            let entry = entries.iter().find(|entry| is_named(entry, &folder, &typed) && accepts(&actions[at], entry));
-            ListManagerChoice { action: actions[at].id.clone(), entry: entry.map(|entry| entry.id.clone()), name: typed.trim().to_owned() }
-        });
+        let typed = typed.take();
+        let target = |at: usize| entries.iter().position(|entry| is_named(entry, &folder, &typed) && accepts(&actions[at], entry));
+        let choice = match at {
+            // The press only opens the row's rename field (at the list's next pass); its commit is the choice.
+            Some(at) if actions[at].id == ListManagerChoice::RENAME => {
+                if let Some(row) = target(at) {
+                    request_rename(ui.ctx(), list_id, &row);
+                }
+                None
+            }
+            Some(at) => Some(ListManagerChoice {
+                action: actions[at].id.clone(),
+                entry: target(at).map(|row| entries[row].id.clone()),
+                name: typed.trim().to_owned(),
+            }),
+            None => None,
+        };
         let rename = renamed.take().and_then(|(at, name)| {
             entries.get(at).map(|entry| ListManagerChoice { action: ListManagerChoice::RENAME.to_owned(), entry: Some(entry.id.clone()), name })
         });

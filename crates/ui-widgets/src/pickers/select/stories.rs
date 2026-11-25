@@ -1,6 +1,6 @@
 //! Stories of `Select`.
 
-use super::Select;
+use super::{Select, SelectLook};
 use crate::contract::LabelScheme;
 use crate::contract::{Bind, Entry, Props, Role, Show as _, ShowContainer as _, Sizing, Validity};
 use crate::form::{Field, FieldGroup};
@@ -107,6 +107,24 @@ fn open_listbox(fixture: &mut Fixture) {
     if let Some(field) = fixture.by_role(Role::COMBO_BOX).first().copied() {
         fixture.click(&field);
     }
+}
+
+fn workspaces() -> [Entry<u8>; 3] {
+    [Entry::new(0, "Essentials"), Entry::new(1, "Painting"), Entry::new(2, "Print production")]
+}
+
+/// The quiet look: the panel surface with no edge until it has focus, as wide as the entry it shows.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
+fn select_quiet(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = workspaces();
+    Select::new("Workspace", data.bind("quiet", 0u8), &entries).size(ControlSize::Sm).look(SelectLook::Quiet).show(ui).into()
+}
+
+/// The caption look: the quiet box and width, with the face's text in the caption type role.
+#[story(Select<'static, u8>, covers = [], drive = Drive::Never)]
+fn select_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = workspaces();
+    Select::new("Workspace", data.bind("caption", 0u8), &entries).size(ControlSize::Sm).look(SelectLook::Caption).show(ui).into()
 }
 
 #[story(Select<'static, u8>, covers = [Open], drive = Drive::Custom(open_listbox))]

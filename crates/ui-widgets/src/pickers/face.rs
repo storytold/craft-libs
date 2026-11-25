@@ -86,6 +86,10 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     kind: FaceKind,
+    /// The type role of the text and the placeholder: `TypeRole::Body` unless the host's look names another.
+    #[style_key]
+    #[prop]
+    role: TypeRole,
 }
 
 impl<'a> SelectFace<'a> {
@@ -100,6 +104,7 @@ impl<'a> SelectFace<'a> {
             name: true,
             fit: false,
             kind: FaceKind::Field,
+            role: TypeRole::Body,
         }
         .label(text)
     }
@@ -173,8 +178,8 @@ impl Component for SelectFace<'_> {
         let ink = Stateful::new(ink).off(States::new(ink, ink, ink, off));
         SelectFaceStyle {
             metrics,
-            text: TextLook::new(TypeRole::Body, cx.host_ink(ink.clone())),
-            placeholder: TextLook::new(TypeRole::Body, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
+            text: TextLook::new(key.role, cx.host_ink(ink.clone())),
+            placeholder: TextLook::new(key.role, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
             chevron: IconLook::new(field.glyph().side, cx.host_ink(ink)),
             thumb: if chip { cx.tokens.size.icon.sm } else { cx.tokens.size.thumb.sm },
             caption: TextLook::new(TypeRole::Caption, cx.host_muted_ink(Stateful::new(caption).off(States::new(caption, caption, caption, off)))),

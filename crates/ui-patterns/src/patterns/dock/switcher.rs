@@ -1,4 +1,5 @@
-//! `WorkspaceSwitcher`: a select over the workspace set's names with the workspace commands in its list.
+//! `WorkspaceSwitcher`: a select over the workspace set's names with the workspace commands in its list, or with
+//! `SwitcherKind::Caps` a compact upper-cased face that opens the same list.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -39,7 +40,8 @@ pub enum SwitcherKind {
     /// A select showing the name as it is.
     #[default]
     Select,
-    /// A compact caption-role text button showing the name upper-cased for the interface language; it opens the same list.
+    /// A compact caption-role face (`SelectLook::Caption`) showing the name upper-cased for the interface language; it
+    /// opens the same list, which shows the names as they are.
     Caps,
 }
 
@@ -71,13 +73,15 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
     }
 
     /// How the select looks and how wide it is: a field as wide as the widest workspace name by default, or a quiet box
-    /// as wide as the current one (`SelectLook::Quiet`).
+    /// as wide as the current one (`SelectLook::Quiet`). [`kind(SwitcherKind::Caps)`](WorkspaceSwitcher::kind) sets
+    /// its own look and overrides this one.
     pub fn look(mut self, look: SelectLook) -> Self {
         self.look = look;
         self
     }
 
-    /// How the current name is shown: as a select, or upper-cased in a compact caption button that opens the same list.
+    /// How the current name is shown: as a select, or upper-cased on a compact face that opens the same list. `Caps`
+    /// sets the face's look and overrides [`look`](WorkspaceSwitcher::look).
     pub fn kind(mut self, kind: SwitcherKind) -> Self {
         self.kind = kind;
         self
@@ -86,9 +90,18 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
     /// Shows the switcher and reports the workspace picked.
     pub fn show(self, ui: &mut Ui) -> WorkspaceSwitcherOutput {
         let WorkspaceSwitcher { set, commands, look, kind } = self;
-        let _ = kind; // P3(shell-w3): sh.C8
-        let words = Env::of(ui).words::<DockWords>();
-        let entries: Vec<Entry<String>> = set.builtin.iter().chain(&set.saved).map(|w| Entry::new(w.id.clone(), w.name.clone())).collect();
+        let env = Env::of(ui);
+        let words = env.words::<DockWords>();
+        let named = set.builtin.iter().chain(&set.saved);
+        // Both kinds show the one select over the same entries and header rows; `Caps` only changes the closed face: the
+        // entry's closed label is its upper-cased name, while the list, type-ahead and the accessible value keep the name.
+        let (entries, look): (Vec<Entry<String>>, SelectLook) = match kind {
+            SwitcherKind::Select => (named.map(|w| Entry::new(w.id.clone(), w.name.clone())).collect(), look),
+            SwitcherKind::Caps => {
+                let folder = env.folder();
+                (named.map(|w| Entry::new(w.id.clone(), w.name.clone()).closed_label(folder.to_upper(&w.name))).collect(), SelectLook::Caption)
+            }
+        };
         let shown = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)
             .size(ControlSize::Sm)
             .sizing(Sizing::Content)

@@ -1,7 +1,9 @@
-//! A select's width: the field width by default, its widest entry when it is sized to its content.
+//! A select's width (the field width by default, its widest entry when it is sized to its content) and the type role
+//! its look sets on the face.
 
+use craft_theme::TypeRole;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
-use craft_ui::pickers::{Select, SelectLook};
+use craft_ui::pickers::{Select, SelectFace, SelectLook};
 use craft_ui::testing::{Fixture, trial};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -42,4 +44,30 @@ fn quiet_width(held: u8) -> f32 {
 fn a_quiet_select_fits_the_entry_it_shows() {
     let (short, long) = (quiet_width(0), quiet_width(1));
     assert!(short > 0.0 && short < long, "the quiet select is narrower showing the short entry: {short} against {long}");
+}
+
+/// The type role of the picked text (the face style's first text look) in each face style a select in `look`
+/// resolved.
+fn face_roles(look: SelectLook) -> Vec<TypeRole> {
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Essentials"), Entry::new(1u8, "Painting")];
+        let _ = Select::new("Workspace", Bind::given(0u8), &entries).look(look).show(ui);
+    });
+    fixture.settle();
+    fixture
+        .styles_of(std::any::type_name::<SelectFace<'static>>())
+        .iter()
+        .filter_map(|style| style.looks.texts.first().map(|text| text.role))
+        .collect()
+}
+
+/// A caption select lays out its face's text in the caption role, where a quiet one keeps the body role.
+#[trial]
+fn a_caption_select_sets_its_face_in_the_caption_role() {
+    let (caption, quiet) = (face_roles(SelectLook::Caption), face_roles(SelectLook::Quiet));
+    assert!(
+        !caption.is_empty() && caption.iter().all(|role| *role == TypeRole::Caption),
+        "the caption select's face takes the caption role: {caption:?}"
+    );
+    assert!(!quiet.is_empty() && quiet.iter().all(|role| *role == TypeRole::Body), "the quiet select's face keeps the body role: {quiet:?}");
 }

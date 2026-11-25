@@ -1,6 +1,6 @@
 //! `ListManager`'s action rules: a name check, a button that never enables, the Cancel label and the section under
-//! the list; a name box the caller binds; and its in-place rename: a commit is a choice, Escape and an entry of another
-//! kind are not.
+//! the list; a name box the caller binds; and its in-place rename, from F2 or the Rename button: a commit is a choice,
+//! Escape and an entry of another kind are not.
 
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult};
@@ -160,6 +160,46 @@ fn a_committed_rename_reports_entry_and_name_and_escape_keeps_it() {
     fixture.type_text("X").idle(2);
     fixture.key(Key::Enter, Modifiers::NONE).idle(6);
     assert_eq!(renames(), 1, "an entry of another kind does not rename");
+}
+
+// The standard Rename action: offered only on entries of its kind; its press reports nothing and keeps the dialog
+// open, but opens the named row's rename field, whose commit reports the RENAME choice with entry and name.
+#[trial]
+fn the_rename_button_starts_the_rows_rename_and_a_commit_reports_it() {
+    let choices = Rc::new(RefCell::new(Vec::<ListManagerChoice>::new()));
+    let closed = Rc::new(Cell::new(false));
+    let (seen, ended) = (Rc::clone(&choices), Rc::clone(&closed));
+    let mut fixture = Fixture::new(move |ui| {
+        let words = Env::of(ui).words::<ListManagerWords>();
+        let actions = vec![ListManagerAction::run(&words), ListManagerAction::rename(&words).kind(1)];
+        let entries = vec![ListManagerEntry::new("a", "Alpha").kind(1), ListManagerEntry::new("b", "Bravo")];
+        let out = ListManager::new("Macros", "Macro name:", entries, actions).opened(Bind::given(true)).show(ui);
+        ended.set(ended.get() || out.closed.is_some());
+        seen.borrow_mut().extend(out.choice);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+
+    let bravo = fixture.by_label("Bravo").expect("the list shows Bravo");
+    fixture.click(&bravo).idle(4);
+    assert!(!enabled(&fixture, "Rename"), "an entry of another kind offers no Rename");
+
+    let alpha = fixture.by_label("Alpha").expect("the list shows Alpha");
+    fixture.click(&alpha).idle(4);
+    assert!(enabled(&fixture, "Rename"), "an entry of the action's kind offers Rename");
+    let rename = fixture.by_label("Rename").expect("the Rename button");
+    fixture.click(&rename).idle(6);
+    assert!(choices.borrow().is_empty(), "the press itself reports no choice");
+    assert!(!closed.get(), "Rename keeps the dialog open");
+
+    fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+    fixture.type_text("Zed").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(6);
+    let seen = choices.borrow();
+    let [choice] = seen.as_slice() else { panic!("one choice for the commit, got {seen:?}") };
+    assert!(choice.is_rename(), "the commit is a rename");
+    assert_eq!(choice.entry.as_deref(), Some("a"), "it names the row the button renamed");
+    assert_eq!(choice.name, "Zed", "it carries the typed name");
+    assert!(!closed.get(), "the dialog stays open after the commit");
 }
 
 // On the dialog host an action that keeps the list open reaches the host once through `take_choice`, new entries show
