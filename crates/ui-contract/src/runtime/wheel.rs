@@ -213,6 +213,7 @@ pub(crate) fn begin(ctx: &Context) {
     let modal_family = crate::runtime::overlay::top_modal_in(ctx, viewport)
         .filter(|_| !hover.is_some_and(|at| hole.as_ref().is_some_and(|hole| hole.answers(at))))
         .map(|modal| crate::runtime::overlay::family(ctx, modal.id));
+    let diag = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG")));
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
         state.last = std::mem::take(&mut state.this);
         state.last_layers = std::mem::take(&mut state.this_layers);
@@ -318,6 +319,13 @@ pub(crate) fn begin(ctx: &Context) {
                     state.device_ended = state.gesture.owner.map(|owner| Ended { owner, at: now, gathered, moved });
                 }
             }
+        }
+        if let Some(name) = diag
+            && wheel_in.is_some()
+        {
+            let takers: Vec<_> = state.last.iter().map(|taker| (taker.owner, taker.rect, taker.vertical, taker.room)).collect();
+            let shares: Vec<_> = state.shares.iter().map(|(owner, share)| (*owner, share.scroll)).collect();
+            eprintln!("DIAG {name}: split at {hover:?} blocked {blocked} shares {shares:?} takers {takers:?}");
         }
         // One share per owner per pass: when the new input lands on the owner whose gesture this pass ended, the
         // two are one `Start` share, and the owner ends its last run as the new one begins.
