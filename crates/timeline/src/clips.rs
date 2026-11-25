@@ -145,14 +145,15 @@ pub enum ClipEdit {
         clips: Vec<ClipId>,
         /// The shift in time; negative moves earlier.
         delta: Tick,
-        /// The shift in tracks; negative moves up.
+        /// The shift in tracks of the clip's kind, counted away from the video/audio divider:
+        /// positive moves a video clip up and an audio clip down.
         track_delta: i32,
         /// Dropped past the last track of its kind.
         new_track: bool,
         /// The drop copies the clips instead of moving them.
         copy: bool,
     },
-    /// An edge moved by `delta` with `kind` ([`TrimKind::Trim`], `Ripple` or `Stretch`).
+    /// An edge moved by `delta` with `kind` ([`TrimKind::Trim`], `Ripple`, `Stretch` or `Remix`).
     /// `linked`: linked partners trim along (false when Alt was held as the drag started).
     Trim {
         /// The clip whose edge moves.
@@ -237,8 +238,8 @@ impl SnapTargets {
 
     /// Both ends of `range`, owned by the clip `owner`: a snap that skips the dragged clips skips these.
     pub fn owned(&mut self, owner: ClipId, range: TimeRange) {
-        let _ = (owner, range);
-        todo!("tl.T3")
+        self.times.push((Some(owner), range.start));
+        self.times.push((Some(owner), range.end()));
     }
 
     /// The snap times in the order they were added.
@@ -259,10 +260,10 @@ impl Extend<Tick> for SnapTargets {
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
 pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
-    let _ = except; // P3(timeline-w1): tl.T4
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
-    for target in targets.times() {
+    let free = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|o| !except.contains(&o)));
+    for &(_, target) in free {
         let distance = (view.x_of(target, 0.0) - x).abs();
         if distance < tolerance && best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, target));

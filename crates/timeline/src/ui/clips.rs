@@ -7,20 +7,21 @@
 use std::rc::Rc;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, HitLevel, HitPriority, Intent, MarqueeSelect, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
+    CursorIcon, CursorPriority, EditEvent, HitLevel, HitPriority, Intent, MarqueeMode, MarqueeSelect, PartKey, PartRef, PointerButton, PressPhase,
+    PressState, SelectionChange, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, Edit as _, Focus as _, Name, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Styled as _,
 };
-use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::style::{DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2, pos2};
 
-use super::transition::{TransitionInfo, TransitionSpanEvents};
-use super::value_line::ValueLineEdit;
+use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
+use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
 use super::{TimeAxis, label_palette};
-use crate::clips::{ClipEdge, ClipEdit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
+use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
 use crate::markers::MarkerColor;
 use crate::model::{ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
@@ -33,8 +34,8 @@ const ROLL_SHARE: f32 = 0.5;
 
 /// The clip body of `CLIP.at(id)`; its start and end edges are `CLIP_START.at(id)` and `CLIP_END.at(id)`, which rank
 /// above the body.
-/// The empty space of the lane: it takes the drags that sweep a marquee and the click that clears the clip selection
-/// (Premiere; Shift or Cmd/Ctrl keeps it).
+/// The empty space of the lane: it takes the drags that sweep a marquee or pan, the click that picks a gap and clears
+/// the clip selection (Premiere; Shift or Cmd/Ctrl keeps it), and a gap's menu.
 const BACKDROP: PartKey = PartKey::new("laneBackdrop");
 /// A clip's body wins over the backdrop behind it, and the backdrop wins over the row's own root shape.
 const CLIP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 2);
@@ -78,6 +79,64 @@ pub enum TimelineTool {
     Hand,
     /// Zoom: reports a zoom at the press, out with Alt.
     Zoom,
+}
+
+impl TimelineTool {
+    /// The tool picks clips, edit points and gaps with its clicks; the others act on the press itself.
+    fn picks(self) -> bool {
+        !matches!(self, TimelineTool::Hand | TimelineTool::Zoom | TimelineTool::TrackSelectForward | TimelineTool::TrackSelectBackward)
+    }
+
+    /// The tool edits clips, so a locked track refuses its presses.
+    fn edits(self) -> bool {
+        !matches!(self, TimelineTool::Hand | TimelineTool::Zoom | TimelineTool::Pen)
+    }
+
+    /// A drag of the tool on a clip body moves the clip.
+    fn moves(self) -> bool {
+        matches!(self, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling | TimelineTool::RateStretch)
+    }
+
+    /// The tool works the value lines: the Selection tool drags them, the Pen adds keys.
+    fn works_lines(self) -> bool {
+        matches!(self, TimelineTool::Selection | TimelineTool::Pen)
+    }
+
+    /// A drag of the tool from empty lane space sweeps a marquee.
+    fn sweeps(self) -> bool {
+        self.picks() && self != TimelineTool::Razor
+    }
+
+    /// The tool trims at clip edges, so the edges are parts of their own.
+    fn trims(self, zones: &EdgeZones) -> bool {
+        edge_trim(self, false, false, false, 0.0, true, zones).is_some()
+    }
+
+    /// The tool trims at this edge: Remix trims Out edges only, every trimming tool both.
+    fn trims_edge(self, edge: ClipEdge) -> bool {
+        !(self == TimelineTool::Remix && edge == ClipEdge::In)
+    }
+
+    /// The tool picks a Track Select range, backward when `true`.
+    fn track_select(self) -> Option<bool> {
+        match self {
+            TimelineTool::TrackSelectForward => Some(false),
+            TimelineTool::TrackSelectBackward => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The cursor over a clip body; on a locked track the Selection tool shows it refuses.
+    fn body_cursor(self, locked: bool) -> Option<CursorIcon> {
+        match self {
+            TimelineTool::Selection if locked => Some(CursorIcon::NotAllowed),
+            TimelineTool::Razor => Some(CursorIcon::Crosshair),
+            TimelineTool::Slip | TimelineTool::Slide => Some(CursorIcon::ResizeHorizontal),
+            TimelineTool::Hand => Some(CursorIcon::Grab),
+            TimelineTool::Zoom => Some(CursorIcon::ZoomIn),
+            _ => None,
+        }
+    }
 }
 
 /// What a secondary click asked about, resolved transition, key, edge, body, then gap. Only the lane builds it; hosts
@@ -128,22 +187,45 @@ pub enum LineOwner {
 }
 
 /// The tiles of a clip's thumbnails at the settled zoom, stretched while a zoom eases: `(x, width, time)`.
+///
+/// `clip` is the clip's `(x0, x1)` now, and `settled_width` its width at the zoom the view settled at before the ease.
+/// `Continuous` tiles are laid out as [`thumbnail_tiles`] lays them at that width and stretched to the clip's width
+/// now, so every tile keeps its frame (cached) instead of asking for a new one at each step of the ease. The other
+/// modes, a width the clip already has, and a `settled_width` that is no finite positive width give the plain tiles,
+/// `tile_width` wide.
+// filmcraft: crates/ui-egui/src/panels/timeline/clips.rs:176 `zoomed_thumbnail_tiles`.
+// PLAN: tl.T26 lists x0 and x1 as two arguments (eight in all); the workspace denies clippy::too_many_arguments past
+// seven, so the clip's ends come as one `(x0, x1)` pair. timeline-w13's caller passes `(x0, x1)`.
 pub fn eased_thumbnail_tiles(
     mode: ThumbnailMode,
-    x0: f32,
-    x1: f32,
+    clip: (f32, f32),
     tile_width: f32,
     visible: (f32, f32),
     duration: Tick,
     frame: Tick,
     settled_width: f32,
 ) -> Vec<(f32, f32, Tick)> {
-    let _ = (mode, x0, x1, tile_width, visible, duration, frame, settled_width);
-    todo!("tl.T26")
+    let (x0, x1) = clip;
+    let stretch = (x1 - x0) / settled_width;
+    let eased = mode == ThumbnailMode::Continuous && settled_width.is_finite() && settled_width > 0.0 && stretch.is_finite() && stretch > 0.0;
+    if !eased || stretch == 1.0 {
+        return thumbnail_tiles(mode, x0, x1, tile_width, visible, duration, frame).into_iter().map(|(x, t)| (x, tile_width, t)).collect();
+    }
+    let laid_out = |x: f32| x0 + (x - x0) / stretch;
+    let visible = (laid_out(visible.0), laid_out(visible.1));
+    thumbnail_tiles(mode, x0, x0 + settled_width, tile_width, visible, duration, frame)
+        .into_iter()
+        .map(|(x, t)| (x0 + (x - x0) * stretch, tile_width * stretch, t))
+        .collect()
 }
 
 /// The kind of trim an edge grab makes under `tool`: Selection by [`selection_trim`], Ripple, Rolling (a Roll with no
 /// partner is a Trim), Rate Stretch and Remix by their own kinds; other tools `None`.
+///
+/// The one rule of which tools trim at an edge and how: the lane's grab, its secondary-click kind and a host's hit probe
+/// all read it. `distance` is the pointer's distance from the edge in points and `has_partner` whether a clip touches the
+/// cut on the edge's other side.
+// filmcraft: crates/ui-egui/src/panels/timeline_hit.rs:309 `grab_at`.
 pub fn edge_trim(
     tool: TimelineTool,
     cmd: bool,
@@ -153,12 +235,21 @@ pub fn edge_trim(
     has_partner: bool,
     zones: &EdgeZones,
 ) -> Option<TrimKind> {
-    let _ = (tool, cmd, shift, no_modifier, distance, has_partner, zones);
-    todo!("tl.T22a")
+    let kind = match tool {
+        TimelineTool::Selection => selection_trim(cmd, shift, no_modifier, distance, has_partner, zones),
+        TimelineTool::Ripple => TrimKind::Ripple,
+        TimelineTool::Rolling => TrimKind::Roll,
+        TimelineTool::RateStretch => TrimKind::Stretch,
+        TimelineTool::Remix => TrimKind::Remix,
+        _ => return None,
+    };
+    // Nothing to roll against: a regular trim.
+    Some(if kind == TrimKind::Roll && !has_partner { TrimKind::Trim } else { kind })
 }
 
-/// How a video clip's thumbnails are laid out (Premiere's Video Thumbnails display setting).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// How a video clip's thumbnails are laid out (Premiere's Video Thumbnails display setting). The variant names are the
+/// names an app's saved settings hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum ThumbnailMode {
     /// None.
@@ -246,13 +337,27 @@ pub struct ClipLook {
     /// The clip's name; the disabled state is a disabled clip's.
     name: Stateful<StyleColor>,
     /// The hit sizes of the edges.
-    zones: EdgeZones,
+    pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
-    snap_reach: f32,
+    pub(super) snap_reach: f32,
     /// The room around the name.
     pad: f32,
+    /// How far a trim bracket stands in from the lane's top and bottom.
+    bracket_inset: f32,
+    /// The height of the band the name is drawn in: a caption line with `pad` above and below.
+    name_band: f32,
     /// The spacing of the locked stripes.
     hatch_step: f32,
+    /// The bracket of a ripple edit point.
+    ripple: StyleColor,
+    /// The bracket of a roll or trim edit point.
+    trim: StyleColor,
+    /// The fill of the selected gap.
+    gap: StyleColor,
+    /// The wash over the In/Out range, painted at `Opacity::WASH`.
+    wash: StyleColor,
+    /// The value lines the lane hosts.
+    lines: ValueLineLook,
 }
 
 impl ClipLook {
@@ -261,7 +366,14 @@ impl ClipLook {
         let tokens = cx.tokens;
         let edge = tokens.size.hit.target;
         let control = cx.control();
+        let caption_line = tokens.typography.get(TypeRole::Caption).line_height;
         ClipLook {
+            name_band: caption_line + 2.0 * control.pad_x,
+            ripple: cx.color(tokens.color.status.bad.solid),
+            trim: cx.color(tokens.color.status.warn.solid),
+            gap: cx.color(tokens.color.state.selected),
+            wash: cx.color(tokens.color.text.on_strong),
+            lines: ValueLineLook::of(cx),
             outline: cx.color(tokens.color.accent.solid),
             separator: cx.color(tokens.color.surface.canvas),
             hatch: cx.color(tokens.color.text.faint),
@@ -273,6 +385,7 @@ impl ClipLook {
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
             pad: control.pad_x,
+            bracket_inset: control.pad_x / 2.0,
             hatch_step: control.height * HATCH_STEP_SHARE,
         }
     }
@@ -284,12 +397,12 @@ impl ClipLook {
 pub struct ClipLaneEvents {
     /// A click's, a keyboard activation's or a drag start's selection change.
     pub select: Option<SelectionChange<ClipId>>,
-    /// Cmd/Ctrl left the linked partners out of the pick.
+    /// The linked partners stay out of the pick: Cmd/Ctrl on a click, Alt on a marquee.
     pub unlinked: bool,
     /// The clip that was double-clicked.
     pub open: Option<ClipId>,
-    /// The clip that asked for its menu, a rect at the place to open it, and the pointer's position when the menu came
-    /// from a secondary click (none for a key).
+    /// What asked for its menu, a rect at the place to open it, and the pointer's position when the menu came from a
+    /// secondary click (none for a key).
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
     /// An edge click picked this edit point; `true` when Shift adds it to the selection.
     pub edit_point: Option<(EditPointInfo, bool)>,
@@ -303,9 +416,9 @@ pub struct ClipLaneEvents {
     pub pan: Option<Vec2>,
     /// What the transition spans reported this pass.
     pub transitions: TransitionSpanEvents,
-    /// What a value line's edit reported this pass.
-    pub line: Option<EditEvent<ValueLineEdit>>,
-    /// A press the track's lock or the host's `allows` refused.
+    /// What a value line's edit reported this pass, with the owner the line was built with.
+    pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
+    /// A drag the track's lock refused.
     pub refused: bool,
     /// Where a drag snapped this pass.
     pub snapped_at: Option<Tick>,
@@ -318,13 +431,14 @@ pub struct ClipLaneEvents {
     pub marquee_ended: bool,
 }
 
-/// A marquee under way on empty lane space, kept from the drag start to the release.
+/// A marquee under way on empty lane space, kept from the drag start to the release, and whether Alt left the linked
+/// partners out.
 #[derive(Clone)]
-struct Sweep(MarqueeSelect<ClipId>);
+struct Sweep(MarqueeSelect<ClipId>, bool);
 
 impl Default for Sweep {
     fn default() -> Self {
-        Sweep(MarqueeSelect::begin(Pos2::ZERO, craft_keymap::Mods::NONE, Vec::new()))
+        Sweep(MarqueeSelect::begin(Pos2::ZERO, craft_keymap::Mods::NONE, Vec::new()), false)
     }
 }
 
@@ -339,7 +453,21 @@ enum Grab {
         partner: Option<ClipId>,
     },
     Body(ClipId),
+    /// A Track Select press: its drag moves the clips the host picked from the press time.
+    Track,
     Empty,
+}
+
+impl Grab {
+    /// The cursor a running gesture of `tool` on the grab keeps.
+    fn cursor(self, tool: TimelineTool) -> Option<CursorIcon> {
+        match self {
+            Grab::Edge { .. } => Some(CursorIcon::ResizeHorizontal),
+            Grab::Body(_) if matches!(tool, TimelineTool::Slip | TimelineTool::Slide) => Some(CursorIcon::ResizeHorizontal),
+            Grab::Body(_) | Grab::Track => Some(CursorIcon::Grabbing),
+            Grab::Empty => None,
+        }
+    }
 }
 
 /// A primary press under way: kept from the press to the release.
@@ -372,14 +500,19 @@ impl Default for Pressed {
 /// - A press acts on what it pressed, worked out on the press pass, not when the drag threshold passes (FilmCraft
 ///   `Pressed`, #259).
 /// - A click picks a clip: a click replaces, Shift toggles, Cmd/Ctrl toggles without linked partners (Premiere's),
-///   reported as a [`SelectionChange`]; a double-click and a secondary click are reported. A click on empty space
-///   clears the selection (Shift or Cmd/Ctrl keeps it); a drag from it sweeps a marquee.
-/// - A locked track draws stripes over its clips and starts no gesture.
+///   reported as a [`SelectionChange`]; a double-click and a secondary click are reported. A click on an edge picks
+///   that edit point (Shift adds). A click on empty space picks the gap there and clears the selection (Shift or
+///   Cmd/Ctrl keeps it); a drag from it sweeps a marquee (Alt leaves the linked partners out).
+/// - Track Select reports the press time and moves what the host picked; Hand and a middle drag pan; Zoom reports a
+///   click's time (Alt: out); Pen adds keys on the value lines.
+/// - A locked track draws stripes over its clips: a click still picks and a secondary click still asks for a menu, but a
+///   drag of an editing tool starts no gesture and is reported as [`refused`](ClipLaneEvents::refused).
 /// - Each clip is a focusable part: Enter and Space pick it. AccessKit: a button per clip, named by its name, valued by
 ///   its start and duration.
 #[non_exhaustive]
 pub struct ClipLane<'a> {
     clips: &'a [ClipInfo<'a>],
+    track: Option<TrackId>,
     tool: TimelineTool,
     no_modifier_trims: bool,
     snap: Option<&'a SnapTargets>,
@@ -387,6 +520,12 @@ pub struct ClipLane<'a> {
     selection: &'a [ClipId],
     track_label: Option<MarkerColor>,
     content: Option<ClipContent<'a>>,
+    edit_points: &'a [EditPointInfo],
+    gap: Option<TimeRange>,
+    in_out: Option<TimeRange>,
+    clip_line: Option<&'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>>,
+    track_line: Option<ValueLineInfo<'a>>,
+    transitions: &'a [TransitionInfo],
 }
 
 impl<'a> ClipLane<'a> {
@@ -394,6 +533,7 @@ impl<'a> ClipLane<'a> {
     pub fn new(clips: &'a [ClipInfo<'a>]) -> Self {
         Self {
             clips,
+            track: None,
             tool: TimelineTool::Selection,
             no_modifier_trims: false,
             snap: None,
@@ -401,7 +541,20 @@ impl<'a> ClipLane<'a> {
             selection: &[],
             track_label: None,
             content: None,
+            edit_points: &[],
+            gap: None,
+            in_out: None,
+            clip_line: None,
+            track_line: None,
+            transitions: &[],
         }
+    }
+
+    /// The track the lane shows: a gap's menu and the track's value line name it. Without it the lane names no gap and
+    /// hosts no track line.
+    pub fn track(mut self, track: TrackId) -> Self {
+        self.track = Some(track);
+        self
     }
 
     /// The tool that decides what a press does; [`TimelineTool::Selection`] by default.
@@ -422,7 +575,7 @@ impl<'a> ClipLane<'a> {
         self
     }
 
-    /// Whether the track is locked: clips draw hatched and ignore presses.
+    /// Whether the track is locked: clips draw hatched, and their drags are refused while clicks still pick.
     pub fn locked(mut self, locked: bool) -> Self {
         self.locked = locked;
         self
@@ -447,38 +600,40 @@ impl<'a> ClipLane<'a> {
     }
 
     /// The selected edit points, drawn as brackets.
-    pub fn edit_points(self, points: &'a [EditPointInfo]) -> Self {
-        let _ = (self, points);
-        todo!("tl.T23")
+    pub fn edit_points(mut self, points: &'a [EditPointInfo]) -> Self {
+        self.edit_points = points;
+        self
     }
 
     /// The selected gap, drawn filled.
-    pub fn gap(self, gap: Option<TimeRange>) -> Self {
-        let _ = (self, gap);
-        todo!("tl.T23")
+    pub fn gap(mut self, gap: Option<TimeRange>) -> Self {
+        self.gap = gap;
+        self
     }
 
     /// The In/Out range, drawn as a wash.
-    pub fn in_out(self, range: Option<TimeRange>) -> Self {
-        let _ = (self, range);
-        todo!("tl.T23")
+    pub fn in_out(mut self, range: Option<TimeRange>) -> Self {
+        self.in_out = range;
+        self
     }
 
     /// The value lines the host gives: one per clip, and the track's own, which hides the clip lines.
-    pub fn lines(self, clip: &'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>, track: Option<ValueLineInfo<'a>>) -> Self {
-        let _ = (self, clip, track);
-        todo!("tl.T23")
+    pub fn lines(mut self, clip: &'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>, track: Option<ValueLineInfo<'a>>) -> Self {
+        self.clip_line = Some(clip);
+        self.track_line = track;
+        self
     }
 
-    /// The transitions over the lane's cuts, run by [`TransitionSpans`].
-    pub fn transitions(self, transitions: &'a [TransitionInfo]) -> Self {
-        let _ = (self, transitions);
-        todo!("tl.T27")
+    /// The transitions over the lane's cuts, run by [`TransitionSpans`] with the lane's snap targets.
+    pub fn transitions(mut self, transitions: &'a [TransitionInfo]) -> Self {
+        self.transitions = transitions;
+        self
     }
 
     fn geometry<'g>(&'g self, axis: &'g TimeAxis, lane: Rect, look: &ClipLook) -> Lane<'g> {
         Lane {
             clips: self.clips,
+            track: self.track,
             axis,
             lane,
             zones: look.zones,
@@ -489,26 +644,47 @@ impl<'a> ClipLane<'a> {
         }
     }
 
+    /// The value lines the lane hosts, each with its owner and the band it is drawn in: the track's line over the whole
+    /// lane, which hides the clip lines, else each visible clip's line over its body.
+    fn value_lines(&self, geometry: &Lane<'_>) -> Vec<(LineOwner, ValueLineInfo<'a>, Rect)> {
+        if let Some(info) = &self.track_line {
+            return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), geometry.lane)]).unwrap_or_default();
+        }
+        let Some(line_of) = self.clip_line else { return Vec::new() };
+        self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, geometry.body(clip)?))).collect()
+    }
+
+    /// The transition spans, with the lane's snap targets.
+    fn spans(&self) -> TransitionSpans<'a> {
+        TransitionSpans::new(self.transitions).snap(self.snap)
+    }
+
     /// Registers the clips as parts of the lane cell: each visible body, and its two edges above it when the tool
-    /// trims. A locked track registers hover only.
+    /// trims; the value lines and the transition spans above them. A locked track registers the bodies only, which a
+    /// click picks and a drag is refused on.
     pub fn parts<C: Component>(&self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
         let geometry = self.geometry(axis, lane, look);
-        let sense = if self.locked { Sense::HOVER } else { Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS };
+        // A locked clip still takes clicks and menus (picks are no edits), and its drags, which the lane refuses.
+        let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
+        let sense = if self.locked { sense } else { sense | Sense::TAKE_FOCUS };
         if !self.locked {
-            cx.part(BACKDROP, lane)
-                .sense(Sense::CLICK | Sense::DRAG)
+            let backdrop = cx
+                .part(BACKDROP, lane)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(BACKDROP_PRIORITY)
                 .pointer_only("the clips' own keys and the selection commands pick without the pointer");
+            if let Some(cursor) = self.tool.body_cursor(false).filter(|_| matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)) {
+                backdrop.cursor(cursor);
+            }
         }
-        let trims = matches!(self.tool, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling | TimelineTool::RateStretch);
+        let trims = self.tool.trims(&look.zones);
         for clip in self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
             let part = if self.locked { part } else { part.focusable() };
-            let part = match self.tool {
-                TimelineTool::Razor => part.cursor(CursorIcon::Crosshair),
-                TimelineTool::Slip | TimelineTool::Slide => part.cursor(CursorIcon::ResizeHorizontal),
-                _ => part,
+            let part = match self.tool.body_cursor(self.locked) {
+                Some(cursor) => part.cursor(cursor),
+                None => part,
             };
             if self.selection.contains(&clip.id) {
                 part.selected();
@@ -519,7 +695,10 @@ impl<'a> ClipLane<'a> {
             let Some(zone) = edge_zone(body.width(), &look.zones) else { continue };
             let x0 = axis.x_of(clip.range.start, lane.left());
             let x1 = axis.x_of(clip.range.end(), lane.left());
-            for (key, at) in [(CLIP_START, x0), (CLIP_END, x1)] {
+            for (key, edge, at) in [(CLIP_START, ClipEdge::In, x0), (CLIP_END, ClipEdge::Out, x1)] {
+                if !self.tool.trims_edge(edge) {
+                    continue;
+                }
                 let area = Rect::from_min_max(pos2(at - zone, lane.top()), pos2(at + zone, lane.bottom())).intersect(lane);
                 if area.is_positive() {
                     cx.part(key.at(clip.id.0), area)
@@ -529,6 +708,17 @@ impl<'a> ClipLane<'a> {
                         .pointer_only("the host's trim-to-playhead commands trim an edge without the pointer");
                 }
             }
+        }
+        if self.locked {
+            return;
+        }
+        if self.tool.works_lines() {
+            for (owner, info, band) in self.value_lines(&geometry) {
+                ValueLine::new(owner, info, band).parts(axis, &look.lines, self.tool == TimelineTool::Pen, cx);
+            }
+        }
+        if !self.transitions.is_empty() {
+            self.spans().parts(lane, axis, look, cx);
         }
     }
 
@@ -549,53 +739,117 @@ impl<'a> ClipLane<'a> {
         C::Output: Outcome<Value = ClipEdit>,
     {
         let mut events = ClipLaneEvents::default();
-        if self.locked {
-            *cx.press_slot::<Pressed>() = None;
-            return events;
-        }
         let geometry = self.geometry(axis, lane, look);
+        // The press of this pass: on a clip's parts, else on the empty lane space.
         let mut pressing = None;
         for clip in self.clips {
             for key in [CLIP, CLIP_START, CLIP_END] {
                 let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
                 if result.press.phase.is_press() {
-                    pressing = Some((clip.id, result.press));
+                    pressing = Some((Some(clip.id), result.press));
                 }
                 if result.press.double_pressed() {
                     events.open = Some(clip.id);
                 }
             }
         }
-        if let Some((clip, press)) = pressing {
-            self.run_press(cx, &geometry, clip, press.phase, press.mods, &mut events);
-        } else {
-            *cx.press_slot::<Pressed>() = None;
+        if pressing.is_none()
+            && let Some(result) = cx.part_if_declared(BACKDROP)
+            && result.press.phase.is_press()
+        {
+            pressing = Some((None, result.press));
+        }
+        match pressing {
+            Some((clip, press)) => self.run_press(cx, &geometry, clip, press, &mut events),
+            None => *cx.press_slot::<Pressed>() = None,
+        }
+        if !self.locked {
+            if !self.transitions.is_empty() {
+                events.transitions = self.spans().update(lane, axis, look, cx);
+                // PLAN: ef.C30 `TransitionSpanEvents::context: Option<(u64, Rect, Option<Pos2>)>` (review ruling q-w1#4) is
+                // effects-w4's field in transition.rs; the span's own secondary click is the transition's menu.
+                events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
+            }
+            self.run_lines(cx, axis, look, &geometry, &mut events);
         }
         self.run_picks(cx, &geometry, &mut events);
         self.run_marquee(cx, &geometry, &mut events);
-        for clip in self.clips {
-            let Some(body) = geometry.body(clip) else { continue };
-            if let Some((at, by_pointer)) = context_menu(cx, CLIP.at(clip.id.0)) {
-                events.context = Some((ContextTarget::Clip(clip.id), body, by_pointer.then_some(at))); // P3(timeline-w1): tl.T24
-            }
-        }
+        self.run_context(cx, &geometry, &mut events);
         events
     }
 
-    /// The phases of the press on `clip`'s parts: the grab at the press, the gesture along the drag.
-    fn run_press<C>(
-        &self,
-        cx: &mut Cx<'_, C>,
-        geometry: &Lane<'_>,
-        clip: ClipId,
-        phase: PressPhase,
-        mods: craft_keymap::Mods,
-        events: &mut ClipLaneEvents,
-    ) where
+    /// The value lines' edits, key menus and passed clicks: a line's edit is the lane's `line` event with its owner, a
+    /// key's menu its [`ContextTarget::Key`], and a click the line did not use is the lane's own click pick on what lies
+    /// under the line.
+    fn run_lines<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, look: &ClipLook, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
+        if !self.tool.works_lines() {
+            return;
+        }
+        for (owner, info, band) in self.value_lines(geometry) {
+            let line = ValueLine::new(owner, info, band).update(axis, &look.lines, self.tool == TimelineTool::Pen, cx);
+            if events.line.is_none() {
+                events.line = line.edit.map(|edit| (owner, edit));
+            }
+            // A clip's line passes its click to its clip; a track's line to the clip at the press point, or none over a gap.
+            if events.select.is_none()
+                && self.tool.picks()
+                && let Some((mods, at)) = line.passed
+                && let Some(clip) = match owner {
+                    LineOwner::Clip(clip) => Some(clip),
+                    LineOwner::Track(_) => geometry.clip_at(at.x),
+                }
+            {
+                let (change, unlinked) = geometry.pick(clip, mods);
+                events.select = change;
+                events.unlinked = unlinked;
+            }
+            if events.context.is_none()
+                && let Some((at, rect, pointer)) = line.context
+            {
+                events.context = Some((ContextTarget::Key { line: owner, at }, rect, pointer));
+            }
+        }
+    }
+
+    /// The phases of the press on `clip`'s parts, or on the empty lane space when `clip` is `None`: the pan of a middle
+    /// or Hand drag, the Zoom click, the Track Select press, the grab at the press and the gesture along the drag. On a
+    /// locked track an editing tool's drag starts nothing and is refused.
+    fn run_press<C>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, clip: Option<ClipId>, press: PressState, events: &mut ClipLaneEvents)
+    where
         C: Component,
         C::Output: Outcome<Value = ClipEdit>,
     {
-        let Some(start) = phase.start().filter(|start| start.button == PointerButton::Primary) else { return };
+        let (phase, mods) = (press.phase, press.mods);
+        let Some(start) = phase.start() else { return };
+        let track_select = self.tool.track_select();
+        // Only a primary press of an unlocked lane's clip, or a Track Select press anywhere, starts a clip gesture.
+        let gestures = start.button == PointerButton::Primary
+            && !self.locked
+            && !matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)
+            && (clip.is_some() || track_select.is_some());
+        if !gestures {
+            *cx.press_slot::<Pressed>() = None;
+        }
+        if start.button == PointerButton::Middle || (start.button == PointerButton::Primary && self.tool == TimelineTool::Hand) {
+            run_pan(cx, phase, events);
+            return;
+        }
+        if start.button != PointerButton::Primary {
+            return;
+        }
+        if self.tool == TimelineTool::Zoom {
+            if let PressPhase::Release { pos, click: true, .. } = phase {
+                events.zoom = Some((geometry.axis.tick_at(pos.x, geometry.lane.left()), mods.alt));
+            }
+            return;
+        }
+        if self.locked {
+            self.refuse(cx, phase, events);
+            return;
+        }
+        if !gestures {
+            return;
+        }
         let at = match phase {
             PressPhase::Down { start, .. } => start.origin,
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos,
@@ -603,23 +857,36 @@ impl<'a> ClipLane<'a> {
         };
         let x = at.x;
         if matches!(phase, PressPhase::Down { .. }) {
+            let from = geometry.axis.tick_at(start.origin.x, geometry.lane.left());
             if self.tool == TimelineTool::Razor {
-                let (at, snapped) = geometry.snapped(geometry.rate_snap(geometry.axis.tick_at(start.origin.x, geometry.lane.left())));
+                let Some(clip) = clip else { return };
+                let (at, snapped) = geometry.snapped(geometry.rate_snap(from), &[]);
                 events.snapped_at = snapped;
-                cx.set(ClipEdit::Cut { clip, at, all_tracks: false }); // P3(timeline-w1): tl.T1
+                cx.set(ClipEdit::Cut { clip, at, all_tracks: mods.shift });
                 return;
             }
-            let grab = geometry.grab(start.origin.x, mods);
+            let grab = match track_select {
+                Some(backward) => {
+                    events.track_select = Some((geometry.rate_snap(from), backward));
+                    Grab::Track
+                }
+                None => geometry.grab(start.origin.x, mods),
+            };
             let moving = match grab {
                 Grab::Body(clip) if self.selection.contains(&clip) => self.selection.to_vec(),
                 Grab::Body(clip) => vec![clip],
                 _ => Vec::new(),
             };
-            let from = geometry.axis.tick_at(start.origin.x, geometry.lane.left());
             *cx.press_slot::<Pressed>() = Some(Pressed { grab, from, moving, linked: !mods.alt });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
         let Some(rest) = geometry.rest(&pressed) else { return };
+        // The running gesture keeps its grab's cursor over whatever the pointer crosses.
+        if phase.is_drag()
+            && let Some(cursor) = pressed.grab.cursor(self.tool)
+        {
+            cx.cursor(cursor, CursorPriority::Drag);
+        }
         if matches!(rest, ClipEdit::Move { .. })
             && matches!(phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { click: false, .. })
         {
@@ -645,18 +912,32 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// A drag from empty lane space sweeps a marquee (Shift adds, Cmd/Ctrl toggles, Alt subtracts); Esc restores the
-    /// selection it started from.
+    /// A press of an editing tool on a locked clip: its drag starts no gesture, is reported once as refused when it
+    /// starts (a Razor press when it goes down, as the Razor cuts on the press), and shows the not-allowed cursor while
+    /// the button stays down. A click is no edit and still picks ([`run_picks`](Self::run_picks)).
+    fn refuse<C: Component>(&self, cx: &mut Cx<'_, C>, phase: PressPhase, events: &mut ClipLaneEvents) {
+        let razor = self.tool == TimelineTool::Razor;
+        if !self.tool.edits() || !(phase.is_drag() || (razor && phase.button_down())) {
+            return;
+        }
+        events.refused = matches!(phase, PressPhase::DragStart { .. }) || (razor && matches!(phase, PressPhase::Down { .. }));
+        cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
+    }
+
+    /// A drag from empty lane space sweeps a marquee (Shift adds, Cmd/Ctrl toggles; Alt leaves the linked partners out
+    /// and reports [`unlinked`](ClipLaneEvents::unlinked)); Esc restores the selection it started from.
     fn run_marquee<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         let press = cx.part_if_declared(BACKDROP).map(|result| result.press);
         match press.map(|press| press.phase) {
             Some(PressPhase::DragStart { start, pos, .. })
-                if start.button == PointerButton::Primary && self.tool != TimelineTool::Razor && geometry.clip_at(start.origin.x).is_none() =>
+                if start.button == PointerButton::Primary && self.tool.sweeps() && geometry.clip_at(start.origin.x).is_none() =>
             {
                 let mods = press.map_or(craft_keymap::Mods::NONE, |press| press.mods);
-                let mut marquee = MarqueeSelect::begin(start.origin, mods, self.selection.to_vec());
+                // Alt picks without the partners here, so it does not subtract: the other modifiers pick the mode.
+                let mode = MarqueeMode::of(craft_keymap::Mods { alt: false, ..mods });
+                let mut marquee = MarqueeSelect::begin_as(start.origin, mode, self.selection.to_vec());
                 marquee.update(pos);
-                *cx.press_slot::<Sweep>() = Some(Sweep(marquee));
+                *cx.press_slot::<Sweep>() = Some(Sweep(marquee, mods.alt));
             }
             Some(PressPhase::Drag { pos, .. }) => {
                 if let Some(sweep) = cx.press_slot::<Sweep>().as_mut() {
@@ -670,41 +951,66 @@ impl<'a> ClipLane<'a> {
                 }
             }
             Some(PressPhase::Cancel { .. }) => {
-                if let Some(Sweep(marquee)) = cx.press_slot::<Sweep>().take() {
+                if let Some(Sweep(marquee, _)) = cx.press_slot::<Sweep>().take() {
                     let base = marquee.cancel();
                     events.select = Some(if base.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(base) });
                 }
             }
             _ => {}
         }
-        events.marquee = cx.press_slot::<Sweep>().clone().map(|sweep| sweep.0);
+        if let Some(Sweep(marquee, unlinked)) = cx.press_slot::<Sweep>().clone() {
+            events.marquee = Some(marquee);
+            events.unlinked |= unlinked;
+        }
         if events.marquee_ended {
             *cx.press_slot::<Sweep>() = None;
         }
     }
 
-    /// Clicks, keyboard and AccessKit activations: the picks.
+    /// Clicks, keyboard and AccessKit activations: the picks of clips, edit points and gaps. The tools that act on the
+    /// press itself (Track Select, Hand, Zoom) pick nothing with a click.
     fn run_picks<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         if events.select.is_some() {
             return;
         }
-        // A click on the empty space clears the selection, unless the press held Shift or Cmd/Ctrl (they extend it).
+        let picks = self.tool.picks();
+        // A click on the empty space picks the gap there (Selection tool) and clears the selection, unless the press
+        // held Shift or Cmd/Ctrl (they extend it).
         if let Some(press) = cx.part_if_declared(BACKDROP).map(|result| result.press)
-            && press.phase.is_click()
-            && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
-            && !press.mods.shift
-            && !press.mods.cmd
-            && !self.selection.is_empty()
+            && picks
+            && primary_click(&press)
         {
-            events.select = Some(SelectionChange::Clear);
+            if let PressPhase::Release { pos, .. } = press.phase
+                && self.tool == TimelineTool::Selection
+            {
+                events.gap = Some(geometry.axis.tick_at(pos.x, geometry.lane.left()));
+            }
+            if !press.mods.shift && !press.mods.cmd && !self.selection.is_empty() {
+                events.select = Some(SelectionChange::Clear);
+            }
+            return;
+        }
+        // A click on an edge picks the edit point the press grabbed there, of the kind its trim would be.
+        let edge_click = self
+            .clips
+            .iter()
+            .flat_map(|clip| [CLIP_START, CLIP_END].map(|key| key.at(clip.id.0)))
+            .filter_map(|part| cx.part_if_declared(part).map(|result| result.press))
+            .find(primary_click);
+        if let Some(press) = edge_click.filter(|_| picks) {
+            if let Some(start) = press.phase.start()
+                && let Grab::Edge { clip, edge, kind, .. } = geometry.grab(start.origin.x, press.mods)
+            {
+                events.edit_point = Some((EditPointInfo::new(clip, edge, kind), press.mods.shift));
+            }
             return;
         }
         for clip in self.clips {
-            let mods = [CLIP, CLIP_START, CLIP_END]
-                .into_iter()
-                .filter_map(|key| cx.part_if_declared(key.at(clip.id.0)))
-                .find(|result| result.press.phase.is_click() && result.press.phase.start().is_some_and(|s| s.button == PointerButton::Primary))
-                .map(|result| result.press.mods);
+            let mods = cx
+                .part_if_declared(CLIP.at(clip.id.0))
+                .map(|result| result.press)
+                .filter(|press| picks && primary_click(press))
+                .map(|press| press.mods);
             let activated = cx.part_activated(CLIP.at(clip.id.0));
             let mods = match (mods, activated) {
                 (Some(mods), _) => mods,
@@ -720,52 +1026,145 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// Paints the lane: the label tint, each clip, the stripes of a locked track.
+    /// The menu a secondary click or the Menu key asked for on the lane's parts. A key asks about the focused clip; a
+    /// click asks about what lies under the pointer ([`Lane::context_at`]). A key's menu the value lines reported first
+    /// stays.
+    fn run_context<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
+        if events.context.is_some() {
+            return;
+        }
+        let mut parts: Vec<(Option<&ClipInfo<'_>>, PartRef)> = vec![(None, BACKDROP.into())];
+        for clip in self.clips {
+            parts.extend([CLIP, CLIP_START, CLIP_END].map(|key| (Some(clip), key.at(clip.id.0))));
+        }
+        for (clip, part) in parts {
+            let Some((at, by_pointer)) = context_menu(cx, part) else { continue };
+            events.context = if by_pointer {
+                geometry.context_at(at)
+            } else {
+                clip.and_then(|clip| Some((ContextTarget::Clip(clip.id), geometry.body(clip)?, None)))
+            };
+            return;
+        }
+    }
+
+    /// Paints the lane: the label tint, the selected gap, each clip with its content, the In/Out wash, the names, the
+    /// stripes of a locked track, the value lines, the transitions, and the brackets of the selected edit points and of
+    /// the edge under the pointer.
     pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let palette = label_palette(&cx.env);
+        let fill_of = |clip: &ClipInfo<'_>| DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]);
         let geometry = self.geometry(axis, lane, look);
         if let Some(label) = self.track_label {
             let tint = palette.0[usize::from(label.0) % palette.0.len()].gamma_multiply(Opacity::WASH);
             ui.draw().data_fill(&PaintShape::Rect(lane, CornerRadius::ZERO), DataColor::new(tint));
         }
+        if let Some(gap) = self.gap.and_then(|range| geometry.span(range)) {
+            ui.draw().fill(&PaintShape::Rect(gap, CornerRadius::ZERO), look.gap);
+        }
         for clip in self.clips {
             let Some(body) = geometry.body(clip) else { continue };
-            let base = palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()];
-            ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(body, CornerRadius::ZERO), DataColor::new(base));
+            ui.draw_part(CLIP.at(clip.id.0)).data_fill(&PaintShape::Rect(body, CornerRadius::ZERO), fill_of(clip));
         }
         if let Some(content) = &self.content {
             let painter = ui.content_painter(cx);
+            let hairline = painter.stroke_width(StrokeWidth::Hairline);
             for clip in self.clips {
                 let Some(visible) = geometry.body(clip) else { continue };
-                let whole = geometry.whole(clip);
-                // P3(timeline-w1): tl.T20
-                let face = ClipFace {
-                    fill: DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]),
-                    name_band: whole,
-                    picture: whole,
-                };
+                let face = geometry.face(clip, fill_of(clip), look.name_band, hairline);
                 (content.0)(&painter, &face, visible, clip);
             }
         }
+        {
+            let draw = ui.draw();
+            if let Some(range) = self.in_out.and_then(|range| geometry.span(range)) {
+                draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(range, CornerRadius::ZERO), look.wash));
+            }
+            for clip in self.clips {
+                let Some(body) = geometry.body(clip) else { continue };
+                let name_color = cx.resolve_part(CLIP.at(clip.id.0), &look.name);
+                let room = Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()));
+                if room.width() > 0.0 {
+                    draw.text(room, &TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide());
+                }
+                if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
+                    draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
+                }
+                if self.locked {
+                    stripes(&draw, body, look);
+                }
+                if self.selection.contains(&clip.id) {
+                    draw.stroke(&PaintShape::Rect(body, CornerRadius::ZERO), StrokeWidth::Medium, look.outline);
+                }
+            }
+        }
+        for (owner, info, band) in self.value_lines(&geometry) {
+            ValueLine::new(owner, info, band).paint(ui, axis, &look.lines, cx);
+        }
+        if !self.transitions.is_empty() {
+            self.spans().paint(ui, lane, axis, look, cx);
+        }
         let draw = ui.draw();
+        for point in self.edit_points {
+            geometry.brackets(&draw, point.clip, point.edge, point.kind, look);
+        }
+        self.paint_hover_bracket(&draw, &geometry, look, cx);
+    }
+
+    /// The bracket of the edge a press would grab, at `Opacity::DISABLED`, while the pointer rests on an edge part and
+    /// no press runs.
+    fn paint_hover_bracket<C: Component>(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook, cx: &Cx<'_, C>) {
         for clip in self.clips {
-            let Some(body) = geometry.body(clip) else { continue };
-            let name_color = cx.resolve_part(CLIP.at(clip.id.0), &look.name);
-            let room = Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()));
-            if room.width() > 0.0 {
-                draw.text(room, &TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide());
-            }
-            if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
-                draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
-            }
-            if self.locked {
-                stripes(&draw, body, look);
-            }
-            if self.selection.contains(&clip.id) {
-                draw.stroke(&PaintShape::Rect(body, CornerRadius::ZERO), StrokeWidth::Medium, look.outline);
+            for key in [CLIP_START, CLIP_END] {
+                let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
+                if !result.hovered || result.press.phase.button_down() {
+                    continue;
+                }
+                let Some(pos) = result.hover_pos else { continue };
+                if let Grab::Edge { clip, edge, kind, .. } = geometry.grab(pos.x, result.press.mods) {
+                    draw.faded(Opacity::DISABLED, |draw| geometry.brackets(draw, clip, edge, kind, look));
+                    return;
+                }
             }
         }
     }
+}
+
+/// A primary press released as a click.
+fn primary_click(press: &PressState) -> bool {
+    press.phase.is_click() && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+}
+
+/// The pan of a middle or Hand drag in this pass, with the grabbing cursor while it runs. The step is the pass's own
+/// pointer movement (the drag start's distance from the press, then each `Drag`'s delta), so a pass that brings no
+/// pointer movement, such as a frame's second pass, pans nothing.
+fn run_pan<C: Component>(cx: &mut Cx<'_, C>, phase: PressPhase, events: &mut ClipLaneEvents) {
+    let step = match phase {
+        PressPhase::DragStart { start, pos, .. } => pos - start.origin,
+        PressPhase::Drag { delta, .. } => delta,
+        _ => Vec2::ZERO,
+    };
+    if step != Vec2::ZERO {
+        events.pan = Some(step);
+    }
+    if phase.is_drag() {
+        cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+    }
+}
+
+/// A trim bracket at `x` down `lane`, its arms pointing into the clip (left for an Out edge).
+// filmcraft: crates/ui-egui/src/panels/trim_monitor.rs:90 `paint_bracket`.
+fn bracket(draw: &Draw<'_>, x: f32, edge: ClipEdge, lane: Rect, look: &ClipLook, color: StyleColor) {
+    let arm = match edge {
+        ClipEdge::In => look.pad,
+        ClipEdge::Out => -look.pad,
+    };
+    let (top, bottom) = (lane.top() + look.bracket_inset, lane.bottom() - look.bracket_inset);
+    if !x.is_finite() || top >= bottom {
+        return;
+    }
+    let path = vec![pos2(x + arm, top), pos2(x, top), pos2(x, bottom), pos2(x + arm, bottom)];
+    draw.stroke(&PaintShape::Path(path), StrokeWidth::Thick, color);
 }
 
 /// The locked stripes over `body`: diagonal lines `look.hatch_step` apart, cut at the body's sides.
@@ -807,6 +1206,8 @@ pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<Par
 /// The lane's clips and the numbers its rules read.
 struct Lane<'a> {
     clips: &'a [ClipInfo<'a>],
+    /// The lane's track, when the lane knows it.
+    track: Option<TrackId>,
     axis: &'a TimeAxis,
     lane: Rect,
     zones: EdgeZones,
@@ -844,42 +1245,120 @@ impl Lane<'_> {
             .map(|clip| clip.id)
     }
 
-    /// What a press of the tool at `x` grabs (FilmCraft `timeline_hit.rs:283` `grab_at`).
-    fn grab(&self, x: f32, mods: craft_keymap::Mods) -> Grab {
-        let body_at = || self.clip_at(x).map_or(Grab::Empty, Grab::Body);
+    /// The x of `range` in the lane, over the lane's full height and cut to it; `None` when it lies outside.
+    fn span(&self, range: TimeRange) -> Option<Rect> {
+        let (x0, x1) = (self.axis.x_of(range.start, self.lane.left()), self.axis.x_of(range.end(), self.lane.left()));
+        let span = Rect::from_min_max(pos2(x0, self.lane.top()), pos2(x1, self.lane.bottom())).intersect(self.lane);
+        span.is_positive().then_some(span)
+    }
+
+    /// What the lane gives a clip's content: the name band at the top and the picture below it on a body at least two
+    /// bands high; on a shorter body the picture is the whole body inset by a `hairline`, with the band at its top, so
+    /// the name is drawn over the picture.
+    // filmcraft: crates/ui-egui/src/panels/timeline/waveforms.rs:3 `waveform_zone_height`.
+    fn face(&self, clip: &ClipInfo<'_>, fill: DataColor, band: f32, hairline: f32) -> ClipFace {
+        let whole = self.whole(clip);
+        let top_band = |of: Rect| Rect::from_min_max(of.min, pos2(of.max.x, (of.top() + band).min(of.bottom())));
+        if whole.height() >= 2.0 * band {
+            let name_band = top_band(whole);
+            ClipFace { fill, name_band, picture: Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max) }
+        } else {
+            let picture = whole.shrink(hairline);
+            ClipFace { fill, name_band: top_band(picture), picture }
+        }
+    }
+
+    /// The clip edge a pointer at `x` reaches ([`edge_at`] over the lane's clips).
+    fn edge_hit(&self, x: f32) -> Option<EdgeHit> {
         let ranges: Vec<_> = self.clips.iter().map(|clip| (clip.id, clip.range)).collect();
-        let Some(hit) = edge_at(&ranges, &self.axis.view, self.lane.left(), x, &self.zones) else { return body_at() };
-        let Some(info) = self.info(hit.clip) else { return body_at() };
-        let cut = match hit.edge {
+        edge_at(&ranges, &self.axis.view, self.lane.left(), x, &self.zones)
+    }
+
+    /// The clip touching `clip`'s `edge` from the other side of the cut.
+    fn partner(&self, clip: ClipId, edge: ClipEdge) -> Option<ClipId> {
+        let info = self.info(clip)?;
+        let cut = match edge {
             ClipEdge::In => info.range.start,
             ClipEdge::Out => info.range.end(),
         };
-        let partner = self
-            .clips
+        self.clips
             .iter()
             .find(|other| {
-                other.id != hit.clip
-                    && match hit.edge {
+                other.id != clip
+                    && match edge {
                         ClipEdge::In => other.range.end() == cut,
                         ClipEdge::Out => other.range.start == cut,
                     }
             })
-            .map(|other| other.id);
-        let kind = match self.tool {
-            TimelineTool::Selection => selection_trim(mods.cmd, mods.shift, self.no_modifier_trims, hit.distance, partner.is_some(), &self.zones),
-            TimelineTool::Ripple => TrimKind::Ripple,
-            TimelineTool::Rolling => TrimKind::Roll,
-            TimelineTool::RateStretch => TrimKind::Stretch,
-            _ => return Grab::Body(hit.clip),
-        };
-        // Nothing to roll against: a regular trim.
-        let kind = if kind == TrimKind::Roll && partner.is_none() { TrimKind::Trim } else { kind };
-        Grab::Edge { clip: hit.clip, edge: hit.edge, kind, partner }
+            .map(|other| other.id)
     }
 
-    fn snapped(&self, t: Tick) -> (Tick, Option<Tick>) {
+    /// What a press of the tool at `x` grabs (FilmCraft `timeline_hit.rs:283` `grab_at`): the edge and the trim
+    /// [`edge_trim`] gives the tool there, else the body under the pointer.
+    fn grab(&self, x: f32, mods: craft_keymap::Mods) -> Grab {
+        let body_at = || self.clip_at(x).map_or(Grab::Empty, Grab::Body);
+        let Some(hit) = self.edge_hit(x) else { return body_at() };
+        if self.info(hit.clip).is_none() {
+            return body_at();
+        }
+        let partner = self.partner(hit.clip, hit.edge);
+        let trim = edge_trim(self.tool, mods.cmd, mods.shift, self.no_modifier_trims, hit.distance, partner.is_some(), &self.zones);
+        match trim {
+            Some(_) if !self.tool.trims_edge(hit.edge) => Grab::Body(hit.clip),
+            Some(kind) => Grab::Edge { clip: hit.clip, edge: hit.edge, kind, partner },
+            None => Grab::Body(hit.clip),
+        }
+    }
+
+    /// What a secondary click at `at` asks about, resolved edge, body, then gap (a key's menu comes from its line, a
+    /// transition's from its span). The edge's kind is the trim a press there starts: Rolling and Ripple name their own, every other tool
+    /// the one the Selection tool starts with no modifier, whatever modifiers are held. A gap needs the lane's track.
+    // filmcraft: crates/ui-egui/src/panels/timeline/interact.rs:1392 (the secondary click's kind).
+    fn context_at(&self, at: Pos2) -> Option<(ContextTarget, Rect, Option<Pos2>)> {
+        let x = at.x;
+        let pointer = Some(at);
+        if let Some(hit) = self.edge_hit(x)
+            && let Some(info) = self.info(hit.clip)
+        {
+            let partner = self.partner(hit.clip, hit.edge);
+            let tool = match self.tool {
+                TimelineTool::Rolling | TimelineTool::Ripple => self.tool,
+                _ => TimelineTool::Selection,
+            };
+            let kind = edge_trim(tool, false, false, self.no_modifier_trims, hit.distance, partner.is_some(), &self.zones).unwrap_or(TrimKind::Trim);
+            let rect = self.body(info).unwrap_or(self.lane);
+            return Some((ContextTarget::Edge { clip: hit.clip, edge: hit.edge, kind }, rect, pointer));
+        }
+        if let Some(info) = self.clip_at(x).and_then(|clip| self.info(clip)) {
+            return Some((ContextTarget::Clip(info.id), self.body(info)?, pointer));
+        }
+        let track = self.track?;
+        Some((ContextTarget::Gap { track, at: self.axis.tick_at(x, self.lane.left()) }, self.lane, pointer))
+    }
+
+    /// The brackets of an edit point at `clip`'s `edge` trimmed as `kind`: a roll marks both sides of the cut. Ripple
+    /// brackets take the look's ripple colour, the others its trim colour. A clip not on this lane has none.
+    fn brackets(&self, draw: &Draw<'_>, clip: ClipId, edge: ClipEdge, kind: TrimKind, look: &ClipLook) {
+        let color = if kind == TrimKind::Ripple { look.ripple } else { look.trim };
+        let other_side = match edge {
+            ClipEdge::In => ClipEdge::Out,
+            ClipEdge::Out => ClipEdge::In,
+        };
+        let partner = (kind == TrimKind::Roll).then(|| self.partner(clip, edge)).flatten();
+        for (clip, edge) in std::iter::once((clip, edge)).chain(partner.map(|other| (other, other_side))) {
+            let Some(info) = self.info(clip) else { continue };
+            let at = match edge {
+                ClipEdge::In => info.range.start,
+                ClipEdge::Out => info.range.end(),
+            };
+            bracket(draw, self.axis.x_of(at, self.lane.left()), edge, self.lane, look, color);
+        }
+    }
+
+    /// `t` snapped to the targets within the snap reach, skipping those `except` owns (the clips the drag moves).
+    fn snapped(&self, t: Tick, except: &[ClipId]) -> (Tick, Option<Tick>) {
         match self.snap {
-            Some(targets) => snap_time(targets, t, &self.axis.view, self.tolerance, &[]), // P3(timeline-w1): tl.T4
+            Some(targets) => snap_time(targets, t, &self.axis.view, self.tolerance, except),
             None => (t, None),
         }
     }
@@ -899,11 +1378,15 @@ impl Lane<'_> {
                 Some(ClipEdit::Roll { left, right, delta: Tick::ZERO })
             }
             Grab::Edge { clip, edge, kind, .. } => Some(ClipEdit::Trim { clip, edge, kind, delta: Tick::ZERO, linked: pressed.linked }),
+            // The host fills the clips a Track Select drag moves from the press time it was told.
+            Grab::Track => Some(ClipEdit::Move { clips: Vec::new(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false }),
             Grab::Body(clip) => match self.tool {
-                TimelineTool::Razor => None,
                 TimelineTool::Slip => Some(ClipEdit::Slip { clip, delta: Tick::ZERO }),
                 TimelineTool::Slide => Some(ClipEdit::Slide { clip, delta: Tick::ZERO }),
-                _ => Some(ClipEdit::Move { clips: pressed.moving.clone(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false }),
+                tool if tool.moves() => {
+                    Some(ClipEdit::Move { clips: pressed.moving.clone(), delta: Tick::ZERO, track_delta: 0, new_track: false, copy: false })
+                }
+                _ => None,
             },
         }
     }
@@ -916,8 +1399,11 @@ impl Lane<'_> {
         let frame = self.axis.frame();
         match pressed.grab {
             Grab::Empty => None,
+            Grab::Track => {
+                let edit = ClipEdit::Move { clips: Vec::new(), delta: self.rate_snap(moved), track_delta: 0, new_track: false, copy: mods.alt };
+                Some((edit, None))
+            }
             Grab::Body(clip) => match self.tool {
-                TimelineTool::Razor => None,
                 TimelineTool::Slip => {
                     let info = self.info(clip)?;
                     let mut delta = -self.rate_snap(moved);
@@ -927,27 +1413,29 @@ impl Lane<'_> {
                     Some((ClipEdit::Slip { clip, delta }, None))
                 }
                 TimelineTool::Slide => Some((ClipEdit::Slide { clip, delta: self.rate_snap(moved) }, None)),
-                _ => {
+                tool if tool.moves() => {
                     let dragged: Vec<_> = self.clips.iter().filter(|info| pressed.moving.contains(&info.id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
                     let raw = self.rate_snap(moved);
-                    let (start, start_hit) = self.snapped(first + raw);
+                    // The moved clips' own edges are no targets: they move with the drag.
+                    let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
                     let (offset, hit) = if start != first + raw {
                         (start - first, start_hit)
                     } else {
-                        let (end, end_hit) = self.snapped(last + raw);
+                        let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
                         (end - last, end_hit)
                     };
                     let delta = offset.max(-first);
                     let edit = ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt };
                     Some((edit, hit))
                 }
+                _ => None,
             },
             Grab::Edge { clip, edge, kind: TrimKind::Roll, partner: Some(other) } => {
                 let (left, right) = if edge == ClipEdge::Out { (self.info(clip)?, self.info(other)?) } else { (self.info(other)?, self.info(clip)?) };
                 let cut = left.range.end();
-                let (target, hit) = self.snapped(self.rate_snap(cut + moved));
+                let (target, hit) = self.snapped(self.rate_snap(cut + moved), &[left.id, right.id]);
                 let mut lowest = -(left.range.duration - frame);
                 let mut highest = right.range.duration - frame;
                 if let Some(source) = left.source {
@@ -966,14 +1454,15 @@ impl Lane<'_> {
                     ClipEdge::In => info.range.start,
                     ClipEdge::Out => info.range.end(),
                 };
-                let (target, hit) = self.snapped(self.rate_snap(base + moved));
-                // A clip keeps one frame, and a trim stops at the media's ends (a stretch changes the speed and has none).
+                let (target, hit) = self.snapped(self.rate_snap(base + moved), &[clip]);
+                // A clip keeps one frame, and a trim stops at the media's ends (a stretch changes the speed and a remix
+                // re-plans the music, so neither has one).
                 let shortest = info.range.duration - frame;
                 let (mut lowest, mut highest) = match edge {
                     ClipEdge::In => (Tick::MIN, shortest),
                     ClipEdge::Out => (-shortest, Tick::MAX),
                 };
-                if kind != TrimKind::Stretch
+                if !matches!(kind, TrimKind::Stretch | TrimKind::Remix)
                     && let Some(source) = info.source
                 {
                     match edge {
