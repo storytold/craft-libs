@@ -13,7 +13,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::DataColor;
 use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document, show_quad};
-use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
+use craft_ui::testing::{Drive, EditKind, Grip, StoryData, StoryOutput, story};
 use egui::{Color32, Ui, vec2};
 
 /// The picture before any transform, in document units.
@@ -185,18 +185,26 @@ fn rotate_handle(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn line_free_ends(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let quad = BoxState::from_rect(PICTURE).quad;
     let ends = *data.value("ends", [quad[3], quad[1]]);
+    // The ends a drag started from, kept from the first pass so a cancelled drag leaves the story as it was.
+    let before = *data.value("before", ends);
     let line = LineLook::new(ends[0], ends[1]).ends(LineEnds::Free);
     let shown = shown_on_canvas(ui, data, false, move |state| {
         free_box(state).rotate_zone(RotateZone::Band).inside_moves(false).reference_point(false).line(line)
     });
     let Some(output) = shown else { return StoryOutput::default() };
+    let mut story_output = StoryOutput::from(output.edit);
     if let Some(drag) = output.line_end {
         let index = usize::from(drag.end == LineEnd::To);
+        // The host's edit of its line: the end's gesture, as the box reports its own.
+        story_output.edits.extend(match drag.phase {
+            GesturePhase::Begin => Some(EditKind::Begin),
+            GesturePhase::Update => Some(EditKind::Update),
+            GesturePhase::Commit => Some(EditKind::Commit),
+            GesturePhase::Cancel => Some(EditKind::Cancel),
+            _ => None,
+        });
         match drag.phase {
-            GesturePhase::Cancel => {
-                let before = *data.value("before", ends);
-                *data.value("ends", ends) = before;
-            }
+            GesturePhase::Cancel => *data.value("ends", ends) = before,
             phase => {
                 if phase == GesturePhase::Begin {
                     *data.value("before", ends) = ends;
@@ -205,5 +213,5 @@ fn line_free_ends(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             }
         }
     }
-    StoryOutput::from(output.edit)
+    story_output
 }
