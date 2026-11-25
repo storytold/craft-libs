@@ -170,6 +170,8 @@ pub struct HeaderColumns {
     pub name: f32,
     /// A switch column's width: one control height.
     pub switch: f32,
+    /// The source patch column's width: its widest pill with its label, and at least a switch's.
+    pub patch: f32,
     /// The host's action columns after the switches, one for each id some track has.
     pub actions: Vec<ActionId>,
 }
@@ -202,7 +204,13 @@ impl HeaderColumns {
                 })
                 .fold(0.0, f32::max)
         });
-        let mut header = HeaderColumns { switches, name, switch, actions };
+        // The pill shows its source's name whole, as wide as the face the row paints.
+        let patch = tracks
+            .iter()
+            .filter_map(|track| track.source_patch)
+            .map(|patch| patch_face(patch.source, patch.on).measure_in(ui, Proposal::Ideal).x)
+            .fold(switch, f32::max);
+        let mut header = HeaderColumns { switches, name, switch, patch, actions };
         header.name += (least - header.extent()).max(0.0);
         header
     }
@@ -212,10 +220,16 @@ impl HeaderColumns {
         self.switch * STRIP_SHARE
     }
 
+    /// The width of the switch column `key`: the source patch's own, else one switch.
+    pub fn switch_width(&self, key: &ColumnKey) -> f32 {
+        if *key == SOURCE_PATCH { self.patch } else { self.switch }
+    }
+
     /// The width of the headers: the colour strip, the name, the switches and the host's action columns, each action
     /// as wide as a switch. The lanes begin here.
     pub fn extent(&self) -> f32 {
-        self.strip() + self.name + (self.switches.len() + self.actions.len()) as f32 * self.switch
+        let switches: f32 = self.switches.iter().map(|key| self.switch_width(key)).sum();
+        self.strip() + self.name + switches + self.actions.len() as f32 * self.switch
     }
 }
 
@@ -227,6 +241,11 @@ fn name_pad(tokens: &UiTokens) -> f32 {
 /// The inset of `track`'s name from each side of the name cell: one pad and its depth's indent.
 fn name_inset(pad: f32, track: &TrackInfo<'_>) -> f32 {
     pad * (1.0 + f32::from(track.depth))
+}
+
+/// The source patch's face: a small pill with the source's name, on or off.
+fn patch_face(source: &str, on: bool) -> ToggleButton<'static> {
+    ToggleButton::new(source.to_owned(), Bind::given(on)).size(ControlSize::Sm)
 }
 
 /// The name of the switch in `column`: its column header and its face's name.
@@ -406,7 +425,8 @@ impl<'a> TrackStack<'a> {
         ];
         for key in &header.switches {
             let name = switch_name(words, key);
-            columns.push(ColumnSpec::new(key.clone(), name, ColumnWidth::Fixed(header.switch)).kind(ColumnKind::Toggle(ToggleColumn::sweepable())));
+            let width = ColumnWidth::Fixed(header.switch_width(key));
+            columns.push(ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(ToggleColumn::sweepable())));
         }
         // The action cells are plain cells: each row's button part in them takes its presses.
         for column in header.actions.iter().filter_map(|id| action_column(*id)) {
@@ -616,6 +636,16 @@ impl<'r> TrackRow<'r> {
     fn face_in(cell: Rect, side: f32) -> Rect {
         Rect::from_center_size(cell.center(), Vec2::splat(side)).intersect(cell)
     }
+
+    /// The band of the header cell `cell` that the first line takes: with the detail line, the upper of two lines
+    /// `line` high, centred in the row as one block; else the whole cell.
+    fn first_line(&self, cell: Rect, line: f32) -> Rect {
+        if !self.two_lines {
+            return cell;
+        }
+        let top = cell.center().y - line;
+        Rect::from_x_y_ranges(cell.x_range(), top..=top + line)
+    }
 }
 
 impl Component for TrackRow<'_> {
@@ -664,9 +694,14 @@ impl Component for TrackRow<'_> {
         if let Some(name) = self.cell(&NAME) {
             cx.part(HEADER, name).sense(Sense::CLICK).pointer_only("the host's track height command");
         }
+        // The detail line shows when the row holds two header lines, each a short track high; a one-line row keeps the
+        // name alone, centred. The name, the switches and the buttons share the first line.
+        let line = cx.style.sizes.least;
+        self.two_lines = self.track.detail.is_some() && self.cell(&NAME).is_some_and(|name| name.height() >= 2.0 * line);
         let side = cx.tokens.size.control.sm;
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
+            let cell = self.first_line(cell, line);
             let face = match look {
                 // The source's name needs the cell's width; an icon sits in a square.
                 SwitchFace::Text => Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell),
@@ -677,18 +712,12 @@ impl Component for TrackRow<'_> {
         }
         for (at, action, cell) in self.action_cells() {
             let flags = if action.on == Some(true) { Flags::CHECKED } else { Flags::empty() };
-            cx.part(ACTION.at(at), Self::face_in(cell, side))
+            cx.part(ACTION.at(at), Self::face_in(self.first_line(cell, line), side))
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .focusable()
                 .flags(flags)
                 .tooltip(action.label.to_owned());
         }
-        // The detail line shows when the name cell holds two lines of the name's role; a one-line row keeps the name
-        // alone, centred.
-        self.two_lines = match (self.track.detail, self.cell(&NAME)) {
-            (Some(_), Some(name)) => name.height() >= 2.0 * cx.layout(&TextRun::new(self.track.name).role(NAME_ROLE)).size().y,
-            _ => false,
-        };
         let row = self.row();
         let reach = cx.style.edge;
         // The bottom edge of a video row reaches into the row only; beside the divider it sits above the divider's hit
@@ -833,11 +862,13 @@ impl Component for TrackRow<'_> {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
             match self.track.detail.filter(|_| self.two_lines) {
-                // Two lines: the name in the upper half, the detail under it in the lower, each centred in its half.
+                // Two lines: the name on the first, beside the switches; the detail under it, reaching from the name's
+                // start to the headers' far end, as nothing else shares its line.
                 Some(detail) => {
-                    let middle = text.center().y;
-                    let upper = Rect::from_min_max(text.left_top(), Pos2::new(text.right(), middle));
-                    let lower = Rect::from_min_max(Pos2::new(text.left(), middle), text.right_bottom());
+                    let line = style.sizes.least;
+                    let upper = self.first_line(text, line);
+                    let (start, end) = if rtl { (headers.left() + style.pad, text.right()) } else { (text.left(), headers.right() - style.pad) };
+                    let lower = Rect::from_x_y_ranges(start..=end, upper.bottom()..=upper.bottom() + line);
                     draw.text(upper, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
                     draw.text(lower, &TextRun::new(detail).role(NAME_ROLE).elide());
                 }
@@ -850,10 +881,7 @@ impl Component for TrackRow<'_> {
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let face = match *look {
-                SwitchFace::Text => {
-                    let source = self.track.source_patch.map_or("", |patch| patch.source);
-                    ToggleButton::new(source.to_owned(), Bind::given(on)).size(ControlSize::Sm)
-                }
+                SwitchFace::Text => patch_face(self.track.source_patch.map_or("", |patch| patch.source), on),
                 SwitchFace::Icons(on_icon, off_icon) => ToggleButton::new(switch_name(&words, key), Bind::given(on))
                     .icon(IconSpec::svg(IconId::new(off_icon)))
                     .on_icon(IconSpec::svg(IconId::new(on_icon)))
