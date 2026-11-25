@@ -1,6 +1,6 @@
 //! Collections for the trials, written with the derives and nothing else of the library.
 
-use craft_behavior::{DisplayOrder, ItemSource, Selection, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, ScrollPos, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, ItemOutput, ListDrag, Outcome,
     Role, SelectMode,
@@ -165,6 +165,7 @@ pub struct List<'a> {
     props: ContainerProps,
     items: CollectionProps,
     selection: Option<Bind<'a, Selection<usize>>>,
+    scroll: Option<Bind<'a, ScrollPos>>,
     tree: bool,
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
@@ -178,6 +179,7 @@ impl<'a> List<'a> {
             props: ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill),
             items: CollectionProps::new().select(select),
             selection: None,
+            scroll: None,
             tree: false,
             sized: false,
             on_empty: None,
@@ -266,6 +268,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The trial holds the scroll.
+    pub fn scrolled(mut self, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
+
     /// The host's current item.
     pub fn current(mut self, key: usize) -> Self {
         self.items = self.items.current(Some(key));
@@ -291,6 +299,10 @@ impl Component for List<'_> {
 
     fn style(_: &StyleCx<'_>, _: ListStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

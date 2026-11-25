@@ -51,6 +51,15 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         f64::from(self.content.y - view)
     }
 
+    /// Places a bound distance from the end (`from_end`) as the offset that far from the end of a view `view` high, once
+    /// the pass knows its view; the offset the read step found becomes the one the binding held.
+    pub(super) fn place_from_end(&mut self, view: f32) {
+        if let (Some(distance), Some(read)) = (self.from_end.take(), self.from_end_at_read) {
+            let end = self.max_offset(view);
+            (self.offset, self.offset_at_read) = (end - distance, end - read);
+        }
+    }
+
     /// `offset` within the scroll range of a view `view` high; the end while the offset follows it.
     pub(super) fn in_range(&self, offset: f64, view: f32) -> f64 {
         let (least, most) = (self.min_offset(view), self.max_offset(view));

@@ -562,7 +562,9 @@ pub enum ContentAlign {
     /// The start: short content begins at the view's start.
     #[default]
     Start,
-    /// The end: short content sits against the view's end (a timeline's video tracks against the divider).
+    /// The end: short content sits against the view's end (a timeline's video tracks against the divider). A bound
+    /// scroll of a collection aligned to the end holds the rows' distance from their end along the scroll axis: 0
+    /// shows the end, and an end-anchored one follows it there.
     End,
 }
 

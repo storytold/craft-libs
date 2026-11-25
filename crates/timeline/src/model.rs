@@ -310,7 +310,8 @@ pub trait TimelineModel {
     }
 
     /// The vertical scroll of `pane`, in points: with `Some`, the panel binds the pane's scroll to
-    /// it instead of keeping it in its own memory.
+    /// it instead of keeping it in its own memory. The video pane's scroll is its distance from its
+    /// end (0 shows V1 against the divider); the other panes' is their offset from the start.
     fn pane_scroll(&mut self, pane: TrackPane) -> Option<&mut f32> {
         let _ = pane;
         None
