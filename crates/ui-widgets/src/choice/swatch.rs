@@ -5,15 +5,15 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _,
-    Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi,
+    Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, PaintShape, StrokeWidth, TextureCache, WellFill};
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
 use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
-use craft_behavior::{IconId, Metrics, Mixed, Sense, Value};
+use craft_behavior::{EditEvents, IconId, Metrics, Mixed, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
 use std::sync::Arc;
@@ -205,8 +205,10 @@ pub struct SwatchOutput {
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
     /// The state a toggle chip asks for on a click, Space or Enter: `Some(!on)`; `None` for a swatch that is not a
-    /// toggle chip or was not activated.
+    /// toggle chip, was not activated, or is read-only or disabled.
     pub toggled: Option<bool>,
+    /// The toggle chip's edit of its shown `bool` this pass: one `Set` to the state in `toggled`; empty otherwise.
+    pub events: EditEvents<bool>,
 }
 
 impl Outcome for SwatchOutput {
@@ -214,6 +216,11 @@ impl Outcome for SwatchOutput {
 
     fn response(&self) -> &Response {
         &self.response
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        crate::testing::StoryOutput::of_edit(&self.response, &self.events)
     }
 }
 
@@ -330,17 +337,12 @@ impl Swatch<()> {
 
 impl<T: Value + 'static> Swatch<T> {
     /// A toggle chip: `Some(on)` shows the filled well with the accent ring when on and the stroke ring when off, is
-    /// a toggle button whose shown `bool` is `on`, and a click, Space or Enter reports `Some(!on)` in
-    /// `SwatchOutput::toggled`. Not combined with `member`.
+    /// a toggle button whose shown `bool` is `on`, and a click, Space or Enter sets it to `!on`, reported in
+    /// `SwatchOutput::toggled` and as a `Set` in `SwatchOutput::events`. Not combined with `member`.
     #[must_use]
     pub fn toggled(self, on: Option<bool>) -> Self {
         debug_assert!(on.is_none() || self.member.is_none(), "a toggle chip is not a radio member");
         Swatch { toggle: on.map(Bind::given), ..self }
-    }
-
-    /// The chip's shown state; `None` for a swatch that is not a toggle chip.
-    fn on(&self) -> Option<bool> {
-        self.toggle.as_ref().and_then(Bind::value).copied()
     }
 
     /// Makes the swatch the member standing for `value` of the enclosing `RadioGroup<U>`.
@@ -441,6 +443,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
     const OVERLAYS: bool = false;
     const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::BUTTON, Role::LIST_BOX_OPTION];
     const DISABLED: DisabledLook = DisabledLook::Faded;
+    /// A toggle chip's state is one given `bool`, which has no mixed state.
+    const SINGLE_VALUE: bool = true;
     type Style = SwatchStyle;
     type Output = SwatchOutput;
 
@@ -493,6 +497,11 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchShape::Hexagon => cx.focus_shape(FocusShape::Polygon(hexagon(cx.rect))),
         }
         self.activation = cx.activation().filter(|_| cx.resolved.enabled);
+        // A toggle chip's activation flips its shown bool, as a `ToggleButton`'s does; a read-only chip refuses it.
+        if self.activation.is_some() && self.toggle.is_some() {
+            let on = cx.value().copied().unwrap_or(false);
+            cx.set(!on);
+        }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, bool>> {
@@ -547,7 +556,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             fill: &self.fill,
             face: self.face.as_ref(),
             // An off toggle chip shows its colour as the ring.
-            stroke: self.stroke || self.on() == Some(false),
+            stroke: self.stroke || cx.value() == Some(&false),
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: self.shape,
@@ -561,9 +570,10 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchFill::Color(color) => color.same().copied(),
             _ => None,
         };
-        let toggled = self.on().map(|on| !on).filter(|_| self.activation.is_some());
+        let events = cx.edit_response().events;
+        let toggled = events.value().copied();
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
-        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color, toggled }
+        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color, toggled, events }
     }
 }
 

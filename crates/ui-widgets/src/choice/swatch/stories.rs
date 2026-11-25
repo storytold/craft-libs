@@ -200,6 +200,17 @@ fn swatch_toggle_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::default().readout(format!("{off} off"))
 }
 
+/// One toggle chip whose state the story keeps from what the chip reports: a click, Space or Enter turns it off and on.
+#[story(Swatch<u8>, covers = [], title = "Swatch toggle chip")]
+fn swatch_toggle_chip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let on = data.value("on", true);
+    let output = Swatch::new("Red", PALETTE[0]).toggled(Some(*on)).show(ui);
+    if let Some(next) = output.toggled {
+        *on = next;
+    }
+    output.into()
+}
+
 /// A well and a line that counts its clicks.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_clicks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
