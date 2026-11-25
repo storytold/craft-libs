@@ -1113,11 +1113,17 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
             None => shown,
         }
     });
+    // A click on the shown tab picks it too: the strip keeps key focus where it was, so the pick is the host's only
+    // word that the user chose the panel.
     for event in strip.response.events {
-        if let crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } = event
-            && let Some(key) = keys.last()
-        {
-            row.sent.send(TabEvent::Picked(*key));
+        match event {
+            crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } => {
+                if let Some(key) = keys.last() {
+                    row.sent.send(TabEvent::Picked(*key));
+                }
+            }
+            crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked(key)),
+            _ => {}
         }
     }
     if let Some(dock) = row.dock {

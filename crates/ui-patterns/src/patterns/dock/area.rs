@@ -1396,8 +1396,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some(panel) = clicked {
             self.report.picked = Some(panel.clone());
         }
-        // The host's focus request picks its panel's tab as a click does; the user's click of the pass wins.
-        let picked = clicked.or(focus.filter(|panel| *panel != shown));
+        // The host's focus request picks its panel's tab as a click does; the user's click of the pass wins. A click on
+        // the shown tab is a pick for the host, and no change of the workspace.
+        let picked = match clicked {
+            Some(panel) => (panel != shown).then_some(panel),
+            None => focus.filter(|panel| *panel != shown),
+        };
         if let Some(panel) = picked {
             self.report.actions.push(Action::activate(panel.clone()));
         }
