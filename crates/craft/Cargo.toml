@@ -232,6 +232,7 @@ craft-sbs = { workspace = true, optional = true }
 ui = [
     "dep:craft-ui",
     "dep:egui",
+    "craft-audio?/ui",
     "craft-automation?/ui",
     "craft-browse?/ui",
     "craft-color-ui?/ui",
@@ -248,13 +249,13 @@ ui = [
     "craft-text?/ui",
     "craft-theme-store?/ui",
     "craft-timeline?/ui",
-    "craft-audio?/ui",
     "craft-update?/ui",
     "craft-window?/ui",
 ]
 screen-testing = [
     "ui",
     "craft-ui/testing",
+    "craft-audio?/screen-testing",
     "craft-automation?/screen-testing",
     "craft-browse?/screen-testing",
     "craft-color-ui?/screen-testing",
@@ -272,12 +273,12 @@ screen-testing = [
     "craft-theme-editor?/screen-testing",
     "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
-    "craft-audio?/screen-testing",
     "craft-update?/screen-testing",
 ]
 suite = [
     "screen-testing",
     "craft-ui/suite",
+    "craft-audio?/suite",
     "craft-automation?/suite",
     "craft-browse?/suite",
     "craft-color-ui?/suite",
@@ -295,7 +296,6 @@ suite = [
     "craft-theme-editor?/suite",
     "craft-theme-store?/suite",
     "craft-timeline?/suite",
-    "craft-audio?/suite",
     "craft-update?/suite",
 ]
 aaf = ["dep:craft-aaf"]
@@ -365,7 +365,7 @@ automation-agents = ["automation", "craft-automation/agents"]
 
 ber = ["dep:craft-ber"]
 
-browse = ["dep:craft-browse"]
+browse = ["dep:craft-browse", "keymap"]
 
 captions = ["dep:craft-captions"]
 captions-mov-text = ["captions", "craft-captions/mov-text"]

@@ -773,9 +773,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // The host's items keep its order in a row of their own, `space.gap.item` apart.
                 let items = || Row::new().gap(Gap::Item);
                 match (extra.as_mut(), end_share) {
-                    (Some(hook), None) => {
-                        items().show(ui, |ui, _| hook.run(ui, cx));
-                    }
+                    // At the start the items go straight into the header's own layout, `space.gap.item` apart like
+                    // the tab row after them: no component runs around them, so a settled header replays.
+                    (Some(hook), None) => hook.run(ui, cx),
                     // The items run once, in at most `share` of the line at its end: a row aligned to the end sets their
                     // row flush against the end parts, and the row's own width is what the tab row gives up.
                     (Some(hook), Some(share)) => {
