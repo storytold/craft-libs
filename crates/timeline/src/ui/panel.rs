@@ -760,6 +760,8 @@ impl Panes<'_, '_> {
                 None => lane,
             };
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
+            // V1, the last video row, stands against the divider.
+            let row = if side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
             match track_key(self.key, track) {
                 Some(key) => row.automation_key(key),
                 None => row,
