@@ -561,8 +561,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchFill::Color(color) => color.same().copied(),
             _ => None,
         };
-        let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
         let toggled = self.on().map(|on| !on).filter(|_| self.activation.is_some());
+        let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
         SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color, toggled }
     }
 }
