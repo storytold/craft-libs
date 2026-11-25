@@ -70,6 +70,19 @@ pub struct PickRequest {
     pub fallback: bool,
     /// The save makes the document a new file on the host page; other services ignore it.
     pub save_as: bool,
+    /// The browser answers with [`Picked::Handles`], files it holds and has not read; native services ignore it.
+    pub by_reference: bool,
+}
+
+/// A file the browser holds: its name and size, with no bytes read. `key` indexes the page table of craft-platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHandle {
+    /// The file's name.
+    pub name: String,
+    /// The file's size in bytes.
+    pub size: u64,
+    /// The index into the platform page table.
+    pub key: u64,
 }
 
 impl PickRequest {
@@ -86,6 +99,7 @@ impl PickRequest {
             suggested_extension: None,
             fallback: false,
             save_as: false,
+            by_reference: false,
         }
     }
 
@@ -158,6 +172,12 @@ impl PickRequest {
         self.save_as = on;
         self
     }
+
+    /// Asks the browser for handles ([`Picked::Handles`]) instead of file contents; native services ignore it.
+    pub fn by_reference(self) -> Self {
+        let _ = self;
+        todo!("pf.C5b")
+    }
 }
 
 /// The ticket of a pending pick; the answer carries it back.
@@ -192,6 +212,8 @@ pub enum Picked {
     /// A save the browser handed to the user as a download, under this file name. The page holds no
     /// file of the document, so it names nothing the app could reopen.
     Downloaded(String),
+    /// Files the browser holds and has not read, answering a request made [`by_reference`](PickRequest::by_reference).
+    Handles(Vec<FileHandle>),
 }
 
 impl Picked {
@@ -201,6 +223,7 @@ impl Picked {
             Picked::Paths(paths) => paths.first().cloned(),
             Picked::Saved { path, .. } => Some(path.clone()),
             Picked::Contents(files) => files.first().map(|(name, _)| PathBuf::from(name)),
+            Picked::Handles(handles) => handles.first().map(|handle| PathBuf::from(&handle.name)),
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => None,
         }
     }
@@ -220,6 +243,7 @@ impl Picked {
             Picked::Paths(paths) => paths.clone(),
             Picked::Saved { path, .. } => vec![path.clone()],
             Picked::Contents(files) => files.iter().map(|(name, _)| PathBuf::from(name)).collect(),
+            Picked::Handles(handles) => handles.iter().map(|handle| PathBuf::from(&handle.name)).collect(),
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
         }
     }

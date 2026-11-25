@@ -217,6 +217,14 @@ fn screenshot_params(mut params: Value) -> Value {
     }
 }
 
+/// A reply future over `rx` and the function that wakes it. The future reads `rx` when polled and otherwise parks its
+/// waker; the wake function wakes it after the sender sends or is dropped. A dropped sender resolves to
+/// `{"ok": false, "error": "request dropped"}`.
+pub fn reply(rx: std::sync::mpsc::Receiver<Value>) -> (std::sync::Arc<dyn Fn() + Send + Sync>, Pin<Box<dyn Future<Output = Value>>>) {
+    let _ = rx;
+    todo!("pf.C8")
+}
+
 /// A timer for one call: `fired` turns true `ms` milliseconds from now and wakes the call. Dropping
 /// it clears the timer (harmless once fired) and frees the timer's callback, so a call leaves
 /// nothing behind. The timer comes from `setTimeout` on the global object, reached through

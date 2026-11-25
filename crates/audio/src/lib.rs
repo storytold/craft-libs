@@ -90,6 +90,8 @@ pub mod sbc;
     feature = "flac-decode"
 ))]
 mod track;
+#[cfg(feature = "ui")]
+pub mod ui;
 #[cfg(feature = "vmd-decode")]
 pub mod vmd;
 #[cfg(any(feature = "vorbis-decode", feature = "vorbis-encode"))]
@@ -807,6 +809,14 @@ impl Default for EncodeOptions {
     fn default() -> Self {
         Self::new(EncodeFormat::Wav)
     }
+}
+
+/// The stories and trials this crate registers.
+#[cfg(feature = "screen-testing")]
+pub mod testing {
+
+    #[cfg(feature = "suite")]
+    craft_ui::registry!();
 }
 
 #[cfg(test)]

@@ -57,6 +57,13 @@ impl Folder {
         self.turkic
     }
 
+    /// `text` in upper case for the folder's locale: in a Turkic locale `i` maps to `İ` and `ı` to `I` first, otherwise
+    /// [`str::to_uppercase`].
+    pub fn to_upper(&self, text: &str) -> String {
+        let _ = text;
+        todo!("sh.C7")
+    }
+
     /// Whether the locale writes right to left, by its main script ([`direction`]); a locale with no script data is
     /// left to right.
     pub(crate) fn rtl(&self) -> bool {

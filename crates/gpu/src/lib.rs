@@ -19,6 +19,8 @@ mod job;
 mod provider;
 mod readback;
 mod registry;
+#[cfg(feature = "startup")]
+pub mod startup;
 
 #[cfg(test)]
 mod tests;
