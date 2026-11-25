@@ -52,6 +52,8 @@ impl NodeAction {
 
 /// Everything one node says, decided by `runtime::access`.
 pub(crate) struct NodeSpec {
+    /// The node's stable script name, written as the AccessKit author id.
+    pub author_id: Option<std::sync::Arc<str>>,
     pub role: NodeRole,
     pub rect: Option<Rect>,
     pub hidden: bool,
@@ -102,6 +104,7 @@ impl NodeSpec {
 
     pub(crate) fn new(role: NodeRole) -> Self {
         NodeSpec {
+            author_id: None,
             role,
             rect: None,
             hidden: false,
@@ -174,6 +177,9 @@ pub(crate) fn write_name(node: &mut accesskit::Node, text: &str) {
 
 fn write_identity(node: &mut accesskit::Node, spec: &NodeSpec) {
     node.set_role(spec.role);
+    if let Some(key) = &spec.author_id {
+        node.set_author_id(key.to_string());
+    }
     if let Some(rect) = spec.rect {
         node.set_bounds(bounds(rect));
     }

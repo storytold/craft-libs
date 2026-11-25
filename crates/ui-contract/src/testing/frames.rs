@@ -33,7 +33,7 @@ pub struct Frames {
     tree: Option<AccessTree>,
     ime: Option<fixture::ImeSeen>,
     copied: Vec<String>,
-    opened: Vec<(String, bool)>,
+    opened: Vec<crate::runtime::open::OpenRequest>,
     texts: Vec<fixture::PaintedText>,
     bounds: Vec<egui::Rect>,
     overshoot: Vec<f32>,
@@ -354,8 +354,8 @@ impl Frames {
         &self.copied
     }
 
-    /// Every URL the frames so far asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the frames so far made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         &self.opened
     }
 

@@ -157,6 +157,11 @@ pub struct FrameOutput {
     /// The components whose live preview ended because they stopped showing; the host ends the preview it holds for
     /// each id.
     pub ended_previews: Vec<egui::Id>,
+    /// The open requests of the passes since the last call, in order (`open::request_open`): the host runs each through
+    /// `open::run`.
+    pub opened: Vec<crate::runtime::open::OpenRequest>,
+    /// The late open failures since the last call (a `Reveal` worker's), each with its request and the error.
+    pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)>,
 }
 
 /// The per-frame and per-context state of the frame loop.
@@ -440,7 +445,7 @@ pub(crate) fn root_input(ctx: &Context) -> (WheelSpeed, AltCodePages) {
 }
 
 /// The frame's window-input policy; `Live` before the app sets any input.
-pub(crate) fn window_input(ctx: &Context) -> WindowInput {
+pub fn window_input(ctx: &Context) -> WindowInput {
     pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.window_input)).unwrap_or_default()
 }
 
@@ -465,6 +470,27 @@ pub(crate) fn in_pass(ctx: &Context) -> bool {
 /// in `FrameOutput::refused`. Public so an app's own widget refuses through the same channel.
 pub fn refuse(ctx: &Context) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.refused = true);
+}
+
+/// Queues an open request in the frame output (`FrameOutput::opened`).
+#[allow(dead_code)] // P3(platform-w6): pf.C11k
+pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {
+    let _ = (ctx, request);
+    todo!("pf.C11k")
+}
+
+/// Queues a late open failure in the frame output (`FrameOutput::open_failures`).
+#[allow(dead_code)] // P3(platform-w6): pf.C11k
+pub(crate) fn push_open_failure(ctx: &Context, request: crate::runtime::open::OpenRequest, error: String) {
+    let _ = (ctx, request, error);
+    todo!("pf.C11k")
+}
+
+/// Takes only `FrameOutput::opened`, leaving every other field for `take_output`.
+#[allow(dead_code)] // P3(platform-w6): pf.C11k
+pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenRequest> {
+    let _ = ctx;
+    todo!("pf.C11k")
 }
 
 /// Everything accumulated since the last call, across passes and discarded passes.

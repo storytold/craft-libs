@@ -438,6 +438,6 @@ impl<C: Component> PartsCx<'_, C> {
             .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
             .priority(HitPriority::new(HitLevel::Body, 1))
             .pointer_only("Page Up and Page Down scroll the region");
-        self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, span, min_thumb });
+        self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, ends: None, span, min_thumb });
     }
 }

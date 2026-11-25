@@ -49,6 +49,9 @@ pub struct InstallSpec {
     /// Where the context's background work (document faces, texture loads) runs while no host is installed; none
     /// runs it on `craft_host::default_jobs()`. A host's jobs come first.
     pub jobs: Option<Arc<dyn Jobs>>,
+    /// On wasm32, carry a dropped file the page can read only asynchronously by reference (`OsFile::handle`) instead of
+    /// reading its whole content. Without it every app keeps the byte read.
+    pub drops_by_reference: bool,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -91,6 +94,7 @@ impl InstallSpec {
             stories: false,
             clipboard: None,
             jobs: None,
+            drops_by_reference: false,
         }
     }
 

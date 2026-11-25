@@ -76,7 +76,17 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let clip = ui.clip_rect();
         for ((member, member_id, on, item_sense, prep), sensed) in prepared.drain(..).zip(sensed) {
             let Member { at, key, row, clip: row_clip, flags, position, renaming, openers, shown, .. } = member;
-            let node = run::MemberNode { owner: id, part: ITEM_NODE.at(key_hash(&key)), parent, position, flags, enabled: on, item_sense, reported };
+            let node = run::MemberNode {
+                owner: id,
+                part: ITEM_NODE.at(key_hash(&key)),
+                parent,
+                position,
+                flags,
+                enabled: on,
+                item_sense,
+                reported,
+                automation_key: None,
+            };
             ui.set_clip_rect(row_clip);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
             ui.set_clip_rect(clip);

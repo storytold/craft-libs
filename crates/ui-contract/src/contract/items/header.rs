@@ -504,7 +504,7 @@ impl Header {
         self.events.push(ColumnEvent::Sort { key: key.clone(), descending });
     }
 
-    fn resize(&mut self, key: &ColumnKey, width: f32, shown: f32) {
+    fn resize(&mut self, key: &ColumnKey, width: f32, shown: f32, settled: bool) {
         let width = width.max(self.min);
         if (width - shown).abs() <= f32::EPSILON {
             return;
@@ -519,7 +519,7 @@ impl Header {
                 None => self.memory.layout.widths.push((key.clone(), width)),
             }
         }
-        self.events.push(ColumnEvent::Resized { key: key.clone(), width });
+        self.events.push(ColumnEvent::Resized { key: key.clone(), width, settled });
     }
 
     /// Fits the column a double click on its edge asked for (`fit`) to `widest`, the widest of its cells among the
@@ -528,7 +528,7 @@ impl Header {
         let Some((key, shown)) = self.fit.take() else { return };
         let Some(at) = self.specs.iter().position(|spec| spec.key == key) else { return };
         let label = self.label_width(ui, env, at) + self.remove_side(at);
-        self.resize(&key, widest.max(label), shown);
+        self.resize(&key, widest.max(label), shown, true); // P3(project-w1): pj.P2
     }
 
     /// The width the remove control of the column at `at` takes from its cell: the header's height, or nothing for a
@@ -625,7 +625,7 @@ impl Header {
                             }
                         };
                         let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
-                        self.resize(&key, from + travel, rect.width());
+                        self.resize(&key, from + travel, rect.width(), false); // P3(project-w1): pj.P2
                     }
                     PressPhase::Release { .. } => {
                         if matches!(&self.memory.grab, Some(Grab { key: held, .. }) if *held == key) {
@@ -636,7 +636,7 @@ impl Header {
                         if let Some(Grab { key: held, from }) = self.memory.grab.take()
                             && held == key
                         {
-                            self.resize(&key, from, rect.width());
+                            self.resize(&key, from, rect.width(), true); // P3(project-w1): pj.P2
                         }
                     }
                     _ => {}
@@ -762,8 +762,8 @@ impl Header {
         let shown = self.cells[at].rect.width();
         while let Some((step, _)) = cx.core.intents.take_move() {
             match step {
-                NavMove::Forward => self.resize(&key, shown + self.step, shown),
-                NavMove::Back => self.resize(&key, shown - self.step, shown),
+                NavMove::Forward => self.resize(&key, shown + self.step, shown, true), // P3(project-w1): pj.P2
+                NavMove::Back => self.resize(&key, shown - self.step, shown, true),    // P3(project-w1): pj.P2
                 _ => {}
             }
         }
@@ -852,6 +852,7 @@ impl Header {
             .enumerate()
             .map(|(at, (cell, name))| HeaderCell {
                 part: HEADER.at(cell.hash),
+                column: &self.specs[cell.spec].key,
                 name,
                 rect: cell.rect,
                 clickable: self.specs[cell.spec].sortable && !self.hosted.contains(&self.specs[cell.spec].key),
@@ -859,7 +860,7 @@ impl Header {
                 sort: self.sort_of(&self.specs[cell.spec].key),
             })
             .collect();
-        report_header(ctx, id, cx.core.resolved.enabled, &cells);
+        report_header(ctx, id, cx.core.resolved.automation_key, cx.core.resolved.enabled, &cells);
         for cell in &self.cells {
             let (Some(rect), Some(remove)) = (cell.remove, &self.specs[cell.spec].remove) else { continue };
             let name = cx.core.env.resolve(&remove.name).as_str().to_owned();

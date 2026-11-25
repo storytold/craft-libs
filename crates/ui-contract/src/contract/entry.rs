@@ -34,6 +34,7 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<T> Entry<T> {
@@ -50,6 +51,7 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                key: None,
             })),
         }
     }
@@ -72,6 +74,14 @@ impl<T> Entry<T> {
             item.icon = Some(icon.into());
         }
         self
+    }
+
+    /// A stable key for the entry: the component that shows it names the entry's node `<owner key>.<key>`. A heading
+    /// or separator takes none.
+    #[must_use]
+    pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("sh.C3e")
     }
 
     /// A swatch of `color` before the label, in the icon's place (a guide colour, a matte colour). A separator has none.
@@ -168,6 +178,11 @@ impl<T> Entry<T> {
             Row::Item(item) => item.icon.as_ref(),
             Row::Heading(_) | Row::Separator => None,
         }
+    }
+
+    /// The key set with `key`; `None` for an unkeyed entry, a heading or a separator.
+    pub fn key_text(&self) -> Option<&str> {
+        todo!("sh.C3e")
     }
 
     /// Whether the entry can be picked; false for a separator.

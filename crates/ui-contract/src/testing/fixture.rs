@@ -443,8 +443,8 @@ impl Fixture {
         self.frames.copied()
     }
 
-    /// Every URL the fixture's frames asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the fixture's frames made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         self.frames.opened()
     }
 

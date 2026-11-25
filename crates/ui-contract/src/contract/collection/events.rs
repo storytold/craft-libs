@@ -176,6 +176,8 @@ pub enum ColumnEvent {
         key: ColumnKey,
         /// Its new width.
         width: f32,
+        /// False for each drag step, true where the gesture ends (release, each key step, double-click fit, cancel's restore).
+        settled: bool,
     },
     /// The user moved the column.
     #[non_exhaustive]

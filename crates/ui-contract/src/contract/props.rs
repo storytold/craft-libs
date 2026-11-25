@@ -39,6 +39,8 @@ pub struct Common {
     pub(crate) ltr_axis: bool,
     /// A leaf's `Props::sizing`; a container or collection keeps it in its `ContainerProps`.
     pub(crate) sizing: Option<Sizing>,
+    /// The stable script name of the component's node (`Props::automation_key`).
+    pub(crate) automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl Common {
@@ -64,6 +66,7 @@ impl Common {
             command_scope: None,
             ltr_axis: false,
             sizing: None,
+            automation_key: None,
         }
     }
 }
@@ -212,6 +215,17 @@ pub trait Props: Meta + Sized {
         self.common_mut(Internal::new()).doc_key = Some(key);
         self
     }
+
+    /// A stable script name for the component's node, reported as the AccessKit `author_id`; never shown or announced.
+    fn automation_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = (&self, key);
+        todo!("sh.C3a")
+    }
+
+    /// The key set with `automation_key`, for a composite that keys its parts.
+    fn automation_key_ref(&self) -> Option<&str> {
+        todo!("sh.C3a")
+    }
 }
 
 impl<T: Meta> Props for T {}
@@ -258,6 +272,8 @@ pub struct Resolved<'p> {
     /// The undo adapter's key for edits of this component.
     #[doc(hidden)]
     pub doc_key: Option<DocKey>,
+    /// `Common.automation_key`: the node's stable script name.
+    pub automation_key: Option<&'p str>,
     /// Step 1's resolved command: the bound command as the scopes above the component see it.
     pub(crate) command: Option<&'p crate::runtime::commands::ResolvedCommand>,
 }

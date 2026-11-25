@@ -164,6 +164,12 @@ impl WindowHost {
         injected::inject_release(&self.ctx, viewport, at, released);
     }
 
+    /// The paths of the file hover `viewport` holds (empty when none).
+    pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
+        let _ = viewport;
+        todo!("sh.C4c")
+    }
+
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
     /// for a pen: its pass reads the reading in place of the tablet's.
     pub fn inject_pointer(&self, viewport: ViewportId, step: InjectedPointer) {

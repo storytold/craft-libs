@@ -180,6 +180,18 @@ impl AccessTree {
         self.lookup(NodeId(key.0))?.description()
     }
 
+    /// The author id (automation key) of a node by key.
+    pub fn key_of(&self, node: NodeKey) -> Option<&str> {
+        let _ = node;
+        todo!("sh.C3c")
+    }
+
+    /// The nodes whose author id is `key`.
+    pub fn find_key(&self, key: &str) -> Vec<NodeKey> {
+        let _ = key;
+        todo!("sh.C3c")
+    }
+
     // fwk-subnode
     /// The keyboard shortcut a node by key lists.
     pub fn shortcut_of(&self, key: NodeKey) -> Option<&str> {

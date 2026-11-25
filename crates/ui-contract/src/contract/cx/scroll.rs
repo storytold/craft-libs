@@ -16,6 +16,22 @@ pub(super) fn thumb_covers_centre(track: Rect, thumb: Rect, axis: Axis) -> bool 
 #[doc(hidden)]
 pub const THUMB: u64 = 0;
 
+/// The index of a scroll bar's start arrow part (ui-canvas).
+#[doc(hidden)]
+pub const START_ARROW: u64 = 1;
+
+/// The index of a scroll bar's end arrow part (ui-canvas).
+#[doc(hidden)]
+pub const END_ARROW: u64 = 2;
+
+/// The index of the resize part at the start of the thumb (`ScrollSpan::resize_ends`).
+#[allow(dead_code)] // P3(widgets-w4): wd.C20
+pub(crate) const THUMB_START: u64 = 3;
+
+/// The index of the resize part at the end of the thumb (`ScrollSpan::resize_ends`).
+#[allow(dead_code)] // P3(widgets-w4): wd.C20
+pub(crate) const THUMB_END: u64 = 4;
+
 /// One axis's scroll bar, declared by `PartsCx::scroll`.
 pub(crate) struct ScrollDecl {
     pub key: PartKey,
@@ -23,6 +39,9 @@ pub(crate) struct ScrollDecl {
     pub rtl: bool,
     pub track: Rect,
     pub thumb: Rect,
+    /// The two resize end parts inside the thumb, with `span.resize_ends` set.
+    #[allow(dead_code)] // P3(widgets-w4): wd.C20
+    pub ends: Option<[Rect; 2]>,
     pub span: ScrollSpan,
     pub min_thumb: f32,
 }

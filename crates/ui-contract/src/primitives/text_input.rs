@@ -129,6 +129,12 @@ pub struct TextOptions {
     /// The key that submits a multi-line text: under `Enter`, plain, Cmd and Ctrl+Enter submit and Shift+Enter breaks
     /// the line.
     pub submit_key: SubmitKey,
+    /// Inline value: while a scrubbing part not in edit is hovered or scrubbing, the text shows an underline in its ink.
+    pub inline: bool,
+    /// Digits take tabular figures.
+    pub tabular: bool,
+    /// What Escape does to a draft: `Clear` clears and commits the empty text, `Keep` commits and gives up focus.
+    pub escape: craft_behavior::EscapeRule,
 }
 
 /// Which Enter chord submits a multi-line text.
@@ -175,6 +181,9 @@ impl Default for TextOptions {
             holds_drafts: false,
             whole_paste: None,
             submit_key: SubmitKey::CommandEnter,
+            inline: false,
+            tabular: false,
+            escape: craft_behavior::EscapeRule::Restore,
         }
     }
 }

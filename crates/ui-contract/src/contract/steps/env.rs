@@ -71,6 +71,7 @@ pub(crate) fn resolved<'p>(id: Id, step: &'p EnvStep, common: &'p Common) -> Res
         description: common.description.as_deref(),
         tooltip: common.tooltip.as_ref(),
         doc_key: common.doc_key,
+        automation_key: common.automation_key.as_deref(),
         command: step.command.as_deref(),
     }
 }

@@ -36,6 +36,13 @@ craft_ui::words! {
         hyphens: unit "units.hyphens" = "{n} hyphens";
         minutes: unit "units.minutes" = "{n} min";
         columns: unit "units.columns" = "{n} col";
+        frames: unit "units.frames" = "{n} fr";
+        frames_per_second: unit "units.framesPerSecond" = "{n} fps";
+        decibels: unit "units.decibels" = "{n} dB";
+        seconds_name: "units.secondsName" = "Seconds";
+        frames_name: "units.framesName" = "Frames";
+        frames_per_second_name: "units.framesPerSecondName" = "Frames/Second";
+        decibels_name: "units.decibelsName" = "Decibels";
         pixels_name: "units.pixelsName" = "Pixels";
         percent_name: "units.percentName" = "Percent";
         degrees_name: "units.degreesName" = "Degrees";
@@ -148,6 +155,14 @@ pub enum UnitKind {
     Letters,
     /// `{n} hyphens`: a hyphenation setting counted in hyphens.
     Hyphens,
+    /// `{n} s`.
+    Seconds,
+    /// `{n} fr`.
+    Frames,
+    /// `{n} fps`.
+    FramesPerSecond,
+    /// `{n} dB`.
+    Decibels,
 }
 
 impl UnitKind {
@@ -161,7 +176,7 @@ impl UnitKind {
         Self::ALL.get(tag as usize).copied()
     }
 
-    const ALL: [UnitKind; 22] = [
+    const ALL: [UnitKind; 26] = [
         UnitKind::Pixels,
         UnitKind::Percent,
         UnitKind::Degrees,
@@ -184,14 +199,19 @@ impl UnitKind {
         UnitKind::Ha,
         UnitKind::Letters,
         UnitKind::Hyphens,
+        UnitKind::Seconds,
+        UnitKind::Frames,
+        UnitKind::FramesPerSecond,
+        UnitKind::Decibels,
     ];
 
     /// The digits after the decimal mark a number of this kind shows by default, at most.
     pub const fn decimals(self) -> RangeInclusive<usize> {
         match self {
-            UnitKind::Pixels | UnitKind::Minutes | UnitKind::Letters | UnitKind::Hyphens => 0..=0,
-            UnitKind::Percent | UnitKind::Degrees | UnitKind::Points => 0..=1,
-            UnitKind::Q | UnitKind::Ha => 0..=2,
+            UnitKind::Pixels | UnitKind::Minutes | UnitKind::Letters | UnitKind::Hyphens | UnitKind::Frames => 0..=0,
+            UnitKind::Percent | UnitKind::Degrees | UnitKind::Points | UnitKind::Decibels => 0..=1,
+            UnitKind::Q | UnitKind::Ha | UnitKind::Seconds => 0..=2,
+            UnitKind::FramesPerSecond => 0..=3,
             UnitKind::Feet | UnitKind::Yards | UnitKind::Metres => 0..=4,
             UnitKind::Times
             | UnitKind::Centimetres
@@ -429,6 +449,10 @@ impl Units {
             UnitKind::Ha => words.ha.as_str(),
             UnitKind::Letters => words.letters.as_str(),
             UnitKind::Hyphens => words.hyphens.as_str(),
+            UnitKind::Seconds => words.seconds.as_str(),
+            UnitKind::Frames => words.frames.as_str(),
+            UnitKind::FramesPerSecond => words.frames_per_second.as_str(),
+            UnitKind::Decibels => words.decibels.as_str(),
         }
     }
 
@@ -458,6 +482,10 @@ impl Units {
             UnitKind::Ha => &words.ha_name,
             UnitKind::Letters => &words.letters_name,
             UnitKind::Hyphens => &words.hyphens_name,
+            UnitKind::Seconds => &words.seconds_name,
+            UnitKind::Frames => &words.frames_name,
+            UnitKind::FramesPerSecond => &words.frames_per_second_name,
+            UnitKind::Decibels => &words.decibels_name,
         };
         name.clone()
     }

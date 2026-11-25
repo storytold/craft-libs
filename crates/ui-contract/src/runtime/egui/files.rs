@@ -77,6 +77,7 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
                 path: file.path.clone(),
                 mime: file.mime.clone(),
                 bytes: None,
+                handle: None,
             })
             .collect::<Vec<_>>();
         (hovered, input.raw.dropped_files.clone())
@@ -106,12 +107,12 @@ fn at_once(file: &DroppedFileHandle) -> Option<OsFile> {
     let path = file.path();
     let name = name_of(path);
     if path.is_absolute() {
-        return Some(OsFile { name, path: Some(path.to_path_buf()), mime: String::new(), bytes: None });
+        return Some(OsFile { name, path: Some(path.to_path_buf()), mime: String::new(), bytes: None, handle: None });
     }
     let bytes = bytes_now(file)?;
     // A relative path whose bytes cannot be read is all the drop has: it is passed on, and opening it reports why it fails.
     let path = (bytes.is_none() && !path.as_os_str().is_empty()).then(|| path.to_path_buf());
-    Some(OsFile { name, path, mime: String::new(), bytes })
+    Some(OsFile { name, path, mime: String::new(), bytes, handle: None })
 }
 
 /// The bytes of a pathless dropped file, read now; none inside when the read fails.
@@ -135,7 +136,7 @@ fn read_later(ctx: &Context, viewport: ViewportId, files: Vec<DroppedFileHandle>
         wasm_bindgen_futures::spawn_local(async move {
             let bytes = file.bytes_async().await.ok();
             let name = name_of(file.path());
-            post(&ctx, viewport, bytes.map(|bytes| OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()) }));
+            post(&ctx, viewport, bytes.map(|bytes| OsFile { name, path: None, mime: String::new(), bytes: Some(bytes.into()), handle: None }));
         });
     }
 }

@@ -140,6 +140,9 @@ pub struct OsFile {
     pub mime: String,
     /// The file's content, on platforms that give no path; read only for a dropped file.
     pub bytes: Option<Arc<[u8]>>,
+    /// A dropped file the page holds by reference (`InstallSpec::drops_by_reference`, wasm32): no path and no bytes
+    /// until the app resolves the handle. `None` for every native drop.
+    pub handle: Option<craft_host::FileHandle>,
 }
 
 /// The payload of a drag that comes from the OS: files held over the window, then the files dropped. Targets take it

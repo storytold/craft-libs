@@ -16,6 +16,8 @@ pub(crate) struct Own<'a> {
     pub role: NodeRole,
     pub rect: Rect,
     pub label: &'a str,
+    /// `Resolved.automation_key`: reported as the node's author id.
+    pub automation_key: Option<&'a str>,
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
     pub tooltip: Option<&'a str>,
@@ -272,6 +274,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     relations.controls.extend(own.popups.iter().filter(|popup| popup.open).map(|popup| layer_root(popup.id)));
     let numeric = access.numeric.as_ref();
     let mut spec = NodeSpec::new(own.role);
+    spec.author_id = own.automation_key.map(std::sync::Arc::from);
     spec.rect = Some(own.rect);
     spec.hidden = name.hidden;
     spec.label = name.text.clone();

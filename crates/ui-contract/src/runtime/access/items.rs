@@ -10,6 +10,9 @@ use egui::{Context, Id, Rect};
 /// A header cell as step 16 reports it.
 pub(crate) struct HeaderCell<'a> {
     pub part: PartRef,
+    /// The column the cell heads: the cell's and its grip's keys name it.
+    #[allow(dead_code)] // P3(project-w1): pj.P32
+    pub column: &'a craft_behavior::ColumnKey,
     pub name: &'a str,
     pub rect: Rect,
     /// Activating the cell sorts.
@@ -21,7 +24,8 @@ pub(crate) struct HeaderCell<'a> {
 }
 
 /// The `ColumnHeader` sub-nodes of the collection `owner`. Every cell is a focus stop of the header's roving group.
-pub(crate) fn report_header(ctx: &Context, owner: Id, enabled: bool, cells: &[HeaderCell<'_>]) {
+pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, enabled: bool, cells: &[HeaderCell<'_>]) {
+    let _ = owner_key;
     for cell in cells {
         let mut node = SubNode::new(cell.part, Role::COLUMN_HEADER);
         node.name = Name::Text(cell.name.to_owned());

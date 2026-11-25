@@ -863,6 +863,9 @@ pub(crate) struct MemberNode {
     pub item_sense: Sense,
     /// The collection has a node this pass: the member's sub-node is written under it.
     pub reported: bool,
+    /// The item component's `Props::automation_key`, written as the author id of the member node.
+    #[allow(dead_code)] // P3(project-w1): pj.P33
+    pub automation_key: Option<std::sync::Arc<str>>,
 }
 
 /// What a member's show leaves for the collection: its output, and its tooltip while the pointer rests on it.

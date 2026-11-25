@@ -244,7 +244,9 @@ pub enum Released {
     Button(PointerButton),
     /// One key.
     Key(Key),
-    /// Every held button and key (also those held with no key event), and the held modifiers.
+    /// The held file hover, ended without a drop.
+    Files,
+    /// Every held button and key (also those held with no key event), the held modifiers and the held file hover.
     All,
 }
 
@@ -518,12 +520,12 @@ pub(crate) fn inject_release(ctx: &Context, viewport: ViewportId, at: Option<Pos
         let buttons: Vec<egui::PointerButton> = match released {
             Released::Button(button) => egui_button(button).into_iter().filter(|b| request.held.buttons.contains(b)).collect(),
             Released::All => request.held.buttons.clone(),
-            Released::Key(_) => Vec::new(),
+            Released::Key(_) | Released::Files => Vec::new(),
         };
         let keys: Vec<egui::Key> = match released {
             Released::Key(key) => Some(key.to_egui()).into_iter().filter(|k| request.held.keys.contains(k)).collect(),
             Released::All => request.held.keys.clone(),
-            Released::Button(_) => Vec::new(),
+            Released::Button(_) | Released::Files => Vec::new(),
         };
         let at = at.and_then(finite).or(request.held.pos);
         if let Some(at) = at

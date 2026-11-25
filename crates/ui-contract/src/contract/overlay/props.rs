@@ -332,6 +332,12 @@ impl Overlay {
         overlay
     }
 
+    /// A passive card at `edge` of `body`, placed as a toast is but with no focus: every pointer event passes through it.
+    pub fn status(body: Rect, edge: Align2) -> Overlay {
+        let _ = (body, edge);
+        todo!("au.C27f")
+    }
+
     /// A floating panel or document window: a window-rank layer that is a pane of the app. F6 reaches it and Escape
     /// does not close it.
     pub fn floating() -> Overlay {
