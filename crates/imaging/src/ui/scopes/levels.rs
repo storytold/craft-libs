@@ -18,12 +18,21 @@ pub struct LevelFrame<'a> {
     pub levels: usize,
     /// 1 for a waveform; 3 for an RGB or YUV parade; 4 for an RGB parade with white.
     pub channels: usize,
+    /// The producer's revision of the counts: the plot re-uploads its texture when it moves.
+    pub revision: u64,
 }
 
 impl<'a> LevelFrame<'a> {
-    /// The counts of `columns × levels` cells for each of `channels` panels.
+    /// The counts of `columns × levels` cells for each of `channels` panels, at revision 0.
     pub const fn new(counts: &'a [u32], columns: usize, levels: usize, channels: usize) -> Self {
-        LevelFrame { counts, columns, levels, channels }
+        LevelFrame { counts, columns, levels, channels, revision: 0 }
+    }
+
+    /// The producer's revision of the counts.
+    #[must_use]
+    pub const fn revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
     }
 }
 

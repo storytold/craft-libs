@@ -482,6 +482,11 @@ impl FooterButton {
         self
     }
 
+    /// The key part set with `key`, the button's identity for `Dialog::on_pick`; `None` for an unkeyed button.
+    pub fn part(&self) -> Option<&str> {
+        todo!("pj.P34")
+    }
+
     /// The meaning of the button.
     pub const fn role(&self) -> DialogRole {
         self.role

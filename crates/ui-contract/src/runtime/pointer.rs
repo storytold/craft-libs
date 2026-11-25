@@ -1202,6 +1202,29 @@ pub fn shapes_at(ctx: &Context, at: Pos2) -> Vec<(Id, Option<PartRef>)> {
     })
 }
 
+/// The owner and part a press at `at` would grab in the last pass, ranked by the runtime's own hit priorities (the
+/// sibling of [`shapes_at`], which lists every shape unranked).
+pub fn press_winner_at(ctx: &Context, at: Pos2) -> Option<(Id, Option<PartRef>)> {
+    let _ = (ctx, at);
+    todo!("uc.PRESS-WINNER")
+}
+
+/// The open press a descendant of an owner holds: its part and where it started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldPress {
+    /// The part the press holds.
+    pub part: Option<PartRef>,
+    /// Where the press started, in screen points.
+    pub origin: Pos2,
+}
+
+/// The open press held by a descendant of `owner`, with its part and start, beside [`active_part`]; `None` when no
+/// press is held there.
+pub fn held_press_in(ctx: &Context, owner: Id) -> Option<HeldPress> {
+    let _ = (ctx, owner);
+    todo!("uc.HELD-PRESS")
+}
+
 /// The part of `owner` holding the pointer's hover or an open press in this viewport.
 ///
 /// An open press keeps its part while the pointer moves away. A press open at the start of the pass keeps its part

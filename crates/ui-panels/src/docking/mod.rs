@@ -275,6 +275,10 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// preview", "Resize timeline".
     #[prop(into)]
     divider_label: Option<Label>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w4): sh.C19
+    source_key: Option<&'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
 }
@@ -283,7 +287,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// A split area named `label` over `layout`, sized by `rules`. A mixed layout shows no handles.
     pub fn new(label: impl Into<Label>, layout: Bind<'a, Layout<P>>, rules: FrameRules<'a, P>) -> Self {
         let props = ContainerProps::new().arena(true).sizing(Sizing::Fill).pad(Pad::None);
-        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, declared: Vec::new() }.label(label)
+        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, source_key: None, declared: Vec::new() }.label(label)
     }
 
     /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first

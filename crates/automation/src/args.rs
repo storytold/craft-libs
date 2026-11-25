@@ -185,6 +185,12 @@ impl ControlOptions {
         crate::security::server_token(self.token.as_deref(), self.token_file.as_deref())
     }
 
+    /// The token the options name: the supplied one (validated) or an existing token file's content; neither given, or a
+    /// missing file, is an error. Never generates or writes a token.
+    pub fn given_server_token(&self) -> Result<String, AutomationError> {
+        crate::security::given_server_token(self.token.as_deref(), self.token_file.as_deref())
+    }
+
     /// The line the app prints to stderr about the token, without the app's name prefix or a
     /// trailing newline: `control token file: <path>`, `control token: <t>` for a generated
     /// one, `using supplied control token` otherwise. The token is printed only when the app

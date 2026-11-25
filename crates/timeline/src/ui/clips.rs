@@ -142,6 +142,21 @@ pub fn eased_thumbnail_tiles(
     todo!("tl.T26")
 }
 
+/// The kind of trim an edge grab makes under `tool`: Selection by [`selection_trim`], Ripple, Rolling (a Roll with no
+/// partner is a Trim), Rate Stretch and Remix by their own kinds; other tools `None`.
+pub fn edge_trim(
+    tool: TimelineTool,
+    cmd: bool,
+    shift: bool,
+    no_modifier: bool,
+    distance: f32,
+    has_partner: bool,
+    zones: &EdgeZones,
+) -> Option<TrimKind> {
+    let _ = (tool, cmd, shift, no_modifier, distance, has_partner, zones);
+    todo!("tl.T22a")
+}
+
 /// How a video clip's thumbnails are laid out (Premiere's Video Thumbnails display setting).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]

@@ -102,6 +102,18 @@ pub trait DockPanels<P> {
     /// before its tab strip (the default shows none). It does not run for a group whose `group_view` took it.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// The script name the host gives the access node of `source` (a tab, a group bar, a grip, a divider); the default
+    /// has none.
+    fn source_key(&self, _source: &super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
+    /// The script name the host gives the panel-menu button of the group whose active panel is `panel`; the default has
+    /// none.
+    fn menu_key(&self, _panel: &P) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
     /// Where the host's `group_header` items sit in the header of the group holding `panels`, whose tab `active` is
     /// selected: `Start` (the default) before the tab strip, `End` after it.
     fn header_place(&self, _panels: &[P], _active: usize) -> HeaderPlace {

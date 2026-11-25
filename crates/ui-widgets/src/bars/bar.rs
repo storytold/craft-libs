@@ -64,6 +64,8 @@ pub struct BarOutput {
     pub committed: bool,
     /// The cancel button was clicked.
     pub cancelled: bool,
+    /// The bar's own surface was clicked, where no member took the click.
+    pub surface_clicked: bool,
 }
 
 impl Outcome for BarOutput {
@@ -281,7 +283,7 @@ impl Component for Bar<'_> {
                 BarCommands::Cancel => self.cancelled = true,
             }
         }
-        BarOutput { response: cx.response.clone(), committed: self.committed, cancelled: self.cancelled }
+        BarOutput { response: cx.response.clone(), committed: self.committed, cancelled: self.cancelled, surface_clicked: false }
     }
 }
 

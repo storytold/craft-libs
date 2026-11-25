@@ -14,7 +14,7 @@ use egui::Ui;
 #[derive(Pattern, Props)]
 pub struct SurroundPanner<'a> {
     label: Label,
-    point: Bind<'a, [f64; 2]>,
+    point: Bind<'a, [Mixed<f64>; 2]>,
     /// The Center level, edited in an inline field.
     #[prop]
     center: Option<Bind<'a, f64>>,
@@ -28,8 +28,7 @@ pub struct SurroundPanner<'a> {
 
 impl<'a> SurroundPanner<'a> {
     /// A panner named `label` editing `point`.
-    // Chosen in stage 1 (the contract gives no `new`); writers confirm.
-    pub fn new(label: impl Into<Label>, point: Bind<'a, [f64; 2]>) -> Self {
+    pub fn new(label: impl Into<Label>, point: Bind<'a, [Mixed<f64>; 2]>) -> Self {
         let _ = (label.into(), point);
         todo!("au.C15")
     }

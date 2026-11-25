@@ -100,6 +100,8 @@ pub struct BinItem {
     pub range: Option<(f32, f32)>,
     /// The tooltip of the status mark and of the tile: the status words alone when `None`.
     pub status_tip: Option<Label>,
+    /// The app's name for `label_color`: the colour-label chip's name in the List view and the tile's label name.
+    pub label_name: Option<Label>,
 }
 
 /// The app's project, read only. Every call is cheap: the bin reads it for the rows it builds.
@@ -630,6 +632,12 @@ where
     pub fn item_key(self, key: impl Fn(&K) -> String + 'a) -> Self {
         let _ = (self, key);
         todo!("pj.P27")
+    }
+
+    /// Scrolls the item of `key` into view once, in whichever view shows.
+    pub fn reveal(self, key: Option<K>) -> Self {
+        let _ = (self, key);
+        todo!("pj.P36")
     }
 }
 

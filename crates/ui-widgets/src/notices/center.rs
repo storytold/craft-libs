@@ -43,6 +43,10 @@ pub struct PostedNotice {
     /// The message under the title: a title and a message on one card.
     #[prop(into)]
     message: Option<String>,
+    /// The script name of the toast card; its action and close are parts of it.
+    automation_key: Option<std::sync::Arc<str>>,
+    /// The part name of the notice's own action under the card's key.
+    action_key: &'static str,
 }
 
 impl PostedNotice {
@@ -57,7 +61,23 @@ impl PostedNotice {
             progress: None,
             action: None,
             message: None,
+            automation_key: None,
+            action_key: "action",
         }
+    }
+
+    /// The script name of the toast card: the card is `key`, its action `<key>.<action part>` and its close `<key>.close`.
+    #[must_use]
+    pub fn automation_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("sh.C21")
+    }
+
+    /// The part name of the notice's own action under the card's key (default `action`).
+    #[must_use]
+    pub fn action_key(self, part: &'static str) -> Self {
+        let _ = part;
+        todo!("sh.C21")
     }
 }
 

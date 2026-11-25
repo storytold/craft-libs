@@ -3,7 +3,7 @@
 use craft_behavior::EditEvents;
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
-use craft_ui::contract::{Bind, Outcome, Pattern, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
@@ -36,7 +36,7 @@ struct Session {
 /// - A caller that draws its own opener (a gradient stop) hands it over with [`anchor`](ColorPopover::anchor); the
 ///   caller closes the popover by writing `false` to the binding it gave.
 #[must_use = "show the popover with `show`"]
-#[derive(Pattern)]
+#[derive(Pattern, Props)]
 pub struct ColorPopover<'a> {
     label: Label,
     value: Bind<'a, PickedColor>,

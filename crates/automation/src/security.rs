@@ -345,6 +345,13 @@ fn create_token_file(path: &Path, token: &str) -> Result<(), AutomationError> {
     writeln!(file, "{token}").map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))
 }
 
+/// The given server token: `supplied` (validated) or an existing `token_file`'s content, read with the file checks of
+/// [`server_token`]. Neither given, or a missing file, is an error; it never generates or writes a token.
+pub fn given_server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
+    let _ = (supplied, token_file);
+    todo!("pf.C13")
+}
+
 /// The server's token, lower-cased. Both given is
 /// `BadRequest("use either a control token or a control token file, not both")`. `supplied` is
 /// validated. Neither given: a generated token. A `token_file` that exists is read: it must be a

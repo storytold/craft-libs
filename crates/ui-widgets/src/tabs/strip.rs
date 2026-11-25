@@ -507,6 +507,23 @@ impl<K> TabRoles<'_, K> {
     }
 }
 
+/// The key of the overflow list's entry of the tab of a key: `TabStrip::entry_key`.
+pub struct TabEntryKeys<'a, K>(Box<dyn Fn(&K) -> Option<std::sync::Arc<str>> + 'a>);
+
+impl<'a, K> TabEntryKeys<'a, K> {
+    /// The keys `keys` gives.
+    pub fn new(keys: impl Fn(&K) -> Option<std::sync::Arc<str>> + 'a) -> Self {
+        TabEntryKeys(Box::new(keys))
+    }
+}
+
+impl<K> TabEntryKeys<'_, K> {
+    #[doc(hidden)]
+    pub fn key(&self, key: &K) -> Option<std::sync::Arc<str>> {
+        (self.0)(key)
+    }
+}
+
 /// A strip of tabs: one Tab stop, arrows move the lead without showing its tab, a click, Space or Enter shows the tab,
 /// Enter and a double click activate, Cmd/Ctrl+] and [ (or a drag) move the tab later and earlier, Shift to the ends, the menu key
 /// asks for the tab's context menu.
@@ -553,6 +570,10 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The role of each tab, an input of the fit: contextual tabs are kept ahead of plain tabs.
     #[prop(func = "Fn(&K) -> TabRole")]
     roles: Option<TabRoles<'a, K>>,
+    /// The key of each tab's entry in the overflow list, which names the entry's node `<strip key>.list.<key>`.
+    #[prop(func = "Fn(&K) -> Option<std::sync::Arc<str>>")]
+    #[allow(dead_code)] // P3(timeline-w8): tl.T54
+    entry_key: Option<TabEntryKeys<'a, K>>,
     /// What the strip takes from drags that did not start in it, in order.
     drops: Vec<DropKind<'a, K>>,
     /// Where the strip's own drag may land: the test gets the drag, the tab under the pointer and the position before which the
@@ -610,6 +631,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             can_drag: None,
             can_close: None,
             roles: None,
+            entry_key: None,
             drops: Vec::new(),
             accepts: None,
             trailing: &[],

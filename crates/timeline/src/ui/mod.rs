@@ -43,7 +43,7 @@ pub mod waveform;
 pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleWords};
 pub use clips::{
     ClipContent, ClipFace, ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LineOwner, ThumbnailMode, TimelineTool, eased_thumbnail_tiles,
-    thumbnail_tiles,
+    edge_trim, thumbnail_tiles,
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
@@ -59,7 +59,7 @@ pub use markers::{
     MarkerStripOutput, MarkerWords,
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
-pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TrackSwitch};
+pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};
 pub use preview::{FrameFit, FramePreview, frame_rect};
 pub use property_rows::{
     Cell, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,

@@ -1,11 +1,12 @@
 //! [`AngleGrid`]: one letterboxed picture split into press cells with captions, for a multi-camera monitor.
 
 use craft_behavior::Metrics;
-use craft_ui::contract::{Bind, Common, Component, Cx, Outcome, Role};
+use craft_ui::contract::{Bind, Common, Component, Cx, Outcome, Pattern, Props, Role};
 use craft_ui::patterns::form_dialogs::PagerStep;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{Response, TextureId, Vec2};
+use egui::{Response, TextureId, Ui, Vec2};
+use std::sync::Arc;
 
 /// One cell of an [`AngleGrid`].
 #[derive(Clone, Debug, PartialEq)]
@@ -74,12 +75,11 @@ impl Outcome for AngleGridOutput {
 
 /// One letterboxed picture split into press cells with captions; the active cell is outlined warn (bad while recording),
 /// arrows rove the cells, and Enter presses the focused one.
+#[must_use = "show the grid with `show`"]
 #[allow(dead_code)] // P3(monitors-w6): mn.M11
-#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(content_painter)]
+#[derive(Pattern, Props)]
 pub struct AngleGrid<'a> {
-    #[common]
-    common: Common,
+    label: Label,
     cells: &'a [AngleCell],
     cols: usize,
     rows: usize,
@@ -98,6 +98,7 @@ pub struct AngleGrid<'a> {
     /// The armed flag of the Record chip; without it no chip shows.
     #[prop]
     record: Option<Bind<'a, bool>>,
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a> AngleGrid<'a> {
@@ -106,14 +107,39 @@ impl<'a> AngleGrid<'a> {
         let _ = (label, cells, cols, rows);
         todo!("mn.M11")
     }
+
+    /// The grid's script name; its cells are keyed under it.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Shows the grid.
+    pub fn show(self, ui: &mut Ui) -> AngleGridOutput {
+        let _ = (self, ui);
+        todo!("mn.M11")
+    }
 }
 
-impl Component for AngleGrid<'_> {
+/// The painted cells of an [`AngleGrid`].
+#[allow(dead_code)] // P3(monitors-w6): mn.M11
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(content_painter)]
+struct AngleCells<'a> {
+    #[common]
+    common: Common,
+    cells: &'a [AngleCell],
+    cols: usize,
+    rows: usize,
+}
+
+impl Component for AngleCells<'_> {
     const ROLE: Role = Role::GROUP;
     type Style = AngleGridStyle;
     type Output = AngleGridOutput;
 
-    fn style(cx: &StyleCx<'_>, key: AngleGridStyleKey) -> AngleGridStyle {
+    fn style(cx: &StyleCx<'_>, key: AngleCellsStyleKey) -> AngleGridStyle {
         let _ = (cx, key);
         todo!("mn.M11")
     }

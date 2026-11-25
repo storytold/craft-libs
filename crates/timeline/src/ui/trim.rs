@@ -1,10 +1,11 @@
 //! [`TrimMonitor`]: the two pictures of a trim, with the moving side outlined, the counters and the buttons.
 
 use craft_behavior::Metrics;
-use craft_ui::contract::{Common, Component, Cx, Outcome, Role};
+use craft_ui::contract::{Common, Component, Cx, Outcome, Pattern, Props, Role};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{Response, TextureId, Vec2};
+use egui::{Response, TextureId, Ui, Vec2};
+use std::sync::Arc;
 
 use super::DragEvent;
 use crate::clips::TrimKind;
@@ -107,12 +108,11 @@ impl Outcome for TrimMonitorOutput {
 
 /// Two pictures with headers, the moving side outlined in the tone of the trim (bad for ripple, warn for every other
 /// kind), the counters and the buttons. A horizontal drag reports whole frames with the part it began on.
+#[must_use = "show the monitor with `show`"]
 #[allow(dead_code)] // P3(monitors-w7): mn.M12
-#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(content_painter)]
+#[derive(Pattern, Props)]
 pub struct TrimMonitor<'a> {
-    #[common]
-    common: Common,
+    label: Label,
     outgoing: TrimPicture,
     incoming: TrimPicture,
     side: TrimSide,
@@ -129,6 +129,7 @@ pub struct TrimMonitor<'a> {
     /// Whether Play Around is playing.
     #[prop]
     playing_around: bool,
+    automation_key: Option<Arc<str>>,
     _lifetime: std::marker::PhantomData<&'a ()>,
 }
 
@@ -138,14 +139,36 @@ impl<'a> TrimMonitor<'a> {
         let _ = (label, outgoing, incoming, side, kind);
         todo!("mn.M12")
     }
+
+    /// The monitor's script name; each child is keyed `<key>.<part>`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Shows the monitor.
+    pub fn show(self, ui: &mut Ui) -> TrimMonitorOutput {
+        let _ = (self, ui);
+        todo!("mn.M12")
+    }
 }
 
-impl Component for TrimMonitor<'_> {
+/// The drag leaf of a [`TrimMonitor`]: the pictures' parts a horizontal drag begins on.
+#[allow(dead_code)] // P3(monitors-w7): mn.M12
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(content_painter)]
+struct TrimDrag {
+    #[common]
+    common: Common,
+}
+
+impl Component for TrimDrag {
     const ROLE: Role = Role::GROUP;
     type Style = TrimMonitorStyle;
     type Output = TrimMonitorOutput;
 
-    fn style(cx: &StyleCx<'_>, key: TrimMonitorStyleKey) -> TrimMonitorStyle {
+    fn style(cx: &StyleCx<'_>, key: TrimDragStyleKey) -> TrimMonitorStyle {
         let _ = (cx, key);
         todo!("mn.M12")
     }

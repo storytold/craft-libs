@@ -574,6 +574,13 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
         Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| targets.at(at))).flatten()
     }
 
+    /// The active panel of the group registered on the top layer at `at`, from the registry `resolve` reads; layer-aware,
+    /// so a floating group wins over a docked one under it.
+    pub fn panel_at(ctx: &Context, dock: Id, at: Pos2) -> Option<P> {
+        let _ = (ctx, dock, at);
+        todo!("sh.C19c")
+    }
+
     /// The rect of a group in the dock `dock` as the previous pass showed it, by the side spots it registered (a
     /// [`DockSpot::Group`] applies to its group's rect); `in_group` tells the group's panels. `None` outside a pass
     /// and for a group that registered no side spots, such as a minimized one.

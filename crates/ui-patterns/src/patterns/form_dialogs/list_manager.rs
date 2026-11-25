@@ -34,6 +34,7 @@ craft_ui::words! {
         edit: "listManager.edit" = "Edit";
         create: "listManager.create" = "Create";
         delete: "listManager.delete" = "Delete";
+        rename: "listManager.rename" = "Rename";
         options: "listManager.options" = "Options…";
         description: "listManager.description" = "Description";
     }
@@ -149,6 +150,13 @@ impl ListManagerAction {
     /// Delete, enabled on an entry, keeping the dialog open for the app's confirmation; the Delete key runs it.
     pub fn delete(words: &ListManagerWords) -> Self {
         Self::new(DELETE, words.delete.clone(), ActionEnabled::OnEntry { kind: None }).keeps_open()
+    }
+
+    /// The standard rename action (id [`ListManagerChoice::RENAME`]): it starts the named entry's in-place rename and
+    /// keeps the dialog open.
+    pub fn rename(words: &ListManagerWords) -> Self {
+        let _ = words;
+        todo!("sh.C9")
     }
 
     /// Tells `reason` while the button is disabled.

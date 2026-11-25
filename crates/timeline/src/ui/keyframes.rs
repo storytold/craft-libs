@@ -484,6 +484,7 @@ impl Component for KeyframeLane<'_> {
             marquee: None,
             marquee_ended: false,
             snapped_at: None,
+            places: Vec::new(),
         }
     }
 }
@@ -560,6 +561,8 @@ pub struct KeyframeLaneOutput {
     pub marquee_ended: bool,
     /// Where a key drag snapped this pass.
     pub snapped_at: Option<Tick>,
+    /// The key positions the lane drew this pass, for the owner to pass to `KeyGroup::resolve`.
+    pub places: Vec<(KeyframeId, Rect)>,
 }
 
 /// The keys of every lane in one view: one drag group, one clamp, one set of snap targets and one delta.

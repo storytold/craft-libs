@@ -45,9 +45,18 @@ pub struct DocumentTab<D> {
     pub movable: bool,
     /// The tab's own automation key, on its member node; its close button is `<key>.close`.
     pub key: Option<std::sync::Arc<str>>,
+    /// The tab's part in the overflow list: its entry is `<strip key>.list.<list key>`.
+    pub list_key: Option<std::sync::Arc<str>>,
 }
 
 impl<D> DocumentTab<D> {
+    /// The tab's part in the overflow list, `<strip key>.list.<list key>`.
+    #[must_use]
+    pub fn list_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("tl.T54")
+    }
+
     /// The tab's own automation key (`key`), on its member node; its close button is `<key>.close`.
     #[must_use]
     pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
@@ -69,6 +78,7 @@ impl<D> DocumentTab<D> {
             tooltip: None,
             movable: true,
             key: None,
+            list_key: None,
         }
     }
 

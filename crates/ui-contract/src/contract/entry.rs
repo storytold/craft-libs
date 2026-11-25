@@ -35,6 +35,7 @@ struct Item<T> {
     checked: bool,
     stepped: bool,
     key: Option<std::sync::Arc<str>>,
+    full_key: Option<std::sync::Arc<str>>,
 }
 
 impl<T> Entry<T> {
@@ -52,6 +53,7 @@ impl<T> Entry<T> {
                 checked: false,
                 stepped: true,
                 key: None,
+                full_key: None,
             })),
         }
     }
@@ -80,6 +82,14 @@ impl<T> Entry<T> {
     /// or separator takes none.
     #[must_use]
     pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("sh.C3e")
+    }
+
+    /// A whole key for the entry: the component that shows it names the entry's node `key` as it is, with no owner
+    /// key before it. A heading or separator takes none.
+    #[must_use]
+    pub fn full_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
         let _ = key;
         todo!("sh.C3e")
     }
@@ -182,6 +192,11 @@ impl<T> Entry<T> {
 
     /// The key set with `key`; `None` for an unkeyed entry, a heading or a separator.
     pub fn key_text(&self) -> Option<&str> {
+        todo!("sh.C3e")
+    }
+
+    /// The whole key set with `full_key`; `None` for an entry without one, a heading or a separator.
+    pub fn full_key_text(&self) -> Option<&str> {
         todo!("sh.C3e")
     }
 

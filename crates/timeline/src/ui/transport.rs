@@ -275,6 +275,8 @@ pub struct TransportBar<'a> {
     #[prop]
     #[allow(dead_code)] // P3(audio-w5): mn.M9
     ids: &'a [(TransportButton, &'a str)],
+    #[allow(dead_code)] // P3(audio-w5): mn.M9
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> TransportBar<'a> {
@@ -291,7 +293,15 @@ impl<'a> TransportBar<'a> {
             toggled: &[],
             reset_to: TransportBarSettings::default(),
             ids: &[],
+            automation_key: None,
         }
+    }
+
+    /// The bar's script name; each button is `<key>.<id>`, its More button `<key>.more`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// A group filling the bar's start region.

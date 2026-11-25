@@ -403,6 +403,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     #[prop]
     #[allow(dead_code)] // P3(shell-w4): tl.T53
     menu_at: Option<Pos2>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w4): sh.C19
+    source_key: Option<&'a dyn Fn(&super::sources::SourceKind<P>) -> Option<Arc<str>>>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
     reported: Reported,
@@ -439,6 +443,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             extra: None,
             footer: None,
             menu_at: None,
+            source_key: None,
             size: Vec2::ZERO,
             reported: Reported::default(),
         }

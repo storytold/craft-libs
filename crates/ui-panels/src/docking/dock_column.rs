@@ -205,6 +205,10 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<f32>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w4): sh.C19
+    source_key: Option<&'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>>,
     /// The plan `parts` laid out this pass, which update, paint and access read.
     laid: Option<Plan>,
     resized: Vec<(P, f32)>,
@@ -229,6 +233,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             arrow: ColumnArrow::Collapse,
             within: Rect::NOTHING,
             card: None,
+            source_key: None,
             laid: None,
             resized: Vec::new(),
             width: None,

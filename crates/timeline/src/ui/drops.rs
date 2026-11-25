@@ -31,6 +31,8 @@ pub struct DropHover<'p, P> {
     pub op: DropOperation,
     /// The pointer.
     pub pointer: Pos2,
+    /// The modifiers held in the running pass.
+    pub mods: craft_keymap::Mods,
 }
 
 /// What a host's rule draws for a hovering drop: bands, an outline, a span with its cut, or a placeholder.
@@ -147,6 +149,8 @@ pub struct TimelineDrop<P> {
     pub at: Tick,
     /// The operation the modifiers asked for.
     pub op: DropOperation,
+    /// The modifiers held at the release.
+    pub mods: craft_keymap::Mods,
 }
 
 /// Registers a drop target for payloads of type `P` over `area`: its `accept` builds the [`DropHover`] and runs `rule`

@@ -81,6 +81,14 @@ impl std::fmt::Display for Panicked {
 
 impl std::error::Error for Panicked {}
 
+impl Panicked {
+    /// The panic a caught `payload` carries: its message decoded and redacted as the crash hook does.
+    pub fn of(payload: &(dyn std::any::Any + Send)) -> Panicked {
+        let _ = payload;
+        todo!("pf.C14")
+    }
+}
+
 /// Install the panic hook, once per process; later calls only change `app`, `version` and the
 /// crash log directory (`None`: standard error and the log only, as on the web and in tests).
 ///

@@ -106,14 +106,14 @@ pub struct VideoScopesStyle {
 }
 
 /// The scopes in `shown` order, each a framed cell: a level plot, the histogram or a vectorscope.
+#[must_use = "show the scopes with `show`"]
 #[allow(dead_code)] // P3(monitors-w8): mn.M15
-#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(content_painter)]
+#[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct VideoScopes<'a> {
-    #[common]
-    common: Common,
+    label: Label,
     shown: &'a [VideoScope],
     frame: &'a VideoScopeFrame<'a>,
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> VideoScopes<'a> {
@@ -122,14 +122,36 @@ impl<'a> VideoScopes<'a> {
         let _ = (label, shown, frame);
         todo!("mn.M15")
     }
+
+    /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Shows the scopes.
+    pub fn show(self, ui: &mut egui::Ui) -> Response {
+        let _ = (self, ui);
+        todo!("mn.M15")
+    }
 }
 
-impl Component for VideoScopes<'_> {
+/// The painted cells of [`VideoScopes`].
+#[allow(dead_code)] // P3(monitors-w8): mn.M15
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(content_painter)]
+struct VideoScopeCells {
+    #[common]
+    common: Common,
+}
+
+impl Component for VideoScopeCells {
     const ROLE: Role = Role::GROUP;
     type Style = VideoScopesStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, key: VideoScopesStyleKey) -> VideoScopesStyle {
+    fn style(cx: &StyleCx<'_>, key: VideoScopeCellsStyleKey) -> VideoScopesStyle {
         let _ = (cx, key);
         todo!("mn.M15")
     }

@@ -45,6 +45,7 @@ craft_ui::words! {
         empty: "timeline.empty" = "Drop media here to create sequence.";
         overview: "timeline.overview" = "Overview";
         mix: "timeline.mix" = "Mix";
+        source_patch: "timeline.sourcePatch" = "Source patch";
         scroll_time: "timeline.scrollTime" = "Time scroll bar";
         move_playhead: "timeline.movePlayhead" = "Move Playhead";
         track_height: template "timeline.trackHeight" = "Drag to change the height of {track}";

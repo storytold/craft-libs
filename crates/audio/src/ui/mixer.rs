@@ -127,9 +127,9 @@ impl StripRow {
         todo!("au.C20")
     }
 
-    /// Shows `count` strips, each drawn by `strips` with its index.
-    pub fn show(self, ui: &mut Ui, strips: impl FnMut(&mut Ui, usize), count: usize) {
-        let _ = (ui, strips, count);
+    /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`.
+    pub fn show(self, ui: &mut Ui, ids: &[u64], strips: impl FnMut(&mut Ui, usize)) {
+        let _ = (ui, ids, strips);
         todo!("au.C20")
     }
 }

@@ -41,6 +41,24 @@ impl SystemPanel {
         SystemPanel { open: Box::new(open), session: None }
     }
 
+    /// Opens a session showing `color`.
+    pub fn open(&mut self, color: [u8; 3]) -> Result<(), String> {
+        let _ = color;
+        todo!("pf.C10d")
+    }
+
+    /// Shows `color` in the open session.
+    pub fn set(&self, color: [u8; 3]) -> Result<(), String> {
+        let _ = color;
+        todo!("pf.C10d")
+    }
+
+    /// The open session's state: the colour the user chose and whether the panel is still open; `None` with no open
+    /// session.
+    pub fn poll(&self) -> Option<Result<SystemPanelState, String>> {
+        todo!("pf.C10d")
+    }
+
     /// Whether a session is open.
     pub fn is_open(&self) -> bool {
         todo!("pf.C10d")

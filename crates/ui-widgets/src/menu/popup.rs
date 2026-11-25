@@ -356,6 +356,18 @@ impl<'a> Menu<'a> {
         head
     }
 
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key`.
+    pub fn submenu_row_keyed(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        key: impl Into<std::sync::Arc<str>>,
+        enabled: bool,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        let _ = (ui, label, key, enabled, body);
+        todo!("sh.C3f")
+    }
+
     fn with_layer(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {
         let overlay = match std::mem::take(&mut self.props.mount) {
             Mount::Layer(overlay) => overlay,

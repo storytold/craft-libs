@@ -75,6 +75,13 @@ impl<K, E> CollectionResponse<K, E> {
         }
     }
 
+    /// Maps this collection's item events to another event type, dropping those `f` answers `None` for; every other
+    /// field is kept.
+    pub fn map_events<F>(self, f: impl FnMut(CollectionEvent<K, E>) -> Option<CollectionEvent<K, F>>) -> CollectionResponse<K, F> {
+        let _ = (self, f);
+        todo!("uc.MAP-EVENTS")
+    }
+
     /// The response of the item part `opener` names: its click this pass and its rect. A menu or popover hangs from
     /// it with `opened_by`, as from a button. `None` while the item is not shown.
     pub fn opener(&self, opener: crate::contract::ItemOpener) -> Option<&Response> {

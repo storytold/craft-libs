@@ -111,6 +111,8 @@ pub struct ColorPickerOutput {
     pub events: EditEvents<PickedColor>,
     /// The screen-pick button's press this pass.
     pub screen_pick: Option<ScreenPickGesture>,
+    /// The Choose Color press this pass.
+    pub choose: bool,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -290,9 +292,9 @@ pub struct ColorPicker<'a> {
     /// shows its check box; the Compact layout has none, the host sets it.
     #[prop]
     web_colors: Option<Bind<'a, bool>>,
-    /// The `SystemPanel` layout's session slot, held by the host.
-    #[prop]
-    system_panel: Option<Bind<'a, SystemPanel>>,
+    /// The `SystemPanel` layout's session slot, held by the host: a plain field, not a prop (the slot holds a
+    /// main-thread session).
+    system_panel: Option<&'a mut SystemPanel>,
     /// Compact only: whether the picker edits the alpha, with an "Opacity" row and eight hex digits.
     #[prop]
     alpha: bool,
@@ -383,6 +385,13 @@ impl<'a> ColorPicker<'a> {
 }
 
 impl<'a> ColorPicker<'a> {
+    /// The session slot of the `SystemPanel` layout, held by the host.
+    #[must_use]
+    pub fn system_panel(self, slot: &'a mut SystemPanel) -> Self {
+        let _ = slot;
+        todo!("pf.C10c")
+    }
+
     /// Shows the picker.
     pub fn show(self, ui: &mut Ui) -> ColorPickerOutput {
         let ColorPicker {
@@ -435,7 +444,7 @@ impl<'a> ColorPicker<'a> {
         };
         let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
         let (events, screen_pick) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick }
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose: false }
     }
 }
 

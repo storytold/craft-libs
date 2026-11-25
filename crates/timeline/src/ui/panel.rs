@@ -973,7 +973,7 @@ fn mix_row(ui: &mut Ui, words: &TimelineWords, value: &str) {
 /// column is the headers' extent and its columns touch, so the ruler starts where the lanes do.
 #[derive(Component)]
 #[component(container)]
-struct TopStrip {
+pub struct TopStrip {
     #[common]
     common: Common,
     #[container]
@@ -982,7 +982,7 @@ struct TopStrip {
 
 impl TopStrip {
     /// A strip whose head column is `headers` wide.
-    fn new(headers: f32) -> Self {
+    pub fn new(headers: f32) -> Self {
         let columns = vec![ColumnWidth::Fixed(headers), ColumnWidth::fill(1.0)];
         TopStrip {
             common: Common::new(),
