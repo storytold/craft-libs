@@ -1,6 +1,6 @@
 //! `CurveGraph`: the plot of a curve with a part per point, and the paint the read-only preview shares.
 
-use super::model::{Curve, CurveRules, follow_corners};
+use super::model::{Curve, CurveDomain, CurveRules, follow_corners};
 use super::ramp::ToneRamp;
 use super::words::CurveWords;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
@@ -80,14 +80,15 @@ impl<'a> CurveSampler<'a> {
 }
 
 /// The output of every input level of `curve`, through its sampler or the monotone cubic; a drawn curve as it is.
-pub(super) fn outputs(curve: &Curve, sampler: Option<&CurveSampler<'_>>, levels: f32) -> Vec<f32> {
+pub(super) fn outputs(curve: &Curve, sampler: Option<&CurveSampler<'_>>, levels: f32, domain: CurveDomain) -> Vec<f32> {
     match curve {
-        Curve::Points { points, corners } => samples(points, corners, sampler, levels),
+        Curve::Points { points, corners } => samples(points, corners, sampler, levels, domain),
         Curve::Map(outputs) => outputs.clone(),
     }
 }
 
-fn samples(points: &[[f32; 2]], corners: &[bool], sampler: Option<&CurveSampler<'_>>, levels: f32) -> Vec<f32> {
+fn samples(points: &[[f32; 2]], corners: &[bool], sampler: Option<&CurveSampler<'_>>, levels: f32, domain: CurveDomain) -> Vec<f32> {
+    let _ = domain; // P3(effects-w7): ef.C40
     Curve::through(points, corners, |points| match sampler {
         Some(sampler) => (sampler.0)(points),
         None => Curve::monotone(points, levels),
@@ -180,7 +181,8 @@ impl PlotLook {
     }
 
     /// The frame, the backdrop, the quarter grid and the diagonal of the plot `plot` (the value area is inset by the pad).
-    pub(super) fn backdrop(&self, painter: &ContentPainterCx<'_>, plot: Rect, histogram: Option<&HistogramData>) {
+    pub(super) fn backdrop(&self, painter: &ContentPainterCx<'_>, plot: Rect, histogram: Option<&HistogramData>, domain: CurveDomain) {
+        let _ = domain; // P3(effects-w7): ef.C41
         paint_frame(painter, plot, &self.frame, true);
         let area = plot.shrink(self.pad);
         if let Some(data) = histogram {
@@ -355,6 +357,9 @@ pub struct CurveGraph<'a> {
     /// Points can be corner points.
     #[prop(flag)]
     corners: bool,
+    /// What the curve's axes mean: `Hue` draws a hue strip under the plot, `Free` and `Hue` a mid guide.
+    #[prop]
+    domain: CurveDomain,
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
@@ -385,6 +390,7 @@ impl<'a> CurveGraph<'a> {
             bars: true,
             pencil: false,
             corners: false,
+            domain: CurveDomain::Tone,
             percent: false,
             histogram: None,
             overlays: &[],
@@ -402,11 +408,11 @@ impl<'a> CurveGraph<'a> {
     }
 
     fn rules(&self) -> CurveRules {
-        CurveRules { levels: self.levels, max_points: self.max_points.max(2) }
+        CurveRules { levels: self.levels, max_points: self.max_points.max(2), domain: self.domain }
     }
 
     fn samples(&self, points: &[[f32; 2]], corners: &[bool]) -> Vec<f32> {
-        samples(points, corners, self.sampler.as_ref(), self.levels)
+        samples(points, corners, self.sampler.as_ref(), self.levels, self.domain)
     }
 
     fn color(&self) -> ChannelColor {
@@ -468,9 +474,9 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
     let was = drag.index;
     let changed = match was {
-        Some(i) if outside && CurveRules::can_delete(&points, i) => {
+        Some(i) if outside && rules.can_delete(&points, i) => {
             drag.corner = flags.get(i).copied().unwrap_or(false);
-            CurveRules::delete(&mut points, i);
+            rules.delete(&mut points, i);
             drag.index = None;
             *selected = None;
             true
@@ -600,7 +606,7 @@ impl Component for CurveGraph<'_> {
                 let before = selected;
                 match frame.map.hit(&points, origin, cx.style.hit) {
                     Some(i) if secondary || command => {
-                        if let Some(next) = CurveRules::deleted(&curve, i) {
+                        if let Some(next) = rules.deleted(&curve, i) {
                             cx.set(next);
                         }
                         selected = None;
@@ -710,18 +716,18 @@ impl Component for CurveGraph<'_> {
         let color = self.color();
         {
             let painter = ui.content_painter(cx);
-            style.look.backdrop(&painter, frame.plot, self.histogram);
+            style.look.backdrop(&painter, frame.plot, self.histogram, self.domain);
             let draw = ui.draw();
             for i in self.other_channels() {
                 paint_line(
                     &draw,
-                    &outputs(&self.overlays[i], self.sampler.as_ref(), self.levels),
+                    &outputs(&self.overlays[i], self.sampler.as_ref(), self.levels, self.domain),
                     frame.map,
                     style.look.others[slot(self.channels[i].color)],
                 );
             }
             if let Some(curve) = curve {
-                paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels), frame.map, style.look.curve(color));
+                paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels, self.domain), frame.map, style.look.curve(color));
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
                     for (i, p) in points.iter().enumerate() {
                         let smooth = self.corners && !curve.is_corner(i);
@@ -818,7 +824,7 @@ impl CurveGraph<'_> {
         let Some(at) = selected else { return selected };
         if delete {
             // An end point stays, and so does the selection on it.
-            let Some(next) = CurveRules::deleted(curve, at) else { return selected };
+            let Some(next) = rules.deleted(curve, at) else { return selected };
             cx.set(next.clone());
             *curve = next;
             return None;

@@ -12,6 +12,7 @@
 //! report through the edit lifecycle of the contract.
 
 pub(crate) mod area;
+pub(crate) mod balance_wheel;
 mod channels;
 pub(crate) mod choice;
 pub(crate) mod compare;
@@ -47,6 +48,7 @@ pub(crate) mod wheel;
 
 pub use crate::AreaMode;
 pub use area::{AreaShape, ColorArea, ColorAreaStyle, smooth_mesh};
+pub use balance_wheel::{BalanceWheel, BalanceWheelOutput, BalanceWheelStyle};
 pub use channels::finite_values;
 pub use choice::{ChosenColor, ColorChoice, ColorChoiceOutput, ColorChoiceWords, NamedColor};
 pub use compare::{CompareSwatch, CompareSwatchOutput, CompareSwatchStyle};

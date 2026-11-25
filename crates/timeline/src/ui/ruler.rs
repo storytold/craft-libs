@@ -304,6 +304,14 @@ pub struct TimelineRuler<'a> {
     /// Scrubbing snaps to these targets (Premiere with Snap on).
     #[prop]
     snap: Option<&'a SnapTargets>,
+    /// The tooltip of the work-area parts.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(timeline-w7): tl.T44
+    work_area_tooltip: Option<Label>,
+    /// How the ruler looks.
+    #[prop]
+    #[allow(dead_code)] // P3(timeline-w7): mn.M7
+    look: RulerLook,
     work: Option<DragEvent<TimeRange>>,
     snapped: Option<Tick>,
     context: Option<Tick>,
@@ -320,6 +328,8 @@ impl<'a> TimelineRuler<'a> {
             render_bar: &[],
             split_marks: SplitMarks::default(),
             snap: None,
+            work_area_tooltip: None,
+            look: RulerLook::Timeline,
             work: None,
             snapped: None,
             context: None,
@@ -331,7 +341,7 @@ impl<'a> TimelineRuler<'a> {
     /// The times a drag snaps to: the app's targets, else with Shift what the ruler itself shows.
     fn targets(&self, shift: bool, playhead: Tick, skip_work_area: bool) -> Option<Vec<Tick>> {
         if let Some(targets) = self.snap {
-            return Some(targets.times().to_vec());
+            return Some(targets.times().collect()); // P3(timeline-w7): tl.T3
         }
         shift.then(|| {
             let mut times: Vec<Tick> = [self.in_out.0, self.in_out.1].into_iter().flatten().collect();
@@ -683,7 +693,8 @@ impl Component for TimelineRuler<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TimelineRulerResponse {
-        TimelineRulerResponse { playhead: cx.edit_response(), work_area: self.work, snapped_at: self.snapped, context: self.context }
+        // P3(timeline-w7): mn.M7
+        TimelineRulerResponse { playhead: cx.edit_response(), work_area: self.work, snapped_at: self.snapped, context: self.context, in_out: None }
     }
 }
 
@@ -699,6 +710,41 @@ pub struct TimelineRulerResponse {
     pub snapped_at: Option<Tick>,
     /// The time under a secondary click, for a context menu.
     pub context: Option<Tick>,
+    /// The drag of the In/Out band or one of its ends, with the [`RulerLook::Monitor`] look.
+    pub in_out: Option<DragEvent<InOutDrag>>,
+}
+
+/// How a [`TimelineRuler`] looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RulerLook {
+    /// The timeline's ruler.
+    #[default]
+    Timeline,
+    /// A monitor's: ticks without labels, no work, render or split rows, the In/Out band with brace ends.
+    Monitor,
+}
+
+/// What an In/Out drag grabbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RangeGrab {
+    /// The whole band.
+    Move,
+    /// The In end.
+    Start,
+    /// The Out end.
+    End,
+}
+
+/// An In/Out drag of a [`TimelineRuler`] with the [`RulerLook::Monitor`] look: what it grabbed and the range it gives.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct InOutDrag {
+    /// What the drag grabbed.
+    pub grab: RangeGrab,
+    /// The range the drag gives.
+    pub range: TimeRange,
 }
 
 impl Deref for TimelineRulerResponse {

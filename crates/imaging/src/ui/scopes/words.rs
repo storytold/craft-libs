@@ -49,6 +49,14 @@ craft_ui::words! {
         whites: "scopes.whites" = "Whites";
         /// A zone's tooltip: `{zone}` its name, `{value}` the host's value text.
         zone_tooltip: template "scopes.zoneTooltip" = "{zone}  {value}";
+        /// The video scopes' text when none is shown.
+        no_scopes: "scopes.noScopes" = "No scopes shown";
+        /// The waveform plot's accessible name.
+        waveform: "scopes.waveform" = "Waveform";
+        /// The parade plot's accessible name.
+        parade: "scopes.parade" = "Parade";
+        /// The description of a plot whose axis is in cd/m².
+        nits_axis: "scopes.nitsAxis" = "HDR levels (cd/m²)";
         /// The vectorscope's accessible name.
         vectorscope: "scopes.vectorscope" = "Vectorscope";
         /// The vectorscope's value text.

@@ -147,5 +147,6 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, view: &CanvasView, mark: HitMark<'_>, 
                 paint_handle(draw, &style.close, true, view.to_screen(knot.handle(side)), Fill::Style(style.close.fill.off.hover), color);
             }
         }
+        BezierHit::Fill { .. } => {}
     }
 }

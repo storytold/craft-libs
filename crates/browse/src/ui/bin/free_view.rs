@@ -6,7 +6,7 @@ use craft_ui::tile_grid::TilePartEvent;
 use egui::Ui;
 
 use super::icon::{ASPECT, Cards, TileFacts, entries_of, stamp_of, tile_of};
-use super::list::{drop_items, open_event, rename_event};
+use super::list::{drop_items, open_event, open_how_of, rename_event};
 use super::{BinEvent, BinModel, ViewIn, ViewOut};
 use crate::ui::freebin::{FreeBin, FreeformCard};
 
@@ -68,7 +68,7 @@ where
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, mods.cmd, mods.shift || mods.alt)),
+            CollectionEvent::Activate(key) => events.push(open_event(model, key, open_how_of(mods.cmd, mods.shift || mods.alt))), // P3(project-w3): pj.P20
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Dropped { at, payload, .. } => {

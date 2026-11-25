@@ -247,7 +247,7 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     let channels = scope_channels(&curves);
     let counts = Vectorscope::from_rgba(&scope_pixels());
     let (hue, saturation) = hue_saturation([0.88, 0.66, 0.54]);
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: Some([hue, saturation]) };
+    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: Some([hue, saturation]), targets: &[] }; // P3(monitors-w8): mn.M17
     let frame = ScopeFrame::histogram(HistogramSet::new(&channels)).vectorscope(scope);
     ScopePanel::new(state).frame(&frame).show(ui).into()
 }
@@ -255,7 +255,7 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 #[story(VectorscopePlot<'static>, covers = [Default], drive = Drive::Never)]
 fn vectorscope_alone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let counts = Vectorscope::from_rgba(&scope_pixels());
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: None };
+    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: None, targets: &[] }; // P3(monitors-w8): mn.M17
     VectorscopePlot::new("Vectorscope", &scope).red_right(true).show(ui).into()
 }
 

@@ -74,6 +74,7 @@ fn markers() -> [Marker; 2] {
         name: name.into(),
         comment: String::new(),
         color: MarkerColor(color),
+        custom: None, // P3(timeline-w7): tl.T5
     };
     [marker(1, 6.0, 0.0, "Check this cut", 0), marker(2, 30.0, 8.0, "Music swell", 8)]
 }

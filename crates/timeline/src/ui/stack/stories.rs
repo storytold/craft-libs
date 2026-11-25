@@ -22,6 +22,9 @@ fn track(id: u64, name: &str) -> TrackInfo<'_> {
         enabled: Some(true),
         muted: None,
         solo: None,
+        source_patch: None, // P3(timeline-w2): tl.T9
+        actions: &[],
+        detail: None,
     }
 }
 

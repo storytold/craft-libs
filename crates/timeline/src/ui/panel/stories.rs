@@ -97,6 +97,9 @@ impl TimelineModel for Sequence {
                     enabled: Some(true),
                     muted: audio.then_some(t.muted),
                     solo: audio.then_some(false),
+                    source_patch: None, // P3(timeline-w3): tl.T9
+                    actions: &[],
+                    detail: None,
                 }
             })
             .collect()
@@ -163,6 +166,7 @@ fn sample_sequence(points_per_second: f64) -> Sequence {
             name: "Check this cut".into(),
             comment: String::new(),
             color: MarkerColor(0),
+            custom: None, // P3(timeline-w3): tl.T5
         }],
         selection: Selection::single(ClipId(2)),
         view: TimeView::new(Tick::ZERO, points_per_second),

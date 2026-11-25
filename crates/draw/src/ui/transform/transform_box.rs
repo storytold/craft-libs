@@ -152,6 +152,17 @@ impl RotateZone {
     }
 }
 
+/// Where the box's handles stand relative to the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HandlePlacement {
+    /// Every handle stands where the document puts it, off screen when the box passes the view.
+    #[default]
+    Document,
+    /// A handle past the view is pulled to the view's edge for its hit, its focus ring and its paint.
+    InView,
+}
+
 /// What of the box takes the pointer and the keys ([`TransformOverlay::reach`](super::TransformOverlay::reach)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -513,6 +524,10 @@ pub struct TransformBox<'a> {
     /// right click, so it does not reach the tool under the box.
     #[prop]
     own_context_menu: bool,
+    /// Where the handles stand relative to the view; the document's by default.
+    #[prop]
+    #[allow(dead_code)] // P3(monitors-w2): mn.M6
+    handle_placement: HandlePlacement,
     /// Whether this pass holds a drag of the reference point, so the hidden point is drawn while it moves.
     pivot_held: bool,
     /// Whether this pass holds a drag that began, so a live line's box shows as it scales.
@@ -543,11 +558,20 @@ impl<'a> TransformBox<'a> {
             color: None,
             session_commit: true,
             own_context_menu: false,
+            handle_placement: HandlePlacement::Document,
             pivot_held: false,
             dragging: false,
             report: Report::default(),
         }
         .label(label)
+    }
+
+    /// Where the handle at document point `at` stands on screen: pulled to the view's edge under
+    /// [`HandlePlacement::InView`].
+    #[allow(dead_code)] // P3(monitors-w2): mn.M6
+    fn handle_on_screen(&self, space: &CanvasSpace, at: Point) -> Pos2 {
+        let _ = (space, at);
+        todo!("mn.M6")
     }
 
     /// A resize-only box for a text frame: free scaling with the aspect unlinked, sides of at least 4 units, no
@@ -1452,7 +1476,7 @@ impl Component for TransformBox<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> TransformBoxOutput {
         let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end } = self.report;
-        TransformBoxOutput { edit: cx.edit_response(), apply, discard, picked, hovered, held, snapped, clicked, line_end }
+        TransformBoxOutput { edit: cx.edit_response(), apply, discard, picked, hovered, held, snapped, clicked, line_end, turn: None } // P3(monitors-w2): mn.M6
     }
 }
 
@@ -1479,6 +1503,9 @@ pub struct TransformBoxOutput {
     pub snapped: Vec<craft_behavior::geometry::SnapLine>,
     /// The drag of a line end, in [`LineEnds::Free`].
     pub line_end: Option<LineEndDrag>,
+    /// The rotation summed since the drag's `Begin`, in degrees and unwrapped: `Some` from `Begin` to `Commit` of a
+    /// rotate drag, `None` otherwise.
+    pub turn: Option<f64>,
 }
 
 impl Outcome for TransformBoxOutput {

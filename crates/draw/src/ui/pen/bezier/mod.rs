@@ -142,13 +142,19 @@ pub enum BezierHit {
         /// Position along the segment, 0..=1.
         t: f64,
     },
+    /// The fill of a closed path, answered only on the Direct tool's marquee press while the overlay's body drag is on.
+    #[non_exhaustive]
+    Fill {
+        /// The path's id.
+        path: u64,
+    },
 }
 
 impl BezierHit {
     /// The path the hit is on.
     pub fn path(&self) -> u64 {
         match *self {
-            BezierHit::Handle { path, .. } | BezierHit::Anchor { path, .. } | BezierHit::Segment { path, .. } => path,
+            BezierHit::Handle { path, .. } | BezierHit::Anchor { path, .. } | BezierHit::Segment { path, .. } | BezierHit::Fill { path } => path,
         }
     }
 }
@@ -433,6 +439,11 @@ pub struct BezierOverlay<'a> {
     /// thickness replaces the line width (and the selected segment grows by the same amount).
     #[prop]
     path_options: Option<&'a PathOptionsSettings>,
+    /// Direct tool only: a press in a closed path's fill moves every anchor of it as one gesture; off, the press starts
+    /// the marquee.
+    #[prop]
+    #[allow(dead_code)] // P3(effects-w5): ef.C35
+    body_drag: bool,
     report: Report,
     marquee: Option<DocRect>,
     hover_mark: Option<BezierHit>,
@@ -450,6 +461,7 @@ impl<'a> BezierOverlay<'a> {
             anchors: AnchorsShown::default(),
             segment_mark: SegmentMark::default(),
             path_options: None,
+            body_drag: false,
             report: Report::default(),
             marquee: None,
             hover_mark: None,
@@ -715,6 +727,7 @@ impl<'a> BezierOverlay<'a> {
                 }
             }
             (_, BezierHit::Handle { .. }) => Target::Nothing,
+            (_, BezierHit::Fill { .. }) => todo!("ef.C35"),
         }
     }
 

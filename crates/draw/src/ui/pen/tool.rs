@@ -194,6 +194,32 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
+    /// Whether the draft is open or closed by the host's rule.
+    #[allow(dead_code)] // P3(effects-w5): ef.C33
+    shape: PenShape,
+}
+
+/// The shape a [`PenTool`] draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PenShape {
+    /// An open path.
+    #[default]
+    Open,
+    /// A closed outline: a press on the first anchor closes it only with `min_anchors` or more anchors, and Enter with
+    /// fewer is consumed.
+    #[non_exhaustive]
+    Closed {
+        /// The fewest anchors a closed outline holds.
+        min_anchors: usize,
+    },
+}
+
+impl PenShape {
+    /// A closed shape that needs `min_anchors` anchors.
+    pub const fn closed(min_anchors: usize) -> Self {
+        PenShape::Closed { min_anchors }
+    }
 }
 
 impl Default for PenTool {
@@ -221,7 +247,14 @@ impl PenTool {
             drag: None,
             events: Vec::new(),
             kept: 0,
+            shape: PenShape::default(),
         }
+    }
+
+    /// The shape drawn: open by default; a closed shape holds at least its anchor count, in every drawing mode.
+    pub fn shape(&mut self, shape: PenShape) -> &mut Self {
+        let _ = shape;
+        todo!("ef.C33")
     }
 
     /// The host's open draft. The tool keeps the draft it is drawing and reads its path only while it has none: a
@@ -617,6 +650,7 @@ impl CanvasTool for PenTool {
         match self.mode {
             PenMode::Pen => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach),
             PenMode::Curvature => self.press_curve(pointer, at, &space.view, reach),
+            PenMode::Corners => todo!("gr.C2"),
         }
     }
 
@@ -687,6 +721,7 @@ impl CanvasTool for PenTool {
         match self.mode {
             PenMode::Pen => self.paint_pen(draw, cx, style, &look, &space.view),
             PenMode::Curvature => self.paint_curve(draw, cx, &look, &space.view),
+            PenMode::Corners => todo!("gr.C2"),
         }
     }
 
@@ -694,6 +729,7 @@ impl CanvasTool for PenTool {
         let icon = match self.mode {
             PenMode::Pen => ToolIcon::Pen,
             PenMode::Curvature => ToolIcon::CurvaturePen,
+            PenMode::Corners => todo!("gr.C2"),
         };
         // The pen's tip is the bottom left corner of the icon's box.
         let badge = if self.closes(cx) { Some(CursorBadge::Close) } else { self.continues(cx).then_some(CursorBadge::Continue) };

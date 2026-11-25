@@ -1,6 +1,6 @@
 //! `Histogram`: a plot of bins, one tone channel or overlapping ribbons.
 
-use super::data::{HistogramData, HistogramLook, LevelRange, Plot};
+use super::data::{HistogramAxis, HistogramData, HistogramLook, LevelRange, Plot};
 use super::paint::{
     HistogramInks, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_bins, paint_edge, paint_frame, selection_band, selection_edges,
     selection_shapes, sum,
@@ -214,6 +214,14 @@ pub struct Histogram<'a> {
     /// The plot draws ribbons on the scope.
     #[style_key]
     ribbons: bool,
+    /// Which way the levels run.
+    #[style_key]
+    #[prop]
+    axis: HistogramAxis,
+    /// A multiplier of the bar ink before its cap.
+    #[prop]
+    #[allow(dead_code)] // P3(monitors-w8): mn.M20
+    gain: f32,
     shaped: Vec<Caption>,
     stale_text: Option<Label>,
     hovered: Option<f32>,
@@ -237,6 +245,8 @@ impl<'a> Histogram<'a> {
             bordered: false,
             height: PlotHeight::Standard,
             ribbons: data.is_ribbons(),
+            axis: HistogramAxis::LevelsAcross,
+            gain: 1.0,
             shaped: Vec::new(),
             stale_text: None,
             hovered: None,

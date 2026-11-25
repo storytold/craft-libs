@@ -11,6 +11,7 @@
 //! - [`crop`]: the [`PerspectiveCropQuad`], the [`CropTool`] with its [`CropSession`], and the [`CropBar`].
 //! - [`transform`]: the [`TransformBox`] of Free Transform, the options bar's [`TransformFields`],
 //!   the [`TransformSession`] with its [`TransformOverlay`] and the [`TransformBar`].
+//! - [`offset`]: the [`OffsetHandles`] of a closed outline, a canvas control.
 //! - [`measure`]: the [`RulerTool`] with its [`RulerBar`], and [`box_distances`] between boxes.
 //! - [`symmetry`]: the [`Symmetry`] guides with their [`SymmetryOverlay`], [`SymmetryMenu`] and
 //!   the [`SymmetryTransform`] that mirrors a stroke.
@@ -38,6 +39,7 @@ pub mod corner;
 pub mod crop;
 pub mod gradient;
 pub mod measure;
+pub mod offset;
 pub mod paint_bar;
 pub mod paths;
 pub mod pattern;
@@ -85,13 +87,14 @@ pub use gradient::{GradientFill, GradientFillEditor, GradientFillEditorOutput, G
 pub use measure::{
     MIN_LINE, RulerBar, RulerBarOutput, RulerLine, RulerOverlay, RulerPass, RulerTool, RulerWords, box_distances, ruler_line_form, show_ruler,
 };
+pub use offset::{OffsetHandle, OffsetHandles, OffsetHandlesOutput, OffsetMark, OffsetPlace};
 pub use paint_bar::{
     EraserMode, MIXER_COMBINATIONS, MIXER_GROUP_STARTS, MixerLoad, MixerValues, PaintBar, PaintBarOutput, PaintBarWords, PaintTool, PaintValues,
     Smoothing,
 };
 pub use paths::{PathKind, PathRow, PathsCommands, PathsEvent, PathsFooterButton, PathsOutput, PathsPanel, PathsWords};
 pub use pattern::{PatternColors, PatternFillDialog, PatternFillEditor, PatternFillOptions, PatternFillOutput, PatternSwatch, PatternWords};
-pub use pen::{AnchorDelete, AnchorTool, PenEnd};
+pub use pen::{AnchorDelete, AnchorTool, PenEnd, PenShape};
 pub use pen::{
     AnchorsShown, HandleStyle, HitMark, PATH_OPTIONS_COLOR_KEY, PathMode, PathOptionsPopover, PathOptionsSettings, PathTool, PenMode, SegmentMark,
 };
@@ -119,7 +122,8 @@ pub use slice::{
 pub use stroke::{DashAlign, DashUnit, LineCap, LineJoin, LineStyle, StrokeAlign, StrokeButton, StrokeEditor, StrokePreview, StrokeStyle};
 pub use symmetry::{Symmetry, SymmetryChoice, SymmetryCommand, SymmetryEvent, SymmetryMenu, SymmetryMode, SymmetryOverlay, SymmetryTransform};
 pub use transform::{
-    ApplyBy, FieldArrangement, RotateZone, SizeUnit, TransformBox, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource,
+    ApplyBy, FieldArrangement, HandlePlacement, RotateZone, SizeUnit, TransformBox, TransformField, TransformFields, TransformGroups, TransformRow,
+    TransformSource,
 };
 pub use transform::{
     Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,

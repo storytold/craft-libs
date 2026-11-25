@@ -180,7 +180,7 @@ where
     for event in out.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, mods.cmd, mods.shift || mods.alt)),
+            CollectionEvent::Activate(key) => events.push(open_event(model, key, open_how_of(mods.cmd, mods.shift || mods.alt))), // P3(project-w3): pj.P20
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Open(change) if change.all => {
@@ -288,21 +288,21 @@ pub(super) fn within<K: Clone + PartialEq, M: BinModel<K> + ?Sized>(model: &M, k
     false
 }
 
-/// What an Enter or a double click on `key` opens, and how: plain in place, Shift or Alt in a new tab,
+/// The way the modifiers of an Enter or a double click open a bin: plain in place, Shift or Alt in a new tab,
 /// Cmd/Ctrl in a new window.
-pub(super) fn open_event<K, M: BinModel<K> + ?Sized>(model: &M, key: K, command: bool, tab: bool) -> BinEvent<K> {
-    if model.is_bin(&key) {
-        let how = if command {
-            OpenHow::NewWindow
-        } else if tab {
-            OpenHow::NewTab
-        } else {
-            OpenHow::InPlace
-        };
-        BinEvent::OpenBin { key, how }
+pub(super) fn open_how_of(command: bool, tab: bool) -> OpenHow {
+    if command {
+        OpenHow::NewWindow
+    } else if tab {
+        OpenHow::NewTab
     } else {
-        BinEvent::Activate(key)
+        OpenHow::InPlace
     }
+}
+
+/// What an Enter or a double click on `key` opens, and how.
+pub(super) fn open_event<K, M: BinModel<K> + ?Sized>(model: &M, key: K, how: OpenHow) -> BinEvent<K> {
+    if model.is_bin(&key) { BinEvent::OpenBin { key, how } } else { BinEvent::Activate(key) }
 }
 
 /// The glyph and the words of a status that is not Normal, never shown as colour alone: unlink for media that is

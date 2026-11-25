@@ -21,5 +21,5 @@ pub use bezier::{
 };
 pub use mode::{PathMode, PathTool, PenMode};
 pub use options::{HandleStyle, PATH_OPTIONS_COLOR_KEY, PathOptionsOutput, PathOptionsPopover, PathOptionsSettings, PathOptionsWords};
-pub use tool::{PenDraft, PenEnd, PenEvent, PenStyle, PenTool};
+pub use tool::{PenDraft, PenEnd, PenEvent, PenShape, PenStyle, PenTool};
 pub use words::PenWords;

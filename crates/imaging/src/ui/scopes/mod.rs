@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! let frame = ScopeFrame::histogram(HistogramSet::new(&channels).original(adjusted_over.as_deref()).stale(stale))
-//!     .vectorscope(VectorscopeFrame { counts: &scope.counts, hues: HUES, saturations: SATURATIONS, hover: pointer_sample })
+//!     .vectorscope(VectorscopeFrame { counts: &scope.counts, hues: HUES, saturations: SATURATIONS, hover: pointer_sample, targets: &[] })
 //!     .clipping(ClippingFrame { shadows, highlights });
 //! let out = ScopePanel::new(&mut state.scope).frame(&frame).sources(&sources).markers(&marks).show(ui);
 //! if out.refresh { uncached_refresh(app); }
@@ -25,21 +25,25 @@
 //! | Vectorscope alone | [`VectorscopePlot`], [`scope_point`] |
 
 pub(crate) mod clipping;
+pub(crate) mod levels;
 mod menu;
 pub(crate) mod panel;
 mod plot;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 pub(crate) mod vectorscope;
+pub(crate) mod video;
 mod words;
 pub(crate) mod zones;
 
 pub use clipping::{ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings};
+pub use levels::{LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale};
 pub use menu::{ScopeCommand, ScopeMenuAction};
 pub use panel::{
     COLORS_CHANNEL, ChannelOverlay, HistogramSet, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout,
     ScopeSettings, ScopeSource, ScopeView,
 };
-pub use vectorscope::{VectorscopeFrame, VectorscopePlot, scope_point};
+pub use vectorscope::{ScopeTarget, VectorscopeFrame, VectorscopePlot, scope_point};
+pub use video::{VideoScope, VideoScopeFrame, VideoScopes, VideoScopesStyle, video_scope_cells};
 pub use words::ScopeWords;
 pub use zones::{ToneZone, ToneZones, ZoneScale, ZoneValues};

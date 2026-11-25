@@ -188,7 +188,8 @@ impl RelinkLayout {
     fn note(&mut self, change: ColumnEvent, shown: &[ColumnKey]) {
         match change {
             ColumnEvent::Sort { key, descending, .. } => self.sort = Some(ColumnSort::new(key, descending)),
-            ColumnEvent::Resized { key, width } => match self.widths.iter_mut().find(|(held, _)| *held == key) {
+            // P3(project-w1): pj.P1
+            ColumnEvent::Resized { key, width, .. } => match self.widths.iter_mut().find(|(held, _)| *held == key) {
                 Some((_, held)) => *held = width,
                 None => self.widths.push((key, width)),
             },

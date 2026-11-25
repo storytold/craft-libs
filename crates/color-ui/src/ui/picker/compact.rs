@@ -38,6 +38,7 @@ impl<'a> Body<'a> {
         match self.layout {
             ColorPickerLayout::Compact => self.compact(ui, pass, got),
             ColorPickerLayout::Full => self.full(ui, pass, got),
+            ColorPickerLayout::SystemPanel => todo!("pf.C10c"),
         }
     }
 

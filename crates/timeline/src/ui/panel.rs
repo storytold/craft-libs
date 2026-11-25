@@ -2,19 +2,26 @@
 //! caption, video and audio panes as three [`TrackStack`]s in one [`TimelineView`], over the app's [`TimelineModel`].
 //! Every change the user makes comes out as a [`TimelineEdit`].
 
-use super::clips::{ClipContent, ClipLane, TimelineTool};
+use std::any::Any;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use super::clips::{ClipContent, ClipLane, ContextTarget, LineOwner, TimelineTool};
+use super::drops::{DropHover, DropPreview, TimelineDrop};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip};
-use super::ruler::TimelineRuler;
+use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
     HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SYNC_LOCK, Side, TARGET, TrackEvent, TrackRow, TrackStack,
     Tracks, resolve_move, set_event,
 };
-use super::view::{Overlay, TimelineView, TimelineWords, time_axis};
+use super::transition::TransitionEdit;
+use super::value_line::ValueLineEdit;
+use super::view::{Overlay, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette};
-use crate::clips::{ClipEdit, SnapTargets};
+use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
-use crate::markers::MarkerColor;
-use crate::model::{ClipId, ClipInfo, TimelineModel, TrackId, TrackInfo, TrackKind};
+use crate::markers::{MarkerColor, MarkerId};
+use crate::model::{ActionId, ClipId, ClipInfo, EditPointInfo, TimelineModel, TrackId, TrackInfo, TrackKind};
 use crate::time::{Tick, TimeRange};
 use crate::timecode::TimeFormat;
 use craft_behavior::{
@@ -54,6 +61,8 @@ pub enum TrackSwitch {
     Muted,
     /// The track is soloed.
     Solo,
+    /// The track's source patch is on.
+    SourcePatch,
 }
 
 /// What the panel asks of the app. Clip and playhead edits come as `EditEvent` gestures: the app previews updates and
@@ -125,8 +134,9 @@ pub enum TimelineEdit {
     ContextMenu {
         /// The track under the pointer, if any.
         track: Option<TrackId>,
-        /// The clip under the pointer or focused, if any.
-        clip: Option<ClipId>,
+        /// What the click asked about; `None` with a track is a header row, with no track the header column's empty
+        /// room.
+        target: Option<ContextTarget>,
         /// The clicked clip's or track's rect, to anchor the menu.
         anchor: Rect,
         /// The click position; `None` for a key.
@@ -134,6 +144,72 @@ pub enum TimelineEdit {
     },
     /// A double click on a clip (Premiere opens it in the Source monitor).
     OpenClip(ClipId),
+    /// The Mix row's master volume, in dB.
+    MasterVolume(EditEvent<f32>),
+    /// A secondary click on the ruler or the work-area bar.
+    #[non_exhaustive]
+    RulerMenu {
+        /// The time under the pointer.
+        at: Tick,
+        /// The rect to anchor the menu.
+        anchor: Rect,
+        /// The click position; `None` for a key.
+        pointer: Option<Pos2>,
+    },
+    /// A secondary click on a marker.
+    #[non_exhaustive]
+    MarkerMenu {
+        /// The marker.
+        marker: MarkerId,
+        /// The rect to anchor the menu.
+        anchor: Rect,
+        /// The click position; `None` for a key.
+        pointer: Option<Pos2>,
+    },
+    /// A click on a host header button, or a chosen entry of its menu.
+    #[non_exhaustive]
+    TrackAction {
+        /// The track whose header holds the button.
+        track: TrackId,
+        /// The button's id, or the chosen entry's.
+        action: ActionId,
+        /// The click's rect.
+        anchor: Rect,
+        /// A secondary click on a button with no menu.
+        secondary: bool,
+    },
+    /// A drop of a payload a [`drops`](Timeline::drops) rule took; the host reads the payload with `downcast_ref`.
+    Drop(TimelineDrop<Arc<dyn Any + Send + Sync>>),
+    /// A transition's drag.
+    Transition(EditEvent<TransitionEdit>),
+    /// A change of the transition selection.
+    SelectTransitions(SelectionChange<u64>),
+    /// A double click on a transition.
+    OpenTransition(u64),
+    /// An edit point was picked; `add` with Shift.
+    #[non_exhaustive]
+    EditPoint {
+        /// The picked edit point.
+        point: EditPointInfo,
+        /// Add it to the picked ones.
+        add: bool,
+    },
+    /// A gap was picked.
+    #[non_exhaustive]
+    Gap {
+        /// The track.
+        track: TrackId,
+        /// The time under the pointer.
+        at: Tick,
+    },
+    /// A value line's drag.
+    #[non_exhaustive]
+    Line {
+        /// What the line belongs to.
+        owner: LineOwner,
+        /// The edit.
+        edit: EditEvent<ValueLineEdit>,
+    },
 }
 
 /// The share the video side gets when the app keeps none.
@@ -149,6 +225,12 @@ pub struct TimelineOutput {
     pub edits: Vec<TimelineEdit>,
     /// The toolbar buttons' outputs; the app reacts to their clicks. `None` in a pass that did not run the body.
     pub toolbar: Option<TimelineToolbar>,
+    /// The rows shown in this pass, for the host's point queries.
+    pub rows: Vec<TimelineRow>,
+    /// The time axis of this pass, `None` in a pass that did not run the body.
+    pub axis: Option<TimeAxis>,
+    /// The edge zones of this pass.
+    pub zones: EdgeZones,
 }
 
 impl Outcome for TimelineOutput {
@@ -215,8 +297,56 @@ pub struct Timeline<'a, M: TimelineModel> {
     #[prop(into, quantity = "fraction")]
     divider: Option<f32>,
     /// Paints each clip's content into its body rect (waveforms, thumbnails).
-    #[prop(func = "Fn(&craft_ui::primitives::ContentPainterCx<'_>, egui::Rect, egui::Rect, &ClipInfo<'_>)")]
+    #[prop(func = "Fn(&craft_ui::primitives::ContentPainterCx<'_>, &super::clips::ClipFace, egui::Rect, &ClipInfo<'_>)")]
     content: Option<ClipContent<'a>>,
+    /// What a plain wheel over the time area scrolls.
+    #[prop]
+    #[allow(dead_code)] // P3(timeline-w3): tl.T41
+    wheel_scroll: WheelScroll,
+    /// Lead members of the toolbar, before Snap.
+    #[prop(func = "Fn(&mut egui::Ui)")]
+    #[allow(dead_code)] // P3(timeline-w3): tl.T41
+    toolbar_lead: Option<ToolbarLead<'a>>,
+    /// The render bar along the ruler's bottom edge.
+    #[prop]
+    #[allow(dead_code)] // P3(timeline-w3): tl.T41
+    render_bar: &'a [RenderSpan],
+    /// The split-edit brackets.
+    #[prop]
+    #[allow(dead_code)] // P3(timeline-w3): tl.T41
+    split_marks: SplitMarks,
+    /// The tooltip of the work-area parts.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(timeline-w3): tl.T41
+    work_area_tooltip: Option<Label>,
+    /// The tip of the running gesture, drawn below the pointer.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(timeline-w3): tl.T41
+    drag_tip: Option<String>,
+}
+
+/// Lead members the host puts in the toolbar before Snap.
+#[derive(Clone)]
+#[allow(dead_code)] // P3(timeline-w3): tl.T41
+pub struct ToolbarLead<'a>(Rc<dyn Fn(&mut egui::Ui) + 'a>);
+
+impl<'a> ToolbarLead<'a> {
+    /// The members `members` draws.
+    pub fn new(members: impl Fn(&mut egui::Ui) + 'a) -> Self {
+        ToolbarLead(Rc::new(members))
+    }
+}
+
+/// One shown row of the panes in this pass, for the host's point queries.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TimelineRow {
+    /// The track the row shows.
+    pub track: TrackId,
+    /// The row's rect.
+    pub rect: Rect,
+    /// The left edge of the row's lane.
+    pub lane_left: f32,
 }
 
 impl<'a, M: TimelineModel> Timeline<'a, M> {
@@ -234,6 +364,12 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             header_width: None,
             divider: None,
             content: None,
+            wheel_scroll: WheelScroll::Tracks,
+            toolbar_lead: None,
+            render_bar: &[],
+            split_marks: SplitMarks::default(),
+            work_area_tooltip: None,
+            drag_tip: None,
         }
     }
 
@@ -242,6 +378,13 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
         self.follow = mode;
         self.playing = playing;
         self
+    }
+
+    /// Takes the drops of payload type `P` over the panes: `rule` answers each hover with its preview (`None`
+    /// refuses), and a release is reported as [`TimelineEdit::Drop`]. Callable once per payload type.
+    pub fn drops<P: Clone + Send + Sync + 'static>(self, rule: impl Fn(&DropHover<'_, P>) -> Option<DropPreview> + 'a) -> Self {
+        let _ = (self, rule);
+        todo!("tl.T41")
     }
 }
 
@@ -410,9 +553,9 @@ impl Mapping<'_> {
                         edits.push(TimelineEdit::Select { change, unlinked: row.unlinked });
                     }
                     edits.extend(row.open.map(TimelineEdit::OpenClip));
-                    if let Some((clip, anchor, pointer)) = row.context {
+                    if let Some((target, anchor, pointer)) = row.context.clone() {
                         with_clip.push(*track);
-                        edits.push(TimelineEdit::ContextMenu { track: Some(*track), clip: Some(clip), anchor, pointer });
+                        edits.push(TimelineEdit::ContextMenu { track: Some(*track), target: Some(target), anchor, pointer }); // P3(timeline-w3): tl.T43
                     }
                     edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height }));
                     if row.label_menu {
@@ -434,7 +577,7 @@ impl Mapping<'_> {
             let CollectionEvent::ContextMenu(request) = event else { continue };
             if !with_clip.contains(&request.key) && self.pane.iter().any(|track| track.id == request.key) {
                 let Some(anchor) = out.shown.iter().find(|row| row.key == request.key).map(|row| row.rect) else { continue };
-                edits.push(TimelineEdit::ContextMenu { track: Some(request.key), clip: None, anchor, pointer: Some(request.at) });
+                edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: Some(request.at) }); // P3(timeline-w3): tl.T43
             }
         }
     }
@@ -492,7 +635,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
     }
 
     fn show_in(self, ui: &mut Ui, at: Option<Rect>) -> TimelineOutput {
-        let Timeline { label, model, tool, snap, linked_selection, no_modifier_trims, follow, playing, header_width, divider, content } = self;
+        let Timeline { label, model, tool, snap, linked_selection, no_modifier_trims, follow, playing, header_width, divider, content, .. } = self; // P3(timeline-w3): tl.T41
         let env = Env::of(ui);
         let words = env.words::<TimelineWords>();
         let mut edits: Vec<TimelineEdit> = Vec::new();
@@ -734,9 +877,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     (targeted.map(|track| track.id), output.view.response.rect)
                 }
             };
-            edits.push(TimelineEdit::ContextMenu { track, clip, anchor, pointer: None });
+            edits.push(TimelineEdit::ContextMenu { track, target: clip.map(ContextTarget::Clip), anchor, pointer: None }); // P3(timeline-w3): tl.T43
         }
-        TimelineOutput { response: output.view.response, edits, toolbar }
+        // P3(timeline-w3): tl.T40
+        TimelineOutput { response: output.view.response, edits, toolbar, rows: Vec::new(), axis: None, zones: EdgeZones { edge: 0.0, roll: 0.0 } }
     }
 }
 

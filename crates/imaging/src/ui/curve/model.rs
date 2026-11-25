@@ -274,12 +274,43 @@ pub struct CurveRules {
     pub levels: f32,
     /// Most control points the curve may hold.
     pub max_points: usize,
+    /// What the curve's axes mean, which decides the points that may go.
+    pub domain: CurveDomain,
+}
+
+/// What a curve's axes mean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CurveDomain {
+    /// A tone curve: the end points stay and two points remain.
+    #[default]
+    Tone,
+    /// A free curve: any point can go, down to none.
+    Free,
+    /// A curve over a periodic hue axis: as `Free`, around the period.
+    Hue,
+}
+
+impl Curve {
+    /// The output level of every input level `0..=levels` through `points`, as `domain` samples them: the monotone
+    /// cubic for `Tone`; for `Hue` one period is padded each side first; `Free` and `Hue` with no points sample the
+    /// middle level.
+    pub fn sampled(points: &[[f32; 2]], levels: f32, domain: CurveDomain) -> Vec<f32> {
+        let _ = (points, levels, domain);
+        todo!("ef.C40")
+    }
 }
 
 impl CurveRules {
     /// The rules of a curve with `levels` levels and at most `max_points` points.
     pub const fn new(levels: f32, max_points: usize) -> CurveRules {
-        CurveRules { levels, max_points }
+        CurveRules { levels, max_points, domain: CurveDomain::Tone }
+    }
+
+    /// The same rules for a curve over `domain`.
+    pub const fn domain(mut self, domain: CurveDomain) -> CurveRules {
+        self.domain = domain;
+        self
     }
 
     /// Adds a point at `v`, kept sorted, and returns its index. A point within
@@ -301,13 +332,13 @@ impl CurveRules {
     }
 
     /// Whether point `i` may go: the end points stay, and a curve keeps two points.
-    pub fn can_delete(points: &[[f32; 2]], i: usize) -> bool {
+    pub fn can_delete(&self, points: &[[f32; 2]], i: usize) -> bool {
         points.len() > 2 && i > 0 && i < points.len() - 1
     }
 
     /// Removes point `i`; false when it may not go.
-    pub fn delete(points: &mut Vec<[f32; 2]>, i: usize) -> bool {
-        if !CurveRules::can_delete(points, i) {
+    pub fn delete(&self, points: &mut Vec<[f32; 2]>, i: usize) -> bool {
+        if !self.can_delete(points, i) {
             return false;
         }
         points.remove(i);
@@ -386,11 +417,11 @@ impl CurveRules {
     }
 
     /// `curve` without point `i`.
-    pub(crate) fn deleted(curve: &Curve, i: usize) -> Option<Curve> {
+    pub(crate) fn deleted(&self, curve: &Curve, i: usize) -> Option<Curve> {
         let mut points = curve.points()?.to_vec();
         let before = points.clone();
         let mut corners = curve.corner_flags();
-        if !CurveRules::delete(&mut points, i) {
+        if !self.delete(&mut points, i) {
             return None;
         }
         follow_corners(&before, &points, &mut corners);

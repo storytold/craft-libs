@@ -69,6 +69,9 @@ impl TimelineModel for Model {
                 enabled: None,
                 muted: None,
                 solo: None,
+                source_patch: None, // P3(timeline-w4): tl.T9
+                actions: &[],
+                detail: None,
             })
             .collect()
     }

@@ -20,8 +20,8 @@ use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
 use craft_ui::style::{ComponentStyle, ScrollBarLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response};
-use std::cell::Cell;
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -214,6 +214,9 @@ pub struct Overlay {
     snap: Cell<Option<Tick>>,
     /// The rectangle of a marquee under way.
     marquee: Cell<Option<Rect>>,
+    /// The tip of the running gesture and where it stands.
+    #[allow(dead_code)] // P3(timeline-w5): tl.T35
+    tip: RefCell<Option<(String, Pos2)>>,
 }
 
 impl Overlay {
@@ -230,6 +233,13 @@ impl Overlay {
     /// A marquee under way covers `rect`.
     pub fn marquee(&self, rect: Option<Rect>) {
         self.marquee.set(rect);
+    }
+
+    /// The tip of the running gesture, `text` at the pointer's position, drawn below the pointer in the tooltip card
+    /// look.
+    pub fn tip(&self, text: Option<(String, Pos2)>) {
+        let _ = text;
+        todo!("tl.T35")
     }
 }
 
@@ -268,6 +278,42 @@ pub struct TimelineView<'a> {
     overlay: Option<&'a Overlay>,
     /// Whether the view draws its sunken time area and the horizontal bar; a [`strip`](Self::strip) view has neither.
     full: bool,
+    /// What a plain wheel scrolls.
+    #[prop]
+    #[allow(dead_code)] // P3(timeline-w5): tl.T31
+    wheel_scroll: WheelScroll,
+    /// Under [`strip`](Self::strip): keeps the horizontal bar, whose thumb ends zoom.
+    #[prop(flag)]
+    #[allow(dead_code)] // P3(timeline-w5): mn.M8
+    bar: bool,
+    /// While true the view fits `0..end` at the top of `update`; a user zoom or scroll writes `false`, and
+    /// `TimeCommand::Fit` writes `true`.
+    #[prop]
+    #[allow(dead_code)] // P3(timeline-w5): mn.M8
+    fitted: Option<Bind<'a, bool>>,
+}
+
+/// What a plain wheel over the time area scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WheelScroll {
+    /// The plain wheel scrolls the pane; Cmd/Ctrl or Shift scrolls time.
+    #[default]
+    Tracks,
+    /// The plain wheel scrolls time; Cmd/Ctrl scrolls the pane.
+    Time,
+}
+
+/// How much chrome a view draws.
+#[allow(dead_code)] // P3(timeline-w5): mn.M8
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chrome {
+    /// The sunken time area and the bar.
+    Full,
+    /// Neither.
+    Strip,
+    /// No sunken time area, with the bar.
+    StripWithBar,
 }
 
 impl<'a> TimelineView<'a> {
@@ -290,8 +336,18 @@ impl<'a> TimelineView<'a> {
             anim: Anim::default(),
             overlay: None,
             full: true,
+            wheel_scroll: WheelScroll::Tracks,
+            bar: false,
+            fitted: None,
         }
         .label(label)
+    }
+
+    /// Pans the view by `delta`: the horizontal part moves the start by `-dx / pps`; the vertical part is the panel's.
+    #[must_use]
+    pub fn pan(self, delta: Vec2) -> Self {
+        let _ = (self, delta);
+        todo!("tl.T34")
     }
 
     /// A view around one strip, a ruler or a lane on its own: as wide as its room and as tall as its content, with no
@@ -349,14 +405,14 @@ impl<'a> TimelineView<'a> {
         let pps = view.points_per_second;
         let visible = view.start.seconds()..view.start.seconds() + f64::from(width) / pps;
         let content = 0.0..(self.end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds().max(visible.end);
-        ScrollSpan::new(content, visible).resize_ends(true)
+        ScrollSpan::new(content, visible).resize_ends(0.0..=f64::INFINITY) // P3(timeline-w5): wd.C22
     }
 
     /// `view` zoomed by `factor` about `anchor`, which stays under the same x while the zoom eases.
     fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
         let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about(factor, anchor, width);
+        view.zoom_about(factor, anchor, width, self.end); // P3(timeline-w5): tl.T33
         self.anim.anchor = Some((anchor, x));
     }
 
@@ -475,7 +531,7 @@ impl Component for TimelineView<'_> {
         if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
             return;
         }
-        let bar = self.bar(rect, cx.flow, cx.style);
+        let bar = self.bar_track(rect, cx.flow, cx.style);
         cx.scroll(BAR, bar, Axis::X, self.span(&view, width));
     }
 
@@ -544,7 +600,7 @@ impl Component for TimelineView<'_> {
             return;
         }
         let style = cx.style;
-        let track = self.bar(cx.rect, cx.flow, style);
+        let track = self.bar_track(cx.rect, cx.flow, style);
         let span = self.span(&view, width);
         ui.draw().scroll_bar(&style.look, track, Axis::X, cx.flow.is_rtl(), &span, &cx.scroll_bar_state(BAR));
     }
@@ -591,7 +647,8 @@ impl Component for TimelineView<'_> {
 
 impl TimelineView<'_> {
     /// The bar's rect: the bottom edge of `rect`, from the end of the headers to the end edge.
-    fn bar(&self, rect: Rect, flow: craft_behavior::Flow, style: &TimelineViewStyle) -> Rect {
+    // P3(timeline-w5): mn.M8 renames the private `bar` the new `bar` prop takes.
+    fn bar_track(&self, rect: Rect, flow: craft_behavior::Flow, style: &TimelineViewStyle) -> Rect {
         let (inset, thickness) = (self.inset(), style.look.thickness);
         let span = flow.span(inset, (rect.width() - inset).max(0.0));
         Rect::from_min_max(Pos2::new(span.left(), rect.bottom() - thickness), Pos2::new(span.right(), rect.bottom()))

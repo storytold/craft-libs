@@ -42,7 +42,7 @@ impl PenTool {
                 let end = !draft.closed && (knot.knot == 0 || knot.knot + 1 == draft.knots.len());
                 (!end).then_some(AutoEdit::Delete { knot: knot.knot })
             }
-            BezierHit::Handle { .. } => None,
+            BezierHit::Handle { .. } | BezierHit::Fill { .. } => None,
         }
     }
 
@@ -52,6 +52,7 @@ impl PenTool {
         let needed = match self.mode {
             PenMode::Pen => 2,
             PenMode::Curvature => 3,
+            PenMode::Corners => todo!("gr.C2"),
         };
         draft.knots.len() >= needed && !draft.closed && view.to_screen(draft.knots[0].anchor).distance(pointer) <= reach
     }

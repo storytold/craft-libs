@@ -72,6 +72,9 @@ impl TimelineModel for Sequence {
                 enabled: Some(true),
                 muted: (*kind == TrackKind::Audio).then_some(false),
                 solo: (*kind == TrackKind::Audio).then_some(false),
+                source_patch: None, // P3(timeline-w4): tl.T9
+                actions: &[],
+                detail: None,
             })
             .collect()
     }

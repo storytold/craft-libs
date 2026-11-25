@@ -217,6 +217,20 @@ pub struct HandleMove {
     pub value: f64,
     /// The two handles of the key move independently (Alt held).
     pub broken: bool,
+    /// The handle's reach as a share of its segment, clamped to 0.01 to 1.
+    pub influence: f64,
+}
+
+/// How a [`GraphEditor`] is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GraphLayout {
+    /// The plot with its bottom bar.
+    #[default]
+    Full,
+    /// No bottom bar and a fixed mode: a key drag moves the value only, a handle drag keeps its value and sets the
+    /// influence, and the wheel does not zoom.
+    Inline,
 }
 
 /// A bottom-bar button, or a key on the plot.
@@ -480,6 +494,10 @@ pub struct GraphEditor<'a> {
     /// The playhead time, drawn as a vertical line.
     #[prop]
     playhead: Tick,
+    /// How the editor is laid out.
+    #[style_key]
+    #[prop]
+    layout: GraphLayout,
     picked: Option<SelectionChange<KeyframeId>>,
     keys: Option<DragEvent<GraphKeyMove>>,
     handle: Option<DragEvent<HandleMove>>,
@@ -501,6 +519,7 @@ impl<'a> GraphEditor<'a> {
             selection,
             reference: &[],
             playhead: Tick::ZERO,
+            layout: GraphLayout::Full,
             picked: None,
             keys: None,
             handle: None,
@@ -597,11 +616,15 @@ impl<'a> GraphEditor<'a> {
                 Hold::Handle { time, value, broken, .. } => (*time, *value, *broken),
                 _ => (time, value, press.mods.alt),
             };
-            let at = |dt: Tick, dv: f64| HandleMove { key: id, side: side_of(side), time: grab_time + dt, value: grab_value + dv, broken };
+            // P3(effects-w3): ef.C26
+            let at =
+                |dt: Tick, dv: f64| HandleMove { key: id, side: side_of(side), time: grab_time + dt, value: grab_value + dv, broken, influence: 1.0 };
             match press.phase {
                 PressPhase::DragStart { .. } => {
                     *cx.press_slot::<Hold>() = Some(Hold::Handle { time, value, broken: press.mods.alt, range: shown_range });
-                    self.handle = Some(DragEvent::Begin(HandleMove { key: id, side: side_of(side), time, value, broken: press.mods.alt }));
+                    // P3(effects-w3): ef.C26
+                    self.handle =
+                        Some(DragEvent::Begin(HandleMove { key: id, side: side_of(side), time, value, broken: press.mods.alt, influence: 1.0 }));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
                     let (time_ok, value_ok) = axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y);
@@ -1050,6 +1073,7 @@ impl Component for GraphEditor<'_> {
             keys_moved: self.keys,
             handle_moved: self.handle,
             actions: self.actions,
+            context: None, // P3(effects-w3): ef.C25
         }
     }
 }
@@ -1142,6 +1166,8 @@ pub struct GraphEditorOutput {
     pub handle_moved: Option<DragEvent<HandleMove>>,
     /// This pass's actions, in order.
     pub actions: Vec<GraphAction>,
+    /// A secondary click on a key, in both layouts.
+    pub context: Option<KeyframeId>,
 }
 
 impl Deref for GraphEditorOutput {

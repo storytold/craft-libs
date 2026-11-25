@@ -7,15 +7,17 @@
 //! reach the app as the collection's `Toggle` events, the width of the header as its `Column` events; everything else a
 //! row reports is its [`TrackEvent`].
 
-use super::clips::{ClipLane, ClipLaneEvents, ClipLook};
+use super::clips::{ClipLane, ClipLaneEvents, ClipLook, ContextTarget};
+use super::transition::TransitionSpanEvents;
+use super::value_line::ValueLineEdit;
 use super::view::{TimelineWords, time_axis};
 use super::{DragEvent, LabelPalette, label_palette};
 use crate::clips::ClipEdit;
-use crate::model::{ClipId, TrackId, TrackInfo, TrackKind};
+use crate::model::{ActionId, ClipId, EditPointInfo, TrackId, TrackInfo, TrackKind};
 use crate::time::Tick;
 use craft_behavior::{
     ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, HitLevel, HitPriority, IconId, ItemSource, MarqueeSelect, Metrics,
-    Mixed, PartKey, PressPhase, Proposal, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
+    Mixed, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::{ControlSize, Opacity};
 use craft_ui::buttons::ToggleButton;
@@ -48,6 +50,8 @@ pub const OUTPUT: ColumnKey = ColumnKey::new("output");
 pub const MUTE: ColumnKey = ColumnKey::new("mute");
 /// The solo switch.
 pub const SOLO: ColumnKey = ColumnKey::new("solo");
+/// The source patch switch: the first switch column of a header, shown when some track has a source patch.
+pub const SOURCE_PATCH: ColumnKey = ColumnKey::new("sourcePatch");
 /// The lane with the clips.
 pub const LANE: ColumnKey = ColumnKey::new("lane");
 
@@ -138,6 +142,8 @@ pub struct HeaderColumns {
     pub name: f32,
     /// A switch column's width: one control height.
     pub switch: f32,
+    /// The host's action columns after the switches, one for each id some track has.
+    pub actions: Vec<ActionId>,
 }
 
 impl HeaderColumns {
@@ -162,7 +168,7 @@ impl HeaderColumns {
                 })
                 .fold(0.0, f32::max)
         });
-        let mut header = HeaderColumns { switches, name, switch };
+        let mut header = HeaderColumns { switches, name, switch, actions: Vec::new() }; // P3(timeline-w2): tl.T16
         header.name += (least - header.extent()).max(0.0);
         header
     }
@@ -276,7 +282,25 @@ pub struct TrackEvent {
     /// A double click on a clip.
     pub open: Option<ClipId>,
     /// A context menu on a clip, with the clip's rect and the pointer's position when a secondary click asked for it.
-    pub context: Option<(ClipId, Rect, Option<Pos2>)>,
+    pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
+    /// A click on a host header button: its id, its rect and whether the click was secondary.
+    pub action: Option<(ActionId, Rect, bool)>,
+    /// An edge click picked this edit point; `true` when Shift adds it.
+    pub edit_point: Option<(EditPointInfo, bool)>,
+    /// A click on the lane's backdrop picked the gap at this time.
+    pub gap: Option<Tick>,
+    /// A Track Select press at this time; `true` for the backward tool.
+    pub track_select: Option<(Tick, bool)>,
+    /// A Zoom tool click at this time; `true` for out.
+    pub zoom: Option<(Tick, bool)>,
+    /// A middle or Hand drag's step.
+    pub pan: Option<Vec2>,
+    /// What the transition spans reported.
+    pub transitions: TransitionSpanEvents,
+    /// What a value line's edit reported.
+    pub line: Option<EditEvent<ValueLineEdit>>,
+    /// A press the lock or the host's `allows` refused.
+    pub refused: bool,
     /// The colour strip was clicked: the app shows the label menu.
     pub label_menu: bool,
     /// A drag of the row's edge, or a double click on the header.
@@ -313,7 +337,7 @@ pub struct TrackStackStyle {
 /// The tracks of one pane. The video pane keeps its last track nearest the divider by anchoring its scroll at the end.
 #[derive(Component, Props)]
 #[component(collection)]
-pub struct TrackStack {
+pub struct TrackStack<'a> {
     #[common]
     common: Common,
     #[container]
@@ -321,9 +345,18 @@ pub struct TrackStack {
     items: CollectionProps,
     /// The kind and own height of each track, in order.
     heights: Vec<(TrackKind, Option<f32>)>,
+    /// The vertical scroll the host binds.
+    scroll: Option<Bind<'a, ScrollPos>>,
 }
 
-impl TrackStack {
+impl<'a> TrackStack<'a> {
+    /// Binds the collection's vertical scroll to `scroll`.
+    #[must_use]
+    pub fn scroll(mut self, scroll: Bind<'a, ScrollPos>) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
+
     /// A stack named `label` with the header columns `header`: the same for every pane of a timeline.
     pub fn new(label: impl Into<Label>, header: &HeaderColumns, words: &TimelineWords) -> Self {
         let mut columns = vec![
@@ -340,6 +373,7 @@ impl TrackStack {
             props: ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()),
             items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
             heights: Vec::new(),
+            scroll: None,
         }
         .label(label)
     }
@@ -369,7 +403,7 @@ impl TrackStack {
     }
 }
 
-impl Component for TrackStack {
+impl Component for TrackStack<'_> {
     const ROLE: Role = Role::LIST;
     const OVERLAYS: bool = false;
     type Style = TrackStackStyle;
@@ -377,6 +411,10 @@ impl Component for TrackStack {
 
     fn style(_: &StyleCx<'_>, _: TrackStackStyleKey) -> TrackStackStyle {
         TrackStackStyle { metrics: Metrics::new() }
+    }
+
+    fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
+        self.scroll.as_mut().map(Bind::reborrow)
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -406,7 +444,7 @@ impl ItemSource<TrackId> for Heights<'_> {
     }
 }
 
-impl Collection for TrackStack {
+impl Collection for TrackStack<'_> {
     type Key = TrackId;
     type ItemLayout = SpanLayout;
     type Selection = Selection<TrackId>;
@@ -627,6 +665,15 @@ impl Component for TrackRow<'_> {
             self.event.unlinked = events.unlinked;
             self.event.open = events.open;
             self.event.context = events.context;
+            // P3(timeline-w2): tl.T18
+            self.event.edit_point = events.edit_point;
+            self.event.gap = events.gap;
+            self.event.track_select = events.track_select;
+            self.event.zoom = events.zoom;
+            self.event.pan = events.pan;
+            self.event.transitions = events.transitions;
+            self.event.line = events.line;
+            self.event.refused = events.refused;
             self.event.snapped_at = events.snapped_at;
             self.event.marquee = events.marquee;
             self.event.marquee_ended = events.marquee_ended;

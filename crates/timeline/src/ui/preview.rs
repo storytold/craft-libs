@@ -5,6 +5,7 @@ pub(crate) mod stories;
 
 use craft_behavior::{Axis, Metrics, Sense};
 use craft_theme::Stateful;
+use craft_theme::variant::Tone;
 use craft_ui::contract::{Access, Common, Component, Cx, DisabledLook, Input, MeasureCx, Name, PaintUi, Props, Role, Styled as _};
 use craft_ui::primitives::{PaintShape, TextRun};
 use craft_ui::runtime::env::Label;
@@ -69,12 +70,16 @@ pub struct FramePreview {
     /// The status line text; an empty text shows no line.
     #[prop(into)]
     status: Option<Label>,
+    /// Strokes the fitted frame rect outside the frame in this tone's ink.
+    #[prop]
+    #[allow(dead_code)] // P3(monitors-w7): mn.M14
+    outline: Option<Tone>,
 }
 
 impl FramePreview {
     /// A preview named `label` of `frame` (texture and size in pixels); `None` shows the status alone.
     pub fn new(label: impl Into<Label>, frame: Option<(TextureId, Vec2)>) -> Self {
-        FramePreview { common: Common::new(), frame, fit: FrameFit::Letterbox, status: None }.label(label)
+        FramePreview { common: Common::new(), frame, fit: FrameFit::Letterbox, status: None, outline: None }.label(label)
     }
 
     fn status_text(&self) -> Option<&str> {

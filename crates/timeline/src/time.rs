@@ -59,12 +59,20 @@ impl TimeView {
         self.start + Tick::from_seconds_f64(f64::from(x - left) / self.points_per_second)
     }
 
+    /// The least zoom for content ending at `end` in a view `width` points wide: the whole span the bar stands for
+    /// ([`VIEW_EXTENT_PAST_END`] past `end`), at least [`MIN_ZOOM`](Self::MIN_ZOOM).
+    pub fn least_zoom(end: Tick, width: f32) -> f64 {
+        let _ = (end, width);
+        todo!("tl.T33")
+    }
+
     /// Zoom by `factor` keeping `anchor` under the same x; when the anchor is outside the
     /// `width`-point view the middle of the view stays instead. The zoom is clamped to
     /// [`MIN_ZOOM`](Self::MIN_ZOOM)…[`MAX_ZOOM`](Self::MAX_ZOOM) and `start` never goes below
     /// zero.
     // filmcraft: crates/ui-egui/src/panels/timeline/layout.rs:108 `zoom_about`.
-    pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32) {
+    pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32, end: Tick) {
+        let _ = end; // P3(timeline-w5): tl.T33
         if !factor.is_finite() || !(self.points_per_second > 0.0 && self.points_per_second.is_finite()) {
             return;
         }

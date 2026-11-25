@@ -48,7 +48,7 @@ impl BezierOverlay<'_> {
         // pc: crates/vector/src/edit.rs:337 `hit` (handles, anchors, segments; nearest per kind).
         let shown = shown_handles(paths, selection, handles, view);
         let anchors = paths.iter().map(EditPath::anchor_count).sum::<usize>() <= MAX_ANCHORS;
-        hit_in(paths, &shown, anchors, view, at, reach)
+        hit_in(paths, &shown, anchors, false, view, at, reach)
     }
 }
 
@@ -115,7 +115,16 @@ fn next_to_selected_anchor(path: &EditPath, sel: &PathSelection, knot: KnotRef, 
 }
 
 /// The hit among `shown` handles, then (with `anchors`) anchors, then segments.
-pub(super) fn hit_in(paths: &[EditPath], shown: &[Shown], anchors: bool, view: &CanvasView, pointer: Pos2, reach: f32) -> Option<BezierHit> {
+pub(super) fn hit_in(
+    paths: &[EditPath],
+    shown: &[Shown],
+    anchors: bool,
+    fill: bool,
+    view: &CanvasView,
+    pointer: Pos2,
+    reach: f32,
+) -> Option<BezierHit> {
+    let _ = fill; // P3(effects-w5): ef.C35
     let nearest = |best: &mut Option<(BezierHit, f32)>, hit: BezierHit, d: f32| {
         if d <= reach && best.is_none_or(|(_, bd)| d <= bd) {
             *best = Some((hit, d));

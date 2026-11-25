@@ -472,7 +472,19 @@ impl Component for KeyframeLane<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> KeyframeLaneOutput {
         let Report { delta, select, double_clicked, context, delete } = self.report;
-        KeyframeLaneOutput { response: cx.response.clone(), delta, select, double_clicked, context, delete }
+        // P3(effects-w1): ef.C1, ef.C8
+        KeyframeLaneOutput {
+            response: cx.response.clone(),
+            delta,
+            select,
+            double_clicked,
+            context,
+            delete,
+            clicked: None,
+            marquee: None,
+            marquee_ended: false,
+            snapped_at: None,
+        }
     }
 }
 
@@ -540,6 +552,70 @@ pub struct KeyframeLaneOutput {
     pub context: Option<KeyframeId>,
     /// Delete or Backspace was pressed with keys selected.
     pub delete: bool,
+    /// A press and release on a key without a drag sets it; a drag never does.
+    pub clicked: Option<KeyframeId>,
+    /// The marquee a drag on the lane sweeps, for the owner to resolve and draw.
+    pub marquee: Option<MarqueeSelect<KeyframeId>>,
+    /// The marquee ended in this pass.
+    pub marquee_ended: bool,
+    /// Where a key drag snapped this pass.
+    pub snapped_at: Option<Tick>,
+}
+
+/// The keys of every lane in one view: one drag group, one clamp, one set of snap targets and one delta.
+#[non_exhaustive]
+#[allow(dead_code)] // P3(effects-w1): ef.C2
+pub struct KeyGroup<'a> {
+    selection: &'a Selection<KeyframeId>,
+    playhead: Tick,
+    lanes: Vec<(&'a [KeyframeMark], Option<TimeRange>)>,
+    shown: Tick,
+}
+
+impl<'a> KeyGroup<'a> {
+    /// A group over the keys selected in `selection`; Shift-drags snap to `playhead`.
+    pub fn new(selection: &'a Selection<KeyframeId>, playhead: Tick) -> Self {
+        let _ = (selection, playhead);
+        todo!("ef.C2")
+    }
+
+    /// Adds one lane's keys and the range they may be dragged in; a disabled row is not added.
+    pub fn lane(&mut self, keys: &'a [KeyframeMark], bounds: Option<TimeRange>) {
+        let _ = (keys, bounds);
+        todo!("ef.C3")
+    }
+
+    /// The delta every lane draws its selected keys moved by; the pressed lane draws its own press-slot delta.
+    #[must_use]
+    pub fn shown(self, delta: Tick) -> Self {
+        let _ = (self, delta);
+        todo!("ef.C4")
+    }
+
+    /// The range of deltas that keeps every selected key inside its lane's bounds.
+    pub fn limits(&self) -> (Tick, Tick) {
+        todo!("ef.C5")
+    }
+
+    /// The selection `marquee` gives over every lane's key glyphs `places`.
+    pub fn resolve(
+        &self,
+        marquee: &MarqueeSelect<KeyframeId>,
+        places: impl IntoIterator<Item = (KeyframeId, Rect)>,
+    ) -> Option<SelectionChange<KeyframeId>> {
+        let _ = (marquee, places);
+        todo!("ef.C6")
+    }
+}
+
+impl<'a> KeyframeLane<'a> {
+    /// The group the lane drags with: a key drag moves the whole selection by one clamped delta, and Shift snaps to the
+    /// playhead and the unmoved keys of every lane. Without a group the lane is its own group.
+    #[must_use]
+    pub fn group(self, group: &'a KeyGroup<'a>) -> Self {
+        let _ = (self, group);
+        todo!("ef.C7")
+    }
 }
 
 impl Outcome for KeyframeLaneOutput {

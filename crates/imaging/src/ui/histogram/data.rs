@@ -106,6 +106,19 @@ pub enum HistogramScale {
     Peak,
     /// Camera Raw's: the 95th-percentile column at two thirds of the height; taller spikes run off the top.
     Typical,
+    /// Bin heights by the square root of the count against the square root of the peak.
+    Sqrt,
+}
+
+/// Which way a [`Histogram`](super::Histogram)'s levels run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HistogramAxis {
+    /// Levels run across, counts up: the plot as it is by default.
+    #[default]
+    LevelsAcross,
+    /// Levels run bottom to top and counts to the right, lined up with the waveform and parade cells beside it.
+    LevelsUp,
 }
 
 /// How a [`HistogramData`] is drawn by [`paint_bins`](super::paint_bins).

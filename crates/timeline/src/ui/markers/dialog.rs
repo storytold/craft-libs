@@ -11,8 +11,13 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::{Color32, Ui};
 
+use std::sync::Arc;
+
+use craft_ui::runtime::env::Label;
+
 use super::MarkerWords;
-use crate::markers::{Marker, MarkerColor, MarkerId};
+use crate::interchange::MarkerKind;
+use crate::markers::{Marker, MarkerColor, MarkerId, Srgb8};
 use crate::time::Tick;
 use crate::timecode::TimeFormat;
 use crate::ui::{TimecodeField, TimelineWords, label_palette};
@@ -36,6 +41,28 @@ pub struct MarkerDraft {
     pub duration: Tick,
     /// The marker's colour label.
     pub color: MarkerColor,
+    /// The marker's author.
+    pub author: String,
+    /// The marker's type.
+    pub kind: MarkerKind,
+    /// The marker's web address.
+    pub url: String,
+    /// Whether the marker is a range; off saves a duration of zero.
+    pub range: bool,
+    /// A colour of the marker's own, in place of its label's.
+    pub custom: Option<Srgb8>,
+}
+
+/// Which fields the Marker dialog shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MarkerFields {
+    /// Name, time, duration, comments and the label colours.
+    #[default]
+    Basic,
+    /// Basic plus Author, Range, Type, URL with Open Link, custom swatches, the owner line and the start time in the
+    /// title: one arrangement.
+    Review,
 }
 
 /// What the Marker dialog answers with.
@@ -83,8 +110,79 @@ impl MarkerDialog {
             start: marker.start,
             duration: marker.duration,
             color: marker.color,
+            ..MarkerDraft::default() // P3(timeline-w7): tl.T47
         };
         MarkerDialog { id: marker.id, draft, format }
+    }
+
+    /// Which fields the dialog shows.
+    pub fn fields(self, fields: MarkerFields) -> Self {
+        let _ = (self, fields);
+        todo!("tl.T46")
+    }
+
+    /// The draft the dialog starts from.
+    pub fn draft(self, draft: MarkerDraft) -> Self {
+        let _ = (self, draft);
+        todo!("tl.T47")
+    }
+
+    /// The custom swatches the Review fields offer, each named.
+    pub fn custom_colors(self, colors: Vec<(Label, Srgb8)>) -> Self {
+        let _ = (self, colors);
+        todo!("tl.T47")
+    }
+
+    /// The owner line of the Review fields.
+    pub fn owner(self, owner: Label) -> Self {
+        let _ = (self, owner);
+        todo!("tl.T47")
+    }
+
+    /// Whether Previous and Next have a marker to go to.
+    pub fn neighbours(self, previous: bool, next: bool) -> Self {
+        let _ = (self, previous, next);
+        todo!("tl.T47")
+    }
+
+    /// The rule that turns the URL field's text into the address Open Link opens; `None` is an invalid address.
+    pub fn link_rule(self, rule: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        let _ = (self, rule);
+        todo!("tl.T47")
+    }
+
+    /// An error shown on the first pass.
+    pub fn error(self, error: Label) -> Self {
+        let _ = (self, error);
+        todo!("tl.T47")
+    }
+
+    /// The key of the dialog's form and the prefix of its fields' keys.
+    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
+        let _ = (self, key);
+        todo!("tl.T47")
+    }
+
+    /// Sets or clears the error line on the dialog held on the stack, as a link failure does.
+    pub fn set_error(&mut self, error: Option<Label>) {
+        let _ = error;
+        todo!("tl.T47")
+    }
+
+    /// Whether Add Color was pressed since the last call.
+    pub fn take_add_color(&mut self) -> bool {
+        todo!("tl.T47")
+    }
+
+    /// Chooses `color` as the marker's custom colour.
+    pub fn choose_custom(&mut self, color: Srgb8) {
+        let _ = color;
+        todo!("tl.T47")
+    }
+
+    /// The draft as the dialog holds it now.
+    pub fn draft_value(&self) -> &MarkerDraft {
+        todo!("tl.T47")
     }
 }
 

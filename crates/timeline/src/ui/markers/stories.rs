@@ -31,6 +31,7 @@ fn point() -> Marker {
         name: "Intro".into(),
         comment: "Cut on the downbeat".into(),
         color: MarkerColor(2),
+        custom: None, // P3(timeline-w7): tl.T5
     }
 }
 
@@ -42,6 +43,7 @@ fn range() -> Marker {
         name: "Swell".into(),
         comment: "Strings rise".into(),
         color: MarkerColor(8),
+        custom: None, // P3(timeline-w7): tl.T5
     }
 }
 

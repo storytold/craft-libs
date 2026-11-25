@@ -47,6 +47,7 @@ craft_ui::words! {
         seek: "transport.seek" = "Seek";
         toolbar: "transport.toolbar" = "Transport";
         media_controls: "transport.mediaControls" = "Media controls";
+        record: "transport.record" = "Record";
     }
 }
 
@@ -83,6 +84,8 @@ pub enum TransportButton {
     ExportFrame,
     /// A toggle; shown pressed while on.
     Loop,
+    /// A toggle bound to the bar's `recording`; an icon-only filled circle.
+    Record,
     /// An app-defined button.
     #[non_exhaustive]
     Custom {
@@ -92,6 +95,8 @@ pub enum TransportButton {
         icon: IconId,
         /// The tooltip and accessible name, in the app's words.
         label: String,
+        /// Whether the button is a toggle, shown pressed while the bar's `toggled` lists it.
+        toggle: bool,
     },
 }
 
@@ -129,7 +134,19 @@ impl TransportButton {
 
     /// An app-defined button `id` showing `icon`, named `label`.
     pub fn custom(id: impl Into<String>, icon: IconId, label: impl Into<String>) -> Self {
-        TransportButton::Custom { id: id.into(), icon, label: label.into() }
+        TransportButton::Custom { id: id.into(), icon, label: label.into(), toggle: false } // P3(audio-w5): mn.M9
+    }
+
+    /// An app-defined toggle `id` showing `icon`, named `label`.
+    pub fn custom_toggle(id: impl Into<String>, icon: IconId, label: impl Into<String>) -> Self {
+        let _ = (id, icon, label);
+        todo!("mn.M9")
+    }
+
+    /// The button's id: `addMarker`, `markIn`, `markOut`, `goToIn`, `stepBack`, `playStop`, `stepForward`, `goToOut`,
+    /// `insert`, `overwrite`, `lift`, `extract`, `exportFrame`, `loop`, `record`, or a custom button's `id`.
+    pub fn id(&self) -> &str {
+        todo!("mn.M9")
     }
 
     /// The button's icon; Play shows as Pause while `playing`.
@@ -150,6 +167,7 @@ impl TransportButton {
             Self::Extract => IconId::new("extract_clip"),
             Self::ExportFrame => IconId::new("image"),
             Self::Loop => IconId::new("refresh"),
+            Self::Record => IconId::new("circle_filled"),
             Self::Custom { icon, .. } => icon.clone(),
         }
     }
@@ -170,6 +188,7 @@ impl TransportButton {
             Self::Extract => words.extract.as_str(),
             Self::ExportFrame => words.export_frame.as_str(),
             Self::Loop => words.loop_playback.as_str(),
+            Self::Record => words.record.as_str(),
             Self::Custom { label, .. } => label.as_str(),
         }
     }
@@ -240,17 +259,56 @@ pub struct TransportBar<'a> {
     /// Shows the "+" button editor; on by default. The editor needs the row's settings.
     #[prop]
     editable: bool,
+    /// Whether Record is on; the Record button shows pressed.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w5): au.C24
+    recording: bool,
+    /// The custom toggles that are on.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w5): mn.M9
+    toggled: &'a [TransportButton],
+    /// The settings Reset in the button editor writes.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w5): mn.M9
+    reset_to: TransportBarSettings,
+    /// The automation key id of a button, where it is not the button's own [`id`](TransportButton::id).
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w5): mn.M9
+    ids: &'a [(TransportButton, &'a str)],
 }
 
 impl<'a> TransportBar<'a> {
     /// A row named `label` of `buttons`, in order.
     pub fn new(label: impl Into<Label>, buttons: &'a [TransportButton]) -> Self {
-        TransportBar { label: label.into(), buttons, settings: None, playing: false, looping: false, editable: true }
+        TransportBar {
+            label: label.into(),
+            buttons,
+            settings: None,
+            playing: false,
+            looping: false,
+            editable: true,
+            recording: false,
+            toggled: &[],
+            reset_to: TransportBarSettings::default(),
+            ids: &[],
+        }
+    }
+
+    /// A group filling the bar's start region.
+    pub fn leading(self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        let _ = (self, group);
+        todo!("au.C24")
+    }
+
+    /// A group filling the bar's end region, before the button editor.
+    pub fn trailing(self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        let _ = (self, group);
+        todo!("au.C24")
     }
 
     /// Shows the row and reports the button pressed.
     pub fn show(self, ui: &mut Ui) -> TransportBarOutput {
-        let TransportBar { label, buttons, settings, playing, looping, editable } = self;
+        let TransportBar { label, buttons, settings, playing, looping, editable, .. } = self; // P3(audio-w5): au.C24
         let words = Env::of(ui).words::<TransportWords>();
         // The editor in the end region writes the settings the body reads; in a measuring run it runs first.
         let held = RefCell::new(settings.map(Held::new));

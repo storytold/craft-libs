@@ -5,6 +5,7 @@ pub(crate) mod stories;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
@@ -39,6 +40,10 @@ craft_ui::words! {
         start: "renderQueue.start" = "Start Queue";
         stop: "renderQueue.stop" = "Stop";
         clear_finished: "renderQueue.clearFinished" = "Clear Finished";
+        up: "renderQueue.up" = "Up";
+        down: "renderQueue.down" = "Down";
+        show_finished: "renderQueue.showFinished" = "Show finished jobs";
+        no_jobs: "renderQueue.noJobs" = "No background jobs.";
     }
 }
 
@@ -62,6 +67,14 @@ pub enum RenderStatus {
     Failed(String),
     /// Cancelled by the user.
     Cancelled,
+    /// A running job that is not an encode: unknown extent when `progress` is `None`.
+    #[non_exhaustive]
+    Working {
+        /// The share done, from 0 to 1; `None` while the extent is unknown.
+        progress: Option<f32>,
+        /// The host's steady once-a-second text.
+        detail: String,
+    },
 }
 
 impl RenderStatus {
@@ -70,9 +83,27 @@ impl RenderStatus {
         RenderStatus::Encoding { progress, remaining }
     }
 
-    fn is_encoding(&self) -> bool {
-        matches!(self, RenderStatus::Encoding { .. })
+    /// A running job that is not an encode, `progress` of the way done when it is known, with the host's `detail` text.
+    pub fn working(progress: Option<f32>, detail: impl Into<String>) -> Self {
+        let _ = (progress, detail);
+        todo!("ex.F8")
     }
+
+    /// Whether the job is running: encoding, or working.
+    fn is_encoding(&self) -> bool {
+        matches!(self, RenderStatus::Encoding { .. } | RenderStatus::Working { .. })
+    }
+}
+
+/// How a [`RenderQueueList`] shows its items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenderQueueStyle {
+    /// The export queue: reorder, Retry, Remove and the Start, Stop and Clear footer.
+    #[default]
+    Queue,
+    /// Background jobs: each item's source as its name, its status line and progress, and Cancel while it runs.
+    Jobs,
 }
 
 /// A queue item's id, the app's.
@@ -188,7 +219,16 @@ pub fn format_eta(env: &Env, time: Duration) -> String {
 /// The row of `item`: "source \u{2192} file", the preset and status as its detail, an encoding item's progress bar
 /// under it with its time left at the end, and the row's buttons: Cancel or Retry, then Remove (disabled while
 /// encoding), whose clicks go to `events`.
-fn queue_row<'r>(env: &Env, words: &RenderQueueWords, item: &RenderQueueItem, events: &'r RefCell<Vec<RenderQueueEvent>>) -> ListRow<'r> {
+fn queue_row<'r>(
+    env: &Env,
+    words: &RenderQueueWords,
+    item: &RenderQueueItem,
+    index: usize,
+    len: usize,
+    list_key: Option<&Arc<str>>,
+    events: &'r RefCell<Vec<RenderQueueEvent>>,
+) -> ListRow<'r> {
+    let _ = (index, len, list_key); // P3(export-w2): ex.F6
     let format = env.format();
     let status = match &item.status {
         RenderStatus::Ready => words.ready.as_str().to_owned(),
@@ -199,6 +239,7 @@ fn queue_row<'r>(env: &Env, words: &RenderQueueWords, item: &RenderQueueItem, ev
         RenderStatus::Done => words.done.as_str().to_owned(),
         RenderStatus::Failed(error) => words.failed.fill(&[("e", error)]),
         RenderStatus::Cancelled => words.cancelled.as_str().to_owned(),
+        RenderStatus::Working { .. } => todo!("ex.F8"),
     };
     let id = item.id;
     let button = |text: &Label| Button::new(text.clone()).size(ControlSize::Sm);
@@ -213,7 +254,9 @@ fn queue_row<'r>(env: &Env, words: &RenderQueueWords, item: &RenderQueueItem, ev
         .detail(format!("{} \u{b7} {status}", item.preset))
         .trailing_field(button(&words.remove).enabled(!item.status.is_encoding()), on_click(RenderQueueEvent::Remove(id)));
     row = match item.status {
-        RenderStatus::Ready | RenderStatus::Encoding { .. } => row.trailing_field(button(&words.cancel), on_click(RenderQueueEvent::Cancel(id))),
+        RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
+            row.trailing_field(button(&words.cancel), on_click(RenderQueueEvent::Cancel(id)))
+        }
         _ => row.trailing_field(button(&words.retry), on_click(RenderQueueEvent::Retry(id))),
     };
     if let RenderStatus::Encoding { progress, remaining } = item.status {
@@ -241,17 +284,35 @@ pub struct RenderQueueList<'a> {
     /// Whether the queue is encoding: it enables Stop and disables Start.
     #[prop]
     running: bool,
+    /// How the list shows its items.
+    #[prop]
+    #[allow(dead_code)] // P3(export-w2): ex.F7
+    style: RenderQueueStyle,
+    /// The `Jobs` style's "Show finished jobs" checkbox binding.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(export-w2): ex.F7
+    show_finished: Option<Bind<'a, bool>>,
+    /// The prefix of the list's automation keys; none: nothing is keyed.
+    #[allow(dead_code)] // P3(export-w2): ex.F6
+    key: Option<Arc<str>>,
 }
 
 impl<'a> RenderQueueList<'a> {
     /// A list named `label` of `items` with the app's `selection`.
     pub fn new(label: impl Into<Label>, items: &'a [RenderQueueItem], selection: Bind<'a, Selection<RenderItemId>>) -> Self {
-        RenderQueueList { label: label.into(), items, selection, running: false }
+        RenderQueueList { label: label.into(), items, selection, running: false, style: RenderQueueStyle::Queue, show_finished: None, key: None }
+    }
+
+    /// The prefix `k` of the list's automation keys: `k.item.<id>` for a row, its buttons `.up`, `.down`, `.cancel`,
+    /// `.retry` and `.remove`, and `k.start`, `k.stop` and `k.clear` in the footer.
+    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
+        let _ = (self, key);
+        todo!("ex.F6")
     }
 
     /// Shows the list and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> RenderQueueListOutput {
-        let RenderQueueList { label, items, selection, running } = self;
+        let RenderQueueList { label, items, selection, running, .. } = self; // P3(export-w2): ex.F7
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
         let name = label.as_str().to_owned();
@@ -274,7 +335,8 @@ impl<'a> RenderQueueList<'a> {
                     .selection(Bind::bound(&mut selected))
                     .show_items(ui, &source, &mut |key, _| {
                         let item = items.iter().find(|item| item.id == *key).expect("the list asks for its own keys");
-                        queue_row(&env, &words, item, &events)
+                        let index = items.iter().position(|other| other.id == item.id).unwrap_or(0); // P3(export-w2): ex.F6
+                        queue_row(&env, &words, item, index, items.len(), None, &events)
                     });
                 let mut out_events = events.borrow_mut();
                 for event in out.events {

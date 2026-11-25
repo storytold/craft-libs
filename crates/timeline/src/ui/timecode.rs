@@ -20,10 +20,11 @@ use craft_ui::primitives::{TextKey, TextOptions, TextRun};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{Ink, StyleCx, TypeRole};
-use craft_ui::text::FieldStyle;
+use craft_ui::text::{FieldLook, FieldStyle};
 use egui::{Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::time::Tick;
 use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse_time};
@@ -126,6 +127,13 @@ impl TimecodeCodec {
         self.min = min;
         self
     }
+
+    /// The latest time the codec reads.
+    #[must_use]
+    pub fn max(self, max: Tick) -> Self {
+        let _ = (self, max);
+        todo!("ef.C32")
+    }
 }
 
 impl Codec for TimecodeCodec {
@@ -199,6 +207,14 @@ pub struct TimecodeField<'a> {
     /// The earliest time the field accepts, such as the sequence start; zero by default.
     #[prop]
     min: Tick,
+    /// The latest time the field accepts; none by default.
+    #[prop]
+    #[allow(dead_code)] // P3(panels-w5): ef.C32
+    max: Option<Tick>,
+    /// How the field shows itself at rest.
+    #[style_key]
+    #[prop]
+    look: FieldLook,
     options: TextOptions,
 }
 
@@ -211,7 +227,7 @@ impl<'a> TimecodeField<'a> {
         options.submits = true;
         options.steps_value = true;
         options.arrows_from_end = true;
-        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, options }.label(label)
+        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), options }.label(label)
     }
 
     /// The large readout: the timecode face in the accent ink. The face keeps every digit one width, so the field's
@@ -368,17 +384,56 @@ impl TimecodeRow {
 }
 
 /// The Timecode panel's rows, saved by the app with its panel state.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TimecodePanelSettings {
     /// The rows, the first one emphasised.
     pub rows: Vec<TimecodeRow>,
+    /// Whether each row shows its caption under the value; off shows the value only.
+    pub captions: bool,
+}
+
+impl Default for TimecodePanelSettings {
+    fn default() -> Self {
+        TimecodePanelSettings { rows: Vec::new(), captions: true }
+    }
 }
 
 impl TimecodePanelSettings {
     /// Settings with `rows`.
     pub fn new(rows: Vec<TimecodeRow>) -> Self {
-        TimecodePanelSettings { rows }
+        TimecodePanelSettings { rows, captions: true }
+    }
+}
+
+/// What a row of the Timecode panel shows: its value, and what it reads beside the caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TimecodeShown {
+    /// The row's value.
+    pub value: String,
+    /// What the value belongs to, for the caption's `{subject}`; none by default.
+    pub subject: Option<String>,
+}
+
+impl TimecodeShown {
+    /// A value with no subject.
+    pub fn new(value: impl Into<String>) -> Self {
+        let _ = value;
+        todo!("pn.K20")
+    }
+
+    /// What the value belongs to.
+    pub fn subject(self, subject: impl Into<String>) -> Self {
+        let _ = (self, subject);
+        todo!("pn.K20")
+    }
+}
+
+impl From<String> for TimecodeShown {
+    /// The same as [`TimecodeShown::new`]: a closure that gives a `String` keeps working.
+    fn from(value: String) -> Self {
+        TimecodeShown { value, subject: None }
     }
 }
 
@@ -387,8 +442,8 @@ pub struct TimecodeText<'a>(Box<dyn Fn(&TimecodeRow) -> String + 'a>);
 
 impl<'a> TimecodeText<'a> {
     /// The text `text` gives for a row.
-    pub fn new(text: impl Fn(&TimecodeRow) -> String + 'a) -> Self {
-        TimecodeText(Box::new(text))
+    pub fn new<T: Into<TimecodeShown>>(text: impl Fn(&TimecodeRow) -> T + 'a) -> Self {
+        TimecodeText(Box::new(move |row| text(row).into().value)) // P3(panels-w5): pn.K20
     }
 
     fn of(&self, row: &TimecodeRow) -> String {
@@ -473,17 +528,27 @@ pub struct TimecodePanel<'a> {
     label: Label,
     settings: Bind<'a, TimecodePanelSettings>,
     text: TimecodeText<'a>,
+    /// The prefix of the panel's automation keys; none: nothing is keyed.
+    #[allow(dead_code)] // P3(panels-w5): pn.K21
+    key: Option<Arc<str>>,
 }
 
 impl<'a> TimecodePanel<'a> {
     /// A panel named `label` over `settings`, with `text` giving each row's text.
     pub fn new(label: impl Into<Label>, settings: Bind<'a, TimecodePanelSettings>, text: TimecodeText<'a>) -> Self {
-        TimecodePanel { label: label.into(), settings, text }
+        TimecodePanel { label: label.into(), settings, text, key: None }
+    }
+
+    /// The prefix of the panel's automation keys: `k.row.<i>` for a readout, `k.row.<i>.mode.*`, `.source.*`,
+    /// `.display.*` and `.remove` for its menu, and `k.addRow`.
+    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
+        let _ = (self, key);
+        todo!("pn.K21")
     }
 
     /// Shows the panel and reports whether the settings changed.
     pub fn show(self, ui: &mut Ui) -> TimecodePanelOutput {
-        let TimecodePanel { label, settings, text } = self;
+        let TimecodePanel { label, settings, text, .. } = self; // P3(panels-w5): pn.K21
         let words = Env::of(ui).words::<TimecodeWords>();
         let name = label.as_str().to_owned();
         let mut changed = false;

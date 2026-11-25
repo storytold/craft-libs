@@ -198,6 +198,10 @@ pub trait Backend {
     }
     /// Close the open native menu, if there is one.
     fn cancel_tracking(&mut self) {}
+    /// Whether a system panel has the keys: the Edit menu then holds the [`crate::Standard`] text items.
+    fn system_panel_has_keys(&self) -> bool {
+        false
+    }
     /// Keep the driver's [`Dispatch`]: the backend's menu event handler turns every chosen item
     /// into an [`Event`] through [`Dispatch::chosen`]. [`NativeMenu::new`] calls it once.
     fn attach(&mut self, dispatch: Dispatch);

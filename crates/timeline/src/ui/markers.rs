@@ -4,7 +4,7 @@ pub(crate) mod dialog;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-pub use dialog::{MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft};
+pub use dialog::{MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerFields};
 
 use std::sync::Arc;
 
@@ -50,6 +50,19 @@ craft_ui::words! {
         delete: "markerDialog.delete" = "Delete";
         previous: "markerDialog.previous" = "Previous";
         next: "markerDialog.next" = "Next";
+        author: "markerDialog.author" = "Author:";
+        range: "markerDialog.range" = "Range";
+        kind: "markerDialog.kind" = "Type:";
+        kind_comment: "markerDialog.kindComment" = "Comment";
+        kind_chapter: "markerDialog.kindChapter" = "Chapter";
+        kind_segmentation: "markerDialog.kindSegmentation" = "Segmentation";
+        kind_web_link: "markerDialog.kindWebLink" = "Web Link";
+        url: "markerDialog.url" = "URL:";
+        open_link: "markerDialog.openLink" = "Open Link";
+        invalid_url: "markerDialog.invalidUrl" = "This is not a web address.";
+        add_color: "markerDialog.addColor" = "Add Color";
+        /// The Review title: `{time}` is the marker's start in the dialog's format.
+        title_at: template "markerDialog.titleAt" = "Marker at {time}";
     }
 }
 
@@ -67,6 +80,8 @@ pub enum MarkerEdit {
         /// Where the new marker starts.
         at: Tick,
     },
+    /// A primary press without Cmd on a marker, on `Down`: the host seeks to its start.
+    Pressed(MarkerId),
 }
 
 /// A dragged marker's place: the strip's value. A drag moves `start`; an Alt-drag sets `duration`.
@@ -199,8 +214,8 @@ impl<'a> MarkerStrip<'a> {
         match self.snap {
             Some(targets) => {
                 let mut others = SnapTargets::new();
-                others.extend(targets.times().iter().copied().filter(|target| Some(*target) != own));
-                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach).0
+                others.extend(targets.times().filter(|target| Some(*target) != own)); // P3(timeline-w7): tl.T3
+                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach, &[]).0 // P3(timeline-w7): tl.T4
             }
             None => t.max(Tick::ZERO),
         }

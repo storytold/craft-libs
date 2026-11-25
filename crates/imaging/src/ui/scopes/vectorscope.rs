@@ -47,12 +47,42 @@ pub struct VectorscopeFrame<'a> {
     pub saturations: usize,
     /// The hue (turns) and saturation (0..=1) of the pixel under the pointer: the hover target.
     pub hover: Option<[f32; 2]>,
+    /// The targets the host places in the plot, each a box at its hue and saturation.
+    pub targets: &'a [ScopeTarget],
+}
+
+/// A target box the host places in a vectorscope plot.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ScopeTarget {
+    /// The target's hue, in turns.
+    pub hue: f32,
+    /// The target's saturation, 0 to 1.
+    pub saturation: f32,
+    /// The target's caption.
+    pub label: Label,
+    /// Whether the box is drawn strong.
+    pub strong: bool,
+}
+
+impl ScopeTarget {
+    /// A target at `hue` and `saturation` captioned `label`, drawn strong or not.
+    pub fn new(hue: f32, saturation: f32, label: impl Into<Label>, strong: bool) -> Self {
+        let _ = (hue, saturation, label, strong);
+        todo!("mn.M17")
+    }
 }
 
 impl<'a> VectorscopeFrame<'a> {
     /// The counts of `hues x saturations` cells, hue-major, and the hover target if any.
     pub const fn new(counts: &'a [u32], hues: usize, saturations: usize, hover: Option<[f32; 2]>) -> Self {
-        VectorscopeFrame { counts, hues, saturations, hover }
+        VectorscopeFrame { counts, hues, saturations, hover, targets: &[] }
+    }
+
+    /// The targets the plot draws.
+    pub const fn targets(mut self, targets: &'a [ScopeTarget]) -> Self {
+        self.targets = targets;
+        self
     }
 }
 
@@ -156,12 +186,16 @@ pub struct VectorscopePlot<'a> {
     /// Show Skin Tone Indicator.
     #[prop]
     skin_tone: bool,
+    /// A multiplier of the counts' ink; 1 by default.
+    #[prop]
+    #[allow(dead_code)] // P3(monitors-w8): mn.M17
+    gain: f32,
 }
 
 impl<'a> VectorscopePlot<'a> {
     /// A plot of `frame` named `label`; red at -100 degrees and the skin-tone line on by default.
     pub fn new(label: impl Into<Label>, frame: &'a VectorscopeFrame<'a>) -> Self {
-        VectorscopePlot { common: Common::new(), frame, red_right: false, skin_tone: true }.label(label)
+        VectorscopePlot { common: Common::new(), frame, red_right: false, skin_tone: true, gain: 1.0 }.label(label)
     }
 }
 

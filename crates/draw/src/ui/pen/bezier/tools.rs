@@ -48,6 +48,7 @@ impl BezierTool {
                 BezierHit::Handle { .. } => false,
                 BezierHit::Segment { .. } => true,
                 BezierHit::Anchor { .. } => interior,
+                BezierHit::Fill { .. } => todo!("ef.C35"),
             },
         }
     }
@@ -155,6 +156,7 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
         // The pen's tip is the bottom left corner of the icon's box.
         BezierHit::Segment { .. } => PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(CursorBadge::Add)),
         BezierHit::Anchor { .. } | BezierHit::Handle { .. } => PaintedCursor::arrow(false),
+        BezierHit::Fill { .. } => todo!("ef.C35"),
     };
     Some(Cursor::Painted(cursor))
 }

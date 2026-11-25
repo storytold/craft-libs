@@ -43,6 +43,8 @@ pub enum TrimKind {
     Slide,
     /// The clip's speed changes to fill its new length (Rate Stretch).
     Stretch,
+    /// The Remix tool's Out-edge trim, with no media limit.
+    Remix,
 }
 
 /// The clip edge a pointer grabs.
@@ -193,6 +195,8 @@ pub enum ClipEdit {
         clip: ClipId,
         /// The cut time.
         at: Tick,
+        /// Cut every track at `at`: Shift was held at the Razor press.
+        all_tracks: bool,
     },
     /// Box selection: the clips the marquee touches; `add` keeps the selection from before
     /// (Shift or Cmd).
@@ -209,7 +213,7 @@ pub enum ClipEdit {
 /// it per gesture.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapTargets {
-    times: Vec<Tick>,
+    times: Vec<(Option<ClipId>, Tick)>,
 }
 
 impl SnapTargets {
@@ -220,26 +224,32 @@ impl SnapTargets {
 
     /// Add one snap time.
     pub fn push(&mut self, t: Tick) {
-        self.times.push(t);
+        self.times.push((None, t));
     }
 
     /// Both ends of each range.
     pub fn ranges(&mut self, ranges: impl IntoIterator<Item = TimeRange>) {
         for r in ranges {
-            self.times.push(r.start);
-            self.times.push(r.end());
+            self.times.push((None, r.start));
+            self.times.push((None, r.end()));
         }
     }
 
+    /// Both ends of `range`, owned by the clip `owner`: a snap that skips the dragged clips skips these.
+    pub fn owned(&mut self, owner: ClipId, range: TimeRange) {
+        let _ = (owner, range);
+        todo!("tl.T3")
+    }
+
     /// The snap times in the order they were added.
-    pub fn times(&self) -> &[Tick] {
-        &self.times
+    pub fn times(&self) -> impl Iterator<Item = Tick> + '_ {
+        self.times.iter().map(|(_, t)| *t)
     }
 }
 
 impl Extend<Tick> for SnapTargets {
     fn extend<I: IntoIterator<Item = Tick>>(&mut self, iter: I) {
-        self.times.extend(iter);
+        self.times.extend(iter.into_iter().map(|t| (None, t)));
     }
 }
 
@@ -248,10 +258,11 @@ impl Extend<Tick> for SnapTargets {
 /// snapped to (the timeline draws the snap line there); `t` and `None` when none is in reach.
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
-pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32) -> (Tick, Option<Tick>) {
+pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
+    let _ = except; // P3(timeline-w1): tl.T4
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
-    for &target in targets.times() {
+    for target in targets.times() {
         let distance = (view.x_of(target, 0.0) - x).abs();
         if distance < tolerance && best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, target));

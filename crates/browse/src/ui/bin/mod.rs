@@ -43,14 +43,15 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{OpenSet, ThumbSize};
 use craft_ui::primitives::textures::{TextureKey, ThumbSource, Thumbnails};
+use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::sections::{DropAction, FooterAction};
 use craft_ui::text::TextField;
 use craft_ui::tile_grid::{TileBadge, TileStatus, TileZoom, ZoomStep};
-use egui::{Id, Response, Ui, Vec2};
+use egui::{Id, Pos2, Response, Ui, Vec2};
 
-use super::freebin::{FreeBinMove, FreeformCard};
+use super::freebin::{FreeBinMove, FreePlacement, FreeformCard};
 
 /// The default zoom: the card thumbnail.
 const ZOOM_DEFAULT: f64 = 1.0;
@@ -97,6 +98,8 @@ pub struct BinItem {
     pub duration: Option<String>,
     /// In and Out as fractions of the thumbnail's width.
     pub range: Option<(f32, f32)>,
+    /// The tooltip of the status mark and of the tile: the status words alone when `None`.
+    pub status_tip: Option<Label>,
 }
 
 /// The app's project, read only. Every call is cheap: the bin reads it for the rows it builds.
@@ -108,6 +111,11 @@ pub trait BinModel<K> {
     fn item(&self, key: &K, item: &mut BinItem);
     /// The text of `key`'s List-view `column` (any column but the name).
     fn cell(&self, key: &K, column: &ColumnKey) -> String;
+    /// The colour mark of `key`'s List-view `column`, beside its text; none by default.
+    fn cell_swatch(&self, key: &K, column: &ColumnKey) -> Option<Srgba> {
+        let _ = (key, column);
+        None
+    }
     /// Whether `key` is a bin.
     fn is_bin(&self, key: &K) -> bool;
     /// The bin holding `key`; `None` at the root.
@@ -275,6 +283,10 @@ pub enum BinEvent<K> {
         /// Pointer position across the picture from the reading start, 0.0 to 1.0.
         fraction: f32,
     },
+    /// A secondary click on the empty area of the shown view, at the pointer.
+    BackgroundMenu(Pos2),
+    /// A double click or Enter on the empty area of the shown view.
+    BackgroundActivate,
     /// The search text changed.
     Search(String),
     /// A view button.
@@ -556,6 +568,68 @@ where
     pub fn start_rename(mut self, key: K) -> Self {
         self.rename = Some(key);
         self
+    }
+
+    /// The breadcrumb's root crumb; without it the words' root.
+    pub fn root_label(self, label: impl Into<Label>) -> Self {
+        let _ = (self, label);
+        todo!("pj.P18")
+    }
+
+    /// One icon button per action after the search field, before the count: name, enabled state and chord come from
+    /// the command.
+    pub fn search_actions(self, actions: impl IntoIterator<Item = (IconId, CommandRef)>) -> Self {
+        let _ = (self, actions);
+        todo!("pj.P19")
+    }
+
+    /// How Enter or a double click on a bin opens it, from the modifiers held. Without a rule: Cmd/Ctrl a new window,
+    /// Shift or Alt a new tab, else in place.
+    pub fn open_how(self, rule: impl Fn(craft_keymap::Mods) -> OpenHow + 'a) -> Self {
+        let _ = (self, rule);
+        todo!("pj.P20")
+    }
+
+    /// Starts a row drag with the payload `map` makes of the bin's own drag, beside the `ListDrag` the bin's drops take.
+    pub fn drag_payload<P: Send + Sync + 'static>(self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
+        let _ = (self, map);
+        todo!("pj.P21")
+    }
+
+    /// Commands the List view's header menu lists.
+    pub fn header_commands(self, commands: Vec<CommandRef>) -> Self {
+        let _ = (self, commands);
+        todo!("pj.P22")
+    }
+
+    /// Whether the List view's thumbnails follow the zoom, and the footer zoom slider is enabled in that view.
+    pub fn list_thumb_zoom(self, on: bool) -> Self {
+        let _ = (self, on);
+        todo!("pj.P23")
+    }
+
+    /// The Freeform view's grid lines every `step` points.
+    pub fn freeform_grid(self, step: Option<f32>) -> Self {
+        let _ = (self, step);
+        todo!("pj.P24")
+    }
+
+    /// The units of the Freeform view's card positions.
+    pub fn freeform_placement(self, placement: FreePlacement) -> Self {
+        let _ = (self, placement);
+        todo!("pj.P24")
+    }
+
+    /// The prefix of every automation key the bin and its parts carry; without one no keys.
+    pub fn automation_prefix(self, prefix: impl Into<Arc<str>>) -> Self {
+        let _ = (self, prefix);
+        todo!("pj.P27")
+    }
+
+    /// The item key an item's or bin's automation key is built from.
+    pub fn item_key(self, key: impl Fn(&K) -> String + 'a) -> Self {
+        let _ = (self, key);
+        todo!("pj.P27")
     }
 }
 

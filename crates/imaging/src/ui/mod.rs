@@ -71,7 +71,9 @@ pub use color_range::{
     ColorRangeDialog, ColorRangeOutput, ColorRangeSelect, ColorRangeValue, ColorRangeWords, ColorSamples, HostedColorRange, RangeControls,
     SampleSign, SampleTool,
 };
-pub use curve::{Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, ToneRamp};
+pub use curve::{
+    Curve, CurveChannel, CurveDomain, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, ToneRamp,
+};
 pub use fill::{
     ContentAwareFillWorkspace, FillBar, FillBarOutput, FillEvent, FillLimit, FillLimits, FillOp, FillOpen, FillOverlay, FillPanel, FillPanelOutput,
     FillSession, FillSettings, FillSource, FillTool, FillWords,
@@ -81,8 +83,8 @@ pub use filter_gallery::{
     FilterGalleryWorkspace, FilterTree, FilterTreeLayout, GalleryFilter, LayerId, SessionField,
 };
 pub use histogram::{
-    BinCount, ChannelColor, Histogram, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange, PlotFrame,
-    PlotHeight, StaleMark,
+    BinCount, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange,
+    PlotFrame, PlotHeight, StaleMark,
 };
 pub use layer_style::{
     BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, HostedLayerStyle, LayerStyleAsk, LayerStyleDialog, LayerStyleOutput,
@@ -102,6 +104,10 @@ pub use scopes::{
     COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet,
     ScopeChannel, ScopeCommand, ScopeFrame, ScopeMenuAction, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout, ScopeSettings, ScopeSource,
     ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
+};
+pub use scopes::{
+    LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeTarget, VideoScope, VideoScopeFrame, VideoScopes, VideoScopesStyle,
+    video_scope_cells,
 };
 pub use select::{
     LassoTool, MagneticLassoTool, MagneticOutlineView, MagneticSettings, MarqueeKind, MarqueeTool, PolygonLassoTool, SelectEvent, SelectWords,

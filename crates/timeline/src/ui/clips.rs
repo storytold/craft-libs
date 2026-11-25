@@ -6,20 +6,24 @@
 
 use std::rc::Rc;
 
-use craft_behavior::{CursorIcon, HitLevel, HitPriority, Intent, MarqueeSelect, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense};
+use craft_behavior::{
+    CursorIcon, EditEvent, HitLevel, HitPriority, Intent, MarqueeSelect, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
+};
 use craft_theme::Opacity;
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, Edit as _, Focus as _, Name, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Styled as _,
 };
 use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
 use craft_ui::style::{DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, pos2};
+use egui::{CornerRadius, Pos2, Rect, Vec2, pos2};
 
+use super::transition::{TransitionInfo, TransitionSpanEvents};
+use super::value_line::ValueLineEdit;
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
 use crate::markers::MarkerColor;
-use crate::model::{ClipId, ClipInfo};
-use crate::time::Tick;
+use crate::model::{ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
+use crate::time::{Tick, TimeRange};
 use crate::timecode::format_time;
 
 /// The locked hatch's line spacing, as a share of the control height.
@@ -62,6 +66,80 @@ pub enum TimelineTool {
     Slip,
     /// Slide: moves a clip between its neighbours.
     Slide,
+    /// Track Select Forward: picks the clips from the press to the end of the tracks, and moves them.
+    TrackSelectForward,
+    /// Track Select Backward: picks the clips from the press back to the start of the tracks, and moves them.
+    TrackSelectBackward,
+    /// Remix: trims Out edges as `Remix`, with no media limit.
+    Remix,
+    /// Pen: adds keys on value lines.
+    Pen,
+    /// Hand: pans the view.
+    Hand,
+    /// Zoom: reports a zoom at the press, out with Alt.
+    Zoom,
+}
+
+/// What a secondary click asked about, resolved transition, key, edge, body, then gap. Only the lane builds it; hosts
+/// match the struct-like variants with `..` and end a match with a `_` arm.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ContextTarget {
+    /// A clip's body.
+    Clip(ClipId),
+    /// A clip's edge; `kind` is the trim a press there would start.
+    #[non_exhaustive]
+    Edge {
+        /// The clip.
+        clip: ClipId,
+        /// Which edge.
+        edge: ClipEdge,
+        /// The trim a press there starts.
+        kind: TrimKind,
+    },
+    /// Empty space on a track.
+    #[non_exhaustive]
+    Gap {
+        /// The track.
+        track: TrackId,
+        /// The time under the pointer.
+        at: Tick,
+    },
+    /// A key on a value line.
+    #[non_exhaustive]
+    Key {
+        /// The line's owner.
+        line: LineOwner,
+        /// The key's time.
+        at: Tick,
+    },
+    /// A transition, by its id.
+    Transition(u64),
+}
+
+/// What a value line belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum LineOwner {
+    /// A clip's line.
+    Clip(ClipId),
+    /// A track's line.
+    Track(TrackId),
+}
+
+/// The tiles of a clip's thumbnails at the settled zoom, stretched while a zoom eases: `(x, width, time)`.
+pub fn eased_thumbnail_tiles(
+    mode: ThumbnailMode,
+    x0: f32,
+    x1: f32,
+    tile_width: f32,
+    visible: (f32, f32),
+    duration: Tick,
+    frame: Tick,
+    settled_width: f32,
+) -> Vec<(f32, f32, Tick)> {
+    let _ = (mode, x0, x1, tile_width, visible, duration, frame, settled_width);
+    todo!("tl.T26")
 }
 
 /// How a video clip's thumbnails are laid out (Premiere's Video Thumbnails display setting).
@@ -112,16 +190,30 @@ pub fn thumbnail_tiles(mode: ThumbnailMode, x0: f32, x1: f32, tile_width: f32, v
     tiles.into_iter().filter(|(x, _)| shown(*x)).collect()
 }
 
-type ClipContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, Rect, Rect, &ClipInfo<'_>) + 'a>;
+/// What the lane gave a clip: its fill, the band its name is drawn in, and the picture rect for the host's waveform or
+/// thumbnails.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ClipFace {
+    /// The clip's fill.
+    pub fill: DataColor,
+    /// The band the clip's name is drawn in.
+    pub name_band: Rect,
+    /// The rect for the host's waveform or thumbnails: the part of the body below the name band on a tall body, the
+    /// whole body on a compact one.
+    pub picture: Rect,
+}
 
-/// Paints a clip's content (thumbnails, waveform, fades): called with the painter, the clip's whole body, the part of
+type ClipContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &ClipFace, Rect, &ClipInfo<'_>) + 'a>;
+
+/// Paints a clip's content (thumbnails, waveform, fades): called with the painter, the clip's [`ClipFace`], the part of
 /// the body inside the lane (clip the painter to it) and the clip.
 #[derive(Clone)]
 pub struct ClipContent<'a>(ClipContentFn<'a>);
 
 impl<'a> ClipContent<'a> {
     /// The content that `paint` draws.
-    pub fn new(paint: impl Fn(&ContentPainterCx<'_>, Rect, Rect, &ClipInfo<'_>) + 'a) -> Self {
+    pub fn new(paint: impl Fn(&ContentPainterCx<'_>, &ClipFace, Rect, &ClipInfo<'_>) + 'a) -> Self {
         ClipContent(Rc::new(paint))
     }
 }
@@ -183,7 +275,23 @@ pub struct ClipLaneEvents {
     pub open: Option<ClipId>,
     /// The clip that asked for its menu, a rect at the place to open it, and the pointer's position when the menu came
     /// from a secondary click (none for a key).
-    pub context: Option<(ClipId, Rect, Option<Pos2>)>,
+    pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
+    /// An edge click picked this edit point; `true` when Shift adds it to the selection.
+    pub edit_point: Option<(EditPointInfo, bool)>,
+    /// A click on the lane's backdrop picked the gap at this time.
+    pub gap: Option<Tick>,
+    /// A Track Select press at this time; `true` for the backward tool.
+    pub track_select: Option<(Tick, bool)>,
+    /// A Zoom tool click at this time; `true` for out (Alt).
+    pub zoom: Option<(Tick, bool)>,
+    /// A middle or Hand drag's step, for the view to pan by.
+    pub pan: Option<Vec2>,
+    /// What the transition spans reported this pass.
+    pub transitions: TransitionSpanEvents,
+    /// What a value line's edit reported this pass.
+    pub line: Option<EditEvent<ValueLineEdit>>,
+    /// A press the track's lock or the host's `allows` refused.
+    pub refused: bool,
     /// Where a drag snapped this pass.
     pub snapped_at: Option<Tick>,
     /// The pointer's y while a move drag runs: the panel that holds the rows works out the track change from it.
@@ -323,6 +431,36 @@ impl<'a> ClipLane<'a> {
         self
     }
 
+    /// The selected edit points, drawn as brackets.
+    pub fn edit_points(self, points: &'a [EditPointInfo]) -> Self {
+        let _ = (self, points);
+        todo!("tl.T23")
+    }
+
+    /// The selected gap, drawn filled.
+    pub fn gap(self, gap: Option<TimeRange>) -> Self {
+        let _ = (self, gap);
+        todo!("tl.T23")
+    }
+
+    /// The In/Out range, drawn as a wash.
+    pub fn in_out(self, range: Option<TimeRange>) -> Self {
+        let _ = (self, range);
+        todo!("tl.T23")
+    }
+
+    /// The value lines the host gives: one per clip, and the track's own, which hides the clip lines.
+    pub fn lines(self, clip: &'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>, track: Option<ValueLineInfo<'a>>) -> Self {
+        let _ = (self, clip, track);
+        todo!("tl.T23")
+    }
+
+    /// The transitions over the lane's cuts, run by [`TransitionSpans`].
+    pub fn transitions(self, transitions: &'a [TransitionInfo]) -> Self {
+        let _ = (self, transitions);
+        todo!("tl.T27")
+    }
+
     fn geometry<'g>(&'g self, axis: &'g TimeAxis, lane: Rect, look: &ClipLook) -> Lane<'g> {
         Lane {
             clips: self.clips,
@@ -423,7 +561,7 @@ impl<'a> ClipLane<'a> {
         for clip in self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             if let Some((at, by_pointer)) = context_menu(cx, CLIP.at(clip.id.0)) {
-                events.context = Some((clip.id, body, by_pointer.then_some(at)));
+                events.context = Some((ContextTarget::Clip(clip.id), body, by_pointer.then_some(at))); // P3(timeline-w1): tl.T24
             }
         }
         events
@@ -453,7 +591,7 @@ impl<'a> ClipLane<'a> {
             if self.tool == TimelineTool::Razor {
                 let (at, snapped) = geometry.snapped(geometry.rate_snap(geometry.axis.tick_at(start.origin.x, geometry.lane.left())));
                 events.snapped_at = snapped;
-                cx.set(ClipEdit::Cut { clip, at });
+                cx.set(ClipEdit::Cut { clip, at, all_tracks: false }); // P3(timeline-w1): tl.T1
                 return;
             }
             let grab = geometry.grab(start.origin.x, mods);
@@ -585,7 +723,13 @@ impl<'a> ClipLane<'a> {
             for clip in self.clips {
                 let Some(visible) = geometry.body(clip) else { continue };
                 let whole = geometry.whole(clip);
-                (content.0)(&painter, whole, visible, clip);
+                // P3(timeline-w1): tl.T20
+                let face = ClipFace {
+                    fill: DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]),
+                    name_band: whole,
+                    picture: whole,
+                };
+                (content.0)(&painter, &face, visible, clip);
             }
         }
         let draw = ui.draw();
@@ -720,7 +864,7 @@ impl Lane<'_> {
 
     fn snapped(&self, t: Tick) -> (Tick, Option<Tick>) {
         match self.snap {
-            Some(targets) => snap_time(targets, t, &self.axis.view, self.tolerance),
+            Some(targets) => snap_time(targets, t, &self.axis.view, self.tolerance, &[]), // P3(timeline-w1): tl.T4
             None => (t, None),
         }
     }

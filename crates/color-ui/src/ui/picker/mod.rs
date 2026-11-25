@@ -8,6 +8,7 @@ mod full;
 pub(crate) mod screen_pick;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod system_panel;
 mod value;
 
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
 pub use channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
+pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
 use value::Rules;
 
@@ -72,6 +74,9 @@ pub enum ColorPickerLayout {
     /// over Only Web Colors; beside them the compare block with its warnings column and the actions cell (the dialog's
     /// buttons), over two field groups, every model's channels at once with radios choosing what the area shows.
     Full,
+    /// The swatch, the hex row and a "Choose Color…" button in one row, which opens the system colour panel (see
+    /// [`SystemPanel`]). With no support or after an error it draws the Compact layout plus an error line.
+    SystemPanel,
 }
 
 /// The screen-pick button's press, for the host that samples the screen.
@@ -285,6 +290,9 @@ pub struct ColorPicker<'a> {
     /// shows its check box; the Compact layout has none, the host sets it.
     #[prop]
     web_colors: Option<Bind<'a, bool>>,
+    /// The `SystemPanel` layout's session slot, held by the host.
+    #[prop]
+    system_panel: Option<Bind<'a, SystemPanel>>,
     /// Compact only: whether the picker edits the alpha, with an "Opacity" row and eight hex digits.
     #[prop]
     alpha: bool,
@@ -325,6 +333,7 @@ impl<'a> ColorPicker<'a> {
             models: None,
             mode: None,
             web_colors: None,
+            system_panel: None,
             alpha: false,
             dynamic_tracks: true,
             eyedropper: false,
@@ -392,7 +401,9 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
+            system_panel,
         } = self;
+        let _ = system_panel; // P3(platform-w5): pf.C10c
         let full = layout == ColorPickerLayout::Full;
         let models: Vec<&'a dyn ColorModel> = models
             .unwrap_or_else(|| builtin_models().into_iter().filter(|m| if full { m.default_on().full } else { m.default_on().compact }).collect());

@@ -24,6 +24,17 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::tile_grid::{Around, CaptionPlace, Tile, TilePartEvent};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
+/// The units of the positions a [`FreeBin`]'s host stores.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FreePlacement {
+    /// Positions are view points.
+    #[default]
+    View,
+    /// Positions are canvas units at zoom 1: a card shows at `pos × zoom`, and moves are reported as `by / zoom`.
+    Canvas,
+}
+
 /// A card in the free bin, where the host stores it.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -133,6 +144,14 @@ pub struct FreeBin<'a, K: TextureKey + 'static> {
     /// Committed positions round to multiples of this step.
     #[prop(quantity = "snap step")]
     snap: Option<f32>,
+    /// The units of the stored positions.
+    #[prop]
+    #[allow(dead_code)] // P3(project-w3): pj.P28
+    placement: FreePlacement,
+    /// Grid lines every step, `step × zoom` points under [`FreePlacement::Canvas`], behind the cards.
+    #[prop(quantity = "grid step")]
+    #[allow(dead_code)] // P3(project-w3): pj.P29
+    grid: Option<f32>,
     /// Every card is placed by the flow, whatever the host stores.
     #[prop]
     flow_all: bool,
@@ -164,6 +183,8 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
             zoom: 1.0,
             aspect: 1.0,
             snap: None,
+            placement: FreePlacement::View,
+            grid: None,
             flow_all: false,
             moving: None,
             drop_into: None,

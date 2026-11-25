@@ -1,7 +1,7 @@
 //! `CurvePreview`: a curve drawn read-only in the editor's look.
 
 use super::graph::{CurveSampler, Map, PlotLook, outputs, paint_line};
-use super::model::Curve;
+use super::model::{Curve, CurveDomain};
 use crate::ui::histogram::ChannelColor;
 use craft_behavior::{Input, Metrics, Sense};
 use craft_ui::contract::{Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
@@ -84,7 +84,7 @@ impl Component for CurvePreview<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let outputs = outputs(self.curve, self.sampler.as_ref(), self.levels);
+        let outputs = outputs(self.curve, self.sampler.as_ref(), self.levels, CurveDomain::Tone); // P3(effects-w7): ef.C40
         paint_preview(&ui.content_painter(cx), &cx.style.look, cx.rect, &outputs, self.levels, self.color);
     }
 
@@ -97,7 +97,7 @@ impl Component for CurvePreview<'_> {
 /// through `outputs` (the output at each input level up to `levels`) in `color`. The preview and the contour
 /// thumbnails paint with it.
 pub(crate) fn paint_preview(painter: &ContentPainterCx<'_>, look: &PlotLook, rect: Rect, outputs: &[f32], levels: f32, color: ChannelColor) {
-    look.backdrop(painter, rect, None);
+    look.backdrop(painter, rect, None, CurveDomain::Tone); // P3(effects-w7): ef.C41
     let map = Map { area: rect.shrink(look.pad()), levels };
     painter.with_draw(|draw| paint_line(draw, outputs, map, look.curve(color)));
 }

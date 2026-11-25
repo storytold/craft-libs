@@ -199,7 +199,7 @@ impl<'a> CurveEditor<'a> {
             mut between,
         } = self;
         let words = craft_ui::runtime::env::Env::of(ui).words::<CurveWords>();
-        let rules = CurveRules { levels: levels as f32, max_points: max_points.max(2) };
+        let rules = CurveRules::new(levels as f32, max_points.max(2)); // P3(effects-w7): ef.C39
         let mut out: Option<(EditResponse<Curve>, Option<usize>)> = None;
         let name = label.clone();
         let shown = Stack::new().label(label).show(ui, |ui, root| {
