@@ -423,7 +423,13 @@ impl<'a> TimelineRuler<'a> {
             return None;
         }
         let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
-        let held = *cx.press_slot::<RangeHold>().get_or_insert(RangeHold { grab, anchor: range, press_x: start.origin.x });
+        // The hold begins with the drag: a press released within slop (`Release { click: false }` on an end, which
+        // senses no click) finds none and reports nothing.
+        let slot = cx.press_slot::<RangeHold>();
+        if matches!(press.phase, PressPhase::DragStart { .. }) {
+            *slot = Some(RangeHold { grab, anchor: range, press_x: start.origin.x });
+        }
+        let held = (*slot)?;
         let targets = self.targets(press.mods.shift, playhead, moving);
         let rate = axis.format.rate;
         let next = |x: f32| {
@@ -735,8 +741,11 @@ impl Component for TimelineRuler<'_> {
             }
         }
 
+        // The ranges are the app's edits beside the playhead: a read-only or disabled ruler reports none.
+        let live = cx.resolved.enabled && !cx.resolved.read_only;
+
         // The work area: the bar moves, an end resizes.
-        if let Some(area) = self.work_area {
+        if let Some(area) = self.work_area.filter(|_| live) {
             for (grab, key) in [(RangeGrab::Move, WORK_BAR), (RangeGrab::Start, WORK_START), (RangeGrab::End, WORK_END)] {
                 if cx.part_if_declared(key).is_none() {
                     continue;
@@ -757,7 +766,7 @@ impl Component for TimelineRuler<'_> {
         }
 
         // The monitor's In/Out: an end moves its mark, the band moves both; a click on the band scrubs there.
-        if let Some(range) = marked_range(self.in_out, &axis).filter(|_| self.look == RulerLook::Monitor) {
+        if let Some(range) = marked_range(self.in_out, &axis).filter(|_| live && self.look == RulerLook::Monitor) {
             for (grab, key) in [(RangeGrab::Move, IN_OUT_BAND), (RangeGrab::Start, IN_END), (RangeGrab::End, OUT_END)] {
                 if cx.part_if_declared(key).is_none() {
                     continue;
