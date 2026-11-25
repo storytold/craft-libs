@@ -255,6 +255,10 @@ pub struct Canvas<'a> {
     /// [`CanvasSpace`] ([`CanvasSpace::precise`]), where the tool and the body's controls read it.
     #[prop]
     precise_cursors: bool,
+    /// Whether the view is fitted: the canvas fits it on this pass's content rect, inside the rulers, before input, as it
+    /// fits a view never shown; the pass's input then moves from the fitted view.
+    #[prop]
+    fitted: bool,
     /// The view of this pass, after the canvas folded in its input.
     settled: Option<Settled>,
     /// The Menu key or Shift+F10 reached the focused canvas this pass.
@@ -337,6 +341,7 @@ impl<'a> Canvas<'a> {
             editor_input: Arc::from([]),
             pasteboard: PasteboardColor::Default,
             precise_cursors: false,
+            fitted: false,
             rulers: None,
             ruler_zero: Point::ZERO,
             snap: None,

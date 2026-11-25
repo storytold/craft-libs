@@ -93,7 +93,7 @@ impl FullWindowView {
     }
 
     /// What the view commands act on: the image, fitted up to [`FIT_MAX`].
-    fn target(&self) -> ViewTarget {
+    pub fn target(&self) -> ViewTarget {
         ViewTarget::new(self.size).fit_ceiling(FIT_MAX)
     }
 

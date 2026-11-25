@@ -15,6 +15,7 @@ use crate::runtime::memory::Remember as _;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::kurbo::{self, BezPath, PathEl, Point, Rect};
 use craft_behavior::{CanvasView, Input, Metrics};
+use craft_theme::variant::Tone;
 use egui::epaint::Vertex;
 use egui::{Color32, ColorImage, Mesh, Pos2, Response, Shape, Stroke, Vec2, pos2};
 use std::sync::Arc;
@@ -61,6 +62,28 @@ pub enum SelectionOutlineLook {
     Faint,
 }
 
+/// The colour of a selection outline: a data colour, or a tone whose ink the style resolves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OutlineColor {
+    /// A data colour, such as a layer's colour.
+    Data(DataColor),
+    /// A tone: the outline strokes in the tone's ink.
+    Tone(Tone),
+}
+
+impl From<DataColor> for OutlineColor {
+    fn from(color: DataColor) -> Self {
+        OutlineColor::Data(color)
+    }
+}
+
+impl From<Tone> for OutlineColor {
+    fn from(tone: Tone) -> Self {
+        OutlineColor::Tone(tone)
+    }
+}
+
 /// The style of the hover and selection outlines.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -81,6 +104,8 @@ pub struct OutlineStyle {
     gap: f32,
     /// The line colour of a faint outline.
     faint: StyleColor,
+    /// The line colour of a selection outline given a tone: the tone's ink. Wins over the host's colour.
+    tone: Option<StyleColor>,
 }
 
 fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
@@ -95,6 +120,7 @@ fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
         dash: stroke.dash,
         gap: stroke.dash_gap,
         faint: cx.color(cx.tokens.color.overlay.grid),
+        tone: None,
     }
 }
 
@@ -295,9 +321,11 @@ pub struct SelectionOutline<'a> {
     common: Common,
     paths: &'a [BezPath],
     look: SelectionOutlineLook,
-    /// The line colour (a layer's colour); the overlay line colour by default.
-    #[prop]
+    /// The line colour (a layer's colour); the overlay line colour by default. Set by [`color`](Self::color).
     color: Option<DataColor>,
+    /// The tone whose ink strokes the outline, resolved in the style function. Set by [`color`](Self::color).
+    #[style_key]
+    tone: Option<Tone>,
     /// The key outline, stroked after the paths at `stroke.medium` in the outline colour.
     #[prop]
     key: Option<&'a BezPath>,
@@ -333,22 +361,42 @@ struct OutlineShapes {
 impl<'a> SelectionOutline<'a> {
     /// A solid outline of `paths` (document units), named `label`.
     pub fn solid(label: impl Into<Label>, paths: &'a [BezPath]) -> Self {
-        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Solid, color: None, key: None, revision: None }.label(label)
+        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Solid, color: None, tone: None, key: None, revision: None }
+            .label(label)
     }
 
     /// A thin outline of `paths` (document units) with no halo, for every editable object in an edit mode, named
     /// `label`.
     pub fn faint(label: impl Into<Label>, paths: &'a [BezPath]) -> Self {
-        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Faint, color: None, key: None, revision: None }.label(label)
+        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Faint, color: None, tone: None, key: None, revision: None }
+            .label(label)
     }
 
     /// A dashed outline of `paths` (document units), named `label`.
     pub fn dashed(label: impl Into<Label>, paths: &'a [BezPath]) -> Self {
-        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Dashed, color: None, key: None, revision: None }.label(label)
+        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Dashed, color: None, tone: None, key: None, revision: None }
+            .label(label)
     }
 }
 
 impl SelectionOutline<'_> {
+    /// Strokes the outline in `color`: a data colour (a layer's colour), or a tone, whose ink the style function
+    /// resolves. Replaces the colour or tone given before.
+    #[must_use]
+    pub fn color(mut self, color: impl Into<OutlineColor>) -> Self {
+        match color.into() {
+            OutlineColor::Data(color) => {
+                self.color = Some(color);
+                self.tone = None;
+            }
+            OutlineColor::Tone(tone) => {
+                self.tone = Some(tone);
+                self.color = None;
+            }
+        }
+        self
+    }
+
     /// The shapes of the paths, then of the key path, under `view`.
     fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
         let mut shapes = Vec::new();

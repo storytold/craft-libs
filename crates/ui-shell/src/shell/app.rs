@@ -34,6 +34,12 @@ pub struct AppSpec {
     pub frame: Option<Decision>,
     /// Whether the stories' command sets load ([`InstallSpec::stories`]): the gallery's spec sets it.
     pub stories: bool,
+    /// The window icon, decoded by [`AppSpec::icon`]. Unset: the platform's default icon.
+    pub icon: Option<Arc<egui::IconData>>,
+    /// Whether the window opens without taking focus ([`AppSpec::automated`]).
+    pub automated: bool,
+    /// Whether the window opens on X11 where it can ([`AppSpec::prefer_x11_for_drops`]).
+    pub prefer_x11: bool,
 }
 
 impl AppSpec {
@@ -49,7 +55,30 @@ impl AppSpec {
             window_system: Arc::new(SystemWindows),
             frame: None,
             stories: false,
+            icon: None,
+            automated: false,
+            prefer_x11: false,
         }
+    }
+
+    /// Decodes the PNG into the window icon with `eframe::icon_data::from_png_bytes`; a bad PNG logs a warning and
+    /// leaves no icon.
+    pub fn icon(self, png: &[u8]) -> Self {
+        let _ = (self, png);
+        todo!("pf.C2a")
+    }
+
+    /// Opens the window without taking focus (`with_active(false)`); on macOS the app does not activate.
+    pub fn automated(self) -> Self {
+        let _ = self;
+        todo!("pf.C2b")
+    }
+
+    /// On Linux and the BSDs, when `DISPLAY` is set and `CRAFT_WAYLAND` is not, opens the window on X11 so file drops
+    /// work. Not a default for other apps.
+    pub fn prefer_x11_for_drops(self) -> Self {
+        let _ = self;
+        todo!("pf.C2c")
     }
 
     /// Loads the stories' command sets too, for an app that shows stories (the gallery).
