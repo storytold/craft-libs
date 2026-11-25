@@ -107,9 +107,29 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         passes_pointer: spec.passes_pointer,
         app_id: &app,
     };
+    if let Some(test) = std::thread::current().name().and_then(|name| name.rsplit("::").next()).filter(|name| {
+        ["a_floating_panel_menu_fits_its_window_and_closes_on_a_click_elsewhere", "a_source_drag_drops_on_a_timeline_in_its_own_window"]
+            .contains(name)
+    }) {
+        eprintln!(
+            "DIAG {test}: show_viewport {viewport:?} pass {} opened {opened} open.size {:?} open.position {:?} builder size {:?} pos {:?} hidden {}",
+            ctx.cumulative_pass_nr(),
+            open.size,
+            open.position,
+            opens.size,
+            opens.pos,
+            opens.hidden
+        );
+    }
     viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
         let facts = viewports::current(&ctx);
+        if let Some(test) = std::thread::current().name().and_then(|name| name.rsplit("::").next()).filter(|name| {
+            ["a_floating_panel_menu_fits_its_window_and_closes_on_a_click_elsewhere", "a_source_drag_drops_on_a_timeline_in_its_own_window"]
+                .contains(name)
+        }) {
+            eprintln!("DIAG {test}: in viewport {viewport:?} facts inner {:?} outer {:?} content {:?}", facts.inner, facts.outer, ctx.content_rect());
+        }
         refresh(&ctx, viewport, facts);
         note_seen(&ctx, viewport, &facts);
         if viewports::current(&ctx).close_requested && !refuse_close_under_modal(&ctx) {
