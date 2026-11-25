@@ -469,11 +469,42 @@ struct Target<P> {
 pub struct DockTargets<P> {
     targets: Vec<Target<P>>,
     room: Option<Rect>,
+    /// The groups shown in the pass, in the order they showed, each with its id, layer, rect, active panel and
+    /// members.
+    groups: Vec<ShownGroup<P>>,
 }
 
 impl<P> Default for DockTargets<P> {
     fn default() -> Self {
-        DockTargets { targets: Vec::new(), room: None }
+        DockTargets { targets: Vec::new(), room: None, groups: Vec::new() }
+    }
+}
+
+/// A group as a pass showed it: its component id, the layer it painted on, its rect, its active panel and its
+/// members.
+#[derive(Clone, Debug, PartialEq)]
+struct ShownGroup<P> {
+    group: Id,
+    layer: egui::LayerId,
+    rect: Rect,
+    panels: GroupPanels<P>,
+}
+
+/// A group's active panel and the keys of its members as a registration's argument: they name panels and have no
+/// place, so a replay keeps them.
+#[derive(Clone, Debug, PartialEq)]
+struct GroupPanels<P> {
+    active: P,
+    members: Vec<PanelKey>,
+}
+
+impl<P: Clone> crate::runtime::Shift for GroupPanels<P> {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
     }
 }
 
@@ -576,9 +607,37 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
 
     /// The active panel of the group registered on the top layer at `at`, from the registry `resolve` reads; layer-aware,
     /// so a floating group wins over a docked one under it.
+    ///
+    /// The groups are the previous pass's, as for `resolve`. Among the groups whose rect holds `at`, the one on the layer
+    /// egui finds on top there wins; where egui finds no layer there (the window's base, which docked groups paint on),
+    /// the last group shown there wins. `None` outside a pass, where no group holds `at`, and where another layer
+    /// (a popup, another dock's window) lies over the groups there.
     pub fn panel_at(ctx: &Context, dock: Id, at: Pos2) -> Option<P> {
-        let _ = (ctx, dock, at);
-        todo!("sh.C19c")
+        let top = ctx.layer_id_at(at);
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            let mut under = targets.groups.iter().rev().filter(|group| group.rect.contains(at));
+            let found = match top {
+                Some(top) => under.find(|group| group.layer == top),
+                None => under.next(),
+            };
+            found.map(|group| group.panels.active.clone())
+        })
+        .flatten()
+    }
+
+    /// The component id of the group that holds the panel keyed `panel`, in any dock: among the groups shown so far in
+    /// this pass, else among the previous pass's. `None` outside a pass and where no group shows the panel.
+    pub(crate) fn group_holding(ctx: &Context, panel: PanelKey) -> Option<Id> {
+        let holding = |registries: &[(Id, DockTargets<P>)]| {
+            registries
+                .iter()
+                .flat_map(|(_, targets)| targets.groups.iter())
+                .rev()
+                .find(|group| group.panels.members.contains(&panel))
+                .map(|group| group.group)
+        };
+        Self::with_pass(ctx, |pass| holding(pass.now.as_slice()).or_else(|| holding(pass.before.as_slice()))).flatten()
     }
 
     /// The rect of a group in the dock `dock` as the previous pass showed it, by the side spots it registered (a
@@ -649,6 +708,26 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         }
         Self::journal(ctx, || (dock, room), |ctx, &(dock, room)| Self::register_room(ctx, dock, room));
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
+    }
+
+    /// Registers the group `group` (its component id) of the dock `dock`, shown on `layer` at `rect` with `active` as
+    /// its shown panel and `members` as the keys of its panels: [`Self::panel_at`] answers from it, and
+    /// `open_panel_menu` finds the group holding a panel in it.
+    pub(crate) fn register_group(ctx: &Context, dock: Id, group: Id, layer: egui::LayerId, rect: Rect, active: P, members: Vec<PanelKey>) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_group") {
+            return;
+        }
+        let panels = GroupPanels { active, members };
+        Self::journal(
+            ctx,
+            || (dock, group, layer, rect, panels.clone()),
+            |ctx, (dock, group, layer, rect, panels)| {
+                Self::register_group(ctx, *dock, *group, *layer, *rect, panels.active.clone(), panels.members.clone());
+            },
+        );
+        if rect.is_finite() && rect.is_positive() {
+            Self::with_dock(ctx, dock, |targets| targets.groups.push(ShownGroup { group, layer, rect, panels }));
+        }
     }
 
     /// Notes a registration in the records of the memoized views around the running code, so a region that settles

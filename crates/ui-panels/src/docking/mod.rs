@@ -277,7 +277,6 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     divider_label: Option<Label>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
-    #[allow(dead_code)] // P3(shell-w4): sh.C19
     source_key: Option<&'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
@@ -474,7 +473,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);
         for (at, handle) in handles(layout, rect, &sizes, &self.rules, rtl).iter().enumerate() {
             let divider = divider_of(layout, handle, rect, &sizes, &self.rules, rtl, true);
-            divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
+            let node = divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
+            // The node the area's divider source names (`SplitAreaOutput::dividers`) carries the host's whole key.
+            if let Some(key) = self.source_key.and_then(|source_key| source_key(&SourceKind::Divider(DividerKind::Split(handle.path.clone())))) {
+                node.full_key(key);
+            }
         }
     }
 

@@ -7,9 +7,22 @@ use crate::primitives::Wrap;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Env, Label};
 use crate::style::TypeRole;
+use crate::text::SelectableText;
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+use std::time::Duration;
+
+craft_ui::words! {
+    /// The words of a status bar's task progress.
+    struct StatusWords {
+        /// The time a task still needs: `{time}` is `1:29:55` or `0:01`.
+        time_left: template "bars.statusTimeLeft" = "{time} left";
+    }
+}
+
+/// The longest time left whose clock the time-left text reserves room for, in seconds: `99:59:59`.
+const LONGEST_LEFT: u64 = 100 * 3600 - 1;
 
 /// A message for the status bar and its tone. A component with something to say in the status bar reports this in
 /// its output; the host keeps the newest one and shows it as the last member of its status bar's body.
@@ -54,8 +67,9 @@ impl StatusMessage {
     }
 
     /// Shows the message after a rule: faint, or in the colour of its tone, on one line that ends in an ellipsis when
-    /// it does not fit and then shows whole in a tooltip. The status bar's live region announces it. An empty message
-    /// shows nothing, its rule included.
+    /// it does not fit and then shows whole in a tooltip. A message that is no link can be selected and copied whole,
+    /// so a path or an error reaches another app. The status bar's live region announces it. An empty message shows
+    /// nothing, its rule included.
     pub fn show(&self, ui: &mut Ui) -> Option<Response> {
         if self.text.as_str().is_empty() {
             return None;
@@ -72,7 +86,9 @@ impl StatusMessage {
             }
             return Some(link.show(ui).response().clone());
         }
-        let text = Text::new(self.text.clone()).elide(Elide::End);
+        let shown = Env::of(ui).view().resolve(&self.text);
+        // The message names its node: it is the only label the text has.
+        let text = SelectableText::new(self.text.clone(), shown.as_str()).elide(Elide::End);
         let text = if self.tone == Tone::Neutral { text.shade(Shade::Faint) } else { text.tone(self.tone) };
         let text = match &self.tooltip {
             Some(tooltip) => text.tooltip(TooltipSpec::new(tooltip.clone())),
@@ -93,12 +109,16 @@ pub struct StatusProgressOutput {
 }
 
 /// A background task's progress, for a status bar's trailing group: the task's name, a progress bar that moves a
-/// segment while the extent is unknown, the percentage and an optional cancel button. The progress bar is named by
-/// the task and reports the fraction as its value.
+/// segment while the extent is unknown, the percentage, the time left when the task estimates it, and an optional
+/// cancel button. The progress bar is named by the task and reports the fraction as its value.
 #[derive(crate::contract::Pattern, crate::contract::MemoProps)]
 pub struct StatusProgress {
     label: Label,
     fraction: Option<f32>,
+    /// The task estimates the time it needs: the time-left text keeps its room, shown or not.
+    estimates: bool,
+    /// The time left, `None` while the task has no estimate yet.
+    left: Option<Duration>,
     cancel: Option<Label>,
     refused: Option<Label>,
 }
@@ -106,7 +126,7 @@ pub struct StatusProgress {
 impl StatusProgress {
     /// A task named `label`, `fraction` done between 0 and 1, or `None` while it has reported nothing.
     pub fn new(label: impl Into<Label>, fraction: Option<f32>) -> Self {
-        StatusProgress { label: label.into(), fraction, cancel: None, refused: None }
+        StatusProgress { label: label.into(), fraction, estimates: false, left: None, cancel: None, refused: None }
     }
 
     /// Adds a cancel button named `label`.
@@ -123,15 +143,17 @@ impl StatusProgress {
         self
     }
 
-    /// The time left, shown after the percentage; the width reserves room for the widest percentage and time of the
-    /// shown unit, so the start stays put.
+    /// The time left, shown after the percentage; `None` while the task has no estimate. The percentage and the time
+    /// keep the room of the widest percentage and the longest time a task shows, so the start stays put while the
+    /// digits change.
     #[must_use]
-    pub fn remaining(self, left: Option<std::time::Duration>) -> Self {
-        let _ = left;
-        todo!("sh.C12")
+    pub fn remaining(mut self, left: Option<Duration>) -> Self {
+        self.estimates = true;
+        self.left = left;
+        self
     }
 
-    /// Shows the name and the bar, the percentage and the cancel button, in reading order.
+    /// Shows the name and the bar, the percentage, the time left and the cancel button, in reading order.
     pub fn show(self, ui: &mut Ui) -> StatusProgressOutput {
         Text::new(self.label.clone()).shade(Shade::Muted).show(ui);
         let fraction = self.fraction;
@@ -140,9 +162,23 @@ impl StatusProgress {
             None => Progress::indeterminate(),
         };
         let response = bar.label(self.label).show(ui);
+        let env = Env::of(ui);
         if let Some(fraction) = fraction {
-            let percent = Env::of(ui).format().percent(f64::from(Progress::clamped(fraction)), 0);
-            Text::new(percent).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
+            let percent = env.format().percent(f64::from(Progress::clamped(fraction)), 0);
+            let text = Text::new(percent).role(TypeRole::Mono).shade(Shade::Muted);
+            let text = if self.estimates { text.sample(env.format().percent(1.0, 0)) } else { text };
+            text.show(ui);
+        }
+        if self.estimates {
+            let words = env.words::<StatusWords>();
+            let clock = |seconds: u64| words.time_left.fill(&[("time", env.format().clock(Duration::from_secs(seconds)).as_str())]);
+            // A part second still to go reads as a whole one: the clock never shows 0:00 for a task that runs.
+            let seconds = self.left.map(|left| left.as_secs().saturating_add(u64::from(left.subsec_nanos() > 0)));
+            // The room is the longest clock's (`99:59:59`), not the widest of the shown unit, so a time that drops from
+            // hours to minutes keeps the start where it was.
+            let room = clock(seconds.map_or(LONGEST_LEFT, |seconds| seconds.max(LONGEST_LEFT)));
+            let shown = seconds.map(clock).unwrap_or_default();
+            Text::new(shown).role(TypeRole::Mono).shade(Shade::Muted).sample(room).show(ui);
         }
         let (cancel, refused) = (self.cancel, self.refused);
         let cancelled = cancel.is_some_and(|label| {

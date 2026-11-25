@@ -157,6 +157,22 @@ fn bar_status(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     status_bar(ui, data, StatusMessage::new("Saved to Documents"), STATUS_WIDTH)
 }
 
+/// A tool bar with a group at each end that stays put while the items between them scroll.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_leading_and_trailing(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Bar::new("Tools", BarKind::Tool)
+        .leading(|ui, _| {
+            Button::new("Home").show(ui);
+        })
+        .trailing(|ui, _| {
+            Button::new("Share").show(ui);
+        })
+        .show(ui, |ui, _| {
+            BarItems::new(items()).show(ui);
+        })
+        .into()
+}
+
 #[story(StatusMessage, covers = [Default], drive = Drive::Never)]
 fn status_message_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     status_bar(ui, data, StatusMessage::new("Couldn't save: the disk is full").tone(Tone::Bad), STATUS_WIDTH)
@@ -198,6 +214,24 @@ fn status_progress_refused(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         Bar::new("Status", BarKind::Status)
             .trailing(|ui, _| {
                 StatusProgress::new("Saving", Some(0.8)).cancel("Cancel").cancel_refused("Saving cannot be cancelled once it has begun").show(ui);
+            })
+            .show(ui, |_, _| {})
+            .output
+    })
+    .into()
+}
+
+/// An export that estimates the time it still needs: the time left follows the percentage.
+#[story(StatusProgress, covers = [], drive = Drive::Never)]
+fn status_progress_with_time_left(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(STATUS_WIDTH.min(ui.available_width()));
+        Bar::new("Status", BarKind::Status)
+            .trailing(|ui, _| {
+                StatusProgress::new("Exporting", Some(0.46))
+                    .remaining(Some(std::time::Duration::from_secs(5395)))
+                    .cancel("Cancel")
+                    .show(ui);
             })
             .show(ui, |_, _| {})
             .output

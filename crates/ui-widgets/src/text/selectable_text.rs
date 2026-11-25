@@ -3,19 +3,20 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Props as _, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, PaintUi, PartsCx, Props as _, Role, Styled as _};
+use crate::display::{Elide, Shade};
 use crate::primitives::{Span, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, PartKey, Sense};
-use craft_theme::{Stateful, States};
+use craft_behavior::{Insets, Metrics, PartKey, Proposal, Sense};
+use craft_theme::{Stateful, States, variant::Tone};
 use egui::{Rect, Response, Vec2};
 
 /// The selection part that shows the text.
 const TEXT: PartKey = PartKey::new("text");
 
 /// The style of selectable text: padding from the control metrics when it is inset like a field's text, no surface,
-/// the body role in the normal text colour.
+/// the body role in the colour of its shade or tone.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectableStyle {
@@ -34,6 +35,14 @@ pub struct SelectableText<'a> {
     spans: Vec<Span<'a>>,
     wrap: Wrap,
     mono: bool,
+    /// How strongly the text reads.
+    #[style_key]
+    #[prop]
+    shade: Shade,
+    /// The tone the text takes its colour from, in place of the shade's.
+    #[style_key]
+    #[prop]
+    tone: Option<Tone>,
     /// The text is inset by the control padding, as the text of a field.
     #[style_key]
     #[prop(flag)]
@@ -48,7 +57,8 @@ impl<'a> SelectableText<'a> {
 
     /// Selectable text of styled `spans` named `label`, selected, copied and named as one text.
     pub fn spans(label: impl Into<Label>, spans: Vec<Span<'a>>) -> Self {
-        SelectableText { common: Common::new(), spans, wrap: Wrap::Line, mono: false, field_inset: false }.label(label)
+        SelectableText { common: Common::new(), spans, wrap: Wrap::Line, mono: false, shade: Shade::Normal, tone: None, field_inset: false }
+            .label(label)
     }
 
     /// The text wraps over several lines.
@@ -65,17 +75,30 @@ impl<'a> SelectableText<'a> {
         self
     }
 
-    /// One line cut where `elide` says; while the text is cut the whole text is the tooltip, and selection and copy act
-    /// on the whole text.
+    /// One line cut with an ellipsis at its end; while the text is cut the whole text is the tooltip, and selection and
+    /// copy act on the whole text. Every kind that cuts (`Middle`, `Start`, `Path` too) cuts at the end: the press that
+    /// focuses the text lands on the cut line, whose characters before the ellipsis are the whole text's only when the
+    /// cut is at the end. `Elide::Off` wraps, as `multiline` does.
     #[must_use]
-    pub fn elide(self, elide: crate::display::Elide) -> Self {
-        let _ = elide;
-        todo!("sh.C10")
+    pub fn elide(mut self, elide: Elide) -> Self {
+        self.wrap = if elide == Elide::Off { elide.wrap() } else { Elide::End.wrap() };
+        self
     }
 
-    fn run(&self, role: TypeRole) -> TextRun<'_> {
+    /// The text in `wrap`.
+    fn run_in(&self, role: TypeRole, wrap: Wrap) -> TextRun<'_> {
         let spans = if self.mono { self.spans.iter().cloned().map(Span::mono).collect() } else { self.spans.clone() };
-        TextRun::spans(spans).role(role).wrap(self.wrap)
+        TextRun::spans(spans).role(role).wrap(wrap)
+    }
+
+    /// The text as it is shown when nothing selects in it: cut where `elide` said.
+    fn run(&self, role: TypeRole) -> TextRun<'_> {
+        self.run_in(role, self.wrap)
+    }
+
+    /// The text selection and copy act on: a cut line whole, on one line.
+    fn whole(&self, role: TypeRole) -> TextRun<'_> {
+        self.run_in(role, if self.wrap.cuts() { Wrap::Line } else { self.wrap })
     }
 }
 
@@ -88,7 +111,7 @@ impl Component for SelectableText<'_> {
 
     fn style(cx: &StyleCx<'_>, key: SelectableTextStyleKey) -> SelectableStyle {
         let text = &cx.tokens.color.text;
-        let color = cx.color(text.normal);
+        let color = key.shade.color(key.tone, cx);
         let off = States::new(color, color, color, cx.color(text.disabled));
         let metrics = if key.field_inset { Metrics::new().padding(Insets::horizontal(cx.control().pad_x)) } else { Metrics::new() };
         SelectableStyle { metrics, text: TextLook::new(TypeRole::Body, Stateful::new(color).off(off)) }
@@ -99,11 +122,28 @@ impl Component for SelectableText<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.layout(&self.run(cx.style.text.role)).size()
+        let run = self.run(cx.style.text.role);
+        if !self.wrap.cuts() {
+            return cx.layout(&run).size();
+        }
+        // At its least a cut line is at its readable least.
+        if cx.proposal == Proposal::Min {
+            return cx.least(&run).size();
+        }
+        // A cut line takes the whole room: its width must not follow where the last glyph happened to fit.
+        let layout = cx.layout(&run);
+        match cx.room {
+            Some(room) if layout.elided => Vec2::new(room, layout.size().y),
+            _ => layout.size(),
+        }
+    }
+
+    fn cut_first(&self) -> bool {
+        self.wrap.cuts()
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.selectable_text(TEXT, &self.run(cx.style.text.role));
+        cx.selectable_text(TEXT, &self.whole(cx.style.text.role));
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -111,7 +151,12 @@ impl Component for SelectableText<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.selectable_text(TEXT, cx.content_rect, &self.run(cx.style.text.role).color(cx.resolve(&cx.style.text.color)));
+        let role = cx.style.text.role;
+        // While the text holds focus a cut line shows whole, cut at its edge as a field's line is, so the selection
+        // counts the characters it covers. The press that focuses it lands on the cut line, whose characters up to the
+        // ellipsis are the whole text's, since `elide` cuts only at the end.
+        let run = if cx.is_focused() { self.whole(role) } else { self.run(role) };
+        ui.selectable_text(TEXT, cx.content_rect, &run.color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

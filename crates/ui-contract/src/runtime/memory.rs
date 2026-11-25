@@ -992,6 +992,20 @@ pub fn with_session<T: Slot, R>(ctx: &Context, id: Id, f: impl FnOnce(&mut T) ->
     out
 }
 
+/// Writes `value` as the shown slot of type `T` of the component `component`, from outside that component's pipeline:
+/// the one way a service hands a component a request its own pass reads. The service knows `component` from a
+/// registry the component filled as it showed (a dock's groups); the component reads the slot once with
+/// [`Remember::take`], in this pass when it has not run yet, else in the next, which this asks for. The slot goes with
+/// the component's other shown slots, so a request for a component that never shows again is evicted with it.
+pub fn hand_to<T: Slot>(ctx: &Context, component: Id, value: T) {
+    let mut stage = MemoryStage::new(ctx, component, component, false);
+    // The component did not show here, so the stage stamps no `Seen` for it.
+    stage.touched.get_mut().clear();
+    *stage.shown::<T>(component) = value;
+    stage.write_back();
+    crate::runtime::egui::repaint::request(ctx);
+}
+
 /// An id no other `source` shares: the id of something with a stable key and no component of its own.
 #[doc(hidden)]
 pub fn unique(source: impl std::hash::Hash + std::fmt::Debug) -> Id {

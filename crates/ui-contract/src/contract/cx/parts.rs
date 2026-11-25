@@ -91,6 +91,8 @@ pub(crate) struct PartExtras {
     pub after_header: bool,
     /// The part reports an access node of this role and name though no face is painted for it.
     pub node: Option<(crate::runtime::access::Role, String)>,
+    /// The whole key that node carries (`SubNode::full_key`).
+    pub node_key: Option<std::sync::Arc<str>>,
 }
 
 impl PartBuilder<'_> {
@@ -250,6 +252,12 @@ impl PartBuilder<'_> {
     /// The part reports an access node of `role`, named `name`, for a part the component paints no face for.
     pub fn node(self, role: crate::runtime::access::Role, name: impl Into<String>) -> Self {
         self.declared.node = Some((role, name.into()));
+        self
+    }
+
+    /// The node [`node`](Self::node) declares carries `key` as a whole: the key a host gives the body step's parts.
+    pub(in crate::contract) fn full_key(self, key: std::sync::Arc<str>) -> Self {
+        self.declared.node_key = Some(key);
         self
     }
 

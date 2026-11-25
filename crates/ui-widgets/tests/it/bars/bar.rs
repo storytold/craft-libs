@@ -14,14 +14,17 @@ use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
+use craft_ui::runtime::commands::EditCommands;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, shrink_least_runs, trial};
 use craft_ui::text::TextField;
-use egui::{Rect, Vec2};
+use egui::{Event, Key, Modifiers, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 const SLACK: f32 = 0.5;
 
@@ -705,4 +708,76 @@ fn a_narrow_status_bar_drops_its_ranked_trailing_members_before_it_cuts_its_mess
         shown.iter().any(|(_, [_, message, position, _])| position.is_none() && message.is_some_and(|rect| rect.width() < whole - SLACK)),
         "a narrow bar drops the position, then cuts the message"
     );
+}
+
+/// A status bar `width` wide whose trailing group shows an export's progress with the time `left` holds; `bar` gets
+/// the progress bar's rect.
+fn time_left_fixture(left: Rc<Cell<Duration>>, bar: Rc<Cell<Rect>>) -> Fixture {
+    Fixture::new(move |ui| {
+        Bar::new("Status", BarKind::Status)
+            .trailing(|ui, _| {
+                let output = StatusProgress::new("Exporting", Some(0.46)).remaining(Some(left.get())).cancel("Cancel").show(ui);
+                bar.set(output.response.rect);
+            })
+            .show(ui, |ui, _| {
+                Text::new("Ready").show(ui);
+            });
+    })
+}
+
+/// The time left after an export's percentage goes from hours to seconds while the bar's start stays where it was, so
+/// the progress does not jump as its estimate shortens (production reserved the longest clock's room).
+#[trial]
+fn status_progress_start_holds_while_the_time_left_changes() {
+    let (left, bar) = (Rc::new(Cell::new(Duration::from_secs(9 * 3600 + 59 * 60 + 59))), Rc::new(Cell::new(Rect::NOTHING)));
+    let mut fixture = time_left_fixture(Rc::clone(&left), Rc::clone(&bar));
+    fixture.room(Vec2::new(900.0, 80.0)).settle();
+    let (long, long_texts) = (bar.get(), fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>());
+    left.set(Duration::from_secs(1));
+    fixture.settle();
+    let short_texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(short_texts.iter().any(|text| !long_texts.contains(text)), "the time left did not change its text: {short_texts:?}");
+    let short = bar.get();
+    assert!(long.width() > 0.0, "the progress bar shows");
+    assert!((short.left() - long.left()).abs() < SLACK, "the bar's start moved from {} to {} as the time left shortened", long.left(), short.left());
+}
+
+/// A status bar `width` wide showing `message` after a readout.
+fn message_fixture(message: StatusMessage, width: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Status", BarKind::Status).show(ui, |ui, _| {
+            Text::new("Doc: 25M/30M").show(ui);
+            message.show(ui);
+        });
+    });
+    fixture.room(Vec2::new(width, 80.0)).settle();
+    fixture
+}
+
+/// A message too long for its status bar ends in an ellipsis, shows whole in its tooltip, and a press, Select All and
+/// Copy copy it whole; a message with a command is a link, which offers no text to select.
+#[trial]
+fn a_status_message_selects_and_copies_its_whole_text() {
+    const LONG: &str = "Couldn't save /projects/2026/posters/summer-festival/poster-final-v12.indd: the disk is full";
+    let mut fixture = message_fixture(StatusMessage::new(LONG).tone(Tone::Bad), 360.0);
+    let cut = fixture.texts().iter().find(|run| run.text == LONG).cloned().expect("the message is painted");
+    assert!(cut.elided, "the message fits a 360-point bar: the trial needs it cut");
+
+    fixture.frame(vec![moved(cut.rect.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == LONG && !run.elided), "the cut message does not show whole in a tooltip");
+
+    fixture.click_at(cut.rect.center());
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame(vec![Event::Copy]);
+    assert_eq!(fixture.copied(), [LONG], "Select All and Copy did not copy the whole message");
+
+    let mut link = message_fixture(StatusMessage::new("Rendering on the CPU").command(EditCommands::Undo), 900.0);
+    assert!(link.press_only_stops().is_empty(), "the link form offers text to select");
+    let shown = link.texts().iter().find(|run| run.text == "Rendering on the CPU").map(|run| run.rect).expect("the link is painted");
+    link.click_at(shown.center());
+    link.key(Key::A, Modifiers::COMMAND);
+    link.frame(vec![Event::Copy]);
+    assert!(link.copied().is_empty(), "the link form copied {:?}", link.copied());
 }

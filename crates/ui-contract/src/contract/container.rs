@@ -1,5 +1,6 @@
 //! `ContainerProps` and the types of its fields (16.2).
 
+use super::body::WindowKeys;
 use super::label::{LabelScheme, SideLabel};
 use super::overlay::{Overlay, Resize};
 use crate::layout::BodyLayout;
@@ -814,6 +815,10 @@ pub struct ContainerProps {
     pub help: Option<Label>,
     /// The accessible name of each resize grip of a window or layer mount; its grips report no node without one.
     pub resize_name: Option<Label>,
+    /// The accessible name of the move band of a window or layer mount; its band reports no node without one.
+    pub move_name: Option<Label>,
+    /// The automation keys of the move band's and the resize grips' nodes of a window or layer mount.
+    pub window_keys: WindowKeys,
     /// The container's place in its set, reported on its node.
     pub position: Option<SetPosition>,
     /// The focus scope of an `Inline`, `Pane` or `FullWindow` mount.
@@ -940,6 +945,8 @@ impl ContainerProps {
             end: None,
             help: None,
             resize_name: None,
+            move_name: None,
+            window_keys: WindowKeys { band: None, grips: Vec::new() },
             position: None,
             focus: FocusPolicy::NONE,
             collapse: None,
@@ -1062,6 +1069,18 @@ impl ContainerProps {
     /// The accessible name of every resize grip of the container's window or layer.
     pub fn resize_name(mut self, name: impl Into<Label>) -> Self {
         self.resize_name = Some(name.into());
+        self
+    }
+
+    /// The accessible name of the move band of the container's window or layer.
+    pub fn move_name(mut self, name: impl Into<Label>) -> Self {
+        self.move_name = Some(name.into());
+        self
+    }
+
+    /// The automation keys of the move band's and the resize grips' nodes of the container's window or layer.
+    pub fn window_keys(mut self, keys: WindowKeys) -> Self {
+        self.window_keys = keys;
         self
     }
 

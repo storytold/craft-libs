@@ -54,9 +54,9 @@ pub use crate::runtime::pending::{Job, Pending, Progress};
 pub use body::REORDER_BAND;
 #[doc(hidden)]
 pub use body::grip_band;
-pub use body::pad_of;
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
+pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DeleteTarget, DragPayload, DropAt, DropKind, DropPayload, DropPlace, EdgePress,

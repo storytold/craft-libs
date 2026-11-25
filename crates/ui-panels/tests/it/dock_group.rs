@@ -268,3 +268,100 @@ fn a_click_on_an_app_field_in_the_body_keeps_its_focus() {
     assert!(group_stop.is_some() && fixture.focused() != Some(field_id), "a press on the empty body focuses the group's panel");
     assert_ne!(on_field, group_stop, "the clicks on the field left the group's stop unfocused");
 }
+
+/// Tabs for `panels`, each keyed by its panel and named by `names`, so a group's members name its tabs.
+fn tabs_of(panels: &[usize], names: &[&str]) -> Vec<PanelTitle> {
+    panels.iter().zip(names).map(|(panel, name)| PanelTitle::new(PanelKey::of(panel), *name)).collect()
+}
+
+/// The panel menu's command rows, so the group shows its panel menu button and its menu has rows.
+fn panel_rows() -> Vec<craft_ui::menu::PanelRow> {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::menu::PanelRow;
+    use craft_ui::runtime::commands::CommandRef;
+    [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec()
+}
+
+// With `HeaderPlace::End` the host's items follow the tab row, before the panel menu button, in at most their share of
+// the header's line however much they would take, and the tabs keep the rest; with `Start` they stay before the tabs.
+#[trial]
+fn an_end_placed_header_takes_at_most_its_share() {
+    use craft_ui::docking::HeaderPlace;
+    let (width, share) = (320.0, 0.25);
+    let placed = |place: HeaderPlace| {
+        let item = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&item);
+        let panels = tabs_of(&[1, 2], &["Layers", "Pages"]);
+        let mut fixture = Fixture::new(move |ui| {
+            let seen = Rc::clone(&seen);
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(place);
+            let group = group.extra(move |ui, _| {
+                // At the end the item takes all the room it is given, so only the share bounds it; at the start a fixed
+                // width leaves the tabs their room.
+                let wide = if matches!(place, HeaderPlace::End { .. }) { ui.available_width() } else { 40.0 };
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, 12.0), egui::Sense::hover());
+                seen.set(rect);
+            });
+            let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0)), |_, _| ());
+        });
+        fixture.settle();
+        let tabs: Vec<Rect> = ["Layers", "Pages"].iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
+        let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu button shows") };
+        assert_eq!(tabs.len(), 2, "both tabs show");
+        (item.get(), tabs, menu.rect)
+    };
+
+    let (item, tabs, menu) = placed(HeaderPlace::End { share });
+    assert!(item.width() > 0.0, "the end items show: {item:?}");
+    assert!(item.width() <= share * width + 0.5, "the end items {item:?} take at most {share} of the {width}-point line");
+    for tab in &tabs {
+        assert!(tab.right() <= item.left() + 0.5, "the tab {tab:?} is before the end items {item:?}");
+    }
+    assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
+
+    let (item, tabs, _) = placed(HeaderPlace::Start);
+    for tab in &tabs {
+        assert!(item.right() <= tab.left() + 0.5, "with Start the items {item:?} are before the tab {tab:?}");
+    }
+}
+
+// `DockTargets::panel_at` answers with the shown panel of the group on top at a point: over a docked group, a floating
+// window's group wins where it lies; where only the docked group is, its shown panel (not the panel of the tab under
+// the point); outside both, none.
+#[trial]
+fn a_panel_at_a_point_is_the_top_layers_active_panel() {
+    use craft_ui::docking::{DockTargets, FloatingGroup};
+    use std::cell::RefCell;
+    let dock = egui::Id::new("panel_at dock");
+    let probes = Rc::new(RefCell::new(Vec::<Pos2>::new()));
+    let answers = Rc::new(RefCell::new(Vec::<Option<usize>>::new()));
+    let (asked, answered) = (Rc::clone(&probes), Rc::clone(&answers));
+    let docked = tabs_of(&[1, 2], &["Brushes", "Swatches"]);
+    let floating = tabs_of(&[3, 4], &["Navigator", "Info"]);
+    let mut fixture = Fixture::new(move |ui| {
+        let ctx = ui.ctx().clone();
+        *answered.borrow_mut() = asked.borrow().iter().map(|at| DockTargets::<usize>::panel_at(&ctx, dock, *at)).collect();
+        let members = [1usize, 2];
+        let group = DockGroup::new(1usize, Titles::from_content(docked.clone()), PanelKey::of(&2usize)).members(&members).dock(dock);
+        let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0)), |_, _| ());
+        let window = FloatingGroup::new("Tools", Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(170.0, 150.0)));
+        let floating = floating.clone();
+        let _ = window.show_group(ui, move |ui, _| {
+            let members = [3usize, 4];
+            let group = DockGroup::new(3usize, Titles::from_content(floating.clone()), PanelKey::of(&3usize));
+            let group = group.members(&members).dock(dock).in_window();
+            let _ = group.show(ui, |_, _| ());
+        });
+    });
+    fixture.settle();
+    let Some(over) = fixture.by_label("Navigator") else { panic!("the floating group's tab shows") };
+    let Some(under) = fixture.by_label("Brushes") else { panic!("the docked group's tab shows") };
+    let Some(docked_rect) = fixture.by_label("Swatches").map(|tab| tab.rect) else { panic!("the docked group's other tab shows") };
+    let both = over.rect.center();
+    let docked_group = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0));
+    assert!(docked_group.contains(both), "the floating tab {both:?} lies over the docked group");
+    let outside = Pos2::new(docked_rect.right().max(over.rect.right()) + 200.0, 400.0);
+    *probes.borrow_mut() = vec![both, under.rect.center(), outside];
+    fixture.settle();
+    assert_eq!(*answers.borrow(), vec![Some(3), Some(2), None], "the top group's shown panel, the docked one's, then none");
+}

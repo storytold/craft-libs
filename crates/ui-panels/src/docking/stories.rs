@@ -5,7 +5,8 @@ use super::group::MENU;
 use super::stack::{StackSection, StackSections};
 use super::tree::FrameRules;
 use super::{
-    DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter, Titles, WindowMenuRows,
+    DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, HeaderPlace, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea, Splitter, Titles,
+    WindowMenuRows,
 };
 use crate::buttons::Button;
 use crate::contract::SizeLimits;
@@ -143,6 +144,23 @@ fn pill_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .menu(move || rows.clone())
         .panel_menu_icon(IconId::new("menu"))
         .tab_look(PanelTabLook::Pill)
+        .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
+/// A group whose host items follow its tabs (`HeaderPlace::End`): a sequence's own controls after its tabs, in at most
+/// their share of the header, before the panel menu button.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn a_group_with_an_end_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+        .menu(move || rows.clone())
+        .extra(|ui, _| {
+            Button::new("New Sequence").show(ui);
+        })
+        .header_place(HeaderPlace::End { share: 0.4 })
         .show(ui, |_, _| ())
         .output
         .into()

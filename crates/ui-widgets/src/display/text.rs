@@ -6,7 +6,7 @@ use crate::runtime::access::{Access, Numeric};
 use crate::runtime::env::Label;
 use std::borrow::Cow;
 
-use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
 use craft_theme::{Stateful, States, variant::Tone};
 use egui::{Response, Vec2};
@@ -27,6 +27,22 @@ pub enum Shade {
     Faint,
 }
 
+impl Shade {
+    /// The text colour of `self`, or of `tone` in its place: the one mapping every text component that takes a shade
+    /// and a tone colours with.
+    pub(crate) fn color(self, tone: Option<Tone>, cx: &StyleCx<'_>) -> StyleColor {
+        let text = &cx.tokens.color.text;
+        match tone {
+            Some(tone) => cx.tone(tone),
+            None => cx.color(match self {
+                Shade::Normal => text.normal,
+                Shade::Muted => text.muted,
+                Shade::Faint => text.faint,
+            }),
+        }
+    }
+}
+
 /// Where text that does not fit is cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -42,6 +58,19 @@ pub enum Elide {
     Start,
     /// One line, a path that drops leading folders first so the name at its end stays.
     Path,
+}
+
+impl Elide {
+    /// The run wrap that cuts where `self` says: the one mapping every text component that elides lays out with.
+    pub(crate) const fn wrap(self) -> Wrap {
+        match self {
+            Elide::Off => Wrap::Wrap,
+            Elide::End => Wrap::Elide,
+            Elide::Middle => Wrap::ElideMiddle,
+            Elide::Start => Wrap::ElideStart,
+            Elide::Path => Wrap::ElidePath,
+        }
+    }
 }
 
 /// The style of static text.
@@ -189,14 +218,7 @@ impl Text {
     }
 
     fn shaped<'a>(&self, run: TextRun<'a>, role: TypeRole) -> TextRun<'a> {
-        let wrap = match self.elide {
-            Elide::Off => Wrap::Wrap,
-            Elide::End => Wrap::Elide,
-            Elide::Middle => Wrap::ElideMiddle,
-            Elide::Start => Wrap::ElideStart,
-            Elide::Path => Wrap::ElidePath,
-        };
-        run.role(role).wrap(wrap)
+        run.role(role).wrap(self.elide.wrap())
     }
 }
 
@@ -209,16 +231,8 @@ impl Component for Text {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: TextStyleKey) -> TextStyle {
-        let text = &cx.tokens.color.text;
-        let color = match key.tone {
-            Some(tone) => cx.tone(tone),
-            None => cx.color(match key.shade {
-                Shade::Normal => text.normal,
-                Shade::Muted => text.muted,
-                Shade::Faint => text.faint,
-            }),
-        };
-        let off = States::new(color, color, color, cx.color(text.disabled));
+        let color = key.shade.color(key.tone, cx);
+        let off = States::new(color, color, color, cx.color(cx.tokens.color.text.disabled));
         TextStyle { metrics: Metrics::new(), text: TextLook::new(key.role, Stateful::new(color).off(off)) }
     }
 

@@ -1,0 +1,118 @@
+//! The keys a dock area's host gives the access nodes of its dock sources (`DockPanels::source_key`) and of its groups'
+//! panel menu buttons (`DockPanels::menu_key`), so a script finds each by the host's name.
+
+use super::Numbered;
+use craft_behavior::Axis;
+use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, SplitSize, Workspace};
+use craft_ui::contract::{Bind, BodyCx, Tracked};
+use craft_ui::docking::{DividerKind, DockConfig, DockPanels, DockSource, SourceKind};
+use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::windows::ResizeEdge;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Pos2, Rect, Ui, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The start dock's column: a group over a group.
+const UPPER: usize = 1;
+const LOWER: usize = 2;
+/// The split: a group of two tabs beside a group of one.
+const LEFT: usize = 3;
+const LEFT_TWO: usize = 4;
+const RIGHT: usize = 5;
+/// The floating window's panel.
+const FLOATING: usize = 6;
+
+/// A host that names its sources and menu buttons in FilmCraft's form, or gives no key.
+struct Host {
+    keyed: bool,
+}
+
+impl DockPanels<usize> for Host {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn source_key(&self, source: &SourceKind<usize>) -> Option<Arc<str>> {
+        self.keyed.then(|| key_of(source)).flatten()
+    }
+
+    fn menu_key(&self, panel: &usize) -> Option<Arc<str>> {
+        self.keyed.then(|| Arc::from(format!("panel.menu.{panel}")))
+    }
+}
+
+/// The host's key of `source`: one per source the area draws here (the right grip only, of the window's grips).
+fn key_of(source: &SourceKind<usize>) -> Option<Arc<str>> {
+    let key = match source {
+        SourceKind::Tab(panel) => format!("panel.tab.{panel}"),
+        SourceKind::GroupBar(panel) => format!("panel.drag.{panel}"),
+        SourceKind::WindowGrip(panel) => format!("panel.float.{panel}"),
+        SourceKind::WindowResize(panel, ResizeEdge::Right) => format!("panel.resize.{panel}"),
+        SourceKind::Divider(DividerKind::Split(path)) => {
+            format!("dock.gutter.{}", path.iter().map(|second| if *second { '1' } else { '0' }).collect::<String>())
+        }
+        SourceKind::Divider(DividerKind::Groups(panel)) => format!("dock.groups.{panel}"),
+        SourceKind::Divider(DividerKind::ColumnEdge(panel)) => format!("dock.edge.{panel}"),
+        _ => return None,
+    };
+    Some(key.into())
+}
+
+/// A start dock whose column holds two groups, a split of two tab groups, and one floating window.
+fn layout() -> Layout<usize> {
+    let start = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![UPPER], 0), Group::new(vec![LOWER], 0)])]);
+    let middle = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![LEFT, LEFT_TWO], 0), Node::tabs(vec![RIGHT], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.25), start, middle);
+    let window = Floating::single(FLOATING as u64, vec![FLOATING], 0, Rect::from_min_size(Pos2::new(420.0, 200.0), Vec2::new(220.0, 180.0)));
+    Layout::new(Some(root), vec![window])
+}
+
+/// The area over `layout` with a host that keys or not, settled; the sources it reported in its last pass.
+fn shown(keyed: bool) -> (Fixture, Vec<DockSource<usize>>) {
+    let reported: Rc<RefCell<Vec<DockSource<usize>>>> = Rc::default();
+    let seen = Rc::clone(&reported);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::new(Workspace::new(layout()));
+        let specs = Tracked::new(Numbered);
+        let mut host = Host { keyed };
+        let config = DockConfig::default().panel_menu_always(true);
+        *seen.borrow_mut() = DockArea::new("Keys", Bind::bound(&mut workspace), &specs, &mut host, config).show(ui).sources;
+    });
+    fixture.room(Vec2::new(1000.0, 640.0));
+    fixture.settle();
+    let sources = reported.borrow().clone();
+    (fixture, sources)
+}
+
+// Driven through a dock area and its host: each source the area reports (its tabs, group bars, the floating window's
+// move band and grip, the split's and the column's dividers) is found by the key the host's `source_key` gives it, and
+// each docked group's panel menu button by the key `menu_key` gives its shown panel. With a host that gives no key, no
+// node carries one of those keys.
+#[trial]
+fn dock_sources_carry_their_host_keys() {
+    let (fixture, sources) = shown(true);
+    let keyed: Vec<(&SourceKind<usize>, Arc<str>)> = sources.iter().filter_map(|source| Some((&source.kind, key_of(&source.kind)?))).collect();
+    let drawn = |kind: fn(&SourceKind<usize>) -> bool| keyed.iter().any(|(source, _)| kind(source));
+    assert!(drawn(|kind| matches!(kind, SourceKind::Tab(_))), "the area reports a tab: {sources:#?}");
+    assert!(drawn(|kind| matches!(kind, SourceKind::GroupBar(_))), "the area reports a group bar");
+    assert!(drawn(|kind| matches!(kind, SourceKind::WindowGrip(_))), "the area reports the window's move band");
+    assert!(drawn(|kind| matches!(kind, SourceKind::WindowResize(..))), "the area reports the window's right grip");
+    assert!(drawn(|kind| matches!(kind, SourceKind::Divider(DividerKind::Split(_)))), "the area reports the split's divider");
+    assert!(drawn(|kind| matches!(kind, SourceKind::Divider(DividerKind::Groups(_)))), "the area reports the column's divider");
+    assert!(drawn(|kind| matches!(kind, SourceKind::Divider(DividerKind::ColumnEdge(_)))), "the area reports the column's edge");
+    let tree = fixture.tree();
+    for (source, key) in &keyed {
+        assert_eq!(tree.find_key(key).len(), 1, "one node carries the host's key {key} of {source:?}");
+    }
+    let menus: Vec<String> = [UPPER, LOWER, LEFT, RIGHT].iter().map(|panel| format!("panel.menu.{panel}")).collect();
+    for key in &menus {
+        assert_eq!(tree.find_key(key).len(), 1, "one panel menu button carries the host's key {key}");
+    }
+
+    let (fixture, sources) = shown(false);
+    let tree = fixture.tree();
+    let keys = sources.iter().filter_map(|source| key_of(&source.kind)).map(|key| key.to_string()).chain(menus);
+    for key in keys {
+        assert!(tree.find_key(&key).is_empty(), "with no host key no node carries {key}");
+    }
+}

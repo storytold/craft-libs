@@ -13,7 +13,7 @@ use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::{Axis, IconId};
 use craft_keymap::Mods;
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Srgba};
 use egui::{Color32, CornerRadius, Ui, pos2};
 
 /// A sample that paints a colour ramp from `from` to `to` across its cell, as a style or colour preset row previews
@@ -96,6 +96,22 @@ fn menu_item_marks_and_submenu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             MenuItem::new("Snap to Grid").check(false).show(ui);
             MenuItem::new("Fit in Window").radio_mark(true).show(ui);
             MenuItem::submenu("Open Recent").show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
+/// Label rows of a text-only menu, each with its colour's swatch in the mark column; the checked row shows its check
+/// instead, so a row has one mark.
+#[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
+fn menu_item_swatches(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            MenuItem::new("None").no_icon(true).show(ui);
+            MenuItem::new("Red").no_icon(true).swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui);
+            MenuItem::new("Green").no_icon(true).swatch(Srgba::rgb(0.3, 0.7, 0.32)).show(ui);
+            MenuItem::new("Blue").no_icon(true).swatch(Srgba::rgb(0.22, 0.42, 0.86)).check(true).show(ui)
         })
         .inner
         .map(StoryOutput::from)

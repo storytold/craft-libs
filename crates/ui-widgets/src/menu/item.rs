@@ -260,9 +260,9 @@ pub struct MenuItem<'a> {
     /// line. It is the row's accessible description unless the row has a tooltip.
     #[prop(into)]
     detail: Option<Label>,
-    /// A swatch of a data colour in the mark column; a checked row draws its check instead.
+    /// A swatch of a data colour in the mark column, which a text-only menu keeps (it hides the icon column); a checked
+    /// row draws its check instead, so a row shows one mark.
     #[prop]
-    #[allow(dead_code)] // P3(shell-w4): sh.C13
     swatch: Option<craft_theme::Srgba>,
     /// A user label colour behind the row.
     #[style_key]
@@ -448,7 +448,8 @@ impl<'a> MenuItem<'a> {
     fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
         let own = |on: bool| if on { side + gap } else { 0.0 };
         let shared = |column: &ColumnKey, width: f32| crate::layout::ambient_width(ctx, column, width).unwrap_or(width);
-        (shared(&MARKS, own(self.mark(command, level).is_some())), shared(&ICONS, own(self.lead_icon(command).is_some())))
+        let marked = self.mark(command, level).is_some() || self.swatch.is_some();
+        (shared(&MARKS, own(marked)), shared(&ICONS, own(self.lead_icon(command).is_some())))
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -696,10 +697,13 @@ impl Component for MenuItem<'_> {
         let centred = |slot: Rect| Rect::from_center_size(slot.center(), Vec2::splat(side));
         if columns.mark > 0.0 {
             let square = Rect::from_center_size(Flow::new(placed.mark, rtl).take_start(side).0.center(), Vec2::splat(side));
-            match mark {
-                Some(Mark::Radio(true)) => draw.fill(&glyph::dot(square.center(), side), ink),
-                Some(Mark::Radio(false)) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
-                Some(Mark::Check(true)) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+            // One mark per row: a checked row's check wins over its swatch, which the swatch painter every icon swatch
+            // uses draws otherwise.
+            match (mark, self.swatch) {
+                (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
+                (Some(Mark::Check(true)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
+                (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
                 _ => {}
             }
         }

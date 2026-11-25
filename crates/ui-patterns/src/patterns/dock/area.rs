@@ -6,7 +6,7 @@ use crate::contract::Revision;
 use crate::contract::overlay::{PlacementChange, PlacementKind};
 use crate::contract::{
     Bind, BindMut, BodyCx, Cx, Entry, Gap, MemoKey, MemoProps, MemoView, NoValue, Outbox, Outcome, Pad, Pointer as _, Props as _, Show as _,
-    ShowContainer as _, Sizing, Tracked, WordSetCx as _,
+    ShowContainer as _, Sizing, Tracked, WindowKeys, WordSetCx as _,
 };
 use crate::docking::SplitFramesCx as _;
 use crate::docking::stack::{StackSection, StackSections, section_heights};
@@ -491,7 +491,9 @@ struct ColumnWork<P> {
 /// The parts of one pass with the host's panels and what they reported.
 struct Pass<'s, P> {
     scene: &'s Scene<'s, P>,
-    panels: &'s mut dyn DockPanels<P>,
+    /// The host, shared: the components that key their sources ask it while the bodies that show the host's panels
+    /// borrow it, each borrow lasting one call.
+    panels: &'s RefCell<&'s mut dyn DockPanels<P>>,
     report: Report<P>,
     /// The dock whose registry the groups shown now register their drop spots in: the area's, or a floating window's
     /// own, which takes the drops over that window on the window's layer.
@@ -761,9 +763,10 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         rail_footer,
     };
     let open = open_of(&mut flyout, body, &memory);
+    let host: RefCell<&mut dyn DockPanels<P>> = RefCell::new(panels);
     let mut pass = Pass {
         scene: &scene,
-        panels,
+        panels: &host,
         report: Report {
             actions: Vec::new(),
             events: Vec::new(),
@@ -784,7 +787,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let rules = FrameRules::new(&limits).dock_width(&dock_width).stripless(&stripless);
     let label = Label::from(body.words::<DockWords>().panels.as_str().to_owned());
     let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
-    let area = SplitArea::new(label, Bind::given(layout.clone()), rules).show(ui, |ui, split| {
+    // The split dividers carry the host's keys, which the area asks for each divider it reports.
+    let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
+    let area = SplitArea::new(label, Bind::given(layout.clone()), rules).source_key(&source_key).show(ui, |ui, split| {
         DockTargets::<P>::register_room(ctx, id, split.rect);
         for (anchor, rect) in split.group_frames::<P>() {
             let Some(place) = scene.layout.place(&anchor) else { continue };
@@ -1021,7 +1026,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// The rows of the menu of `panel`'s group, and whether the host gave any ([`panel_menu_rows`]).
     fn menu_rows(&mut self, body: &BodyCx<'_>, panel: &P) -> (Vec<PanelRow>, bool) {
-        panel_menu_rows(self.scene, &mut *self.panels, &body.words::<MenuWords>(), panel)
+        panel_menu_rows(self.scene, &mut **self.panels.borrow_mut(), &body.words::<MenuWords>(), panel)
     }
 
     /// Runs a panel command on `panel`: the event of a command the host carries out, else its actions. `source` is
@@ -1070,6 +1075,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn rail_grip(&mut self, ui: &mut Ui, anchor: &P, shown: &P, strip: Rect, size: Vec2) -> Option<Id> {
         let scene = self.scene;
         let label = Label::from(scene.spec(shown).label.as_str().to_owned());
+        // The grip is the group's bar source (`SourceKind::GroupBar`): it carries the host's key for it.
+        let key = self.panels.borrow().source_key(&SourceKind::GroupBar(anchor.clone()));
         let mut sent = Vec::new();
         let grip = ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
             let props = RailGrip {
@@ -1077,6 +1084,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 active: PanelKey::of(shown),
                 movable: scene.permissions(shown).movable,
                 label,
+                key,
                 sent: Outbox::new(&mut sent),
             };
             // Keyed by the rail's group: unique among the rails a dock area shows.
@@ -1103,7 +1111,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // column bar, as the references' toolbar: the host's view takes the room under it.
         let grip = if members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
         if let GroupAt::Measure(_) = at
-            && let Some(height) = self.panels.group_view(members, active, ui, at, body)
+            && let Some(height) = self.panels.borrow_mut().group_view(members, active, ui, at, body)
         {
             return Some(height + grip);
         }
@@ -1112,7 +1120,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let focus = scene.focus.filter(|panel| members.contains(panel));
         let words = body.words::<MenuWords>();
         let ctx = ui.ctx().clone();
-        let panels = RefCell::new(&mut *self.panels);
+        let panels = self.panels;
         // The tab titles, the menu rows and the panel commands' states, built when the group runs.
         // The tab titles, whether the host gives menu rows and the panel commands' states, built once per pass; the
         // menu's rows are built only while it is open.
@@ -1143,13 +1151,24 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 GroupParts { titles, hosted, states }
             })
         };
+        // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
+        // the borrow lasts the call, never across the header hook, which borrows the host mutably.
+        let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
         // The group with `members[at]` shown: as it shows, or as it is measured.
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
             let words = &words;
             let GroupParts { titles, hosted, states } = parts_of();
+            let (place, menu_key) = {
+                let host = panels.borrow();
+                (host.header_place(members, at), host.menu_key(&members[at]))
+            };
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
                 .extra(move |ui, body| panels.borrow_mut().group_header(members, at, ui, body))
+                .header_place(place)
+                .menu_key(menu_key)
+                .members(members)
+                .source_key(&source_key)
                 .dock(self.dock)
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
@@ -1435,7 +1454,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .pad(Pad::None)
                     .footer(|ui, _| {
                         // Compact rail controls leave room for the scrolling panel icons in short windows.
-                        Stack::new().fill_width().gap(Gap::None).show(ui, |ui, body| pass.borrow_mut().panels.rail_footer(panel, ui, body));
+                        Stack::new()
+                            .fill_width()
+                            .gap(Gap::None)
+                            .show(ui, |ui, body| pass.borrow_mut().panels.borrow_mut().rail_footer(panel, ui, body));
                     })
                     .show_at(ui, cell, |ui, _| {
                         // design: allow[contract/allocate](the rail lays its icons out in a rect of its own: the panel body claims their height, so the host's footer sits under them)
@@ -1473,7 +1495,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     self.report.actions.push(Action::resize_iconic(first.clone(), Some(width)));
                 }
             }
+            // The column's dividers carry the host's keys, which the column asks for each divider it reports.
+            let host = self.panels;
+            let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
             let shown = DockColumn::new(name, dock, column, &spec)
+                .source_key(&source_key)
                 .edge(edge)
                 .bar(bar)
                 .arrow(self.arrow_of(column))
@@ -1639,7 +1665,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 WindowColumn::expanded(edge)
             }
             .arrow(self.arrow_of(&window.column));
+            // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
+            // emits their nodes, takes them as keys.
+            let window_keys = {
+                let host = self.panels.borrow();
+                WindowKeys::new(host.source_key(&SourceKind::WindowGrip(anchor.clone())), |edge| {
+                    host.source_key(&SourceKind::WindowResize(anchor.clone(), edge))
+                })
+            };
             let mut group = FloatingGroup::new(spec.label, opening.rect)
+                .keys(window_keys)
                 .limits(scene.spec(&anchor).limits)
                 .sized(Sizing::Fill)
                 .column(shape)
@@ -1856,6 +1891,9 @@ struct RailGrip<'a, P> {
     active: PanelKey,
     movable: bool,
     label: Label,
+    /// The host's script name of the grip, from `DockPanels::source_key`.
+    #[memo_props(hash = "a key text is a plain value")]
+    key: Option<Arc<str>>,
     sent: Outbox<'a, Pos2>,
 }
 
@@ -1863,12 +1901,13 @@ struct RailGrip<'a, P> {
 /// Returns the grip's id.
 fn rail_grip<P: Clone + Hash + Send + Sync + 'static>(props: &mut RailGrip<'_, P>, ui: &mut Ui) -> Id {
     let strip = ui.max_rect();
-    let held = GroupGrip::new(props.unit.clone(), props.active)
-        .ticks(true)
-        .movable(props.movable)
-        .ghost(props.label.clone())
-        .label(props.label.clone())
-        .show_at(ui, strip);
+    let grip =
+        GroupGrip::new(props.unit.clone(), props.active).ticks(true).movable(props.movable).ghost(props.label.clone()).label(props.label.clone());
+    let grip = match &props.key {
+        Some(key) => grip.automation_key(key.clone()),
+        None => grip,
+    };
+    let held = grip.show_at(ui, strip);
     if let Some(origin) = held.drag_origin {
         props.sent.send(origin);
     }

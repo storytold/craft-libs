@@ -1,12 +1,15 @@
 //! `DockPanels`: what a dock asks of the host for each panel, and the requests its bodies send the running pass.
 
+use super::PanelKey;
 use super::flyout::GroupAt;
 use super::spec::PanelSpec;
+use super::targets::DockTargets;
 use crate::contract::{BodyCx, PlainData, Revision, Tracked};
 use crate::menu::PanelRow;
 use crate::runtime::memory;
 use craft_behavior::dock::{Action, Permissions};
 use egui::{Context, Id, Pos2, Ui};
+use std::hash::Hash;
 
 /// What a dock reads of the host's panels: each panel's spec and permissions. The host keeps an implementation in a
 /// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision or the
@@ -56,7 +59,8 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 /// 1. `group_view`, with the group's panels and where the group goes. When it returns a height the host took the group
 ///    itself: the dock shows no tab strip and no panel body for that group, and calls neither `group_header` nor `body`
 ///    for it. A flyout measures its group before it shows it, so a host view runs at `GroupAt::Measure` too.
-/// 2. Otherwise `group_header` once, inside the group's header before its tab strip, then `body` for the panels whose
+/// 2. Otherwise `group_header` once, inside the group's header before its tab strip, or after it where `header_place`
+///    says `End`, then `body` for the panels whose
 ///    bodies are shown, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group shows. A host memoizes inside them: a body or view shown through a
@@ -99,7 +103,8 @@ pub trait DockPanels<P> {
     }
 
     /// Shows the host's controls in the header of the group holding `panels`, whose tab `active` is selected,
-    /// before its tab strip (the default shows none). It does not run for a group whose `group_view` took it.
+    /// before its tab strip for [`HeaderPlace::Start`] and after it for [`HeaderPlace::End`] (`header_place`); the
+    /// default shows none. It does not run for a group whose `group_view` took it.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
     /// The script name the host gives the access node of `source` (a tab, a group bar, a grip, a divider); the default
@@ -141,11 +146,16 @@ pub enum HeaderPlace {
     },
 }
 
-/// Asks the running dock area to open the panel menu of the group holding `panel` at `at`, once; a request no group
-/// takes drops at the end of the pass.
-pub fn open_panel_menu<P: Clone + Send + Sync + 'static>(ctx: &Context, panel: P, at: Pos2) {
-    let _ = (ctx, panel, at);
-    todo!("tl.T53")
+/// Opens the panel menu of the group holding `panel` at `at`, once, as a context request on one of its tabs does.
+///
+/// The group is found in the dock's registry of shown groups: among those shown so far in this pass, else among the
+/// previous pass's. A request made before the group runs in the pass (a key handler, a body shown before it) opens the
+/// menu in that pass; one made while the group's own header or body runs (a button among the host's header items)
+/// opens it in the next pass. A request for a panel no group shows does nothing.
+pub fn open_panel_menu<P: Clone + Hash + Send + Sync + 'static>(ctx: &Context, panel: P, at: Pos2) {
+    if let Some(group) = DockTargets::<P>::group_holding(ctx, PanelKey::of(&panel)) {
+        super::group::ask_menu(ctx, group, at);
+    }
 }
 
 /// The request lists of the dock areas over panels `P` whose pass runs on a context, the innermost last.

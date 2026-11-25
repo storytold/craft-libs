@@ -285,6 +285,9 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], 
         }
         let mut node = SubNode::new(part, *role);
         node.name = access::Name::Text(name.clone());
+        if let Some(key) = &extras.node_key {
+            node.full_key(key.clone());
+        }
         report_sub(core, decls, &node, None, parent);
     }
 }
