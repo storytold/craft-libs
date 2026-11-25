@@ -217,14 +217,14 @@ pub trait Props: Meta + Sized {
     }
 
     /// A stable script name for the component's node, reported as the AccessKit `author_id`; never shown or announced.
-    fn automation_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = (&self, key);
-        todo!("sh.C3a")
+    fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.common_mut(Internal::new()).automation_key = Some(key.into());
+        self
     }
 
     /// The key set with `automation_key`, for a composite that keys its parts.
     fn automation_key_ref(&self) -> Option<&str> {
-        todo!("sh.C3a")
+        self.common(Internal::new()).automation_key.as_deref()
     }
 }
 

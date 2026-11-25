@@ -72,6 +72,9 @@ struct LevelState {
     /// letter in every pass, and assigning them all for each row made opening a long menu or submenu cost many times
     /// a plain row's frame: the letters are assigned again only when the labels or the folder change.
     letters: Option<KeptLetters>,
+    /// The automation key the level's rows are keyed under: the menu's own, or for a submenu with none, the
+    /// enclosing level's. `level_env` writes it at every run of the container, so it is never older than the pass.
+    owner_key: Option<Arc<str>>,
 }
 
 impl LevelState {
@@ -153,6 +156,17 @@ impl MenuLevel {
                 state.pointer = pointer;
             }
         });
+    }
+
+    /// Sets the key the level's rows are keyed under for this run.
+    fn set_owner_key(&self, key: Option<Arc<str>>) {
+        self.with(|state| state.owner_key = key);
+    }
+
+    /// The automation key the level's rows are keyed under (`<owner key>.<entry key>`): the menu's own key, or for a
+    /// submenu with none, the enclosing level's; `None` when no menu above has one.
+    pub(crate) fn owner_key(&self) -> Option<Arc<str>> {
+        self.with(|state| state.owner_key.clone())
     }
 
     /// The padding of the popup around the level's rows.
@@ -381,5 +395,8 @@ pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, su
     let pointer = cx.core.ctx.input(|input| input.pointer.latest_pos());
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     level.begin(submenu, valued, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    // The env here is the one around the container: a submenu reads the level of the menu it opens from.
+    let owner_key = cx.core.resolved.automation_key.map(Arc::from).or_else(|| cx.env.get::<MenuLevel>().owner_key());
+    level.set_owner_key(owner_key);
     values.set(level);
 }

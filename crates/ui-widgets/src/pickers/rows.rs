@@ -37,6 +37,11 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
             return if entry.is_heading() { ListRow::new(self.labels[at].clone()).heading() } else { ListRow::separator() };
         };
         let row = ListRow::new(self.labels[at].clone()).option().check(chosen == Some(at)).enabled(entry.is_enabled());
+        // The collection's member node puts the picker's key before the entry key.
+        let row = match entry.key_text() {
+            Some(key) => row.automation_key(key),
+            None => row,
+        };
         let row = match entry.icon_spec() {
             Some(icon) => row.icon(icon.clone()),
             None => row,

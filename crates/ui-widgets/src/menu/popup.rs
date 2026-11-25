@@ -10,6 +10,7 @@ use crate::contract::{
     TooltipSpec, Trigger,
 };
 use crate::display::Divider;
+use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
@@ -19,6 +20,7 @@ use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{Arrows, Metrics, MotionMode, NavShape, Roving, Sense, Value};
 use craft_keymap::{Chord, Key};
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 /// The style of a menu: the surface comes from the container.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -147,10 +149,13 @@ fn has_enabled<T>(rows: &[MenuRow<T>]) -> bool {
 /// Shows one row per entry, a caption for a heading, a rule for a separator, and returns the index of the entry that
 /// ran. In a value menu
 /// ([`Menu::values`]) every row is a radio item and the checked entry carries the mark; elsewhere a checked entry
-/// carries a check mark.
+/// carries a check mark. A keyed entry's row is keyed `<menu key>.<entry key>` under the key of the menu (or, in a
+/// submenu with none, of the menu it opens from); with no such key the row takes none. A whole key stands as given.
 #[doc(hidden)]
 pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
-    let values = Env::of(ui).get::<MenuLevel>().values();
+    let level = Env::of(ui).get::<MenuLevel>();
+    let values = level.values();
+    let owner = level.owner_key();
     let mut ran = None;
     for (at, entry) in entries.iter().enumerate() {
         if entry.is_separator() {
@@ -164,6 +169,14 @@ pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
         let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
         if let Some(icon) = entry.icon_spec() {
             row = row.icon(icon.clone());
+        }
+        let key = match (entry.full_key_text(), entry.key_text(), owner.as_deref()) {
+            (Some(whole), _, _) => Some(Arc::from(whole)),
+            (None, Some(key), Some(owner)) => Some(part_key(owner, key)),
+            (None, _, _) => None,
+        };
+        if let Some(key) = key {
+            row = row.automation_key(key);
         }
         if let Some(reason) = entry.why_disabled() {
             row = row.description(reason.as_str()).tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
@@ -337,8 +350,34 @@ impl<'a> Menu<'a> {
     /// [`submenu_row`](Menu::submenu_row) with `enabled`: a row with it false draws disabled and does not open (a
     /// submenu none of whose rows can run).
     pub fn submenu_row_enabled(ui: &mut Ui, label: impl Into<Label>, enabled: bool, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
-        let label = label.into();
-        let head = MenuItem::submenu(label.clone()).enabled(enabled).show(ui);
+        Menu::submenu_row_with(ui, label.into(), None, enabled, body)
+    }
+
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key`.
+    pub fn submenu_row_keyed(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        key: impl Into<Arc<str>>,
+        enabled: bool,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        Menu::submenu_row_with(ui, label.into(), Some(key.into()), enabled, body)
+    }
+
+    /// The one submenu row: its head, keyed `key` when given, and the submenu it opens.
+    fn submenu_row_with(
+        ui: &mut Ui,
+        label: Label,
+        key: Option<Arc<str>>,
+        enabled: bool,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        let head = MenuItem::submenu(label.clone()).enabled(enabled);
+        let head = match key {
+            Some(key) => head.automation_key(key),
+            None => head,
+        };
+        let head = head.show(ui);
         let mut open = head.submenu_open;
         let show = |ui: &mut Ui| {
             Menu::submenu(label, &head.response)
@@ -354,18 +393,6 @@ impl<'a> Menu<'a> {
             head.note_submenu(open && shown.output.closed.is_none(), shown.output.response.rect);
         }
         head
-    }
-
-    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key`.
-    pub fn submenu_row_keyed(
-        ui: &mut Ui,
-        label: impl Into<Label>,
-        key: impl Into<std::sync::Arc<str>>,
-        enabled: bool,
-        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
-    ) -> MenuItemOutput {
-        let _ = (ui, label, key, enabled, body);
-        todo!("sh.C3f")
     }
 
     fn with_layer(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {

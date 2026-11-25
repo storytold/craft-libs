@@ -8,7 +8,8 @@ use std::rc::Rc;
 use craft_automation::access::{AMBIGUOUS, NO_CONTROL, NO_TREE, NodeTarget, access_method, inspect, resolve};
 use craft_automation::synthetic::input_method;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::choice::Segmented;
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::egui::access::Declared;
@@ -265,4 +266,72 @@ fn click_and_focus_by_label_or_id_reach_the_widget_and_refuse_what_they_cannot_n
     send(&mut fx, "ui.click", json!({"label": "Layer", "button": "secondary"}));
     assert!(listed(&host, json!({"query": "Delete layer"}))["count"].as_u64().is_some_and(|n| n >= 1), "the context menu opened");
     assert_eq!(saves.get(), 1, "nothing else was clicked");
+}
+
+/// An `id` that is not a number is an automation key: a click by it reaches the one node reported with that key, and
+/// `ui.inspect` lists the key. A key two nodes share is refused with their count, a key no node has is refused, and
+/// neither queues anything; a decimal `id` still names the node by its id.
+#[trial]
+fn a_key_names_exactly_one_reported_node() {
+    let saves = Rc::new(Cell::new(0));
+    let counted = saves.clone();
+    let mut fx = Fixture::new(move |ui| {
+        if Button::new("Save").automation_key("save").show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+        Button::new("Copy").id_salt("first copy").automation_key("copy").show(ui);
+        Button::new("Copy").id_salt("second copy").automation_key("copy").show(ui);
+        Button::new("Plain").show(ui);
+    });
+    let (host, ctx) = (WindowHost::of(fx.ctx()), fx.ctx().clone());
+    host.keep_access_tree();
+    fx.settle();
+    let none = |_: usize, _: Pos2| None;
+    let click = |params: &Value| input_method("ui.click", params, &host, ViewportId::ROOT, &none).expect("an input method");
+
+    click(&json!({"id": "save"})).expect("the key names Save");
+    fx.run_injected().settle();
+    assert_eq!(saves.get(), 1, "the click by key activated Save once");
+
+    let all = listed(&host, json!({}));
+    let save = widget(&all, "Save");
+    assert_eq!(save["key"], "save", "inspect lists the key: {save}");
+    assert!(widget(&all, "Plain").get("key").is_none(), "a node with no key lists none: {all}");
+
+    click(&json!({"id": "copy"})).expect_err("two nodes share the key");
+    click(&json!({"id": "nothing"})).expect_err("no node has the key");
+    assert!(host.injected_idle(), "the refusals left nothing waiting");
+    assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the refusals queued nothing");
+    fx.settle();
+    assert_eq!(saves.get(), 1, "no refused request clicked");
+
+    click(&json!({"id": save["id"].clone()})).expect("a decimal id names the node by id");
+    fx.run_injected().settle();
+    assert_eq!(saves.get(), 2, "the click by id activated Save");
+}
+
+/// A part declared with `SubNode::automation_key` is keyed `<owner key>.<part>` once the owner has a key (a segment
+/// of a keyed `Segmented`, its entry keyed `ok`), and a click by that key resolves to the part; the same part under an
+/// owner with no key reports no key at all.
+#[trial]
+fn a_part_key_is_the_owner_key_and_the_part_name() {
+    let entries = [Entry::new(0_u8, "OK").key("ok"), Entry::new(1_u8, "Cancel")];
+    let mut fx = Fixture::new(move |ui| {
+        Segmented::new("Answer", Bind::given(1_u8), &entries).automation_key("dlg").show(ui);
+        Segmented::new("Unkeyed", Bind::given(1_u8), &entries).id_salt("unkeyed").show(ui);
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    let tree = host.access_tree_view(ViewportId::ROOT).expect("the kept tree");
+
+    let keyed = tree.find_key("dlg.ok");
+    assert_eq!(keyed.len(), 1, "one node is keyed with the owner's key and the part name");
+    assert_eq!(tree.name_of(keyed[0]), Some("OK"), "it is the keyed segment");
+    assert_eq!(tree.find_key("dlg").len(), 1, "the owner keeps its own key");
+    assert!(tree.find_key("ok").is_empty(), "a part name is never a key alone");
+    let oks: Vec<_> = tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("OK")).collect();
+    assert_eq!(oks.len(), 2, "both owners show the part");
+    assert_eq!(oks.iter().filter(|key| tree.key_of(**key).is_some()).count(), 1, "the part of the unkeyed owner reports no key");
+    assert_eq!(resolve(&tree, &NodeTarget::Key("dlg.ok".into()), Declared::Click), Ok(keyed[0]), "a click by the part key reaches it");
 }

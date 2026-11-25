@@ -373,6 +373,7 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.focus", json!({})),
         ("ui.drop", json!({"paths": []})),
         ("ui.drop", json!({"paths": ["a.pdf"], "alt": true})),
+        ("ui.drop", json!({"hover_only": true})),
     ];
     for (method, params) in &refused {
         let answer = input_method(method, params, &host, ViewportId::ROOT, &map);
@@ -381,12 +382,90 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "{method} {params} queued nothing");
     }
     // This window keeps no access tree, so a node request is refused there whatever it says; its parameters alone
-    // refuse the node rows, and the secondary button, a node's context menu, is allowed.
-    for (method, params) in refused.iter().filter(|(_, params)| params.get("id").is_some() || params.get("label").is_some() || params == &json!({})) {
+    // refuse the other node rows, and the secondary button, a node's context menu, is allowed. An `id` that is no
+    // number is an automation key: its parameters are valid, and it is refused because no node has that key.
+    let names_a_key = |params: &Value| params.get("id").and_then(Value::as_str).is_some_and(|id| id.parse::<u64>().is_err());
+    let node_rows = refused
+        .iter()
+        .filter(|(_, params)| (params.get("id").is_some() || params.get("label").is_some() || params == &json!({})) && !names_a_key(params));
+    for (method, params) in node_rows {
         let by_params = if *method == "ui.focus" { Focus::from_params(params).is_err() } else { Click::from_params(params).is_err() };
         assert!(by_params, "{method} {params} is refused by its parameters");
     }
     assert!(Click::from_params(&json!({"label": "Save", "button": "secondary"})).is_ok());
+    assert!(Click::from_params(&json!({"id": "twelve"})).is_ok(), "a key is a valid target; the missing node refuses it");
+}
+
+/// A file hover held with `hover_only` is seen on every later pass of the window, a pass run again in one frame too,
+/// until it ends: a release with nothing named or of the files ends it with no drop, and a drop drops the files once.
+/// A drop without `paths` is refused, and a drop of the held hover with nothing held queues nothing.
+#[trial]
+fn a_hovered_file_drag_stays_until_its_drop_or_release() {
+    use craft_ui::runtime::windows::Released;
+    use std::path::PathBuf;
+
+    // Per pass: the paths it saw hovered and how many files it saw dropped.
+    let passes: Rc<RefCell<Vec<(Vec<PathBuf>, usize)>>> = Rc::default();
+    let rerun = Rc::new(Cell::new(false));
+    let (seen, again) = (passes.clone(), rerun.clone());
+    let mut fx = Fixture::new(move |ui| {
+        if again.replace(false) {
+            ui.ctx().request_discard("the trial runs this pass again");
+        }
+        let pass = ui.input(|i| (i.raw.hovered_files.iter().filter_map(|file| file.path.clone()).collect(), i.raw.dropped_files.len()));
+        seen.borrow_mut().push(pass);
+    });
+    let (host, ctx) = (WindowHost::of(fx.ctx()), fx.ctx().clone());
+    fx.settle();
+    let files = vec![PathBuf::from("clip.mov"), PathBuf::from("still.png")];
+    let send = |fx: &mut Fixture, method: &str, params: Value| {
+        input_method(method, &params, &host, ViewportId::ROOT, &map).expect("an input method").expect("valid params");
+        fx.run_injected();
+    };
+    let take = || std::mem::take(&mut *passes.borrow_mut());
+
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"], "hover_only": true}));
+    take();
+    fx.idle(1);
+    rerun.set(true);
+    fx.frame(Vec::new());
+    assert_eq!(fx.passes(), 2, "egui ran the pass again");
+    fx.idle(1);
+    let held = take();
+    assert!(held.len() >= 4, "pass n, a pass run again and pass n + 2: {held:?}");
+    assert!(held.iter().all(|(hovered, dropped)| *hovered == files && *dropped == 0), "every pass sees the hover, none a drop: {held:?}");
+    assert_eq!(host.injected_files(ViewportId::ROOT), files);
+
+    let missing = input_method("ui.drop", &json!({"hover_only": true}), &host, ViewportId::ROOT, &map);
+    assert!(matches!(missing, Some(Err(_))), "a drop without paths is refused: {missing:?}");
+    assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the refusal queued nothing");
+    assert_eq!(host.injected_files(ViewportId::ROOT), files, "the refusal left the hover held");
+
+    send(&mut fx, "ui.release", json!({}));
+    fx.idle(2);
+    let released = take();
+    assert!(released.iter().all(|(hovered, dropped)| hovered.is_empty() && *dropped == 0), "a release ends the hover with no drop: {released:?}");
+    assert!(host.injected_files(ViewportId::ROOT).is_empty());
+
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"], "hover_only": true}));
+    host.inject_release(ViewportId::ROOT, None, Released::Files);
+    fx.run_injected().idle(2);
+    let let_go = take();
+    assert!(let_go.last().is_some_and(|(hovered, _)| hovered.is_empty()), "releasing the files ends the hover: {let_go:?}");
+    assert!(let_go.iter().all(|(_, dropped)| *dropped == 0), "with no drop: {let_go:?}");
+    assert!(host.injected_files(ViewportId::ROOT).is_empty());
+
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"], "hover_only": true}));
+    send(&mut fx, "ui.drop", json!({"paths": ["clip.mov", "still.png"]}));
+    fx.idle(2);
+    let dropped = take();
+    let drops: Vec<usize> = dropped.iter().map(|(_, dropped)| *dropped).filter(|dropped| *dropped > 0).collect();
+    assert_eq!(drops, vec![files.len()], "the files are dropped once: {dropped:?}");
+    assert!(dropped.last().is_some_and(|(hovered, _)| hovered.is_empty()), "and hover no more: {dropped:?}");
+    assert!(host.injected_files(ViewportId::ROOT).is_empty());
+
+    host.inject_files(ViewportId::ROOT, None, Vec::new(), true);
+    assert!(host.injected_idle() && hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "with nothing held there is nothing to drop");
 }
 
 /// A key whose press moves the focus (Tab from one field to the next) still has its release carried out: the release

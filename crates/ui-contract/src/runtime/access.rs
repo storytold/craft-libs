@@ -311,9 +311,18 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
+    /// The own node's rectangle, when the drawn content is smaller than the component's rect.
+    pub(crate) bounds: Option<egui::Rect>,
 }
 
 impl Access {
+    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
+    /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
+    pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
+        self.bounds = Some(rect);
+        self
+    }
+
     /// The role of this instance, one of the component's `ALT_ROLES`.
     pub fn role(&mut self, role: Role) -> &mut Self {
         self.role = Some(role);
@@ -553,17 +562,14 @@ pub struct SubNode {
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
-    #[allow(dead_code)] // P3(shell-w1): sh.C3b
     pub(crate) key_part: Option<std::sync::Arc<str>>,
     /// The whole key the node reports as its author id.
-    #[allow(dead_code)] // P3(shell-w1): sh.C3b
     pub(crate) key: Option<std::sync::Arc<str>>,
 }
 
 /// The key of the part `part` of the component keyed `owner`: `<owner>.<part>`, the one composition every part key uses.
 pub fn part_key(owner: &str, part: &str) -> std::sync::Arc<str> {
-    let _ = (owner, part);
-    todo!("sh.C3b")
+    std::sync::Arc::from(format!("{owner}.{part}"))
 }
 
 impl SubNode {
@@ -602,15 +608,15 @@ impl SubNode {
 
     /// Keys the node `<owner key>.<part>` once the owner's key is known: the one derivation of every part key.
     pub fn automation_key(&mut self, part: &str) -> &mut Self {
-        let _ = part;
-        todo!("sh.C3b")
+        self.key_part = Some(std::sync::Arc::from(part));
+        self
     }
 
     /// Keys the node with `key` as a whole, for a key a host supplies or one composed with `part_key` on another
     /// owner's key; the owner's key is not added.
     pub fn full_key(&mut self, key: impl Into<std::sync::Arc<str>>) -> &mut Self {
-        let _ = key;
-        todo!("sh.C3b")
+        self.key = Some(key.into());
+        self
     }
 
     /// The node's rectangle on screen, for a node that has no part of its own to take it from (a block of text a

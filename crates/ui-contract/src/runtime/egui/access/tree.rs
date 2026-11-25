@@ -182,14 +182,12 @@ impl AccessTree {
 
     /// The author id (automation key) of a node by key.
     pub fn key_of(&self, node: NodeKey) -> Option<&str> {
-        let _ = node;
-        todo!("sh.C3c")
+        self.lookup(NodeId(node.0))?.author_id()
     }
 
-    /// The nodes whose author id is `key`.
+    /// The nodes whose author id is `key` that assistive technology reports: not hidden, and not below a hidden node.
     pub fn find_key(&self, key: &str) -> Vec<NodeKey> {
-        let _ = key;
-        todo!("sh.C3c")
+        self.reported().filter(|(_, node)| node.author_id() == Some(key)).map(|(id, _)| id).collect()
     }
 
     // fwk-subnode
@@ -452,13 +450,13 @@ impl AccessTree {
         false
     }
 
-    fn reported(&self) -> impl Iterator<Item = NodeKey> + '_ {
-        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, _)| NodeKey(key.0))
+    fn reported(&self) -> impl Iterator<Item = (NodeKey, &Node)> + '_ {
+        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
     }
 
     /// Every node that assistive technology reports.
     pub fn keys(&self) -> Vec<NodeKey> {
-        self.reported().collect()
+        self.reported().map(|(key, _)| key).collect()
     }
 
     /// The number of nodes that assistive technology reports.

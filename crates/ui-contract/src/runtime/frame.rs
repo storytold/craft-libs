@@ -45,9 +45,9 @@ pub enum WindowInput {
     /// The window system's input reaches every hosted window.
     #[default]
     Live,
-    /// An agent-driven session: a hosted window's events, hovered files and dropped files are dropped before any
-    /// stage reads them, so only the runtime's injected input reaches it. Its window facts (size, focus, close
-    /// requests) stay.
+    /// An agent-driven session: every window's events, hovered files and dropped files are dropped before any stage
+    /// reads them, the root's included (the host drops the root's in its raw-input hook), so only the runtime's
+    /// injected input reaches a window. Its window facts (size, focus, close requests) stay.
     Dropped,
 }
 
@@ -444,7 +444,8 @@ pub(crate) fn root_input(ctx: &Context) -> (WheelSpeed, AltCodePages) {
     pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| (input.root.wheel, input.root.alt_codes))).unwrap_or_default()
 }
 
-/// The frame's window-input policy; `Live` before the app sets any input.
+/// The policy the running frame's `FrameInput` gave; `Live` outside a frame. A layer that reads window input of its
+/// own (a native menu's clicks) drops it under `WindowInput::Dropped` as the runtime does.
 pub fn window_input(ctx: &Context) -> WindowInput {
     pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.window_input)).unwrap_or_default()
 }
@@ -473,24 +474,19 @@ pub fn refuse(ctx: &Context) {
 }
 
 /// Queues an open request in the frame output (`FrameOutput::opened`).
-#[allow(dead_code)] // P3(platform-w6): pf.C11k
 pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {
-    let _ = (ctx, request);
-    todo!("pf.C11k")
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.opened.push(request));
 }
 
 /// Queues a late open failure in the frame output (`FrameOutput::open_failures`).
-#[allow(dead_code)] // P3(platform-w6): pf.C11k
 pub(crate) fn push_open_failure(ctx: &Context, request: crate::runtime::open::OpenRequest, error: String) {
-    let _ = (ctx, request, error);
-    todo!("pf.C11k")
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.open_failures.push((request, error)));
 }
 
-/// Takes only `FrameOutput::opened`, leaving every other field for `take_output`.
-#[allow(dead_code)] // P3(platform-w6): pf.C11k
+/// Takes only `FrameOutput::opened`, leaving every other field for `take_output`: the fixture reads the open requests
+/// while its trials read the rest of the output with their own `take_output` calls.
 pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenRequest> {
-    let _ = ctx;
-    todo!("pf.C11k")
+    pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output.opened))
 }
 
 /// Everything accumulated since the last call, across passes and discarded passes.

@@ -81,17 +81,21 @@ impl<T> Entry<T> {
     /// A stable key for the entry: the component that shows it names the entry's node `<owner key>.<key>`. A heading
     /// or separator takes none.
     #[must_use]
-    pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("sh.C3e")
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.key = Some(key.into());
+        }
+        self
     }
 
     /// A whole key for the entry: the component that shows it names the entry's node `key` as it is, with no owner
     /// key before it. A heading or separator takes none.
     #[must_use]
-    pub fn full_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("sh.C3e")
+    pub fn full_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.full_key = Some(key.into());
+        }
+        self
     }
 
     /// A swatch of `color` before the label, in the icon's place (a guide colour, a matte colour). A separator has none.
@@ -192,12 +196,18 @@ impl<T> Entry<T> {
 
     /// The key set with `key`; `None` for an unkeyed entry, a heading or a separator.
     pub fn key_text(&self) -> Option<&str> {
-        todo!("sh.C3e")
+        match &self.row {
+            Row::Item(item) => item.key.as_deref(),
+            Row::Heading(_) | Row::Separator => None,
+        }
     }
 
     /// The whole key set with `full_key`; `None` for an entry without one, a heading or a separator.
     pub fn full_key_text(&self) -> Option<&str> {
-        todo!("sh.C3e")
+        match &self.row {
+            Row::Item(item) => item.full_key.as_deref(),
+            Row::Heading(_) | Row::Separator => None,
+        }
     }
 
     /// Whether the entry can be picked; false for a separator.

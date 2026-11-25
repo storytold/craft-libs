@@ -96,9 +96,14 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
-    /// Runs and paints the next pass even while the window is hidden; holds for one frame.
+    /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
+    /// the app's windows to the front without activating the app, so the painted window is on screen while the
+    /// focus stays with the app the user is in.
     pub fn paint_while_hidden(&self) {
         viewports::paint_while_hidden(&self.ctx, crate::runtime::egui::pass::current_viewport(&self.ctx));
+        // Whether the windows came forward changes nothing here: the pass runs either way. The function does nothing
+        // off macOS, as craft-window's other `mac` calls.
+        let _ = craft_window::mac::order_front_without_activating();
     }
 
     /// Issues one screenshot of `viewport`: a fresh slot bounded to `max_image_bytes` for its one image, and a pass of
@@ -159,15 +164,15 @@ impl WindowHost {
             .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
     }
 
-    /// Queues the release of what `released` names, at `at` or where the injected pointer is.
+    /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
+    /// `Released::Files` (the held file hover ends with no drop) or `Released::All` (everything, the hover too).
     pub fn inject_release(&self, viewport: ViewportId, at: Option<Pos2>, released: Released) {
         injected::inject_release(&self.ctx, viewport, at, released);
     }
 
-    /// The paths of the file hover `viewport` holds (empty when none).
+    /// The paths of the file hover `viewport` holds, as of its running pass (empty when none).
     pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
-        let _ = viewport;
-        todo!("sh.C4c")
+        injected::injected_files(&self.ctx, viewport)
     }
 
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
@@ -237,7 +242,10 @@ impl WindowHost {
     }
 
     /// Hovers the files over `at` and, with `drop`, drops them in the following injected step, through the same
-    /// hovered and dropped file input a window's drag session fills.
+    /// hovered and dropped file input a window's drag session fills. Without `drop` the hover is held: every pass of
+    /// `viewport` reads the paths as hovered files until a drop, [`inject_release`](Self::inject_release) of
+    /// `Released::Files` or `Released::All`, a focus loss or the end of injection. `drop` with no path drops the held
+    /// hover; with nothing held, no path queues nothing.
     pub fn inject_files(&self, viewport: ViewportId, at: Option<Pos2>, paths: Vec<std::path::PathBuf>, drop: bool) {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }

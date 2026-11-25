@@ -273,9 +273,10 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     relations.labelled_by.extend(name.labelled_by.iter().copied());
     relations.controls.extend(own.popups.iter().filter(|popup| popup.open).map(|popup| layer_root(popup.id)));
     let numeric = access.numeric.as_ref();
+    let rect = access.bounds.unwrap_or(own.rect);
     let mut spec = NodeSpec::new(own.role);
     spec.author_id = own.automation_key.map(std::sync::Arc::from);
-    spec.rect = Some(own.rect);
+    spec.rect = Some(rect);
     spec.hidden = name.hidden;
     spec.label = name.text.clone();
     spec.description = description.map(str::to_owned);
@@ -313,7 +314,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     custom_actions(&mut spec, &access.custom_actions);
     write_node(ctx, own.id, &spec);
     if inspect::recording(ctx) {
-        inspect::node_facts(ctx, own.id, None, own.rect, facts_of(&spec));
+        inspect::node_facts(ctx, own.id, None, rect, facts_of(&spec));
     }
     if let Some((anchor, focus)) = &access.text_selection {
         let end = |end: &crate::runtime::access::TextEnd| (sub_node_id(own.id, end.part), end.character);
@@ -382,6 +383,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     let numeric = node.numeric.as_ref().or_else(|| decl.face.as_ref().and_then(|face| face.numeric));
     let expanded = expanded_of(flags, node.expanded.or_else(|| decl.face.as_ref().and_then(|face| face.expanded)));
     let mut spec = NodeSpec::new(role);
+    spec.author_id = node.key.clone();
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
     spec.label = name.text.clone();
     spec.labelled_by = name.labelled_by.clone();

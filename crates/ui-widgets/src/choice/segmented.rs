@@ -135,6 +135,12 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
             node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
             node.position = Some(SetPosition::new(at).of(self.entries.len()));
+            // A whole key stands as given; an entry key joins the component's key when the node is reported.
+            if let Some(key) = entry.full_key_text() {
+                node.full_key(key);
+            } else if let Some(key) = entry.key_text() {
+                node.automation_key(key);
+            }
         }
     }
 

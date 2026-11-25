@@ -295,6 +295,10 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
     let declared = decls.iter().find(|(decl, _)| (decl.key, decl.index) == key);
     let mut node = node.clone();
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
+    // A key set whole (`SubNode::full_key`) stays; a part name joins the owner's key, and an owner with none gives none.
+    if node.key.is_none() {
+        node.key = node.key_part.as_deref().zip(core.resolved.automation_key).map(|(part, owner)| access::part_key(owner, part));
+    }
     let decl = SubDecl {
         owner: core.id,
         component: "",

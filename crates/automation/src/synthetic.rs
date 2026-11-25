@@ -11,8 +11,9 @@
 //! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]), and
 //! withdraws a step queued for a document or focus that changed before the pass consumed it.
 //!
-//! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, until `ui.release`; a
-//! `ui.move` while a button is held drags. Each request names the modifiers held during it; a move or wheel leaves
+//! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, and `hover_only: true`
+//! on `ui.drop` leaves its files over the window, until `ui.release` (one with neither `button` nor `key` also ends
+//! the file hover with no drop) or, for the files, a `ui.drop`; a `ui.move` while a button is held drags. Each request names the modifiers held during it; a move or wheel leaves
 //! them held (a hover with modifiers across a screenshot), a click or key that holds nothing lets them go.
 //!
 //! Points are screen points (egui points), or document points with `coordinates: "document"`, which the application
@@ -20,7 +21,8 @@
 //! application's own method: they drive its tool host, not the window. With `control: {name, role?, within?, index?}`
 //! a point is the centre of that control's rect, `x` and `y` an offset from it ([`access::Target`]).
 //!
-//! A node of the access tree (`id` or `label`, [`NodeTarget`]) is clicked or focused through the node's own action
+//! A node of the access tree (`id`, which is an automation key when it is not a decimal number, or `label`,
+//! [`NodeTarget`]) is clicked or focused through the node's own action
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
 //! missing, ambiguous, disabled or undeclared node is refused before anything is queued. There is no `ui.drag`: a
 //! drag is `ui.click {hold}`, `ui.move` and `ui.release`.
@@ -384,7 +386,8 @@ pub struct Release {
 
 impl Release {
     /// `{button?, key?, x?, y?, coordinates?, page?, control?}`, no other fields. With neither `button` nor `key` everything
-    /// held is released, the modifiers too; both is ``"`button` and `key` exclude each other"``.
+    /// held is released, the modifiers and a held file hover (`ui.drop {hover_only}`, ended with no drop) too; both is
+    /// ``"`button` and `key` exclude each other"``.
     pub fn from_params(params: &Value) -> Result<Self, String> {
         let p = Params(params).only(None, &["button", "key", "x", "y", "coordinates", "page", "control"])?;
         let p = Params(&p);
@@ -439,9 +442,11 @@ pub fn input_method(method: &str, params: &Value, host: &WindowHost, viewport: V
     })
 }
 
-/// `ui.drop {paths, hover_only?, x?, y?, coordinates?}`: hovers the files `paths` names (a non-empty array of
-/// strings) over the point, where the pointer is when neither `x` nor `y` is given, and drops them in the following
-/// step unless `hover_only`. The point is mapped as every request's is; a drop carries no modifiers, so a held one is
+/// `ui.drop {paths, hover_only?, x?, y?, coordinates?, control?}`: hovers the files `paths` names (required, a
+/// non-empty array of strings) over the point, where the pointer is when neither `x` nor `y` is given, and drops them
+/// in the following step unless `hover_only`. With `hover_only` the hover is held: every later pass of the window
+/// sees the files hovered until a `ui.drop` drops them or a `ui.release` with neither `button` nor `key` ends the
+/// hover with no drop. The point is mapped as every request's is; a drop carries no modifiers, so a held one is
 /// refused.
 fn drop_files(params: &Value, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
     const PATHS: &str = "paths must be a non-empty array of strings";
