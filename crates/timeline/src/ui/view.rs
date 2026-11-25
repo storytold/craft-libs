@@ -663,7 +663,23 @@ impl Component for TimelineView<'_> {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or(pointer);
             let at = next.time_at(pointer.x.max(left), left);
+            let before = next;
             self.wheel(wheel, &mut next, at, width);
+            // The trial's turns are -12 points.
+            if wheel.scroll.y == -12.0 {
+                eprintln!(
+                    "DIAG a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_cmd: view took scroll {:?} zoom {} zooms {} mods {:?} option {:?} start {:?} -> {:?} pps {} -> {}",
+                    wheel.scroll,
+                    wheel.zoom,
+                    wheel.zooms,
+                    wheel.mods,
+                    self.wheel_scroll,
+                    before.start,
+                    next.start,
+                    before.points_per_second,
+                    next.points_per_second
+                );
+            }
         }
         self.keys(cx, &mut next, width);
         if let Some(range) = cx.scroll_moved(BAR) {

@@ -296,6 +296,18 @@ pub(crate) fn begin(ctx: &Context) {
                 let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position);
                 let swipe = state.open_gesture(source, now);
                 let shares = split(&eligible, at, share, focus, state.armed, &mut state.gesture, now);
+                if eligible.iter().any(|taker| taker.sideways.is_some()) && (read.scroll.y == -12.0 || read.held.y == -12.0) {
+                    eprintln!(
+                        "DIAG a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_cmd: split at {at:?} mods {mods:?} read scroll {:?} held {:?} zoom {} in_zone {in_zone} share scroll {:?} zoom {} takers {:?} shares {:?}",
+                        read.scroll,
+                        read.held,
+                        frame.zoom,
+                        share.scroll,
+                        share.zoom,
+                        eligible.iter().map(|t| (t.owner, t.rect, t.vertical, t.scrolls, t.gated, t.sideways)).collect::<Vec<_>>(),
+                        shares.iter().map(|(owner, s)| (*owner, s.scroll, s.zoom, s.zooms)).collect::<Vec<_>>()
+                    );
+                }
                 // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
                 if swipe.is_some() && state.gesture.owner != swipe {
                     (state.gathered, state.moved) = (Vec2::ZERO, false);
