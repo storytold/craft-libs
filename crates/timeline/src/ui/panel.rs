@@ -760,7 +760,10 @@ impl Panes<'_, '_> {
                 None => lane,
             };
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
-            keyed(row, self.key, &part_key("track", track.name))
+            match track_key(self.key, track) {
+                Some(key) => row.automation_key(key),
+                None => row,
+            }
         })
     }
 }
@@ -772,6 +775,8 @@ struct Mapping<'p> {
     words: &'p TimelineWords,
     header: &'p HeaderColumns,
     palette: &'p LabelPalette,
+    /// The panel's key, which each track row and its menu entries are keyed under.
+    key: Option<&'p str>,
 }
 
 impl Mapping<'_> {
@@ -929,10 +934,10 @@ impl Mapping<'_> {
 
     /// The entry menu of the header button in this pane that asked for it: a chosen entry reports its own id with the
     /// click's rect, and `secondary: false`.
-    fn action_menu(&self, ui: &mut Ui, anchor: &Response, shown: &[ShownRow<TrackId>], memory: &mut Memory, edits: &mut Vec<TimelineEdit>) {
+    fn action_menu(&self, ui: &mut Ui, anchor: &Response, memory: &mut Memory, edits: &mut Vec<TimelineEdit>) {
         let Some((track, id, rect)) = memory.action_menu else { return };
         let Some(button) = self.action(track, id) else { return };
-        let row_key = shown.iter().find(|row| row.key == track).and_then(|row| row.automation_key.clone());
+        let row_key = self.pane.iter().find(|info| info.id == track).and_then(|info| track_key(self.key, info));
         let menu = Menu::context(button.label.to_owned(), anchor).open(Bind::bound(&mut memory.action_open)).show(ui, |ui, _| {
             let mut chosen = None;
             for (entry, label) in button.menu {
@@ -1182,10 +1187,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     // A state query, not this pass's input: a second pass in a frame reads the same press.
                     let press = pointer_state::held_press_in(ui.ctx(), out.response.id);
                     pressed |= press.is_some();
-                    let mapping = Mapping { pane: &pane, side, words: &words, header: &header, palette: &palette };
+                    let mapping = Mapping { pane: &pane, side, words: &words, header: &header, palette: &palette, key: shared.key };
                     mapping.collect(&out, press.map(|press| press.origin), &mut edits, &mut memory, &mut reports);
                     mapping.label_menu(ui, &out.response, &mut memory, &mut edits);
-                    mapping.action_menu(ui, &out.response, &out.shown, &mut memory, &mut edits);
+                    mapping.action_menu(ui, &out.response, &mut memory, &mut edits);
                     if let Some(room) = header_room(out.response.rect, &out.shown, header.extent()) {
                         edits.extend(HeaderRoom::new().show_at(ui, room).edits);
                     }
@@ -1267,13 +1272,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             .collect();
                         let rows: Vec<RowGeom> = placed.iter().map(|row| row.geom).collect();
                         let target = resolve_move(&rows, &sources, pointer.y, bounds);
-                        if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Commit { .. }))) {
-                            let spans: Vec<_> = rows.iter().map(|row| (row.kind, row.kind_index, row.span)).collect();
-                            eprintln!(
-                                "DIAG a_clip_dragged_to_another_track_of_its_kind_moves_there: y {} bounds {bounds:?} panes {pane_rects:?} rows {spans:?} target {target:?}",
-                                pointer.y
-                            );
-                        }
                         for edit in &mut edits {
                             if let TimelineEdit::Clip(event) = edit {
                                 retarget(event, target);
@@ -1306,14 +1304,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     held.refused = true;
                 } else if allowed || ended || !pressed {
                     held.refused = false;
-                }
-                if held.refused || pressed {
-                    eprintln!(
-                        "DIAG a_refused_edit_reports_no_update_and_shows_not_allowed: proposed {proposed} kept {} allowed {allowed} ended {ended} pressed {pressed} held.refused {} row refused {}",
-                        edits.len(),
-                        held.refused,
-                        reports.refused
-                    );
                 }
                 if held.refused || reports.refused {
                     cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
@@ -1519,6 +1509,12 @@ struct Head<'h, 'a> {
     linked_selection: bool,
     lead: Option<&'h ToolbarLead<'a>>,
     key: Option<&'h str>,
+}
+
+/// The automation key of `track`'s row, `<key>.track.<name>` under the panel's key; none when the panel has none. The
+/// row's header buttons and their menu entries are keyed under it.
+fn track_key(key: Option<&str>, track: &TrackInfo<'_>) -> Option<Arc<str>> {
+    key.map(|key| part_key(key, &part_key("track", track.name)))
 }
 
 /// `component` keyed `<key>.<child>` under the panel's key; unkeyed when the panel has none.

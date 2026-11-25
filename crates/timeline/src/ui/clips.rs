@@ -651,7 +651,9 @@ impl<'a> ClipLane<'a> {
             return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), geometry.lane)]).unwrap_or_default();
         }
         let Some(line_of) = self.clip_line else { return Vec::new() };
-        self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, geometry.body(clip)?))).collect()
+        // A line measures its times from its band's left, so a clip's band is the lane's width over the clip's height.
+        let band = |body: Rect| Rect::from_x_y_ranges(geometry.lane.x_range(), body.y_range());
+        self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(geometry.body(clip)?)))).collect()
     }
 
     /// The transition spans, with the lane's snap targets.
