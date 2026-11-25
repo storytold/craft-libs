@@ -112,6 +112,17 @@ pub fn opening<P>(ctx: &Context, config: &DockConfig, window: &Floating<P>, spec
         let at = native.position()?;
         Some(Rect::from_min_size(Pos2::from(at), Vec2::from(native.normal.size)))
     });
+    if let Some(test) = std::thread::current().name().and_then(|name| name.rsplit("::").next()).filter(|name| {
+        ["a_floating_panel_menu_fits_its_window_and_closes_on_a_click_elsewhere", "a_source_drag_drops_on_a_timeline_in_its_own_window"]
+            .contains(name)
+    }) {
+        eprintln!(
+            "DIAG {test}: opening open {open} model rect {:?} native {:?} recorded {recorded:?} restore {:?}",
+            window.rect,
+            window.native,
+            restore(ctx, window)
+        );
+    }
     Opening { rect: recorded.unwrap_or_else(|| restore(ctx, window)), spec: Some(spec_for(specs)), waits: false }
 }
 
