@@ -2,7 +2,9 @@
 //! the body is shorter by it and a part declared in it takes the pointer there.
 
 use craft_behavior::{PartKey, PressPhase, Sense};
-use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, MeasureCx, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing};
+use craft_ui::contract::{
+    Common, Component, Container, ContainerProps, Cx, MeasureCx, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
+};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
@@ -70,20 +72,16 @@ fn a_footer_parts_band_shortens_the_body_and_its_part_takes_the_pointer_there() 
     let (body, plain_body) = (Cell::new(None::<Rect>), Cell::new(None::<Rect>));
     let (bar, plain_bar) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
     let mut banded = |ui: &mut Ui| {
-        Banded { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), band: 12.0, given: &given, bar: &bar }.id_salt("banded").show_at(
-            ui,
-            area,
-            |ui, _| body.set(Some(ui.max_rect())),
-        );
+        Banded { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), band: 12.0, given: &given, bar: &bar }
+            .id_salt("banded")
+            .show_at(ui, area, |ui, _| body.set(Some(ui.max_rect())));
     };
     let mut frames = Frames::new();
     frames.idle(3, &mut banded);
     let mut plain = |ui: &mut Ui| {
-        Banded { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), band: 0.0, given: &plain_given, bar: &plain_bar }.id_salt("plain").show_at(
-            ui,
-            area,
-            |ui, _| plain_body.set(Some(ui.max_rect())),
-        );
+        Banded { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), band: 0.0, given: &plain_given, bar: &plain_bar }
+            .id_salt("plain")
+            .show_at(ui, area, |ui, _| plain_body.set(Some(ui.max_rect())));
     };
     Frames::new().idle(3, &mut plain);
 
