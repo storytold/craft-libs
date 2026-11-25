@@ -275,6 +275,30 @@ pub(crate) fn begin(ctx: &Context) {
                     })
                     .collect();
                 let shares = split(&eligible, at, share, focus, state.armed, &mut state.gesture, now);
+                // The view trial's turns are -12 points; only a timeline view registers a sideways zone.
+                if share.scroll.y == -12.0 && eligible.iter().any(|taker| taker.sideways.is_some()) {
+                    for taker in &eligible {
+                        eprintln!(
+                            "DIAG a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_cmd: taker {:?} rect {:?} contains {} v {} h {} scrolls {} gated {} value {} sideways {:?} room {:?}",
+                            taker.owner,
+                            taker.rect,
+                            taker.rect.contains(at),
+                            taker.vertical,
+                            taker.horizontal,
+                            taker.scrolls,
+                            taker.gated,
+                            taker.value,
+                            taker.sideways,
+                            taker.room
+                        );
+                    }
+                    eprintln!(
+                        "DIAG a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_cmd: at {at:?} mods {:?} running {} shares {:?}",
+                        share.mods,
+                        state.gesture.owner.is_some(),
+                        shares.iter().map(|(owner, share)| (*owner, share.scroll)).collect::<Vec<_>>()
+                    );
+                }
                 // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
                 if swipe.is_some() && state.gesture.owner != swipe {
                     (state.gathered, state.moved) = (Vec2::ZERO, false);
