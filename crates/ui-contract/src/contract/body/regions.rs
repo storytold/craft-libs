@@ -428,7 +428,8 @@ impl<'b> BodyHooks<'b> {
         // Along an axis the container is not given, its body is offered the room the container was offered and the
         // container takes what the body took.
         // `content_sized` is the width's rule (`FillHeight` takes its content's width); the height has its own.
-        let content_sized = self.sizing(props).content_width();
+        // A container shown inline at a rect spans it (`framed`).
+        let content_sized = self.sizing(props).content_width() && !self.framed;
         let content_y = self.sizing(props) == Sizing::Content || ((self.sizing(props).fills_height() || !inner.max.y.is_finite()) && !self.given.1);
         let (bottom, footer_top) = if content_y {
             let body_room = (room.y - stacked_h - across_h).max(0.0);

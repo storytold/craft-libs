@@ -309,6 +309,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.given = self.given_axes(props, &env, at);
         self.fixed_height = self.fixed_height(props, at);
         self.passes = self.passes_width(props, &env, at);
+        self.framed = self.framed(props, at);
         self.held = self.held(props, &env);
         self.across = self.held && matches!(env.column, Some(ColumnSweep::Column(..)));
         self.in_column = label::in_column(ui);
@@ -1913,6 +1914,7 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
         self.passes = self.passes_width(&props, at.env, at.at);
+        self.framed = self.framed(&props, at.at);
         self.held = self.held(&props, at.env);
         self.across = self.held && matches!(at.env.column, Some(ColumnSweep::Column(..)));
         // A held container across its column measures at the column's width.

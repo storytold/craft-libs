@@ -159,6 +159,9 @@ pub(super) struct BodyHooks<'b> {
     /// A content-sized container that passes the width its column gives it on to its own body (`passes`): it is not
     /// given the width, but its body is laid out as if it were.
     passes: bool,
+    /// A content-sized container shown inline at a rect its parent laid out (`framed`): its body spans that rect, as
+    /// a frame over a split does, instead of its content's width.
+    framed: bool,
     /// A fill-width container held in the content-sized column it sits in (`held`): it shows across the width the
     /// column settles on, so its body is offered the room.
     held: bool,
@@ -251,6 +254,7 @@ impl<'b> BodyHooks<'b> {
             given: (false, false),
             fixed_height: false,
             passes: false,
+            framed: false,
             held: false,
             across: false,
             in_column: true,
