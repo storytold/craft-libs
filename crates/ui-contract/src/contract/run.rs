@@ -454,6 +454,8 @@ pub(crate) struct TypeFacts {
     pub canvas_control: bool,
     pub labelled_after: bool,
     pub binds_view: bool,
+    /// `WHEEL_STEPS`.
+    pub wheel_steps: bool,
     /// `DISABLED` is `Faded`.
     pub faded: bool,
     /// `RULE`.
@@ -475,6 +477,7 @@ impl TypeFacts {
             canvas_control: C::CANVAS_CONTROL,
             labelled_after: C::LABELLED_AFTER,
             binds_view: C::BINDS_VIEW,
+            wheel_steps: C::WHEEL_STEPS,
             faded: C::DISABLED == super::DisabledLook::Faded,
             rule: C::RULE,
             style_key: TypeId::of::<C::StyleKey>(),
@@ -1021,7 +1024,11 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, e
     };
     if !inert && registers {
         let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
-        steps::register_wheel(&ctx, id, rect, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
+        // A bound component the wheel never steps (`WHEEL_STEPS` false) and that senses no wheel itself registers no
+        // fallback taker: the wheel over it goes to the scroll region around it.
+        if sensed.is_some() || facts.wheel_steps {
+            steps::register_wheel(&ctx, id, rect, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
+        }
     }
     // 8 sense
     p.trace.mark(Step::Sense);

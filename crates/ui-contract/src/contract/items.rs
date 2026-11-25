@@ -129,12 +129,12 @@ struct Scrolled {
 }
 
 /// Whether an end-anchored collection's offset was left short of its end, so it no longer follows the end, whether
-/// the framework or the app holds the offset; and the offset it left in the app's binding, so a value the app sets in
-/// its place (a restored or panned scroll) is the user's position rather than one to follow the end from.
+/// the framework or the app holds the offset; and the offset of the end at the last pass, where a bound distance from
+/// the end (`ContentAlign::End`) stands until the pass knows its view.
 #[derive(Clone, Default)]
 struct LeftEnd {
     left: bool,
-    settled: Option<f64>,
+    end: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -261,6 +261,11 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
     end_align: bool,
+    /// The bound scroll of rows aligned to their end, as the distance from the end: `Some` from the read step until
+    /// `geometry` places it as an offset in the view it then knows (`place_from_end`).
+    from_end: Option<f64>,
+    /// The distance from the end the binding held at the read step; `None` for an offset from the start.
+    from_end_at_read: Option<f64>,
     /// The offset sits at the end this pass: the collection is end-anchored and the user did not leave the end.
     follows_end: bool,
     /// The scroll position named by content, kept with an offset the framework holds (`Scrolled`).
@@ -340,6 +345,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead_room: 0.0,
             end_anchor: false,
             end_align: false,
+            from_end: None,
+            from_end_at_read: None,
             follows_end: false,
             anchor: None,
             anchor_at_read: None,

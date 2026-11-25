@@ -512,6 +512,8 @@ const RESTORED_STEP: f32 = 20.0;
 const WHEEL_STEP: f32 = 40.0;
 /// A room tall enough for the audio pane to show four rows.
 const TALL_ROOM: Vec2 = Vec2::new(900.0, 1000.0);
+/// Audio tracks enough to overflow the audio pane of [`TALL_ROOM`] by more than two rows, even at the least height.
+const TALL_SCROLLED_TRACKS: u64 = 4 * SCROLLED_TRACKS;
 /// Track heights the panel clamps to its least and its most.
 const SHORTEST: f32 = 1.0;
 const TALLEST: f32 = 10_000.0;
@@ -824,7 +826,7 @@ fn a_middle_drag_pans_the_time_and_the_pane_it_began_in_whatever_the_tool() {
 /// it began in stays picked.
 #[trial]
 fn a_marquee_stays_on_the_content_of_the_pane_it_began_in_when_panes_scroll() {
-    let mut panel = panel_with(many(2, SCROLLED_TRACKS), None);
+    let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
     panel.fixture.room(TALL_ROOM);
     panel.set(|sequence| sequence.clips = vec![(ClipId(8), audio(3), span(2.0, 6.0)), (ClipId(9), audio(4), span(2.0, 6.0))]);
     let from = panel.at(audio(3), 1.0);
@@ -832,14 +834,8 @@ fn a_marquee_stays_on_the_content_of_the_pane_it_began_in_when_panes_scroll() {
     let a3 = panel.shown_row(audio(3)).rect;
     panel.fixture.drag_hold_at(from, to - from);
     assert!(panel.selection().contains(&ClipId(8)), "premise: the marquee covers the clip of the row it began in");
-    eprintln!("DIAG a_marquee_stays_on_the_content_of_the_pane_it_began_in_when_panes_scroll: wheel at {to:?}, A3 {a3:?}");
-    panel
-        .fixture
-        .ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::new("DIAG"), "a_marquee_stays_on_the_content_of_the_pane_it_began_in_when_panes_scroll"));
     panel.fixture.frame(vec![moved(to), wheel(-a3.height() * MARQUEE_SCROLL_ROWS)]);
     panel.fixture.frame(vec![moved(to)]);
-    panel.fixture.ctx().data_mut(|data| data.remove::<&'static str>(egui::Id::new("DIAG")));
     let scrolled = a3.top() - panel.shown_row(audio(3)).rect.top();
     // Past half a row, a corner left where it was on screen would lie below A3; under two rows A3 is still in the pane.
     assert!(scrolled > a3.height() / 2.0 && scrolled < a3.height() * 2.0, "premise: the wheel scrolled the pane by about a row: {scrolled}");

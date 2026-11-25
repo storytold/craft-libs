@@ -32,9 +32,12 @@ use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// How far a bound offset may differ from the one the collection left in the binding and still be that one: an app
-/// that keeps the offset in single precision gives it back rounded.
+/// How far a distance from the end may differ from the one the binding held and still be that one: placing it as an
+/// offset and back rounds it.
 const SETTLED_SLACK: f64 = 0.01;
+
+/// How near its end a bound distance from the end is at the end, as an offset left short of the end counts.
+const AT_END: f64 = 0.5;
 
 impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn shape(&self) -> ShapeKind {
@@ -149,23 +152,21 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             },
             None => (stage.session::<Scrolled>(sub(id, "scroll")).clone(), false),
         };
-        (self.offset, self.offset_x) = if self.scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
+        self.end_anchor = self.scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
+        self.end_align = self.scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
+        let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();
+        // The binding of rows aligned to their end holds the distance from the end. Until `geometry` knows this pass's
+        // view, the rows stand that far from the last pass's end.
+        self.from_end = (bound && self.end_align).then_some(scrolled.y);
+        self.from_end_at_read = self.from_end;
+        let y = self.from_end.map_or(scrolled.y, |distance| end.end.unwrap_or(0.0) - distance);
+        (self.offset, self.offset_x) = if self.scrolls { (y, scrolled.x) } else { (0.0, 0.0) };
         self.anchor = scrolled.anchor.filter(|_| self.scrolls);
         self.anchor_at_read = self.anchor;
         self.offset_at_read = self.offset;
         self.offset_x_at_read = self.offset_x;
-        self.end_anchor = self.scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
-        self.end_align = self.scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
-        // An offset the app set in the binding, at the first pass or since the last, places the rows where it says.
-        let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();
-        let app_set = bound && end.settled.is_none_or(|settled| (settled - scrolled.y).abs() > SETTLED_SLACK);
-        self.follows_end = self.end_anchor && !end.left && !app_set;
-        if let Some(name) = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
-            eprintln!(
-                "DIAG {name}: read {id:?} bound {bound} y {} settled {:?} left {} app_set {app_set} follows {} end_anchor {} own_wheel {} scrolls {}",
-                scrolled.y, end.settled, end.left, self.follows_end, self.end_anchor, self.own_wheel, self.scrolls
-            );
-        }
+        // A bound distance from the end follows the end at 0; otherwise the end is followed until the user leaves it.
+        self.follows_end = self.end_anchor && self.from_end.map_or(!end.left, |distance| distance <= AT_END);
         if self.scrolls {
             let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
             let taken = if self.own_wheel {
@@ -175,11 +176,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             } else {
                 wheel::take(&ctx, id)
             };
-            if let Some(name) = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
-                eprintln!("DIAG {name}: wheel {id:?} quiet {quiet} taken {:?}", taken.as_ref().map(|share| share.scroll));
-            }
             if let Some(share) = taken {
                 self.offset -= f64::from(share.scroll.y);
+                if let Some(distance) = self.from_end.as_mut() {
+                    *distance += f64::from(share.scroll.y);
+                }
                 self.follows_end &= share.scroll.y == 0.0;
                 self.offset_x -= f64::from(share.scroll.x);
                 if share.zoom != 1.0
@@ -226,6 +227,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 
     fn geometry(&mut self, _: &C, mcx: &crate::contract::MeasureCx<'_, C>, (_, content): (Rect, Rect), rtl: bool) -> Option<Rc<dyn std::any::Any>> {
         let view = self.below_header(content);
+        self.place_from_end(view.height());
         let clear = self.clear_of_bar(view, scroll_bar_look(mcx.tokens).thickness, rtl);
         let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
@@ -769,12 +771,20 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.offset_x = (self.offset_x + by).clamp(0.0, max);
             crate::runtime::egui::repaint::request(&cx.core.ctx);
         }
-        if self.scrolls && (self.offset != self.offset_at_read || self.offset_x != self.offset_x_at_read || self.anchor != self.anchor_at_read) {
+        let view = self.rows_rect(cx).height();
+        // The binding of rows aligned to their end takes the distance from the end; one the pass never placed stays.
+        let (y, y_at_read) = match self.from_end_at_read {
+            Some(read) => {
+                let distance = self.from_end.unwrap_or_else(|| self.max_offset(view) - self.offset);
+                (if (distance - read).abs() < SETTLED_SLACK { read } else { distance }, read)
+            }
+            None => (self.offset, self.offset_at_read),
+        };
+        if self.scrolls && (y != y_at_read || self.offset_x != self.offset_x_at_read || self.anchor != self.anchor_at_read) {
             match comp.scroll() {
                 Some(mut bind) => {
                     let (label, doc_key) = (cx.core.label_arc(), cx.core.resolved.doc_key);
-                    let (before, after) =
-                        (ScrollPos { x: self.offset_x_at_read, y: self.offset_at_read }, ScrollPos { x: self.offset_x, y: self.offset });
+                    let (before, after) = (ScrollPos { x: self.offset_x_at_read, y: y_at_read }, ScrollPos { x: self.offset_x, y });
                     bind.apply(&EditEvent::set(Mixed::Same(before), after, label, doc_key));
                 }
                 None => {
@@ -783,14 +793,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
             }
         }
-        if let Some(name) = cx.core.ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
-            eprintln!("DIAG {name}: offsets {id:?} read {} now {} scrolls {}", self.offset_at_read, self.offset, self.scrolls);
-        }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
-        if self.end_anchor {
-            let end = self.max_offset(self.rows_rect(cx).height());
-            let settled = comp.scroll().is_some().then_some(self.offset);
-            *cx.core.memory.session::<LeftEnd>(sub(id, "left_end")) = LeftEnd { left: !self.follows_end && self.offset < end - 0.5, settled };
+        if self.end_anchor || self.end_align {
+            let end = self.max_offset(view);
+            let left = self.end_anchor && !self.follows_end && self.offset < end - AT_END;
+            *cx.core.memory.session::<LeftEnd>(sub(id, "left_end")) = LeftEnd { left, end: Some(end) };
         }
         *cx.core.memory.session::<Lead<C::Key>>(sub(id, "lead")) = self.lead.clone();
         cx.core.memory.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.layout.clone();

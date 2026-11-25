@@ -760,6 +760,8 @@ impl Panes<'_, '_> {
                 None => lane,
             };
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
+            // V1, the last video row, stands against the divider.
+            let row = if side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
             match track_key(self.key, track) {
                 Some(key) => row.automation_key(key),
                 None => row,
@@ -1383,11 +1385,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 shown_axis = axis;
                 zoom = reports.zoom;
                 pan = reports.pan;
-                // The pane's rows keep their offset within their own scroll range, which can begin before zero (the
-                // video pane's room above its top track).
+                // The video pane's scroll is its distance from its end (V1 at the divider), which a drag down adds to;
+                // the other panes' is their offset from the start, which it takes from. The pane keeps it within its
+                // own scroll range.
                 for (side, step) in &reports.scroll {
                     if let Some(scroll) = scrolls[pane_index(*side)].as_mut() {
-                        scroll.y -= f64::from(*step);
+                        scroll.y += if *side == Side::Upper { f64::from(*step) } else { -f64::from(*step) };
                     }
                 }
                 for ((kept, scroll), model_keeps) in memory.pane_scrolls.iter_mut().zip(&scrolls).zip(model_keeps) {

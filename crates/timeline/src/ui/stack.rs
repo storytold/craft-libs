@@ -506,6 +506,13 @@ impl Collection for TrackStack<'_> {
     }
 }
 
+/// How far the hit bar of the divider between the panes reaches past the gap between them into a row: half the bar
+/// less half the gap, as the split area lays it out across the gap's middle.
+fn divider_reach(cx: &StyleCx<'_>) -> f32 {
+    let sizes = craft_ui::docking::DockSizes::style(cx);
+    ((sizes.reach - sizes.gap) / 2.0).max(0.0)
+}
+
 /// The style of a track row: the header's inks and fills.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -523,6 +530,8 @@ pub struct TrackRowStyle {
     pad: f32,
     /// The reach of a height edge each side of the row's boundary.
     edge: f32,
+    /// How far the hit bar of the divider between the panes reaches into the row beside it.
+    divider_reach: f32,
     sizes: TrackSizes,
     /// The clips' fills and strokes.
     clip: ClipLook,
@@ -540,6 +549,8 @@ pub struct TrackRow<'r> {
     edit: Bind<'r, ClipEdit>,
     lane: ClipLane<'r>,
     above_divider: bool,
+    /// The row next to the divider (V1): its bottom edge sits above the divider's hit bar.
+    beside_divider: bool,
     top_edge: bool,
     /// The name cell holds two lines of the name's role this pass, so the detail line shows under the name; `parts`
     /// works it out before `access` and `paint` read it.
@@ -557,12 +568,21 @@ impl<'r> TrackRow<'r> {
             edit: Bind::given(ClipEdit::Select { clips: Vec::new(), add: false }),
             lane,
             above_divider,
+            beside_divider: false,
             top_edge,
             two_lines: false,
             event: TrackEvent::default(),
         }
         .label(track.name.to_owned())
         .ltr_axis()
+    }
+
+    /// The row next to the divider between the panes. Its bottom edge sits in the row just above the divider's hit
+    /// bar, so the divider and the edge each keep a full target.
+    #[must_use]
+    pub(crate) fn beside_divider(mut self) -> Self {
+        self.beside_divider = true;
+        self
     }
 
     fn cell(&self, column: &ColumnKey) -> Option<Rect> {
@@ -603,6 +623,8 @@ impl Component for TrackRow<'_> {
     /// Delete and Backspace reach the row: the focus of a value line's key is in the row, and Delete removes it.
     const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_deletes();
     const OVERLAYS: bool = false;
+    /// The row's clip edit is made by drags only: the wheel over a row scrolls its pane.
+    const WHEEL_STEPS: bool = false;
     type Style = TrackRowStyle;
     type Output = TrackOut;
 
@@ -615,6 +637,7 @@ impl Component for TrackRow<'_> {
             hover: cx.color(color.state.hover),
             pad: name_pad(cx.tokens),
             edge: cx.tokens.size.hit.target / 2.0,
+            divider_reach: divider_reach(cx),
             clip: ClipLook::of(cx),
             sizes: TrackSizes::of(cx.tokens),
         }
@@ -668,8 +691,10 @@ impl Component for TrackRow<'_> {
         };
         let row = self.row();
         let reach = cx.style.edge;
-        // The edge of a video row beside the divider reaches into the row only, so the divider keeps its own hit area.
+        // The bottom edge of a video row reaches into the row only; beside the divider it sits above the divider's hit
+        // bar, so the divider keeps its own hit area.
         let beyond = if self.above_divider { 0.0 } else { reach };
+        let bottom = if self.beside_divider { row.bottom() - cx.style.divider_reach } else { row.bottom() };
         let drag = |part: PartKey, y: f32, beyond: f32, cx: &mut PartsCx<'_, Self>| {
             let grab = Rect::from_min_max(Pos2::new(row.left(), y - reach), Pos2::new(row.right(), y + beyond));
             cx.part(part, grab)
@@ -678,7 +703,7 @@ impl Component for TrackRow<'_> {
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's track height command");
         };
-        drag(EDGE_BOTTOM, row.bottom(), beyond, cx);
+        drag(EDGE_BOTTOM, bottom, beyond, cx);
         if self.top_edge {
             drag(EDGE_TOP, row.top(), reach, cx);
         }

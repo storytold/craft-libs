@@ -210,6 +210,47 @@ fn an_end_anchored_list_sits_at_its_end_and_scrolls_to_room_before_its_first_row
     assert!(first.top() - view.top() > first.height() - SAME, "the scroll range holds a row's room before the first row: {first:?} in {view:?}");
 }
 
+/// The bound scroll of a list aligned to its end is its distance from the end: 0 shows the end, a row's height shows
+/// the row before the last at the view's end, and a wheel turn away from the end writes a greater distance.
+#[trial]
+fn an_end_aligned_list_binds_its_scroll_as_the_distance_from_its_end() {
+    use craft_behavior::ScrollPos;
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    let held = Cell::new(ScrollPos::default());
+    let shown: RefCell<Vec<(usize, Rect)>> = RefCell::new(Vec::new());
+    let view = Cell::new(Rect::NOTHING);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut scroll = held.get();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = List::new(SelectMode::None).placed(ScrollAnchor::End, ContentAlign::End, true).scrolled(Bind::bound(&mut scroll));
+            let out = list.id_salt("list").show_items(ui, &Count(ROWS), &mut |_, _| Row::new());
+            view.set(out.response.rect);
+            *shown.borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+        });
+        held.set(scroll);
+    };
+    let row = |key: usize| shown.borrow().iter().find(|(shown, _)| *shown == key).map(|(_, rect)| *rect);
+    frames.idle(3, &mut show);
+    let last = row(ROWS - 1).expect("at a distance of 0 the list shows its last row");
+    assert!((view.get().bottom() - last.bottom()).abs() < SAME, "its last row at the view's end: {last:?} in {:?}", view.get());
+
+    held.set(ScrollPos { x: 0.0, y: f64::from(ROW_H) });
+    frames.idle(3, &mut show);
+    let before = row(ROWS - 2).expect("a row's height from the end shows the row before the last");
+    assert!(
+        (view.get().bottom() - before.bottom()).abs() < SAME,
+        "a row's height from the end puts the row before the last at the view's end: {before:?} in {:?}",
+        view.get()
+    );
+
+    let from_end = held.get().y;
+    frames.frame(vec![pointer::moved(view.get().center())], &mut show);
+    frames.frame(vec![pointer::wheel(WHEEL)], &mut show);
+    frames.idle(3, &mut show);
+    assert!(held.get().y > from_end, "a wheel turn toward the start writes a greater distance from the end: {from_end} to {}", held.get().y);
+}
+
 /// One tab stop; the lead moves by arrows, Home and End, Page and type-ahead; selection by Space, Shift and Ctrl.
 #[trial]
 fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {

@@ -398,6 +398,10 @@ pub trait Component: Meta + Sized {
     /// canvas view), not a value the user edits. The wheel moves a view without focus, as it scrolls a scroll
     /// region; a bound value control takes it only while focused or armed.
     const BINDS_VIEW: bool = false;
+    /// Whether the wheel steps the bound value. A bound component that senses no wheel axis itself takes the vertical
+    /// wheel, while focused or armed, to step its value; a component whose binding the wheel never steps, such as an
+    /// edit made only by drags, sets this false, and the wheel over it reaches the scroll region around it.
+    const WHEEL_STEPS: bool = true;
     /// How a disabled instance looks: token states (the default), or its enabled look faded.
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line a rule shows only when
@@ -497,6 +501,8 @@ pub trait Component: Meta + Sized {
     /// The scroll offset's owner when the app drives scrolling; `None` keeps it in session memory. The app restores a
     /// scroll position, or keeps the content under the pointer fixed across a zoom, by writing it.
     /// A bound offset stays the app's plain offset: it does not follow content whose extents change before the view.
+    /// A collection aligned to its end (`ContentAlign::End`) holds its vertical offset as the distance from its end
+    /// instead, so the rows at the end stay put as rows come and go before them.
     fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
         None
     }
