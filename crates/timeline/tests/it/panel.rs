@@ -1029,6 +1029,7 @@ fn a_lane_move_trim_or_marquee_cancels_on_escape_and_commits_nothing() {
         assert_eq!(panel.commits(), 0, "the release after Escape commits no {what}");
     }
 
+    panel.set(|sequence| sequence.selection.clear());
     panel.clear();
     let from = panel.at(V1, 9.0) - Vec2::new(0.0, MARQUEE_RISE);
     let to = panel.at(V1, 4.0) + Vec2::new(0.0, MARQUEE_RISE);
