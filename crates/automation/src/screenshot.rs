@@ -18,7 +18,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -27,7 +26,7 @@ use egui::{ColorImage, Rect, ViewportId};
 use serde_json::Value;
 use web_time::Instant;
 
-use crate::control::ControlResponse;
+use crate::control::{ControlResponse, ReplySender};
 use crate::protocol::Params;
 
 /// Requests outstanding at once (issued, completed, waiting for geometry or waiting to be issued).
@@ -151,7 +150,7 @@ pub struct PendingCapture {
     viewport: ViewportId,
     path: Option<String>,
     region: Option<Rect>,
-    reply: Option<Sender<ControlResponse>>,
+    reply: Option<ReplySender>,
     deadline: Instant,
     ready_at: Instant,
     settle_passes: u32,
@@ -188,7 +187,7 @@ pub struct Finished {
     /// The layout the image was captured from; the crop and the reply's `pixels_per_point` read it.
     pub geometry: CaptureGeometry,
     /// Where to send the answer.
-    pub reply: Option<Sender<ControlResponse>>,
+    pub reply: Option<ReplySender>,
     /// The captured image, or the error text for the reply.
     pub result: Result<Arc<ColorImage>, String>,
 }
@@ -201,7 +200,7 @@ impl Finished {
         path: Option<String>,
         region: Option<egui::Rect>,
         geometry: CaptureGeometry,
-        reply: Option<Sender<ControlResponse>>,
+        reply: Option<ReplySender>,
         result: Result<Arc<ColorImage>, String>,
     ) -> Self {
         Self { token, path, region, geometry, reply, result }
@@ -220,7 +219,7 @@ pub struct ScreenshotRequest {
     /// The viewport to capture.
     pub viewport: ViewportId,
     /// Where the reply goes.
-    pub reply: Sender<ControlResponse>,
+    pub reply: ReplySender,
     /// The document the capture belongs to.
     pub document: Option<DocumentId>,
     /// The settle delay in milliseconds of animation time.
@@ -229,7 +228,7 @@ pub struct ScreenshotRequest {
 
 impl ScreenshotRequest {
     /// A request for the whole of `viewport` answered on `reply`: no file, no document, no settle delay.
-    pub fn new(token: u64, viewport: ViewportId, reply: Sender<ControlResponse>) -> Self {
+    pub fn new(token: u64, viewport: ViewportId, reply: ReplySender) -> Self {
         Self { token, path: None, region: None, viewport, reply, document: None, settle_ms: 0.0 }
     }
 }
@@ -240,7 +239,7 @@ struct WaitingAdmit {
     viewport: ViewportId,
     path: Option<String>,
     region: Option<Rect>,
-    reply: Sender<ControlResponse>,
+    reply: ReplySender,
     deadline: Instant,
     settle_ms: f64,
     document: Option<DocumentId>,
@@ -336,7 +335,7 @@ impl Captures {
     /// `screenshot {token} failed: the region must lie inside the {w}×{h}-point window`. The budget is reserved for
     /// the whole window, region or not: the slot retains the whole image until it is cropped.
     /// While the viewport's geometry is not recorded the request waits.
-    pub fn admit(&mut self, request: ScreenshotRequest, now: Instant) -> Result<(), (Sender<ControlResponse>, String)> {
+    pub fn admit(&mut self, request: ScreenshotRequest, now: Instant) -> Result<(), (ReplySender, String)> {
         let ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms } = request;
         if self.records.iter().any(|r| r.token == token) || self.waiting.iter().any(|w| w.token == token) {
             return Err((reply, format!("screenshot token {token} is already pending")));
@@ -356,7 +355,7 @@ impl Captures {
     }
 
     /// Queues `request` at `geometry` and `epoch`, what its viewport's window recorded.
-    fn admit_with_geometry(&mut self, request: WaitingAdmit, geometry: CaptureGeometry, epoch: u64) -> Result<(), (Sender<ControlResponse>, String)> {
+    fn admit_with_geometry(&mut self, request: WaitingAdmit, geometry: CaptureGeometry, epoch: u64) -> Result<(), (ReplySender, String)> {
         let WaitingAdmit { token, viewport, path, region, reply, deadline, settle_ms, document } = request;
         // The request's clock started when it arrived.
         let arrived = deadline - DEADLINE;

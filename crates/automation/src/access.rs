@@ -68,6 +68,8 @@ pub enum NodeTarget {
     Id(u64),
     /// The node's label, matched case-insensitively.
     Label(String),
+    /// The node's automation key: an `id` that is not a decimal number. It matches exactly one node.
+    Key(String),
 }
 
 impl NodeTarget {
@@ -139,6 +141,7 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
             }
             key
         }
+        NodeTarget::Key(_) => todo!("sh.C3d"),
         NodeTarget::Label(label) => {
             let wanted = label.to_lowercase();
             let named: Vec<NodeKey> =

@@ -880,7 +880,8 @@ impl Files for FileService {
             Picked::Unavailable(why) => Answer::Unavailable(why),
             // A native service reads paths; it has no file contents to hand over, and a write's
             // outcome is its own to report.
-            Picked::Contents(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(FileError::Unsupported),
+            // P3(platform-w3): pf.C5b
+            Picked::Contents(_) | Picked::Failed(_) | Picked::Downloaded(_) | Picked::Handles(_) => return Err(FileError::Unsupported),
         };
         lock(&self.inner).forced.push_back(answer);
         Ok(())

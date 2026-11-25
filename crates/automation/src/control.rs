@@ -57,7 +57,7 @@ pub struct ControlRequest {
     /// The request parameters as JSON.
     pub params: Value,
     /// Where the answer goes; the transport reads the other end.
-    pub reply: Sender<ControlResponse>,
+    pub reply: ReplySender,
     /// Requests still queued at this instant are rejected; dispatched work continues.
     pub deadline: Option<Instant>,
     /// Shared with the transport, so when it stops waiting it knows whether the command ran.
@@ -68,13 +68,49 @@ impl ControlRequest {
     /// A request with no deadline and a fresh reply channel (tests, in-process clients).
     pub fn new(method: impl Into<String>, params: Value) -> (Self, Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx, deadline: None, dispatch: Dispatch::default() }, rx)
+        // P3(platform-w3): pf.C8b
+        (Self { method: method.into(), params, reply: ReplySender::new(tx), deadline: None, dispatch: Dispatch::default() }, rx)
     }
 
     /// `self` with its deadline [`REPLY_DEADLINE`] from now.
     pub fn with_deadline(mut self) -> Self {
         self.deadline = Some(motion::now() + REPLY_DEADLINE);
         self
+    }
+}
+
+/// A sender of the reply with an optional wake function: `send` sends and then calls the wake function, and dropping
+/// the last clone unsent calls it too, so a waiter sees the closed channel at once.
+#[derive(Clone)]
+pub struct ReplySender {
+    sender: Sender<ControlResponse>,
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl ReplySender {
+    /// A reply sender over `sender`, with no wake function.
+    pub fn new(sender: Sender<ControlResponse>) -> Self {
+        let _ = sender;
+        todo!("pf.C8b")
+    }
+
+    /// Sends `response`, then calls the wake function when one is set.
+    pub fn send(&self, response: ControlResponse) -> Result<(), std::sync::mpsc::SendError<ControlResponse>> {
+        let _ = response;
+        todo!("pf.C8b")
+    }
+
+    /// Sets the function called after a send and when the last clone is dropped unsent.
+    pub fn on_send(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        let _ = wake;
+        todo!("pf.C8b")
+    }
+}
+
+impl Drop for ReplySender {
+    fn drop(&mut self) {
+        // P3(platform-w3): pf.C8b: the writer runs the wake function when the last clone goes.
+        let _ = (&self.sender, &self.wake);
     }
 }
 
@@ -171,9 +207,9 @@ pub fn result_reply(r: Result<Value, String>) -> ControlResponse {
 #[non_exhaustive]
 pub struct ControlChannel {
     rx: Receiver<ControlRequest>,
-    input_waiters: Vec<Sender<ControlResponse>>,
-    job_waiters: Vec<(JobId, Sender<ControlResponse>)>,
-    tree_waiters: Vec<Sender<ControlResponse>>,
+    input_waiters: Vec<ReplySender>,
+    job_waiters: Vec<(JobId, ReplySender)>,
+    tree_waiters: Vec<ReplySender>,
     /// The screenshot queue; the app calls its `issue` and `drain` from its UI and logic phases.
     pub captures: Captures,
 }

@@ -248,6 +248,7 @@ ui = [
     "craft-text?/ui",
     "craft-theme-store?/ui",
     "craft-timeline?/ui",
+    "craft-audio?/ui",
     "craft-update?/ui",
     "craft-window?/ui",
 ]
@@ -271,6 +272,7 @@ screen-testing = [
     "craft-theme-editor?/screen-testing",
     "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
+    "craft-audio?/screen-testing",
     "craft-update?/screen-testing",
 ]
 suite = [
@@ -293,6 +295,7 @@ suite = [
     "craft-theme-editor?/suite",
     "craft-theme-store?/suite",
     "craft-timeline?/suite",
+    "craft-audio?/suite",
     "craft-update?/suite",
 ]
 aaf = ["dep:craft-aaf"]

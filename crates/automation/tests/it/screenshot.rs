@@ -40,7 +40,8 @@ fn admit_for(
     now: Instant,
 ) -> Result<Receiver<ControlResponse>, String> {
     let (tx, rx) = channel();
-    let mut request = ScreenshotRequest::new(token, viewport, tx);
+    // P3(platform-w3): pf.C8b
+    let mut request = ScreenshotRequest::new(token, viewport, craft_automation::control::ReplySender::new(tx));
     request.document = document;
     captures.admit(request, now).map(|()| rx).map_err(|(_, e)| e)
 }
@@ -430,7 +431,8 @@ fn a_region_is_cropped_at_the_image_scale_and_one_outside_the_window_is_refused(
     control.captures.note_geometry(ViewportId::ROOT, g);
     let request = |token: u64, region: Rect| {
         let (tx, rx) = channel();
-        let mut request = ScreenshotRequest::new(token, ViewportId::ROOT, tx);
+        // P3(platform-w3): pf.C8b
+        let mut request = ScreenshotRequest::new(token, ViewportId::ROOT, craft_automation::control::ReplySender::new(tx));
         request.region = Some(region);
         (request, rx)
     };

@@ -45,6 +45,8 @@ craft-table = { workspace = true, features = ["suite"] }
 craft-text = { workspace = true, features = ["suite", "find"] }
 craft-theme-store = { workspace = true, features = ["suite"] }
 craft-timeline = { workspace = true, features = ["suite", "xml", "otio"] }
+# P3(widgets-w3): wd.C14
+craft-audio = { workspace = true, features = ["suite"] }
 
 # craft-ui-contract's tests ask for the bundled monochrome emoji faces (their font oracle); asked here, every build has
 # them, so those tests share egui and the framework with the rest. The feature only adds two byte constants, which
