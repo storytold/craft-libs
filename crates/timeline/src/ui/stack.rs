@@ -1,35 +1,37 @@
 //! `TrackStack` and `TrackRow`: the tracks of one pane of a timeline on the collection contract (20.6).
 //!
 //! A stack is one collection keyed by [`TrackId`]. Its columns are the colour strip, the track name (frozen and
-//! resizable), one sweepable toggle column per switch some track of the timeline has and the lane, as one
-//! [`HeaderColumns`] gives them to every pane. A row paints its header in the cells and registers the lane's clips as
-//! parts of the lane cell through [`ClipLane`], so a track of any number of clips costs one pipeline run. Switches
-//! reach the app as the collection's `Toggle` events, the width of the header as its `Column` events; everything else a
-//! row reports is its [`TrackEvent`].
+//! resizable), one sweepable toggle column per switch some track of the timeline has (the source patch first), one
+//! column per host action id some track has, and the lane, as one [`HeaderColumns`] gives them to every pane. A row
+//! paints its header in the cells (the name, and its detail line under it when the row holds two lines) and registers
+//! the lane's clips as parts of the lane cell through [`ClipLane`], so a track of any number of clips costs one pipeline
+//! run. Switches reach the app as the collection's `Toggle` events, the width of the header as its `Column` events;
+//! everything else a row reports, a host button's click included, is its [`TrackEvent`].
 
-use super::clips::{ClipLane, ClipLaneEvents, ClipLook, ContextTarget};
+use super::clips::{ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LineOwner, context_menu};
 use super::transition::TransitionSpanEvents;
 use super::value_line::ValueLineEdit;
 use super::view::{TimelineWords, time_axis};
 use super::{DragEvent, LabelPalette, label_palette};
 use crate::clips::ClipEdit;
-use crate::model::{ActionId, ClipId, EditPointInfo, TrackId, TrackInfo, TrackKind};
+use crate::model::{ActionId, ClipId, EditPointInfo, TrackAction, TrackId, TrackInfo, TrackKind};
 use crate::time::Tick;
 use craft_behavior::{
     ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, HitLevel, HitPriority, IconId, ItemSource, MarqueeSelect, Metrics,
     Mixed, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::{ControlSize, Opacity};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component, ContainerProps, Cx, Edit as _,
     ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Scroll, ScrollAnchor, SelectMode,
     Show as _, Sizing, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::display::Text;
-use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind};
+use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
@@ -50,7 +52,9 @@ pub const OUTPUT: ColumnKey = ColumnKey::new("output");
 pub const MUTE: ColumnKey = ColumnKey::new("mute");
 /// The solo switch.
 pub const SOLO: ColumnKey = ColumnKey::new("solo");
-/// The source patch switch: the first switch column of a header, shown when some track has a source patch.
+/// The source patch switch: the first switch column of a header, shown when some track has a source patch. Its face is
+/// the source track's name as text. The collection keys a row's toggle cell `<row key>.<column key>`, so the patch of a
+/// row keyed with its track key is `<track key>.sourcePatch`.
 pub const SOURCE_PATCH: ColumnKey = ColumnKey::new("sourcePatch");
 /// The lane with the clips.
 pub const LANE: ColumnKey = ColumnKey::new("lane");
@@ -61,16 +65,40 @@ const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
 /// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
 const SWITCH: PartKey = PartKey::new("switch");
+/// A host header button, at its place in the track's own `actions`: the row's parts, events, faces and nodes all
+/// number them so, through [`TrackRow::action_cells`].
+const ACTION: PartKey = PartKey::new("action");
 
-/// The switch columns in header order, each with its icon while on and off.
-const SWITCHES: [(ColumnKey, &str, &str); 6] = [
-    (LOCK, "lock", "lock_open"),
-    (TARGET, "target", "target"),
-    (SYNC_LOCK, "sync_lock", "sync_lock"),
-    (OUTPUT, "eye", "eye_off"),
-    (MUTE, "track_mute", "track_mute"),
-    (SOLO, "solo", "solo"),
+/// How a switch's face shows.
+#[derive(Clone, Copy)]
+enum SwitchFace {
+    /// The source track's name as the button's text (the source patch).
+    Text,
+    /// An icon while on and one while off.
+    Icons(&'static str, &'static str),
+}
+
+/// The switch columns in header order, each with its face.
+const SWITCHES: [(ColumnKey, SwitchFace); 7] = [
+    (SOURCE_PATCH, SwitchFace::Text),
+    (LOCK, SwitchFace::Icons("lock", "lock_open")),
+    (TARGET, SwitchFace::Icons("target", "target")),
+    (SYNC_LOCK, SwitchFace::Icons("sync_lock", "sync_lock")),
+    (OUTPUT, SwitchFace::Icons("eye", "eye_off")),
+    (MUTE, SwitchFace::Icons("track_mute", "track_mute")),
+    (SOLO, SwitchFace::Icons("solo", "solo")),
 ];
+
+/// The stack's own columns besides the switches.
+const FIXED_COLUMNS: [ColumnKey; 3] = [STRIP, NAME, LANE];
+
+/// The column of the host action `id`: keyed by the id, so every pane finds the same column for it; `None` for an id
+/// that is one of the stack's own column keys, so an action cannot take a switch's or the lane's cell.
+fn action_column(id: ActionId) -> Option<ColumnKey> {
+    let column = ColumnKey::new(id.0);
+    let own = FIXED_COLUMNS.contains(&column) || SWITCHES.iter().any(|(key, _)| *key == column);
+    (!own).then_some(column)
+}
 
 /// The sizes of a timeline's tracks and headers, all from the tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,8 +181,14 @@ impl HeaderColumns {
     pub fn measure(ui: &Ui, tracks: &[TrackInfo<'_>], dragged: Option<ColumnWidth>, least: f32) -> HeaderColumns {
         let env = Env::of(ui);
         let (switch, pad) = (env.tokens.size.control.md, name_pad(&env.tokens));
-        let switches =
-            SWITCHES.iter().map(|(key, _, _)| key.clone()).filter(|key| tracks.iter().any(|track| switch_of(track, key).is_some())).collect();
+        let switches = SWITCHES.iter().map(|(key, _)| key.clone()).filter(|key| tracks.iter().any(|track| switch_of(track, key).is_some())).collect();
+        // One column per action id, in the order the tracks first name them.
+        let mut actions: Vec<ActionId> = Vec::new();
+        for action in tracks.iter().flat_map(|track| track.actions) {
+            if !actions.contains(&action.id) && action_column(action.id).is_some() {
+                actions.push(action.id);
+            }
+        }
         let dragged = dragged.and_then(|width| match width.in_unit(switch) {
             ColumnWidth::Fixed(width) => Some(width),
             _ => None,
@@ -168,7 +202,7 @@ impl HeaderColumns {
                 })
                 .fold(0.0, f32::max)
         });
-        let mut header = HeaderColumns { switches, name, switch, actions: Vec::new() }; // P3(timeline-w2): tl.T16
+        let mut header = HeaderColumns { switches, name, switch, actions };
         header.name += (least - header.extent()).max(0.0);
         header
     }
@@ -178,9 +212,10 @@ impl HeaderColumns {
         self.switch * STRIP_SHARE
     }
 
-    /// The width of the headers: the colour strip, the name and the switches. The lanes begin here.
+    /// The width of the headers: the colour strip, the name, the switches and the host's action columns, each action
+    /// as wide as a switch. The lanes begin here.
     pub fn extent(&self) -> f32 {
-        self.strip() + self.name + self.switches.len() as f32 * self.switch
+        self.strip() + self.name + (self.switches.len() + self.actions.len()) as f32 * self.switch
     }
 }
 
@@ -197,6 +232,7 @@ fn name_inset(pad: f32, track: &TrackInfo<'_>) -> f32 {
 /// The name of the switch in `column`: its column header and its face's name.
 fn switch_name(words: &TimelineWords, column: &ColumnKey) -> Label {
     match () {
+        _ if *column == SOURCE_PATCH => words.source_patch.clone(),
         _ if *column == LOCK => words.lock.clone(),
         _ if *column == TARGET => words.target.clone(),
         _ if *column == SYNC_LOCK => words.sync_lock.clone(),
@@ -208,7 +244,9 @@ fn switch_name(words: &TimelineWords, column: &ColumnKey) -> Label {
 
 /// Whether `track`'s switch in `column` is on; `None` when the track has no such switch.
 fn switch_of(track: &TrackInfo<'_>, column: &ColumnKey) -> Option<bool> {
-    if *column == LOCK {
+    if *column == SOURCE_PATCH {
+        track.source_patch.map(|patch| patch.on)
+    } else if *column == LOCK {
         track.locked
     } else if *column == TARGET {
         track.targeted
@@ -218,8 +256,10 @@ fn switch_of(track: &TrackInfo<'_>, column: &ColumnKey) -> Option<bool> {
         track.enabled
     } else if *column == MUTE {
         track.muted
-    } else {
+    } else if *column == SOLO {
         track.solo
+    } else {
+        None
     }
 }
 
@@ -283,7 +323,8 @@ pub struct TrackEvent {
     pub open: Option<ClipId>,
     /// A context menu on a clip, with the clip's rect and the pointer's position when a secondary click asked for it.
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
-    /// A click on a host header button: its id, its rect and whether the click was secondary.
+    /// A click on a host header button: its id, its rect and whether the click was secondary (the Menu key or
+    /// Shift+F10 on the focused button counts as one). The row holds no menu state: the panel opens the button's menu.
     pub action: Option<(ActionId, Rect, bool)>,
     /// An edge click picked this edit point; `true` when Shift adds it.
     pub edit_point: Option<(EditPointInfo, bool)>,
@@ -297,8 +338,8 @@ pub struct TrackEvent {
     pub pan: Option<Vec2>,
     /// What the transition spans reported.
     pub transitions: TransitionSpanEvents,
-    /// What a value line's edit reported.
-    pub line: Option<EditEvent<ValueLineEdit>>,
+    /// What a value line's edit reported, with the owner the line was built for.
+    pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
     /// A press the lock or the host's `allows` refused.
     pub refused: bool,
     /// The colour strip was clicked: the app shows the label menu.
@@ -366,6 +407,10 @@ impl<'a> TrackStack<'a> {
         for key in &header.switches {
             let name = switch_name(words, key);
             columns.push(ColumnSpec::new(key.clone(), name, ColumnWidth::Fixed(header.switch)).kind(ColumnKind::Toggle(ToggleColumn::sweepable())));
+        }
+        // The action cells are plain cells: each row's button part in them takes its presses.
+        for column in header.actions.iter().filter_map(|id| action_column(*id)) {
+            columns.push(ColumnSpec::new(column, "", ColumnWidth::Fixed(header.switch)));
         }
         columns.push(ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0)));
         TrackStack {
@@ -498,6 +543,9 @@ pub struct TrackRow<'r> {
     lane: ClipLane<'r>,
     above_divider: bool,
     top_edge: bool,
+    /// The name cell holds two lines of the name's role this pass, so the detail line shows under the name; `parts`
+    /// works it out before `access` and `paint` read it.
+    two_lines: bool,
     event: TrackEvent,
 }
 
@@ -512,6 +560,7 @@ impl<'r> TrackRow<'r> {
             lane,
             above_divider,
             top_edge,
+            two_lines: false,
             event: TrackEvent::default(),
         }
         .label(track.name.to_owned())
@@ -529,10 +578,32 @@ impl<'r> TrackRow<'r> {
     fn headers(&self) -> Rect {
         self.cells.iter().filter(|(key, _)| *key != LANE).fold(Rect::NOTHING, |all, (_, rect)| all.union(*rect))
     }
+
+    /// The track's host buttons that have a cell in this row, each with its part index (its place in the track's
+    /// `actions`) and its cell. The one numbering of the action parts.
+    fn action_cells(&self) -> Vec<(u64, TrackAction<'r>, Rect)> {
+        let track: &'r TrackInfo<'r> = self.track;
+        track
+            .actions
+            .iter()
+            .enumerate()
+            .filter_map(|(at, action)| {
+                let cell = self.cell(&action_column(action.id)?)?;
+                Some((at as u64, *action, cell))
+            })
+            .collect()
+    }
+
+    /// The face rect of a switch or a button in `cell`: a square of `side` at its centre, inside the cell.
+    fn face_in(cell: Rect, side: f32) -> Rect {
+        Rect::from_center_size(cell.center(), Vec2::splat(side)).intersect(cell)
+    }
 }
 
 impl Component for TrackRow<'_> {
     const ROLE: Role = Role::ROW;
+    /// Delete and Backspace reach the row: the focus of a value line's key is in the row, and Delete removes it.
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_deletes();
     const OVERLAYS: bool = false;
     type Style = TrackRowStyle;
     type Output = TrackOut;
@@ -573,12 +644,30 @@ impl Component for TrackRow<'_> {
             cx.part(HEADER, name).sense(Sense::CLICK).pointer_only("the host's track height command");
         }
         let side = cx.tokens.size.control.sm;
-        for (at, (key, _, _)) in SWITCHES.iter().enumerate() {
+        for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
-            let face = Rect::from_center_size(cell.center(), Vec2::splat(side)).intersect(cell);
+            let face = match look {
+                // The source's name needs the cell's width; an icon sits in a square.
+                SwitchFace::Text => Rect::from_center_size(cell.center(), Vec2::new(cell.width(), side)).intersect(cell),
+                SwitchFace::Icons(..) => Self::face_in(cell, side),
+            };
             let flags = if on { Flags::CHECKED } else { Flags::empty() };
             let _ = cx.part(SWITCH.at(at as u64), face).flags(flags);
         }
+        for (at, action, cell) in self.action_cells() {
+            let flags = if action.on == Some(true) { Flags::CHECKED } else { Flags::empty() };
+            cx.part(ACTION.at(at), Self::face_in(cell, side))
+                .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                .focusable()
+                .flags(flags)
+                .tooltip(action.label.to_owned());
+        }
+        // The detail line shows when the name cell holds two lines of the name's role; a one-line row keeps the name
+        // alone, centred.
+        self.two_lines = match (self.track.detail, self.cell(&NAME)) {
+            (Some(_), Some(name)) => name.height() >= 2.0 * cx.layout(&TextRun::new(self.track.name).role(NAME_ROLE)).size().y,
+            _ => false,
+        };
         let row = self.row();
         let reach = cx.style.edge;
         // The edge of a video row beside the divider reaches into the row only, so the divider keeps its own hit area.
@@ -616,6 +705,15 @@ impl Component for TrackRow<'_> {
             let node = access.node(HEADER, Role::BUTTON);
             node.name = Name::Text(self.track.name.to_owned());
             node.description = Some(words.track_expand.fill(&[("track", self.track.name)]));
+            if let Some(detail) = self.track.detail.filter(|_| self.two_lines) {
+                node.value(detail);
+            }
+        }
+        // Each host button is keyed `<track key>.<id>`, so a script finds the same button however the panes split.
+        for (at, action, _) in self.action_cells() {
+            let node = access.node(ACTION.at(at), Role::BUTTON);
+            node.name = Name::Text(action.label.to_owned());
+            node.automation_key(action.id.0);
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             self.lane.access(access, lane, &axis, &cx.style.clip);
@@ -653,6 +751,18 @@ impl Component for TrackRow<'_> {
         if cx.part_activated(LABEL).is_some() {
             self.event.label_menu = true;
         }
+        // A host button reports every click with its rect; a secondary click, or the Menu key on the focused button,
+        // is a menu request, which the panel turns into the button's menu or the button's own id. The menu request is
+        // read first: a secondary release is a click too.
+        for (at, action, _) in self.action_cells() {
+            let part = ACTION.at(at);
+            let Some(rect) = cx.part_if_declared(part).map(|result| result.rect) else { continue };
+            if context_menu(cx, part).is_some() {
+                self.event.action = Some((action.id, rect, true));
+            } else if cx.part_activated(part).is_some() {
+                self.event.action = Some((action.id, rect, false));
+            }
+        }
         // A double click on the header, or AccessKit's click on its node, toggles the height between the two named heights.
         let double = matches!(cx.part(HEADER).press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2);
         if double || matches!(cx.part_activated(HEADER), Some(FireSource::Access)) {
@@ -665,7 +775,6 @@ impl Component for TrackRow<'_> {
             self.event.unlinked = events.unlinked;
             self.event.open = events.open;
             self.event.context = events.context;
-            // P3(timeline-w2): tl.T18
             self.event.edit_point = events.edit_point;
             self.event.gap = events.gap;
             self.event.track_select = events.track_select;
@@ -700,17 +809,45 @@ impl Component for TrackRow<'_> {
         if let Some(cell) = self.cell(&NAME) {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
-            draw.text(text, &craft_ui::primitives::TextRun::new(self.track.name).role(NAME_ROLE).elide());
+            match self.track.detail.filter(|_| self.two_lines) {
+                // Two lines: the name in the upper half, the detail under it in the lower, each centred in its half.
+                Some(detail) => {
+                    let middle = text.center().y;
+                    let upper = Rect::from_min_max(text.left_top(), Pos2::new(text.right(), middle));
+                    let lower = Rect::from_min_max(Pos2::new(text.left(), middle), text.right_bottom());
+                    draw.text(upper, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
+                    draw.text(lower, &TextRun::new(detail).role(NAME_ROLE).elide());
+                }
+                None => {
+                    draw.text(text, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
+                }
+            }
         }
         let words = cx.words::<TimelineWords>();
-        for (at, (key, on_icon, off_icon)) in SWITCHES.iter().enumerate() {
+        for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
-            let face = ToggleButton::new(switch_name(&words, key), Bind::given(on))
-                .icon(IconSpec::svg(IconId::new(off_icon)))
-                .on_icon(IconSpec::svg(IconId::new(on_icon)))
-                .icon_only()
-                .size(ControlSize::Sm);
+            let face = match *look {
+                SwitchFace::Text => {
+                    let source = self.track.source_patch.map_or("", |patch| patch.source);
+                    ToggleButton::new(source.to_owned(), Bind::given(on)).size(ControlSize::Sm)
+                }
+                SwitchFace::Icons(on_icon, off_icon) => ToggleButton::new(switch_name(&words, key), Bind::given(on))
+                    .icon(IconSpec::svg(IconId::new(off_icon)))
+                    .on_icon(IconSpec::svg(IconId::new(on_icon)))
+                    .icon_only()
+                    .size(ControlSize::Sm),
+            };
             ui.face(SWITCH.at(at as u64), face);
+        }
+        for (at, action, _) in self.action_cells() {
+            let icon = IconSpec::svg(IconId::new(action.icon));
+            match action.on {
+                Some(on) => {
+                    let face = ToggleButton::new(action.label.to_owned(), Bind::given(on)).icon(icon).icon_only().size(ControlSize::Sm);
+                    ui.face(ACTION.at(at), face);
+                }
+                None => ui.face(ACTION.at(at), IconButton::new(icon).label(action.label.to_owned()).size(ControlSize::Sm)),
+            }
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             self.lane.paint(ui, lane, &axis, &style.clip, cx);

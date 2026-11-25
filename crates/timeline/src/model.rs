@@ -98,10 +98,10 @@ pub struct MasterVolume {
 }
 
 impl MasterVolume {
-    /// A master volume of `db` over `range`, stepping by `step`.
-    pub fn new(db: f32, range: RangeInclusive<f32>, step: f32) -> Self {
-        let _ = (db, range, step);
-        todo!("tl.T8")
+    /// A master volume of `db` over `range`, stepping by `step`. A `const fn` so an app can keep
+    /// its fixed range in a `const` item.
+    pub const fn new(db: f32, range: RangeInclusive<f32>, step: f32) -> Self {
+        MasterVolume { db, range, step }
     }
 }
 
@@ -183,9 +183,8 @@ pub struct EditPointInfo {
 
 impl EditPointInfo {
     /// The edit point at `edge` of `clip`, trimmed as `kind`.
-    pub fn new(clip: ClipId, edge: ClipEdge, kind: TrimKind) -> Self {
-        let _ = (clip, edge, kind);
-        todo!("tl.T12")
+    pub const fn new(clip: ClipId, edge: ClipEdge, kind: TrimKind) -> Self {
+        EditPointInfo { clip, edge, kind }
     }
 }
 
@@ -205,15 +204,14 @@ pub struct ValueLineInfo<'a> {
 
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
-    pub fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        let _ = (points, keys, key);
-        todo!("tl.T13")
+    pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
+        ValueLineInfo { points, keys, name: None, key }
     }
 
     /// The line's accessible name.
-    pub fn name(self, name: &'a str) -> Self {
-        let _ = (self, name);
-        todo!("tl.T13")
+    pub const fn name(mut self, name: &'a str) -> Self {
+        self.name = Some(name);
+        self
     }
 }
 
@@ -311,19 +309,15 @@ pub trait TimelineModel {
         None
     }
 
-    /// The master volume in dB. With `Some`, the panel draws the Mix row at the bottom of the
-    /// rows, naming it and showing the value (FilmCraft `timeline.rs:387-396`).
-    fn master_volume_db(&self) -> Option<f32> {
-        None
-    }
-
-    /// The vertical scroll of `pane`: with `Some`, the panel binds the pane's scroll to it.
+    /// The vertical scroll of `pane`, in points: with `Some`, the panel binds the pane's scroll to
+    /// it instead of keeping it in its own memory.
     fn pane_scroll(&mut self, pane: TrackPane) -> Option<&mut f32> {
         let _ = pane;
         None
     }
 
-    /// The master volume: with `Some`, the panel draws the Mix row.
+    /// The master volume: with `Some`, the panel draws the Mix row at the bottom of the rows,
+    /// naming it and showing the value in `range` (FilmCraft `timeline.rs:387-396`).
     fn master_volume(&self) -> Option<MasterVolume> {
         None
     }

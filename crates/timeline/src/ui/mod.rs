@@ -7,8 +7,16 @@
 //!   the ruler and the playhead; edits out as [`TimelineEdit`]s. [`stack`] has its [`TrackStack`].
 //! - [`ruler`] has [`TimelineRuler`] (ticks, timecode labels, scrubbing, work area, cache bars).
 //! - [`clips`] has the clips of one track with trims and moves.
+//! - [`drops`] has [`TimelineDrop`], where a drag of media or clips lands on the tracks, and its [`DropPreview`].
+//! - [`value_line`] has [`ValueLine`], the position line drawn over a clip or a track.
+//! - [`transition`] has [`TransitionLane`], the transitions over the cuts of one track.
 //! - [`keyframes`] has [`KeyframeLane`], [`KeyframeNavigator`] and [`AnimationToggle`].
+//! - [`property_rows`] has [`PropertyRows`], the effect property rows beside their keyframe lanes.
 //! - [`graph`] has the [`GraphEditor`] (value and speed graphs).
+//! - [`waveform`] has [`WaveformStrip`], an audio waveform over time.
+//! - [`slip`] has [`SlipMonitor`], the frames either side of a slip.
+//! - [`angles`] has [`AngleGrid`], the camera angles of a multi-camera clip.
+//! - [`trim`] has [`TrimMonitor`], the two sides of a trimmed cut.
 //! - [`transport`] has [`TransportBar`] (a monitor's buttons) and [`MediaControls`] (a compact play / seek bar).
 //! - [`timecode`] has [`TimecodeField`] and the [`TimecodePanel`].
 //! - [`preview`] has [`FramePreview`], a frame fitted in a panel with a status line.
