@@ -6,6 +6,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{Env, RootEnv};
+use craft_ui::runtime::open::OpenRequest;
 use craft_ui::shell::{
     FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentSort, RecentView, ShellWords, StartAction,
     StartLayout, StartLink, StartPlace, StartScreen, Template,
@@ -940,7 +941,8 @@ fn a_column_call_to_action_is_a_pill_that_opens_its_url() {
     assert!(fixture.by_role(Role::LINK).iter().any(|plain| plain.node == link.node), "the other links are links");
     assert!(pill.rect.height() > link.rect.height(), "the pill stands taller than a link: {:?} {:?}", pill.rect, link.rect);
     fixture.click(&pill).idle(2);
-    assert!(fixture.opened().iter().any(|(url, _)| url == "https://example.com/chat"), "the pill opens its URL: {:?}", fixture.opened());
+    let opens = fixture.opened().iter().any(|request| matches!(request, OpenRequest::Url { url, .. } if url == "https://example.com/chat"));
+    assert!(opens, "the pill opens its URL: {:?}", fixture.opened());
 }
 
 /// A Column page takes its room above the column and its call to action's height from the page sizes, which an app
