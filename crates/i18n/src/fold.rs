@@ -60,8 +60,18 @@ impl Folder {
     /// `text` in upper case for the folder's locale: in a Turkic locale `i` maps to `İ` and `ı` to `I` first, otherwise
     /// [`str::to_uppercase`].
     pub fn to_upper(&self, text: &str) -> String {
-        let _ = text;
-        todo!("sh.C7")
+        if !self.turkic() {
+            return text.to_uppercase();
+        }
+        let mut upper = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                'i' => upper.push('İ'),
+                'ı' => upper.push('I'),
+                other => upper.extend(other.to_uppercase()),
+            }
+        }
+        upper
     }
 
     /// Whether the locale writes right to left, by its main script ([`direction`]); a locale with no script data is
@@ -392,5 +402,20 @@ mod tests {
                 assert!(!f.contains(&format!("{dotted}STANBUL"), "ıstanbul"), "{locale} {dotted:?}");
             }
         }
+    }
+
+    #[test]
+    fn turkish_upper_case_keeps_the_dotted_i() {
+        // In a Turkic locale `i` keeps its dot as `İ` and `ı` becomes the dotless `I`; elsewhere both become `I`.
+        let word = "Altyazılar ve Grafikler";
+        for locale in ["tr", "az-AZ"] {
+            let upper = Folder::new(locale).to_upper(word);
+            assert_eq!(upper.matches('İ').count(), word.matches('i').count(), "{locale} {upper}");
+            assert_eq!(upper.matches('I').count(), word.matches('ı').count(), "{locale} {upper}");
+            assert!(!upper.chars().any(char::is_lowercase), "{locale} {upper}");
+        }
+        let english = Folder::new("en").to_upper(word);
+        assert!(!english.contains('İ'), "{english}");
+        assert_eq!(english.matches('I').count(), word.matches(['i', 'ı']).count(), "{english}");
     }
 }

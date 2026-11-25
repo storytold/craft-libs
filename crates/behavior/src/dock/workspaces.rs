@@ -102,8 +102,9 @@ pub struct WorkspaceSet<P> {
     /// floating and closes are refused; activating, opening, minimizing, resizing and
     /// recording native windows still work.
     pub locked: bool,
-    /// The live layout each workspace was left with, by id, until Reset or Delete. Photoshop
-    /// remembers the state of each workspace this way.
+    /// The live layout each workspace was left with, by id, until Reset, Save Changes or Delete. Photoshop
+    /// remembers the state of each workspace this way; under [`WorkspaceEdits::UntilSaved`] only the current
+    /// workspace's entry is kept.
     pub edited: BTreeMap<String, Workspace<P>>,
     /// Whether leaving a workspace keeps its edits.
     #[serde(skip)]
@@ -146,22 +147,54 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         self
     }
 
-    /// Save `live` as the current workspace's layout: a saved workspace takes it, a built-in gets an override.
+    /// Save `live` as the current workspace's layout: a saved workspace takes it, a built-in gets an override
+    /// (its code layout stays, for [`restore_original`](Self::restore_original)). The edit it saves is dropped,
+    /// since the workspace now shows it as its own layout.
     pub fn save_changes(&mut self, live: &Workspace<P>) -> Result<(), WorkspaceError> {
-        let _ = live;
-        todo!("sh.C5")
+        let id = self.current.clone();
+        if self.builtin.iter().any(|w| w.id == id) {
+            self.overrides.insert(id.clone(), live.clone());
+        } else if let Some(named) = self.saved.iter_mut().find(|w| w.id == id) {
+            named.layout = live.clone();
+        } else {
+            return Err(WorkspaceError::UnknownId);
+        }
+        self.edited.remove(&id);
+        Ok(())
     }
 
-    /// Drop the built-in workspace `id`'s override and show its code layout in `live`.
+    /// Drop the built-in workspace `id`'s override and its edit. When `id` is the current workspace, `live`
+    /// shows its code layout; another workspace's restore leaves `live` alone, since `live` shows the current one.
+    /// [`WorkspaceError::UnknownId`] when `id` has no override.
     pub fn restore_original(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
-        let _ = (id, live);
-        todo!("sh.C5")
+        if self.overrides.remove(id).is_none() {
+            return Err(WorkspaceError::UnknownId);
+        }
+        self.edited.remove(id);
+        if id == self.current
+            && let Some(layout) = self.saved_layout(id)
+        {
+            live.replace(layout.clone());
+        }
+        Ok(())
     }
 
-    /// Rename the saved workspace `id` to `name`; a built-in keeps its name.
+    /// Rename the saved workspace `id` to `name`, keeping its id and whether it is current. A built-in keeps its
+    /// name; [`check_name`](Self::check_name) refuses the name, and a name another saved workspace has is taken.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), WorkspaceError> {
-        let _ = (id, name);
-        todo!("sh.C5")
+        if self.builtin.iter().any(|w| w.id == id) {
+            return Err(WorkspaceError::BuiltinKeepsName);
+        }
+        let Some(i) = self.saved.iter().position(|w| w.id == id) else {
+            return Err(WorkspaceError::UnknownId);
+        };
+        let (name, existing) = self.check_name(name)?;
+        if existing.is_some_and(|other| other != id) {
+            return Err(WorkspaceError::NameTaken);
+        }
+        let name = name.to_string();
+        self.saved[i].name = name;
+        Ok(())
     }
 
     /// The current workspace, or `None` when `current` names none.
@@ -183,14 +216,29 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         (2..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).unwrap_or_default()
     }
 
-    /// The layout the current workspace shows: what it was left with, else its stored one.
+    /// The layout the current workspace shows: what it was left with, else a built-in's override, else its
+    /// stored one.
     pub fn layout(&self) -> Option<&Workspace<P>> {
-        self.edited.get(&self.current).or_else(|| self.current().map(|w| &w.layout))
+        self.shown(&self.current)
     }
 
-    /// Switch to `id` and replace `live` with the layout it shows; the current workspace's live
-    /// layout is kept under its id first (Photoshop remembers the state of each workspace until
-    /// Reset). Selecting the current workspace changes nothing.
+    /// The layout workspace `id` shows: its edit, else its override, else its stored layout. The one lookup
+    /// behind [`layout`](Self::layout), [`select`](Self::select) and [`delete`](Self::delete).
+    fn shown(&self, id: &str) -> Option<&Workspace<P>> {
+        self.edited.get(id).or_else(|| self.saved_layout(id))
+    }
+
+    /// The layout workspace `id` returns to without its edit: a built-in's override, else its stored layout. The
+    /// one lookup behind [`shown`](Self::shown), [`reset`](Self::reset) and
+    /// [`restore_original`](Self::restore_original).
+    fn saved_layout(&self, id: &str) -> Option<&Workspace<P>> {
+        self.overrides.get(id).or_else(|| self.find(id).map(|w| &w.layout))
+    }
+
+    /// Switch to `id` and replace `live` with the layout it shows. Under [`WorkspaceEdits::Kept`] the current
+    /// workspace's live layout is kept under its id first (Photoshop remembers the state of each workspace until
+    /// Reset); under [`WorkspaceEdits::UntilSaved`] its edit is dropped. Selecting the current workspace changes
+    /// nothing.
     pub fn select(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
         if self.find(id).is_none() {
             return Err(WorkspaceError::UnknownId);
@@ -198,8 +246,15 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         if id == self.current {
             return Ok(());
         }
-        if self.find(&self.current).is_some() {
-            self.edited.insert(self.current.clone(), live.clone());
+        match self.edits {
+            WorkspaceEdits::Kept => {
+                if self.find(&self.current).is_some() {
+                    self.edited.insert(self.current.clone(), live.clone());
+                }
+            }
+            WorkspaceEdits::UntilSaved => {
+                self.edited.remove(&self.current);
+            }
         }
         self.current = id.to_string();
         live.replace(self.layout().cloned().unwrap_or_default());
@@ -236,26 +291,29 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
         Ok(id)
     }
 
-    /// Delete a saved workspace; the current one can't be deleted (Photoshop greys it).
+    /// Delete a saved workspace. Deleting the current one first makes the first built-in current and shows its
+    /// layout in `live`; with no built-in, `current` is left empty and `live` alone.
     pub fn delete(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
-        let _ = live; // P3(shell-w2): sh.C5
         let Some(i) = self.saved.iter().position(|w| w.id == id) else {
             return Err(WorkspaceError::UnknownId);
         };
         if self.current == id {
-            return Err(WorkspaceError::CurrentCannotBeDeleted);
+            self.current = self.builtin.first().map(|w| w.id.clone()).unwrap_or_default();
+            if let Some(layout) = self.layout().cloned() {
+                live.replace(layout);
+            }
         }
         self.saved.remove(i);
         self.edited.remove(id);
         Ok(())
     }
 
-    /// Reset the current workspace: drop what it was left with and replace `live` with its stored
-    /// layout (a built-in's code layout, or the layout it was saved with).
+    /// Reset the current workspace: drop what it was left with and replace `live` with the layout saved over it
+    /// (a built-in's override), else its stored layout (a built-in's code layout, or the layout it was saved with).
     pub fn reset(&mut self, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
-        let stored = self.current().map(|w| w.layout.clone()).ok_or(WorkspaceError::UnknownId)?;
+        let saved = self.saved_layout(&self.current).cloned().ok_or(WorkspaceError::UnknownId)?;
         self.edited.remove(&self.current);
-        live.replace(stored);
+        live.replace(saved);
         Ok(())
     }
 }
@@ -276,8 +334,6 @@ pub enum WorkspaceError {
     NameTaken,
     /// The name is empty after trimming.
     EmptyName,
-    /// The current workspace cannot be deleted.
-    CurrentCannotBeDeleted,
     /// A built-in workspace keeps its name.
     BuiltinKeepsName,
 }

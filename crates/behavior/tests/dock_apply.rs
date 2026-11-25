@@ -3,7 +3,7 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{
     Action, Column, DockEdge, DockError, DockPlacement, DockSide, Floating, Group, Layout, NamedWorkspace, Node, PanelPlace, PanelState, Permissions,
-    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceKeeps, WorkspaceSet, node_at,
+    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceEdits, WorkspaceError, WorkspaceKeeps, WorkspaceSet, node_at,
 };
 use emath::{Rect, pos2, vec2};
 
@@ -168,6 +168,79 @@ fn only_a_replacement_changes_the_live_generation() {
     assert!(!live.layout().contains(&1), "the switch back shows the edited essentials");
     let loaded: Workspace<u32> = serde_json::from_str(&serde_json::to_string(&live).unwrap()).unwrap();
     assert_eq!(loaded, live, "the generation is not saved and not part of equality");
+}
+
+/// Under `UntilSaved` only the current workspace's edit is kept; Save Changes on a built-in saves an override that
+/// Reset returns to and Restore Original drops; a built-in keeps its name; deleting the current workspace shows the
+/// first built-in; the overrides are stored, and a file without them loads.
+#[test]
+fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3, 4], 0)), Vec::new()));
+    let color = Workspace::new(Layout::new(Some(tabs(&[2], 0)), Vec::new()));
+    let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone()), NamedWorkspace::new("color", "Color", color)])
+        .edits(WorkspaceEdits::UntilSaved);
+    let mut live = edit;
+
+    // The host records the current workspace's edit as it is made; leaving the workspace drops it.
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.select("color", &mut live).unwrap();
+    assert!(set.edited.is_empty(), "leaving a workspace drops its edit");
+    set.select("edit", &mut live).unwrap();
+    assert!(live.layout().contains(&3), "coming back shows the layout without the dropped edit");
+
+    // Save Changes over a built-in keeps the code layout and saves an override that Reset returns to.
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.save_changes(&live).unwrap();
+    assert!(set.overrides.contains_key("edit") && !set.edited.contains_key("edit"), "the edit became the override");
+    live.set_visible(4, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.reset(&mut live).unwrap();
+    assert!(!live.layout().contains(&3) && live.layout().contains(&4), "Reset returns to the saved changes, not the code layout");
+    assert_eq!(set.layout(), set.overrides.get("edit"), "the workspace shows its override");
+
+    // The override is stored; a file from before overrides loads with none.
+    let stored = serde_json::to_string(&set).unwrap();
+    let mut loaded: WorkspaceSet<u32> = serde_json::from_str(&stored).unwrap();
+    loaded.builtin = set.builtin.clone();
+    loaded.edits = set.edits;
+    assert_eq!(loaded, set, "the override round-trips");
+    let mut older: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert!(older.as_object_mut().and_then(|file| file.remove("overrides")).is_some(), "the file names overrides");
+    let older: WorkspaceSet<u32> = serde_json::from_value(older).unwrap();
+    assert!(older.overrides.is_empty() && older.current == set.current, "a file without overrides loads");
+
+    // Restore Original drops the override and shows the code layout; a workspace with no override refuses.
+    set.restore_original("edit", &mut live).unwrap();
+    assert!(set.overrides.is_empty() && live.layout().contains(&3), "Restore Original shows the code layout");
+    assert_eq!(set.restore_original("color", &mut live), Err(WorkspaceError::UnknownId));
+
+    // A built-in keeps its name; a saved workspace takes a free name and keeps its id, and the current one stays.
+    let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    assert_eq!(set.rename("edit", "Cut"), Err(WorkspaceError::BuiltinKeepsName));
+    assert_eq!(set.rename(&mine, "other"), Err(WorkspaceError::NameTaken), "another saved workspace has the name");
+    assert_eq!(set.rename(&mine, "Color"), Err(WorkspaceError::NameTaken), "a built-in has the name");
+    set.rename(&mine, "Mine Too").unwrap();
+    assert_eq!(set.find(&mine).map(|w| w.name.as_str()), Some("Mine Too"));
+    assert_eq!(set.current, other, "a rename leaves the current workspace current");
+
+    // Deleting the current workspace makes the first built-in current and shows the layout it shows (its override).
+    set.select("edit", &mut live).unwrap();
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.save_changes(&live).unwrap();
+    set.select(&other, &mut live).unwrap();
+    assert!(live.layout().contains(&3), "the saved workspace shows its own layout");
+    set.delete(&other, &mut live).unwrap();
+    assert!(set.find(&other).is_none());
+    assert_eq!(Some(&set.current), set.builtin.first().map(|w| &w.id), "the first built-in is current");
+    assert!(!live.layout().contains(&3), "live shows the first built-in's override");
+
+    // Restoring a workspace that is not current leaves the live layout alone.
+    set.select("color", &mut live).unwrap();
+    set.restore_original("edit", &mut live).unwrap();
+    assert!(live.layout().contains(&2) && !live.layout().contains(&1), "live still shows the current workspace");
 }
 
 /// Open of a hidden panel follows its record: a floating panel returns to its window; a record whose anchor is gone
