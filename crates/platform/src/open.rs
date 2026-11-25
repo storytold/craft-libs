@@ -57,6 +57,9 @@ pub struct DroppedFile {
     pub name: String,
     /// The contents, when the platform hands them over instead of a path.
     pub bytes: Option<Arc<[u8]>>,
+    /// A browser-held file the page has not read, resolved with `browser_files::take_file`; `None` for every other
+    /// producer.
+    pub handle: Option<craft_host::FileHandle>,
 }
 
 /// One batch of files to open.

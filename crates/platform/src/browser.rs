@@ -2,6 +2,8 @@
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, Url, Window};
 
+pub use crate::pacer::Pacer;
+
 /// Object-URL lifetime for a requested download; the default is 60 seconds.
 #[derive(Clone, Copy, Debug)]
 pub struct DownloadOptions {

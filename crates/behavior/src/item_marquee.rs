@@ -49,6 +49,18 @@ impl<K: Clone + PartialEq> MarqueeSelect<K> {
         MarqueeSelect { mode: MarqueeMode::of(mods), base, origin, pos: origin }
     }
 
+    /// A marquee that began at `origin` over `base`, in `mode`.
+    pub fn begin_as(origin: Pos2, mode: MarqueeMode, base: Vec<K>) -> Self {
+        let _ = (origin, mode, base);
+        todo!("tl.T36")
+    }
+
+    /// Moves the fixed corner to `origin`.
+    pub fn re_anchor(&mut self, origin: Pos2) {
+        let _ = origin;
+        todo!("tl.T36")
+    }
+
     /// The mode the drag runs in.
     pub fn mode(&self) -> MarqueeMode {
         self.mode

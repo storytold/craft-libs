@@ -108,7 +108,7 @@ pub use press::{
 };
 pub use quantity::Reader;
 pub use role_rule::{GridFacts, RoleRule, is_checkable, is_selectable, role_violations};
-pub use scroll::{ScrollPos, ScrollSpan};
+pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{
     CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, PlacedSelection, Positions, RowAt, Selection, SelectionChange,
     SelectionModel,

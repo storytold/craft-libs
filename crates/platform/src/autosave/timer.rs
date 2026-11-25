@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// PhotoCraft's default interval, `fileHandling.autosaveMinutes = 10` (minimum 1).
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -190,6 +190,13 @@ impl Autosave {
     pub fn forget(&mut self, id: u64) {
         self.saved.remove(&id);
         self.in_flight.remove(&id);
+    }
+
+    /// Reports that discarding the recovery copy of document `id` ended with `result`. A failed discard comes back at
+    /// the next interval unless the document is dirty by then.
+    pub fn discarded(&mut self, id: u64, result: Result<(), String>) {
+        let _ = (id, result);
+        todo!("pf.C7")
     }
 
     /// When the next interval ends, for `request_repaint_after`; `None` while nothing is left to

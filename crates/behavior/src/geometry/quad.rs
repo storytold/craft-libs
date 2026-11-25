@@ -185,6 +185,17 @@ fn resolve_kind(mode: TransformMode, part: BoxPart, mods: Mods) -> BoxDrag {
     }
 }
 
+/// What a scale drag keeps still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScaleOrigin {
+    /// The corner or edge opposite the handle; ⌥ scales about the reference point.
+    #[default]
+    Opposite,
+    /// The reference point; ⌥ scales about the opposite corner or edge.
+    Reference,
+}
+
 /// How drags change a box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -211,6 +222,8 @@ pub struct BoxRules {
     /// far past its ends: a paragraph frame whose edges rewrap it. Inside the box the band reaches at most a quarter of
     /// the way across, so a narrow box keeps its middle. 0, the default, leaves each side its band outside the box.
     pub edge_band: f32,
+    /// What a scale drag keeps still.
+    pub scale_origin: ScaleOrigin,
 }
 
 /// Which handles of a box are shown.
@@ -237,6 +250,7 @@ impl Default for BoxRules {
             min_side: 0.0,
             handles: BoxHandles::default(),
             edge_band: 0.0,
+            scale_origin: ScaleOrigin::Opposite,
         }
     }
 }
@@ -251,6 +265,13 @@ impl BoxRules {
     /// The rules with `scale` as the plain corner and edge drag rule.
     pub fn with_scale(mut self, scale: ScaleRule) -> BoxRules {
         self.scale = scale;
+        self
+    }
+
+    /// The rules with `origin` as what a scale drag keeps still.
+    #[must_use]
+    pub fn with_scale_origin(mut self, origin: ScaleOrigin) -> BoxRules {
+        self.scale_origin = origin;
         self
     }
 

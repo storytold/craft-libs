@@ -25,7 +25,20 @@ impl PickLimits {
 }
 
 /// How long a fallback download's object URL lives; the download keeps its own reference.
-const REVOKE_AFTER_MS: i32 = 10_000;
+const REVOKE_AFTER_MS: i32 = 60_000;
+
+/// Registers a browser `File` in the page's table of by-reference files and gives its handle: the name, the size and a
+/// fresh key.
+pub fn keep_file(file: web_sys::File) -> craft_host::FileHandle {
+    let _ = file;
+    todo!("pf.C5d")
+}
+
+/// The browser `File` the page table holds under `handle`; each file is taken once. `None` when it is gone.
+pub fn take_file(handle: &craft_host::FileHandle) -> Option<web_sys::File> {
+    let _ = handle;
+    todo!("pf.C5d")
+}
 
 /// Browser picks and saves. [`Files::can_pick`] answers false and [`Files::browser_saves`] true. The save picker
 /// is reached through `js_sys::Reflect`, and a save it refuses falls back to one download.

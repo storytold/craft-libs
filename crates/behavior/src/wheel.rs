@@ -353,6 +353,9 @@ pub struct WheelTaker<O> {
     /// A zoom zone: a vertical wheel over it goes to the innermost enclosing open taker of the zoom share, with
     /// `Wheel::zooms` set. A zone that takes no axis itself never takes a share.
     pub zooms_view: bool,
+    /// A sideways zone: a plain vertical wheel (no Cmd or Ctrl) goes to it ahead of the vertical scroll regions
+    /// inside it, as horizontal scroll.
+    pub sideways: bool,
     /// A value field: while it holds key focus it takes the field's share of the wheel wherever the pointer is
     /// (`split`).
     pub field: bool,
@@ -416,6 +419,7 @@ impl<O> WheelTaker<O> {
             notch: WheelNotch::DEFAULT,
             room: None,
             zooms_view: false,
+            sideways: false,
             field: false,
             value: false,
         }
@@ -430,8 +434,16 @@ impl<O> WheelTaker<O> {
             .horizontal(all || sense.contains(Sense::WHEEL_X))
             .vertical(all || sense.contains(Sense::WHEEL_Y))
             .zoom(all || sense.contains(Sense::WHEEL_ZOOM))
-            .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW));
-        (taker.horizontal || taker.vertical || taker.zoom || taker.zooms_view).then_some(taker)
+            .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW))
+            .sideways(sense.contains(Sense::WHEEL_SIDEWAYS));
+        (taker.horizontal || taker.vertical || taker.zoom || taker.zooms_view || taker.sideways).then_some(taker)
+    }
+
+    /// Whether a plain vertical wheel under the pointer goes to it as horizontal scroll (`Sense::WHEEL_SIDEWAYS`).
+    #[must_use]
+    pub const fn sideways(mut self, on: bool) -> Self {
+        self.sideways = on;
+        self
     }
 
     /// Whether it is a zoom zone (`WheelTaker::zooms_view`).

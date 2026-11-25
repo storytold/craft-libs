@@ -117,6 +117,14 @@ impl CancelReason {
     }
 }
 
+impl From<crate::press::PressCancel> for CancelReason {
+    /// Escape, removal and a host change keep their meaning; every other press cancel is a blur.
+    fn from(cancel: crate::press::PressCancel) -> Self {
+        let _ = cancel;
+        todo!("tl.T56")
+    }
+}
+
 /// What applying an event did to a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

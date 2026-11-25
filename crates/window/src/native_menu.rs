@@ -91,6 +91,20 @@ pub enum Platform {
     BringAllToFront,
     /// Close Window.
     CloseWindow,
+    /// Undo.
+    Undo,
+    /// Redo.
+    Redo,
+    /// Cut.
+    Cut,
+    /// Copy.
+    Copy,
+    /// Paste.
+    Paste,
+    /// Delete.
+    Delete,
+    /// Select All.
+    SelectAll,
 }
 
 /// What the platform treats specially in a top-level menu.
@@ -301,5 +315,11 @@ impl NativeBar {
     /// Close the open menu, if there is one.
     pub fn cancel_tracking(&self) {
         self.0.cancel_tracking();
+    }
+
+    /// Whether the key window is a system panel (an `NSPanel`, such as the colour panel). `false` off the main
+    /// thread and on platforms without such panels.
+    pub fn system_panel_has_keys(&self) -> bool {
+        todo!("pf.C9b")
     }
 }

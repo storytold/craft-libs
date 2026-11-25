@@ -59,6 +59,7 @@
 #![warn(missing_docs)]
 
 pub mod capture;
+pub mod color_panel;
 pub mod desktop;
 mod layout;
 mod list;

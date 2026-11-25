@@ -72,6 +72,16 @@ impl WorkspaceKeeps {
     }
 }
 
+/// How long a workspace keeps the edits made to its layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkspaceEdits {
+    /// A workspace keeps its edits when it is left, until Reset or Delete.
+    #[default]
+    Kept,
+    /// Only the current workspace's edits are kept; leaving a workspace drops them unless they were saved.
+    UntilSaved,
+}
+
 /// The app's workspaces: built-ins first, saved ones after, one current. It is a settings
 /// section (serialized as [`Workspace`] is); the layouts of built-ins are
 /// code, and only their user edits ([`edited`](Self::edited)) are stored. Files of an older
@@ -95,11 +105,24 @@ pub struct WorkspaceSet<P> {
     /// The live layout each workspace was left with, by id, until Reset or Delete. Photoshop
     /// remembers the state of each workspace this way.
     pub edited: BTreeMap<String, Workspace<P>>,
+    /// Whether leaving a workspace keeps its edits.
+    #[serde(skip)]
+    pub edits: WorkspaceEdits,
+    /// The layouts the user saved over built-in workspaces, by id; Reset falls back to them before the code layout.
+    pub overrides: BTreeMap<String, Workspace<P>>,
 }
 
 impl<P> Default for WorkspaceSet<P> {
     fn default() -> Self {
-        Self { builtin: Vec::new(), saved: Vec::new(), current: String::new(), locked: false, edited: BTreeMap::new() }
+        Self {
+            builtin: Vec::new(),
+            saved: Vec::new(),
+            current: String::new(),
+            locked: false,
+            edited: BTreeMap::new(),
+            edits: WorkspaceEdits::default(),
+            overrides: BTreeMap::new(),
+        }
     }
 }
 
@@ -115,6 +138,30 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     pub fn new(builtin: Vec<NamedWorkspace<P>>) -> Self {
         let current = builtin.first().map(|w| w.id.clone()).unwrap_or_default();
         Self { builtin, current, ..Self::default() }
+    }
+
+    /// The set with `edits` as its edit policy.
+    pub fn edits(mut self, edits: WorkspaceEdits) -> Self {
+        self.edits = edits;
+        self
+    }
+
+    /// Save `live` as the current workspace's layout: a saved workspace takes it, a built-in gets an override.
+    pub fn save_changes(&mut self, live: &Workspace<P>) -> Result<(), WorkspaceError> {
+        let _ = live;
+        todo!("sh.C5")
+    }
+
+    /// Drop the built-in workspace `id`'s override and show its code layout in `live`.
+    pub fn restore_original(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
+        let _ = (id, live);
+        todo!("sh.C5")
+    }
+
+    /// Rename the saved workspace `id` to `name`; a built-in keeps its name.
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), WorkspaceError> {
+        let _ = (id, name);
+        todo!("sh.C5")
     }
 
     /// The current workspace, or `None` when `current` names none.
@@ -190,7 +237,8 @@ impl<P: Clone + Eq + Hash> WorkspaceSet<P> {
     }
 
     /// Delete a saved workspace; the current one can't be deleted (Photoshop greys it).
-    pub fn delete(&mut self, id: &str) -> Result<(), WorkspaceError> {
+    pub fn delete(&mut self, id: &str, live: &mut Workspace<P>) -> Result<(), WorkspaceError> {
+        let _ = live; // P3(shell-w2): sh.C5
         let Some(i) = self.saved.iter().position(|w| w.id == id) else {
             return Err(WorkspaceError::UnknownId);
         };
@@ -230,6 +278,8 @@ pub enum WorkspaceError {
     EmptyName,
     /// The current workspace cannot be deleted.
     CurrentCannotBeDeleted,
+    /// A built-in workspace keeps its name.
+    BuiltinKeepsName,
 }
 
 /// The file shape of a [`WorkspaceSet`], which also reads the files of format versions 1 and 2.
@@ -245,6 +295,8 @@ struct StoredSet<P> {
     locked: bool,
     #[serde(default = "BTreeMap::new")]
     edited: BTreeMap<String, StoredWorkspace<P>>,
+    #[serde(default = "BTreeMap::new")]
+    overrides: BTreeMap<String, Workspace<P>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -301,6 +353,6 @@ impl<P> From<StoredSet<P>> for WorkspaceSet<P> {
             }
             edited.insert(id, stored.workspace);
         }
-        Self { builtin: Vec::new(), saved, current: stored.current, locked, edited }
+        Self { builtin: Vec::new(), saved, current: stored.current, locked, edited, edits: WorkspaceEdits::default(), overrides: stored.overrides }
     }
 }
