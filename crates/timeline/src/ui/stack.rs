@@ -430,13 +430,11 @@ impl<'a> TrackStack<'a> {
         self
     }
 
-    /// The stack stays scrolled to its end when its content grows: the video pane, whose first track is nearest the
-    /// divider.
+    /// The video pane: its rows sit against the divider at the pane's end and stay scrolled to it while tracks are
+    /// added, and its scroll range holds one empty track of room above the top row, where a drop adds a track.
     #[must_use]
     pub fn anchored_at_end(mut self) -> Self {
-        let mut scroll = Scroll::vertical();
-        scroll.anchor = ScrollAnchor::End;
-        self.props = self.props.scroll(scroll);
+        self.items = self.items.scroll_anchor(ScrollAnchor::End).lead_room(true);
         self
     }
 

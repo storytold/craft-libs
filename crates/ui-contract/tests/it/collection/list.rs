@@ -167,6 +167,42 @@ fn a_row_range_bounds_the_list_and_it_scrolls_past_the_cap() {
     assert!(seen[0].range().start > first, "the capped list scrolls its rows under the wheel");
 }
 
+/// An end-anchored list with lead room sets rows shorter than its view against the view's end, starts a long list at
+/// its end, and scrolled to its start shows a row's room before its first row, inside the scroll range.
+#[trial]
+fn an_end_anchored_list_sits_at_its_end_and_scrolls_to_room_before_its_first_row() {
+    let (short, long) = (Count(3), Count(ROWS));
+    let shown: [RefCell<Vec<(usize, Rect)>>; 2] = Default::default();
+    let views = [Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING)];
+    let half = Vec2::new(VIEW.x / 2.0, VIEW.y);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        for (at, source) in [&short, &long].into_iter().enumerate() {
+            in_region(ui, Rect::from_min_size(ORIGIN + Vec2::new(at as f32 * half.x, 0.0), half), |ui| {
+                let out = List::new(SelectMode::None).anchored_at_end().id_salt(("list", at)).show_items(ui, source, &mut |_, _| Row::new());
+                views[at].set(out.response.rect);
+                *shown[at].borrow_mut() = out.shown.iter().map(|row| (row.key, row.rect)).collect();
+            });
+        }
+    };
+    frames.idle(3, &mut show);
+    let row = |at: usize, key: usize| shown[at].borrow().iter().find(|(shown, _)| *shown == key).map(|(_, rect)| *rect);
+
+    let (view, first, last) = (views[0].get(), row(0, 0).expect("the short list shows its first row"), row(0, 2).expect("and its last"));
+    assert!((view.bottom() - last.bottom()).abs() < SAME, "rows shorter than the view sit against its end: {last:?} in {view:?}");
+    assert!(first.top() > view.top() + SAME, "with room above them: {first:?} in {view:?}");
+
+    let view = views[1].get();
+    let end = row(1, ROWS - 1).expect("a long list starts at its end");
+    assert!((view.bottom() - end.bottom()).abs() < SAME, "its last row at the view's end: {end:?} in {view:?}");
+    frames.frame(vec![pointer::moved(view.center())], &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![pointer::wheel(100_000.0)], &mut show);
+    }
+    let first = row(1, 0).expect("scrolled to its start, the list shows its first row");
+    assert!(first.top() - view.top() > first.height() - SAME, "the scroll range holds a row's room before the first row: {first:?} in {view:?}");
+}
+
 /// One tab stop; the lead moves by arrows, Home and End, Page and type-ahead; selection by Space, Shift and Ctrl.
 #[trial]
 fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {

@@ -429,7 +429,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         reorder::mark_edge_step(&cx.core.ctx);
         cx.core.ctx.request_repaint();
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
-        self.offset = (self.offset + f64::from(rate * dt)).clamp(0.0, self.max_offset(view));
+        self.follows_end = false;
+        self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
     }
 
     /// `at` in the layout's logical coordinates, relative to the rows' rect.

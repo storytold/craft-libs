@@ -309,9 +309,12 @@ pub struct CollectionProps {
     /// While a drag whose payload is neither the collection's own nor one of its drop kinds rests over an item that is
     /// not selected, the item becomes the lead and the selection in that pass.
     pub select_under_drag: bool,
-    /// Which end of the rows a collection that scrolls its own rows stays at while rows are added; `End` keeps the offset
-    /// at the end as long as the user left it there.
+    /// Which end of the view the rows of a collection that scrolls its own rows stay at. `End` sets rows shorter than
+    /// the view against its end, and keeps the offset at the end while rows change, as long as the user left it there.
     pub scroll_anchor: ScrollAnchor,
+    /// The scroll range of a collection that scrolls its own rows begins with empty room before the first row, as tall
+    /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
+    pub lead_room: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -402,7 +405,22 @@ impl CollectionProps {
             picks_beside_current: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
+            lead_room: false,
         }
+    }
+
+    /// The end of the view the rows stay at (`scroll_anchor`).
+    #[must_use]
+    pub const fn scroll_anchor(mut self, anchor: ScrollAnchor) -> Self {
+        self.scroll_anchor = anchor;
+        self
+    }
+
+    /// Whether the scroll range begins with a row's empty room before the first row (`lead_room`).
+    #[must_use]
+    pub const fn lead_room(mut self, on: bool) -> Self {
+        self.lead_room = on;
+        self
     }
 
     /// Whether a foreign drag resting over an unselected item selects it (`select_under_drag`).

@@ -4,7 +4,7 @@ use super::drag::Drags;
 use super::geometry::bar_track;
 use super::header::HeaderMemory;
 use super::members::Member;
-use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, Placement, Renaming, Rows, SCROLL, Scrolled, Source, key_hash, section_part};
+use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, Renaming, Rows, SCROLL, Scrolled, Source, key_hash, section_part};
 use super::{request, rows};
 use crate::contract::ValueOf;
 use crate::contract::collection::{
@@ -150,6 +150,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.anchor_at_read = self.anchor;
         self.offset_at_read = self.offset;
         self.offset_x_at_read = self.offset_x;
+        self.end_anchor = self.scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
+        self.follows_end = self.end_anchor && !stage.session::<LeftEnd>(sub(id, "left_end")).0;
         if self.scrolls {
             let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
             let taken = if self.own_wheel {
@@ -161,6 +163,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             };
             if let Some(share) = taken {
                 self.offset -= f64::from(share.scroll.y);
+                self.follows_end &= share.scroll.y == 0.0;
                 self.offset_x -= f64::from(share.scroll.x);
                 if share.zoom != 1.0
                     && let Some(about) = share.at
@@ -207,7 +210,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn geometry(&mut self, _: &C, mcx: &crate::contract::MeasureCx<'_, C>, (_, content): (Rect, Rect), rtl: bool) -> Option<Rc<dyn std::any::Any>> {
         let view = self.below_header(content);
         let clear = self.clear_of_bar(view, scroll_bar_look(mcx.tokens).thickness, rtl);
-        let offset = ScrollPos { x: self.offset_x, y: self.offset.clamp(0.0, self.max_offset(view.height())) };
+        let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
         let (_, order) = self.built(&layout, view, offset);
@@ -225,9 +228,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         let view = self.below_header(pcx.content_rect);
         let track = bar_track(view, scroll_bar_look(pcx.tokens).thickness, pcx.flow.is_rtl());
-        let content = f64::from(self.content.y).max(f64::from(view.height()));
-        self.offset = self.offset.clamp(0.0, self.max_offset(view.height()));
-        let span = ScrollSpan::new(0.0..content, self.offset..self.offset + f64::from(view.height()));
+        self.offset = self.in_range(self.offset, view.height());
+        let span = ScrollSpan::new(
+            self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
+            self.offset..self.offset + f64::from(view.height()),
+        );
         pcx.scroll(SCROLL, track, Axis::Y, span);
     }
 
@@ -245,8 +250,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             // the rows (Shift sideways).
             let view = self.below_header(cx.core.content_rect);
             let (vertical, horizontal) = (self.overflow == Axis::Y, self.content.x > view.width());
-            let max = Vec2::new((self.content.x - view.width()).max(0.0), self.max_offset(view.height()) as f32);
-            let offset = Vec2::new(self.offset_x as f32, self.offset as f32);
+            // Along y the room runs over the scroll range, from its start.
+            let (extent, along) = self.scroll_extent(view.height());
+            let max = Vec2::new((self.content.x - view.width()).max(0.0), (extent - f64::from(view.height())) as f32);
+            let offset = Vec2::new(self.offset_x as f32, along as f32);
             wheel::register(
                 &cx.core.ctx,
                 WheelTaker::new(cx.core.id, cx.core.rect)
@@ -266,10 +273,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let view = rect.height();
         let rtl = cx.core.flow.is_rtl();
         self.xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(rect.min, zoom.scale, zoom.offset));
-        let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, self.max_offset(view));
+        let before = self.offset;
+        let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = offset;
         let swallowed = self.scrolls && self.middle_scroll(comp, cx);
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        // A move of the bar, a page key, a reveal or the middle button leaves the end.
+        self.follows_end &= self.offset == before;
+        self.offset = self.in_range(self.offset, view);
         let header_held = self.header_step(cx);
         self.offset_x = self.offset_x.clamp(0.0, f64::from((self.content.x - rect.width()).max(0.0)));
         self.open_lead(comp);
@@ -673,8 +683,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         focus::register_row_groups(&ctx, id, rtl, row_groups);
         self.shown = shown_rows;
         cx.core.grid = crate::contract::GridPlace::grid(len, columns.len());
-        let size = layout.content_size();
-        self.content = Vec2::new(size.x as f32, size.y as f32);
+        self.take_extent(&layout, comp.items().lead_room);
         if self.scrolls && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
@@ -715,12 +724,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let look = scroll_bar_look(&env.tokens);
             // The rows blend into the surface they sit on.
             let background = surface_style(&env.tokens, SurfaceKind::under(own, env.surface)).fill;
-            let hidden = HiddenContent::new(self.content, rect.size(), Vec2::new(self.offset_x as f32, self.offset as f32), rtl);
+            let (extent, along) = self.scroll_extent(rect.height());
+            let hidden =
+                HiddenContent::new(Vec2::new(self.content.x, extent as f32), rect.size(), Vec2::new(self.offset_x as f32, along as f32), rtl);
             ui.painter().extend(ScrollBar::fades(rect, hidden, background));
             if self.shows_bar(rect) {
                 let track = bar_track(rect, look.thickness, rtl);
-                let content = f64::from(self.content.y);
-                let span = ScrollSpan::new(0.0..content, self.offset..self.offset + f64::from(rect.height()));
+                let least = self.min_offset(rect.height());
+                let span = ScrollSpan::new(least..least + extent, self.offset..self.offset + f64::from(rect.height()));
                 let state = cx.core.scroll_bar_state(SCROLL);
                 ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &span, &state));
             }
@@ -754,6 +765,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     (scrolled.y, scrolled.x, scrolled.anchor) = (self.offset, self.offset_x, self.anchor);
                 }
             }
+        }
+        // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
+        if self.end_anchor {
+            let end = self.max_offset(self.rows_rect(cx).height());
+            cx.core.memory.session::<LeftEnd>(sub(id, "left_end")).0 = !self.follows_end && self.offset < end - 0.5;
         }
         *cx.core.memory.session::<Lead<C::Key>>(sub(id, "lead")) = self.lead.clone();
         cx.core.memory.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.layout.clone();
@@ -837,7 +853,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         }
         let moved = Vec2::new(0.0, (self.offset - self.offset_at_read) as f32);
-        let room = (Vec2::new(0.0, self.offset as f32), Vec2::new(0.0, (self.max_offset(view.y) - self.offset) as f32));
+        let room = (Vec2::new(0.0, (self.offset - self.min_offset(view.y)) as f32), Vec2::new(0.0, (self.max_offset(view.y) - self.offset) as f32));
         // The anchor an earlier pass named is followed first: egui spreads one wheel notch's zoom over the passes of
         // several frames, and each of them lays the rows out at the zoom the pass before it stepped to.
         if let Some(shift) = lazy::follow(&mut self.anchor, &placed, moved, view, room, (false, true)) {
@@ -1019,7 +1035,7 @@ fn cell_width(ctx: &Context, item: &mut impl crate::contract::Show, ui: &Ui, col
 
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
 /// a descendant. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
-fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64, maximum: f64) -> (f64, Vec<(NavMove, MoveMods)>) {
+fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64, (least, most): (f64, f64)) -> (f64, Vec<(NavMove, MoveMods)>) {
     if let Some(range) = core.scroll_moved(SCROLL) {
         offset = range.start;
     }
@@ -1032,7 +1048,7 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
     // included (L-319); the page and end moves a control in the rows left page the rows.
     let (scrolled, mut unpaged) = crate::contract::steps::scroll_and_fallback_moves(&ctx, id, quiet);
     for (mv, mods) in scrolled {
-        let span = ScrollSpan::new(0.0..maximum + view, offset..offset + view);
+        let span = ScrollSpan::new(least..most + view, offset..offset + view);
         match craft_behavior::scroll::jump(&span, mv).filter(|_| scrolls) {
             Some(range) => offset = range.start,
             None => unpaged.push((mv, mods)),
@@ -1050,7 +1066,7 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
             }
         }
     }
-    (offset.clamp(0.0, maximum), unpaged)
+    (offset.clamp(least, most), unpaged)
 }
 
 /// Record the scrolled rows and their header at the same horizontal offset.
@@ -1182,8 +1198,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             });
         }
         self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
-        let content = layout.content_size();
-        self.content = Vec2::new(content.x as f32, content.y as f32);
+        self.take_extent(&layout, comp.items().lead_room);
         let props = comp.items();
         let row = props.row_height.of(scx);
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
@@ -1191,7 +1206,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.columns = layout.column_count() as u32;
         self.layout = Some(Arc::new(layout));
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
-        let rows = self.content.y.max(empty).max(floor);
+        let rows = (self.content.y + self.lead_room).max(empty).max(floor);
         let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
         if !(self.scrolls && room.y.is_finite()) {
             let wide = if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, ui, id, room, item, scx)) } else { self.content.x };

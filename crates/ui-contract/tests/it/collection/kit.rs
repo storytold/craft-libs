@@ -224,6 +224,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The rows stay at the view's end, with a row's empty room before the first row inside the scroll range.
+    pub fn anchored_at_end(mut self) -> Self {
+        self.items = self.items.scroll_anchor(craft_ui::contract::ScrollAnchor::End).lead_room(true);
+        self
+    }
+
     /// The arrows move the lead only.
     pub fn arrows_move_only(mut self) -> Self {
         self.items = self.items.arrows_select(false);

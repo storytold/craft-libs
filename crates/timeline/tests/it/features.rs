@@ -216,6 +216,7 @@ fn a_clip_dragged_to_another_track_of_its_kind_moves_there() {
 
     seen.borrow_mut().edits.clear();
     let alpha = clip_rect(&fixture, "alpha");
+    eprintln!("DIAG a_clip_dragged_to_another_track_of_its_kind_moves_there: video pane {:?}, rows {rows:?}", pane(&fixture, "Video"));
     fixture.drag_at(alpha.center(), vec2(0.0, rows[0].top() - NEW_TRACK_REACH - alpha.center().y));
     assert_eq!(committed(&seen.borrow()).map(|(_, new_track)| new_track), Some(true), "above the top video track a drop adds one");
 
