@@ -81,6 +81,48 @@ fn sent(embedded: bool) -> (Vec<ViewportCommand>, Option<Caption>) {
     (commands, clicked.get())
 }
 
+/// The arrow policy leaves the move band and its captions interactive in both interface directions.
+#[trial]
+fn arrow_move_band_keeps_caption_click_and_window_drag_in_both_directions() {
+    use craft_ui::contract::MoveBandCursor;
+    for direction in [craft_i18n::Direction::Ltr, craft_i18n::Direction::Rtl] {
+        let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+        let mut root = craft_ui::runtime::env::RootEnv::default().direction(direction);
+        root.values.set(MoveBandCursor::Arrow);
+        windows.root_env(root);
+        let bar = Cell::new(Rect::NOTHING);
+        let clicked = Cell::new(None);
+        let show = |ui: &mut Ui| {
+            let shown = TitleBar::new().show_titled(ui, Title::new("Document"), |_, _| {}, |_, _| {});
+            bar.set(shown.response.rect);
+            clicked.set(clicked.get().or(shown.caption_clicked));
+        };
+        windows.frame(vec![], vec![], show);
+        let settled = windows.frame(vec![], vec![], show);
+        let tree = &settled.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).unwrap().1;
+        let caption = tree.with_role(Role::BUTTON).into_iter().find(|key| tree.name_of(*key) == Some("Maximize"))
+            .and_then(|key| tree.bounds_of(key)).unwrap().center();
+        let band = bar.get().center();
+        for at in [caption, band] {
+            windows.frame(vec![moved(at)], vec![], show);
+            windows.frame(vec![], vec![], show);
+            assert_eq!(craft_ui::runtime::cursor::current(&windows.ctx), None, "arrow over {at:?} in {direction:?}");
+        }
+        windows.frame(vec![moved(caption)], vec![], show);
+        windows.frame(vec![press(caption)], vec![], show);
+        windows.frame(vec![release(caption)], vec![], show);
+        assert_eq!(clicked.get(), Some(Caption::Maximize));
+        windows.frame(vec![moved(band)], vec![], show);
+        let down = windows.frame(vec![press(band)], vec![], show);
+        let drag = windows.frame(vec![moved(band + vec2(40.0, 0.0))], vec![], show);
+        assert!(down.commands.iter().chain(&drag.commands).any(|(_, command)| matches!(command, ViewportCommand::StartDrag)), "band still starts a window drag");
+        windows.frame(vec![release(band + vec2(40.0, 0.0))], vec![], show);
+    }
+}
+
 /// A title bar in an embedded shell (an app preview in a gallery card) reports a click on its Maximize button and
 /// sends no window command for it, for a drag of its free band or for a double click on the band. The same bar in a
 /// window acts on the window.

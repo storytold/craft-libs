@@ -307,6 +307,18 @@ pub enum HeaderEdge {
     End,
 }
 
+/// The cursor over a header's move band. Apps opt in at the root; the default is `Hand`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MoveBandCursor {
+    /// Show a hand over and while dragging the band.
+    #[default]
+    Hand,
+    /// Keep the arrow over the band and its click-only controls.
+    Arrow,
+}
+
 /// A header region, filled by `Container::header`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
