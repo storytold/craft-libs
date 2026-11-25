@@ -143,7 +143,7 @@ impl BitOr for Platforms {
 #[non_exhaustive]
 pub enum Node {
     /// An item the user can choose.
-    Item(Item),
+    Item(Box<Item>),
     /// A dividing line.
     Separator,
     /// A nested menu.
