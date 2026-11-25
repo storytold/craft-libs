@@ -58,6 +58,10 @@ bitflags! {
         /// A sideways wheel zone: a plain vertical wheel under the pointer goes to the shape ahead of the vertical
         /// scroll regions inside it, as its horizontal scroll. With Cmd or Ctrl the shape is skipped.
         const WHEEL_SIDEWAYS = 262144;
+        /// A sideways wheel zone of the Cmd/Ctrl wheel: a vertical wheel with Cmd or Ctrl under the pointer goes to
+        /// the shape ahead of the vertical scroll regions inside it, as its horizontal scroll. Without them the shape is
+        /// skipped.
+        const WHEEL_SIDEWAYS_CMD = 524288;
     }
 }
 
@@ -66,8 +70,13 @@ impl Sense {
     pub const PRESS: Sense = Sense::CLICK.union(Sense::DRAG);
 
     /// The bits that make a shape register a wheel taker.
-    pub const WHEELS: Sense =
-        Sense::WHEEL.union(Sense::WHEEL_X).union(Sense::WHEEL_Y).union(Sense::WHEEL_ZOOM).union(Sense::WHEEL_ZOOMS_VIEW).union(Sense::WHEEL_SIDEWAYS);
+    pub const WHEELS: Sense = Sense::WHEEL
+        .union(Sense::WHEEL_X)
+        .union(Sense::WHEEL_Y)
+        .union(Sense::WHEEL_ZOOM)
+        .union(Sense::WHEEL_ZOOMS_VIEW)
+        .union(Sense::WHEEL_SIDEWAYS)
+        .union(Sense::WHEEL_SIDEWAYS_CMD);
 
     /// Whether a press can start on a shape with this sense.
     pub const fn takes_press(self) -> bool {

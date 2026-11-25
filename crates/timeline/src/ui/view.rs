@@ -9,18 +9,19 @@ use crate::time::{Tick, TimeRange, TimeView, VIEW_EXTENT_PAST_END};
 use crate::timecode::TimeFormat;
 use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, NavMove, PartKey, Sense, Wheel};
+use craft_ui::contract::tooltip::TipStyle;
 use craft_ui::contract::{
     Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, Name,
     Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
 use craft_ui::style::{ComponentStyle, ScrollBarLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{CornerRadius, Pos2, Rect, Response};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -158,6 +159,8 @@ const PINCH_EPSILON: f64 = 1e-4;
 const ZOOM_SETTLE: f64 = 0.0005;
 /// The room the fit leaves at the sequence's end, as a share of the width (the legacy `fit_margin`).
 const FIT_MARGIN_SHARE: f32 = 0.02;
+/// How many edge reaches (`size.hit.target`) a second the time area auto-scrolls by while a gesture runs at its edge.
+const AUTO_SCROLL_REACHES_PER_SECOND: f32 = 10.0;
 
 /// The time area's zoom commands: the keyboard path of the wheel and the bar's zoom. A key reaches the timeline that
 /// holds key focus.
@@ -204,6 +207,21 @@ pub struct TimelineViewStyle {
     marquee_edge: StyleColor,
     /// The time area's fill: the sunken surface, square and with no edge, as the headers beside it sit on the panel.
     well: StyleColor,
+    /// A hovering drop's bands and labels.
+    drop_fill: StyleColor,
+    drop_edge: StyleColor,
+}
+
+/// One shape of a hovering drop's preview the view draws over the panes (`drops::register` works them out): a band
+/// filled in the accent role, or only its label where the ghost layer already outlines it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropShape {
+    /// Where the shape stands; a zero-width rect for an insertion point, whose label stands at its top.
+    pub(crate) rect: Rect,
+    /// Filled and edged, where the ghost layer's mark does not already outline it.
+    pub(crate) fill: bool,
+    /// The label drawn at its top-left corner.
+    pub(crate) text: Option<String>,
 }
 
 /// What the panel works out from its panes in a pass and the view draws over them in the same pass, after the body.
@@ -216,8 +234,9 @@ pub struct Overlay {
     /// The rectangle of a marquee under way.
     marquee: Cell<Option<Rect>>,
     /// The tip of the running gesture and where it stands.
-    #[allow(dead_code)] // P3(timeline-w5): tl.T35
     tip: RefCell<Option<(String, Pos2)>>,
+    /// The hovering drop's shapes and the parts of its bands.
+    drop: RefCell<(Vec<DropShape>, Vec<Arc<str>>)>,
 }
 
 impl Overlay {
@@ -239,8 +258,18 @@ impl Overlay {
     /// The tip of the running gesture, `text` at the pointer's position, drawn below the pointer in the tooltip card
     /// look.
     pub fn tip(&self, text: Option<(String, Pos2)>) {
-        let _ = text;
-        todo!("tl.T35")
+        *self.tip.borrow_mut() = text;
+    }
+
+    /// A hovering drop shows `shapes` over the panes; `parts` are its bands' parts, which the view reports.
+    pub(crate) fn show_drop(&self, shapes: Vec<DropShape>, parts: Vec<Arc<str>>) {
+        *self.drop.borrow_mut() = (shapes, parts);
+    }
+
+    /// The parts of the hovering drop's bands (`DropBand::part`), in the order the rule gave them; empty with no drop
+    /// hovering.
+    pub fn drop_parts(&self) -> Vec<Arc<str>> {
+        self.drop.borrow().1.clone()
     }
 }
 
@@ -277,21 +306,20 @@ pub struct TimelineView<'a> {
     /// snap line and the marquee.
     #[prop(into)]
     overlay: Option<&'a Overlay>,
-    /// Whether the view draws its sunken time area and the horizontal bar; a [`strip`](Self::strip) view has neither.
-    full: bool,
+    /// How much chrome the view draws; [`strip`](Self::strip) and [`bar`](Self::bar) set it.
+    chrome: Chrome,
     /// What a plain wheel scrolls.
     #[prop]
-    #[allow(dead_code)] // P3(timeline-w5): tl.T31
     wheel_scroll: WheelScroll,
     /// Under [`strip`](Self::strip): keeps the horizontal bar, whose thumb ends zoom.
     #[prop(flag)]
-    #[allow(dead_code)] // P3(timeline-w5): mn.M8
     bar: bool,
     /// While true the view fits `0..end` at the top of `update`; a user zoom or scroll writes `false`, and
     /// `TimeCommand::Fit` writes `true`.
     #[prop]
-    #[allow(dead_code)] // P3(timeline-w5): mn.M8
     fitted: Option<Bind<'a, bool>>,
+    /// `TimeCommand::Fit` ran this pass.
+    fit_asked: bool,
 }
 
 /// What a plain wheel over the time area scrolls.
@@ -306,7 +334,6 @@ pub enum WheelScroll {
 }
 
 /// How much chrome a view draws.
-#[allow(dead_code)] // P3(timeline-w5): mn.M8
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Chrome {
     /// The sunken time area and the bar.
@@ -336,28 +363,92 @@ impl<'a> TimelineView<'a> {
             context_menu: false,
             anim: Anim::default(),
             overlay: None,
-            full: true,
+            chrome: Chrome::Full,
             wheel_scroll: WheelScroll::Tracks,
             bar: false,
             fitted: None,
+            fit_asked: false,
         }
         .label(label)
     }
 
-    /// Pans the view by `delta`: the horizontal part moves the start by `-dx / pps`; the vertical part is the panel's.
-    #[must_use]
-    pub fn pan(self, delta: Vec2) -> Self {
-        let _ = (self, delta);
-        todo!("tl.T34")
-    }
-
     /// A view around one strip, a ruler or a lane on its own: as wide as its room and as tall as its content, with no
-    /// sunken time area and no bar. The axis, the wheel and the keys are those of any view.
+    /// sunken time area and no bar (unless [`bar`](Self::bar)). The axis, the wheel and the keys are those of any view.
     #[must_use]
     pub fn strip(mut self) -> Self {
         self.props.sizing = Sizing::FillWidth;
-        self.full = false;
+        self.chrome = Chrome::Strip;
         self
+    }
+
+    /// The chrome the view draws: a strip with [`bar`](Self::bar) keeps the bar.
+    fn chrome(&self) -> Chrome {
+        match self.chrome {
+            Chrome::Strip if self.bar => Chrome::StripWithBar,
+            chrome => chrome,
+        }
+    }
+
+    /// Whether the view shows the horizontal bar.
+    fn shows_bar(&self) -> bool {
+        matches!(self.chrome(), Chrome::Full | Chrome::StripWithBar)
+    }
+
+    /// Whether the bound fit is on: the view fits the whole sequence each pass.
+    fn is_fitted(&mut self, cx: &mut Cx<'_, Self>) -> bool {
+        let Some(fitted) = self.fitted.as_mut() else { return false };
+        fitted.reborrow().read(cx) == Some(Mixed::Same(true))
+    }
+
+    /// Writes `on` to the bound fit when it differs.
+    fn set_fitted(&mut self, cx: &mut Cx<'_, Self>, on: bool) {
+        let Some(fitted) = self.fitted.as_mut() else { return };
+        let mut bind = fitted.reborrow();
+        let before = bind.read(cx);
+        if before == Some(Mixed::Same(on)) {
+            return;
+        }
+        let label = cx.words::<TimelineWords>().scroll_time.as_str().to_owned();
+        bind.write(cx, &EditEvent::set(before.unwrap_or(Mixed::Same(!on)), on, Arc::from(label), None));
+    }
+
+    /// `next` fitted to the whole sequence, with the room the fit leaves past its end: the one fit of
+    /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view.
+    fn fit_all(&mut self, next: &mut TimeView, width: f32) {
+        let margin = width * FIT_MARGIN_SHARE;
+        *next = TimeView::fit(TimeRange::new(Tick::ZERO, self.end), width, margin);
+        self.anim.anchor = None;
+    }
+
+    /// The time area while a gesture a descendant holds (a lane drag, a marquee, a ruler scrub) runs near one of its
+    /// ends: moves `next` toward that end by `size.hit.target × 10` points a second, the reach and rate of the
+    /// collections' own edge scroll. The press must have started in the time area, off the bar (a header drag or a
+    /// bar drag does not scroll), and have moved past the slop. The step is the pass's elapsed time, which a frame's
+    /// later passes read as zero, so a rerun pass moves nothing.
+    fn auto_scroll(&mut self, cx: &Cx<'_, Self>, next: &mut TimeView, area: Rect, bar: Option<Rect>) {
+        let frame = craft_ui::runtime::pointer::frame(&cx.ctx);
+        let Some(pos) = frame.pos else { return };
+        let Some(held) = craft_ui::runtime::pointer::held_press_in(&cx.ctx, cx.id) else { return };
+        let on_bar = bar.is_some_and(|bar| bar.contains(held.origin));
+        if !area.contains(held.origin) || on_bar || pos.distance(held.origin) <= frame.slop {
+            return;
+        }
+        let reach = frame.target;
+        let toward = if pos.x < area.left() + reach {
+            -1.0
+        } else if pos.x > area.right() - reach {
+            1.0
+        } else {
+            return;
+        };
+        // The next frame steps on while the pointer stays at the edge.
+        cx.wake_at(cx.now());
+        let elapsed = craft_ui::runtime::frame::running(&cx.ctx).map_or(0.0, |pass| pass.elapsed);
+        let step = craft_behavior::frame_step(elapsed) as f32;
+        if step > 0.0 {
+            next.scroll_by(toward * reach * AUTO_SCROLL_REACHES_PER_SECOND * step, self.end, area.width());
+            self.anim.anchor = None;
+        }
     }
 
     /// How the view follows the playhead at `playhead` while `playing`.
@@ -401,19 +492,22 @@ impl<'a> TimelineView<'a> {
         view
     }
 
-    /// The bar's span over `view` in seconds: the sequence and the room past its end, and the seconds in view.
+    /// The bar's span over `view` in seconds: the sequence and the room past its end, and the seconds in view. A thumb
+    /// end drag shows between the closest zoom's seconds and the floor's, the floor being where the whole span fits
+    /// ([`TimeView::least_zoom`]), so the bar and the wheel stop at the same zoom.
     fn span(&self, view: &TimeView, width: f32) -> ScrollSpan {
         let pps = view.points_per_second;
         let visible = view.start.seconds()..view.start.seconds() + f64::from(width) / pps;
         let content = 0.0..(self.end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds().max(visible.end);
-        ScrollSpan::new(content, visible).resize_ends(0.0..=f64::INFINITY) // P3(timeline-w5): wd.C22
+        let width = f64::from(width);
+        ScrollSpan::new(content, visible).resize_ends(width / TimeView::MAX_ZOOM..=width / TimeView::least_zoom(self.end, width as f32))
     }
 
     /// `view` zoomed by `factor` about `anchor`, which stays under the same x while the zoom eases.
     fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
         let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about(factor, anchor, width, self.end); // P3(timeline-w5): tl.T33
+        view.zoom_about(factor, anchor, width, self.end);
         self.anim.anchor = Some((anchor, x));
     }
 
@@ -427,16 +521,19 @@ impl<'a> TimelineView<'a> {
             }
             return;
         }
+        // `Time` swaps the plain and the Cmd/Ctrl wheel. The vertical wheel that scrolls time reaches the view over the
+        // panes through its sideways zone (`sense`), and the other one goes to the pane under the pointer.
+        let cmd = wheel.mods.cmd || wheel.mods.ctrl;
+        let time_first = self.wheel_scroll == WheelScroll::Time;
         let sideways = if wheel.scroll.x.abs() > wheel.scroll.y.abs() {
             Some(wheel.scroll.x)
-        } else if wheel.mods.cmd || wheel.mods.ctrl || wheel.mods.shift {
+        } else if wheel.mods.shift || cmd != time_first {
             Some(wheel.scroll.y)
         } else {
             None
         };
         if let Some(points) = sideways {
-            let moved = Tick::from_seconds_f64(f64::from(points) / next.points_per_second);
-            next.start = (next.start - moved).max(Tick::ZERO);
+            next.scroll_by(-points, self.end, width);
             self.anim.anchor = None;
         }
     }
@@ -484,9 +581,8 @@ impl<'a> TimelineView<'a> {
                 TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
                 TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
                 TimeCommand::Fit => {
-                    let margin = width * FIT_MARGIN_SHARE;
-                    *next = TimeView::fit(TimeRange::new(Tick::ZERO, self.end), width, margin);
-                    self.anim.anchor = None;
+                    self.fit_all(next, width);
+                    self.fit_asked = true;
                 }
             }
         }
@@ -511,11 +607,19 @@ impl Component for TimelineView<'_> {
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
             marquee_edge: cx.color(cx.tokens.color.accent.border),
             well: cx.color(cx.tokens.color.surface.sunken),
+            drop_fill: cx.color(cx.tokens.color.accent.soft),
+            drop_edge: cx.color(cx.tokens.color.accent.solid),
         }
     }
 
     fn sense(&self) -> Sense {
-        Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL
+        // The vertical wheel that scrolls time (plain under `Time`, Cmd/Ctrl under `Tracks`) takes it over the panes
+        // ahead of the panes' own scrolling.
+        let sideways = match self.wheel_scroll {
+            WheelScroll::Time => Sense::WHEEL_SIDEWAYS,
+            WheelScroll::Tracks => Sense::WHEEL_SIDEWAYS_CMD,
+        };
+        Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL | sideways
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, TimeView>> {
@@ -524,7 +628,7 @@ impl Component for TimelineView<'_> {
 
     /// The bar along the bottom edge, from the end of the headers to the end edge.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        if !self.full {
+        if !self.shows_bar() {
             return;
         }
         let Some(view) = cx.value().copied() else { return };
@@ -545,8 +649,16 @@ impl Component for TimelineView<'_> {
             return;
         }
         let mut next = target;
+        let fitted = self.is_fitted(cx);
+        if fitted {
+            self.fit_all(&mut next, width);
+        }
+        // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
+        // one of them changes it.
+        let before_user = next;
         let pointer = cx.response.hover_pos().unwrap_or_else(|| cx.rect.center());
-        let left = cx.flow.span(self.inset(), width).left();
+        let span = cx.flow.span(self.inset(), width);
+        let left = span.left();
         if let Some(wheel) = cx.take_wheel() {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or(pointer);
@@ -560,15 +672,26 @@ impl Component for TimelineView<'_> {
                 let shown = self.span(&target, width).visible;
                 let zoomed = ((shown.end - shown.start) - seconds).abs() > f64::EPSILON;
                 if zoomed {
-                    next.points_per_second = (f64::from(width) / seconds).clamp(TimeView::MIN_ZOOM, TimeView::MAX_ZOOM);
+                    let floor = TimeView::least_zoom(self.end, width);
+                    next.points_per_second = (f64::from(width) / seconds).clamp(floor, TimeView::MAX_ZOOM);
                 }
                 next.start = Tick::from_seconds_f64(range.start.max(0.0));
                 self.anim.anchor = None;
             }
         }
-        // Follow: while playing the view follows the playhead; a jump while stopped reveals it.
-        let mut moved = self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead);
-        if moved.is_none() && !self.playing && self.anim.seen.is_some_and(|seen| seen != self.playhead) {
+        let area = Rect::from_x_y_ranges(span.left()..=span.right(), cx.rect.y_range());
+        let bar = self.shows_bar().then(|| self.bar_track(cx.rect, cx.flow, cx.style));
+        self.auto_scroll(cx, &mut next, area, bar);
+        if self.fit_asked {
+            self.set_fitted(cx, true);
+        } else if fitted && next != before_user {
+            self.set_fitted(cx, false);
+        }
+        // Follow: while playing the view follows the playhead; a jump while stopped reveals it. A playhead outside the
+        // times a sequence can hold (a non-finite time saturates past `Tick::MAX`) moves nothing.
+        let sane = (Tick::ZERO..=Tick::MAX).contains(&self.playhead);
+        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
+        if sane && moved.is_none() && !self.playing && self.anim.seen.is_some_and(|seen| seen != self.playhead) {
             moved = next.scroll_to_reveal(self.playhead, width);
         }
         if let Some(start) = moved {
@@ -589,12 +712,15 @@ impl Component for TimelineView<'_> {
 
     /// The sunken time area under the panes, from the end of the headers to the end edge, and the bar over its bottom.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        if !self.full {
+        let chrome = self.chrome();
+        if chrome == Chrome::Full {
+            let span = cx.flow.span(self.inset(), self.width(cx.rect));
+            let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
+            ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
+        }
+        if !self.shows_bar() {
             return;
         }
-        let span = cx.flow.span(self.inset(), self.width(cx.rect));
-        let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
-        ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
         let Some(view) = cx.value().copied() else { return };
         let width = self.width(cx.rect);
         if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
@@ -606,28 +732,54 @@ impl Component for TimelineView<'_> {
         ui.draw().scroll_bar(&style.look, track, Axis::X, cx.flow.is_rtl(), &span, &cx.scroll_bar_state(BAR));
     }
 
-    /// The lines and the marquee over the panes, after the body has reported them.
+    /// The lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has
+    /// reported them.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(overlay) = self.overlay else { return };
         let Some((panes, left)) = overlay.panes.get() else { return };
         let axis = TimeAxis { view: self.shown(cx), format: self.format, end: self.end };
         let style = cx.style;
-        let draw = ui.draw();
-        for (at, color) in [(overlay.snap.get(), style.snap), (Some(self.playhead), style.playhead)] {
-            let Some(at) = at else { continue };
-            let x = axis.x_of(at, left);
-            if x >= left && x <= panes.right() {
-                draw.stroke(&PaintShape::Path(vec![Pos2::new(x, panes.top()), Pos2::new(x, panes.bottom())]), StrokeWidth::Thin, color);
+        {
+            let draw = ui.draw();
+            for (at, color) in [(overlay.snap.get(), style.snap), (Some(self.playhead), style.playhead)] {
+                let Some(at) = at else { continue };
+                let x = axis.x_of(at, left);
+                if x >= left && x <= panes.right() {
+                    draw.stroke(&PaintShape::Path(vec![Pos2::new(x, panes.top()), Pos2::new(x, panes.bottom())]), StrokeWidth::Thin, color);
+                }
+            }
+            if let Some(swept) = overlay.marquee.get().map(|swept| swept.intersect(panes)).filter(|swept| swept.is_positive()) {
+                let area = PaintShape::Rect(swept, CornerRadius::ZERO);
+                draw.fill(&area, style.marquee_fill);
+                draw.stroke(&area, StrokeWidth::Thin, style.marquee_edge);
+            }
+            // The ghost layer draws the drop's mark; the other bands and every label are drawn here, in the accent
+            // role.
+            for shape in overlay.drop.borrow().0.iter() {
+                let rect = shape.rect.intersect(panes);
+                if shape.fill && rect.is_positive() {
+                    let area = PaintShape::Rect(rect, CornerRadius::ZERO);
+                    draw.fill(&area, style.drop_fill);
+                    draw.stroke(&area, StrokeWidth::Thin, style.drop_edge);
+                }
+                if let Some(text) = shape.text.as_deref().filter(|text| !text.is_empty()) {
+                    let layout = draw.layout(&TextRun::new(text), panes.width());
+                    let at = Pos2::new(shape.rect.left().clamp(panes.left(), panes.right()), shape.rect.top().clamp(panes.top(), panes.bottom()));
+                    draw.galley(at, &layout);
+                }
             }
         }
-        if let Some(swept) = overlay.marquee.get().map(|swept| swept.intersect(panes)).filter(|swept| swept.is_positive()) {
-            let area = PaintShape::Rect(swept, CornerRadius::ZERO);
-            draw.fill(&area, style.marquee_fill);
-            draw.stroke(&area, StrokeWidth::Thin, style.marquee_edge);
+        let tip = overlay.tip.borrow().clone();
+        if let Some((text, at)) = tip {
+            let look = TipStyle::of(ui);
+            ui.clipped(panes, |ui| look.paint(ui, &text, at));
         }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if !self.shows_bar() {
+            return;
+        }
         let Some(view) = cx.value().copied() else { return };
         let width = self.width(cx.rect);
         if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
@@ -642,13 +794,14 @@ impl Component for TimelineView<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TimelineViewOutput {
-        TimelineViewOutput { view: cx.edit_response(), playhead: self.playhead_edit, context_menu: self.context_menu }
+        // The body has run by now: the overlay holds this pass's drop.
+        let drop_parts = self.overlay.map(Overlay::drop_parts).unwrap_or_default();
+        TimelineViewOutput { view: cx.edit_response(), playhead: self.playhead_edit, context_menu: self.context_menu, drop_parts }
     }
 }
 
 impl TimelineView<'_> {
     /// The bar's rect: the bottom edge of `rect`, from the end of the headers to the end edge.
-    // P3(timeline-w5): mn.M8 renames the private `bar` the new `bar` prop takes.
     fn bar_track(&self, rect: Rect, flow: craft_behavior::Flow, style: &TimelineViewStyle) -> Rect {
         let (inset, thickness) = (self.inset(), style.look.thickness);
         let span = flow.span(inset, (rect.width() - inset).max(0.0));
@@ -668,6 +821,9 @@ pub struct TimelineViewOutput {
     pub playhead: Option<EditEvent<Tick>>,
     /// The Menu key or Shift+F10 asked for the context menu.
     pub context_menu: bool,
+    /// The parts of a hovering drop's bands (`DropBand::part`), each a hover part keyed `<timeline key>.<part>` for the
+    /// control probe; empty with no drop hovering.
+    pub drop_parts: Vec<Arc<str>>,
 }
 
 impl Deref for TimelineViewOutput {

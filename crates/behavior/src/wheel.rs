@@ -353,15 +353,32 @@ pub struct WheelTaker<O> {
     /// A zoom zone: a vertical wheel over it goes to the innermost enclosing open taker of the zoom share, with
     /// `Wheel::zooms` set. A zone that takes no axis itself never takes a share.
     pub zooms_view: bool,
-    /// A sideways zone: a plain vertical wheel (no Cmd or Ctrl) goes to it ahead of the vertical scroll regions
+    /// A sideways zone, and the vertical wheel it takes: that wheel goes to it ahead of the vertical scroll regions
     /// inside it, as horizontal scroll.
-    pub sideways: bool,
+    pub sideways: Option<SidewaysWheel>,
     /// A value field: while it holds key focus it takes the field's share of the wheel wherever the pointer is
     /// (`split`).
     pub field: bool,
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
+}
+
+/// The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SidewaysWheel {
+    /// The wheel without Cmd or Ctrl.
+    Plain,
+    /// The wheel with Cmd or Ctrl.
+    Command,
+}
+
+impl SidewaysWheel {
+    /// The sideways wheel `mods` hold: [`Command`](Self::Command) with Cmd or Ctrl, else [`Plain`](Self::Plain).
+    pub const fn of(mods: Mods) -> Self {
+        if mods.cmd || mods.ctrl { SidewaysWheel::Command } else { SidewaysWheel::Plain }
+    }
 }
 
 /// The scroll left in a region, in points of wheel scroll: `positive` is what a wheel with positive `scroll` can
@@ -419,7 +436,7 @@ impl<O> WheelTaker<O> {
             notch: WheelNotch::DEFAULT,
             room: None,
             zooms_view: false,
-            sideways: false,
+            sideways: None,
             field: false,
             value: false,
         }
@@ -427,22 +444,30 @@ impl<O> WheelTaker<O> {
 
     /// The taker a shape with `sense` registers, `None` when `sense` has no wheel bit: `WHEEL` takes both scroll
     /// axes and zoom; `WHEEL_X`, `WHEEL_Y` and `WHEEL_ZOOM` take one share each and combine; `WHEEL_ZOOMS_VIEW`
-    /// makes a zoom zone.
+    /// makes a zoom zone; `WHEEL_SIDEWAYS` and `WHEEL_SIDEWAYS_CMD` make a sideways zone of the plain or the Cmd/Ctrl
+    /// wheel.
     pub fn for_sense(owner: O, rect: Rect, sense: Sense) -> Option<Self> {
         let all = sense.contains(Sense::WHEEL);
+        let sideways = if sense.contains(Sense::WHEEL_SIDEWAYS) {
+            Some(SidewaysWheel::Plain)
+        } else if sense.contains(Sense::WHEEL_SIDEWAYS_CMD) {
+            Some(SidewaysWheel::Command)
+        } else {
+            None
+        };
         let taker = WheelTaker::new(owner, rect)
             .horizontal(all || sense.contains(Sense::WHEEL_X))
             .vertical(all || sense.contains(Sense::WHEEL_Y))
             .zoom(all || sense.contains(Sense::WHEEL_ZOOM))
             .zooms_view(sense.contains(Sense::WHEEL_ZOOMS_VIEW))
-            .sideways(sense.contains(Sense::WHEEL_SIDEWAYS));
-        (taker.horizontal || taker.vertical || taker.zoom || taker.zooms_view || taker.sideways).then_some(taker)
+            .sideways(sideways);
+        (taker.horizontal || taker.vertical || taker.zoom || taker.zooms_view || taker.sideways.is_some()).then_some(taker)
     }
 
-    /// Whether a plain vertical wheel under the pointer goes to it as horizontal scroll (`Sense::WHEEL_SIDEWAYS`).
+    /// The vertical wheel under the pointer that goes to it as horizontal scroll (`WheelTaker::sideways`).
     #[must_use]
-    pub const fn sideways(mut self, on: bool) -> Self {
-        self.sideways = on;
+    pub const fn sideways(mut self, wheel: Option<SidewaysWheel>) -> Self {
+        self.sideways = wheel;
         self
     }
 
@@ -598,7 +623,9 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 /// `armed`, and a trackpad (`WheelSource::fingers`) opens a value control only then. Shift turns a
 /// vertical wheel sideways when its vertical owner is a scroll region. When the innermost open taker under `at` for the
 /// vertical share is a zoom zone, the share goes to the innermost open zoom taker enclosing it, with `Wheel::zooms`
-/// set; without one the zone is passed over. The pinch, touch zoom and rotations travel only in the zoom share, which
+/// set; without one the zone is passed over. A vertical wheel goes to the innermost open sideways zone under `at` that
+/// takes it (`WheelTaker::sideways`: plain, or with Cmd or Ctrl) ahead of the scroll regions inside it, as its vertical
+/// share. The pinch, touch zoom and rotations travel only in the zoom share, which
 /// goes by position. Shares of one owner merge.
 ///
 /// The gesture takes the first owner of its shares and the time `now`; a device `End` or `Cancel` ends it, and
@@ -691,10 +718,20 @@ fn split_at<O: Copy + PartialEq>(
     // A running gesture zooms a view by the zone only when it is that view's gesture.
     let zone_view = if latch.is_none() { zone_view } else { zone_view.filter(|view| held.is_some_and(|t| t.owner == *view && !t.vertical)) };
     let held_vertical = held.filter(|t| t.vertical);
+    // A sideways zone takes the vertical wheel it names (plain or Cmd/Ctrl) ahead of the scroll regions inside it (a
+    // timeline whose wheel scrolls time over its panes), as its `scroll.y`; a value control inside it keeps its own
+    // wheel. The other wheel passes the zone over, and the pane under the pointer takes it.
+    let held_wheel = SidewaysWheel::of(wheel.mods);
+    let sideways = (wheel.scroll.y != 0.0 && zone_view.is_none() && held_vertical.is_none())
+        .then(|| under.iter().copied().find(|t| free(t) && (t.sideways == Some(held_wheel) || (t.vertical && !t.scrolls))))
+        .flatten()
+        .filter(|t| t.sideways == Some(held_wheel))
+        .map(|t| t.owner);
     let vertical_taker = held_vertical.or_else(|| under.iter().copied().find(|t| t.vertical && free(t)));
     // Shift turns the vertical wheel sideways over a scroll region (Photoshop); a value control that takes the
     // vertical wheel keeps Shift as its modifier, and a device that already sends a sideways axis keeps it.
-    let wheel = if zone_view.is_none() && wheel.mods.shift && wheel.scroll.x == 0.0 && vertical_taker.is_some_and(|t| t.scrolls) {
+    let wheel = if zone_view.is_none() && sideways.is_none() && wheel.mods.shift && wheel.scroll.x == 0.0 && vertical_taker.is_some_and(|t| t.scrolls)
+    {
         Wheel { scroll: Vec2::new(wheel.scroll.y, 0.0), ..wheel }
     } else {
         wheel
@@ -703,6 +740,7 @@ fn split_at<O: Copy + PartialEq>(
         .then(|| {
             zone_view
                 .or(held_vertical.map(|t| t.owner))
+                .or(sideways)
                 .or_else(|| under.iter().find(|t| t.vertical && free(t) && t.has_room(true, wheel.scroll.y)).map(|t| t.owner))
         })
         .flatten();

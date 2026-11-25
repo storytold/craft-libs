@@ -1497,6 +1497,7 @@ fn run_steps(t: &mut dyn Erased, ui: &mut Ui, at: ShowAt, tip: Option<TipFn<'_>>
     }
     if !begun.sizing {
         stage.write_back();
+        crate::runtime::pointer::leave_run(&begun.ctx);
     }
 }
 
@@ -1572,6 +1573,10 @@ fn begin(t: &mut dyn Erased, ui: &Ui) -> Box<Begun> {
     let style = t.style(&ctx, &steps::style_cx(&ctx, &env, &step1));
     // 3 id
     let id = steps::id(ui, &common.id, !sizing, true, facts.style_key, facts.name);
+    // The component runs on the pass's run stack until `run_steps` ends, so a press records what it runs inside.
+    if !sizing {
+        crate::runtime::pointer::enter_run(&ctx, id);
+    }
     if recording {
         inspect::begin(&ctx, id);
         let trace = Trace::new(&ctx, id, shape, recording);

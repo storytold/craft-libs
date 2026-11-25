@@ -1,10 +1,12 @@
-//! Stories of `TimelineView`: the time area over a 30 s sequence with its bar.
+//! Stories of `TimelineView`: the time area over a 30 s sequence with its bar, the strip chromes and the wheel that
+//! scrolls time.
 
-use super::TimelineView;
+use super::{TimelineView, WheelScroll};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeView};
 use crate::timecode::TimeFormat;
-use craft_ui::contract::{ShowContainer as _, Validity};
+use crate::ui::ruler::TimelineRuler;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, Ui, Vec2};
@@ -51,5 +53,43 @@ fn view_closer_than_the_limit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         if view.points_per_second > CLOSEST_ZOOM { Validity::Refuse(Message::new("The time area cannot zoom in that far")) } else { Validity::Ok }
     };
     let out = TimelineView::new("Time", view_at.bind(view).check(not_too_close), format(), Tick::from_seconds_f64(END_SECONDS)).show(ui, |_, _| {});
+    out.output.into()
+}
+
+/// Turns the plain wheel down over the time area: a view whose wheel scrolls time moves its start.
+fn scroll_the_time_area(fixture: &mut Fixture) {
+    let at = fixture.shown().center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::wheel(-ZOOM_TURN)]);
+    fixture.idle(2);
+}
+
+/// A strip view with its zoom bar around a ruler at the start, its fit bound to the story's when `fitted`.
+fn strip_with_bar_around_a_ruler(ui: &mut Ui, data: &mut StoryData, fitted: bool) -> StoryOutput {
+    let ((view, view_at), (fit, fit_at)) = data.pair_at(("view", TimeView::new(Tick::ZERO, POINTS_PER_SECOND)), ("fitted", fitted));
+    let strip = TimelineView::new("Time", view_at.bind(view), format(), Tick::from_seconds_f64(END_SECONDS)).strip().bar();
+    let strip = if fitted { strip.fitted(fit_at.bind(fit)) } else { strip };
+    let out = strip.show(ui, |ui, _| {
+        TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+    });
+    out.output.into()
+}
+
+#[story(TimelineView<'static>, covers = [], title = "Strip with bar", drive = Drive::Custom(zoom_the_time_area))]
+fn strip_with_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip_with_bar_around_a_ruler(ui, data, false)
+}
+
+#[story(TimelineView<'static>, covers = [], title = "Strip fitted", drive = Drive::Never)]
+fn strip_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip_with_bar_around_a_ruler(ui, data, true)
+}
+
+#[story(TimelineView<'static>, covers = [], title = "Wheel scrolls time", drive = Drive::Custom(scroll_the_time_area))]
+fn wheel_scrolls_time(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (view, view_at) = data.value_at("view", TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+    let out = TimelineView::new("Time", view_at.bind(view), format(), Tick::from_seconds_f64(END_SECONDS))
+        .wheel_scroll(WheelScroll::Time)
+        .show(ui, |_, _| {});
     out.output.into()
 }
