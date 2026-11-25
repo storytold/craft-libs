@@ -11,7 +11,11 @@ fn reference(tops: &[&str], rows: &[Row]) -> MenuBar {
         let mut shown: Vec<&str> = Vec::new();
         for it in rows {
             if it.path.len() == depth {
-                out.push(if it.label == "---" { Node::Separator } else { Node::Item(craft_menu::Item::new(it.command.clone(), it.label.clone())) });
+                out.push(if it.label == "---" {
+                    Node::Separator
+                } else {
+                    Node::Item(Box::new(craft_menu::Item::new(it.command.clone(), it.label.clone())))
+                });
             } else if let Some(name) = it.path.get(depth) {
                 let name = name.as_str();
                 if shown.contains(&name) {
@@ -93,11 +97,11 @@ fn tidy_drops_edge_and_repeated_separators_and_empty_submenus_in_place() {
     let mut nodes = vec![
         Node::Separator,
         Node::Separator,
-        Node::Item(craft_menu::Item::new("a", "A")),
+        Node::Item(Box::new(craft_menu::Item::new("a", "A"))),
         Node::submenu("Empty", vec![Node::Separator]),
         Node::Separator,
         Node::Separator,
-        Node::submenu("Kept", vec![Node::Separator, Node::Item(craft_menu::Item::new("b", "B")), Node::Separator]),
+        Node::submenu("Kept", vec![Node::Separator, Node::Item(Box::new(craft_menu::Item::new("b", "B"))), Node::Separator]),
         Node::Separator,
     ];
     tidy(&mut nodes);

@@ -84,14 +84,12 @@ impl<'a> PathRow<'a> {
     }
 
     /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
-    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
     }
 
     /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
-    #[must_use]
     pub fn browse_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.browse_key = Some(key.into());
         self

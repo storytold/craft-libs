@@ -82,9 +82,10 @@ pub(super) fn run() {
     let bar = |documents: usize| {
         let mut bar = sample::sample(false, true);
         if let Some(view) = bar.menus.iter_mut().find(|m| m.role == MenuRole::View) {
-            view.children.push(Node::Item(Item::new("view.rulers", "Rulers").shortcut(sample::chord("Cmd+R"))));
-            view.children
-                .push(Node::Item(Item::new("layer.mergeVisible", "Merge Visible").alternate(Alternate::new(Mods::ALT, "layer.stampVisible"))));
+            view.children.push(Node::Item(Box::new(Item::new("view.rulers", "Rulers").shortcut(sample::chord("Cmd+R")))));
+            view.children.push(Node::Item(Box::new(
+                Item::new("layer.mergeVisible", "Merge Visible").alternate(Alternate::new(Mods::ALT, "layer.stampVisible")),
+            )));
         }
         for n in 1..documents {
             bar.documents.push(Document::new(format!("doc.{n}").as_str(), format!("Untitled-{}", n + 1)));

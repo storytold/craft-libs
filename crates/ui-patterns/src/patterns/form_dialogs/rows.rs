@@ -204,7 +204,6 @@ impl<'a> ParamRows<'a> {
 
     /// Gives each row's control the automation key `<prefix>.<param key>`; a Choice row's options and a `browse` row's
     /// path field and Browse button take the keys under it. Without a prefix no row has a key.
-    #[must_use]
     pub fn automation_prefix(mut self, prefix: impl Into<Arc<str>>) -> Self {
         self.automation_prefix = Some(prefix.into());
         self

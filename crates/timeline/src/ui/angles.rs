@@ -109,7 +109,6 @@ impl<'a> AngleGrid<'a> {
     }
 
     /// The grid's script name; its cells are keyed under it.
-    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self

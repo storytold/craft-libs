@@ -222,16 +222,16 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
         }
         None => hide.shortcut = Some(CMD_H),
     }
-    menu.push(Node::Item(hide));
+    menu.push(Node::Item(Box::new(hide)));
     let mut hide_others = Item::new(Builtin::HideOthers.command(), options.text("Hide Others"));
     hide_others.layout_shortcut = true;
     match taken(ALT_CMD_H, &[]) {
         Some(command) => clashes.push(Clash { shortcut: ALT_CMD_H, system: "Hide Others", command, resolution: "Hide Others has no shortcut" }),
         None => hide_others.shortcut = Some(ALT_CMD_H),
     }
-    menu.extend([Node::Item(hide_others), options.standard(Standard::ShowAll), Node::Separator]);
+    menu.extend([Node::Item(Box::new(hide_others)), options.standard(Standard::ShowAll), Node::Separator]);
     let mut quit = match quit {
-        Some(Node::Item(it)) => it,
+        Some(Node::Item(it)) => *it,
         _ => Item::new(Builtin::Quit.command(), "").role(ItemRole::Quit),
     };
     quit.label = options.text("Quit {app}");
@@ -246,7 +246,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             quit.shortcut = Some(CMD_Q);
         }
     }
-    menu.push(Node::Item(quit));
+    menu.push(Node::Item(Box::new(quit)));
     bar.menus.insert(0, Menu::new(options.app_name, menu).role(MenuRole::App));
 
     match taken(CMD_W, &[]) {
@@ -268,7 +268,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             }
             let resolution = if free { "Minimize moves to ⌃⌘M" } else { "Minimize has no shortcut" };
             clashes.push(Clash { shortcut: CMD_M, system: "Minimize", command, resolution });
-            Node::Item(it)
+            Node::Item(Box::new(it))
         }
         None => options.standard(Standard::Minimize),
     };
@@ -353,12 +353,12 @@ fn desktop_bar(bar: &MenuBar, target: Target, quit: Option<&'static str>, option
 
     if let Some(label) = quit {
         let mut it = match own_quit {
-            Some(Node::Item(it)) => it,
+            Some(Node::Item(it)) => *it,
             _ => Item::new(Builtin::Quit.command(), "").role(ItemRole::Quit),
         };
         it.label = options.text(label);
         it.english = Some(options.english_text(label));
-        ensure_menu(&mut bar, MenuRole::File, "File", options).children.extend([Node::Separator, Node::Item(it)]);
+        ensure_menu(&mut bar, MenuRole::File, "File", options).children.extend([Node::Separator, Node::Item(Box::new(it))]);
     }
     if let Some(s) = settings {
         let s = match s {
@@ -470,12 +470,12 @@ fn settings_node(node: Node, comma_taken: Option<CommandRef>, options: &LayoutOp
         Node::Item(mut it) => {
             it.label = options.text("Settings…");
             it.english = Some("Settings…".to_owned());
-            give(&mut it);
+            give(&mut *it);
             Node::Item(it)
         }
         Node::Submenu { mut children, role, platforms, enabled, key, .. } => {
             if let Some(Node::Item(first)) = children.iter_mut().find(|n| matches!(n, Node::Item(i) if i.enabled)) {
-                give(first);
+                give(&mut **first);
             }
             Node::Submenu { label: options.text("Settings"), english: Some("Settings".to_owned()), children, role, platforms, enabled, key }
         }

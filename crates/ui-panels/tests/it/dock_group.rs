@@ -332,7 +332,7 @@ fn an_end_placed_header_takes_at_most_its_share() {
 fn a_panel_at_a_point_is_the_top_layers_active_panel() {
     use craft_ui::docking::{DockTargets, FloatingGroup};
     use std::cell::RefCell;
-    let dock = egui::Id::new("panel_at dock");
+    let dock = egui::Id::unique("panel_at dock");
     let probes = Rc::new(RefCell::new(Vec::<Pos2>::new()));
     let answers = Rc::new(RefCell::new(Vec::<Option<usize>>::new()));
     let (asked, answered) = (Rc::clone(&probes), Rc::clone(&answers));

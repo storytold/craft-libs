@@ -759,7 +759,6 @@ pub struct PanePager {
 
 impl PanePager {
     /// Gives the previous and the next button the automation keys `back` and `next`.
-    #[must_use]
     pub fn key_buttons(mut self, back: impl Into<Arc<str>>, next: impl Into<Arc<str>>) -> Self {
         self.keys = Some((back.into(), next.into()));
         self

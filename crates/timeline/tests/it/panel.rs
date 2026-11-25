@@ -754,7 +754,7 @@ fn a_secondary_click_in_a_narrow_gap_targets_the_gap() {
         let target = context_at(&mut panel, at);
         panel.fixture.hold(Modifiers::NONE);
         let got = match target {
-            Some(ContextTarget::Edge { clip, edge, kind, .. }) if clip == ClipId(1) => Some((edge, kind)),
+            Some(ContextTarget::Edge { clip: ClipId(1), edge, kind, .. }) => Some((edge, kind)),
             _ => None,
         };
         assert_eq!(got, Some(want), "{tool:?} (no-modifier trims {no_modifier_trims}) with {mods:?}: {target:?}");

@@ -112,7 +112,7 @@ impl ThemeMenu {
 
     fn row_item(&self, row: &ThemeRow) -> Node {
         let on = matches!(&self.current, ThemeChoice::Theme { id, dark } if *id == row.id && *dark == row.dark);
-        Node::Item(Item::new(ThemeChoice::Theme { id: row.id.clone(), dark: row.dark }.command(), row.name.as_str()).radio(on))
+        Node::Item(Box::new(Item::new(ThemeChoice::Theme { id: row.id.clone(), dark: row.dark }.command(), row.name.as_str()).radio(on)))
     }
 
     /// The light rows, then the dark rows, that pass `keep`, with a separator between the groups.
@@ -127,10 +127,11 @@ impl ThemeMenu {
     /// The rows as radio items running [`THEME_COMMAND`], with the mode toggle last.
     pub fn items(&self, labels: &ThemeLabels) -> Vec<Node> {
         let system = ThemeChoice::System;
-        let mut nodes = vec![Node::Item(Item::new(system.command(), labels.system.as_str()).radio(self.current == system)), Node::Separator];
+        let mut nodes =
+            vec![Node::Item(Box::new(Item::new(system.command(), labels.system.as_str()).radio(self.current == system))), Node::Separator];
         nodes.extend(self.mode_groups(|_| true));
         nodes.push(Node::Separator);
-        nodes.push(Node::Item(Item::new(ThemeChoice::NextMode.command(), labels.toggle.as_str())));
+        nodes.push(Node::Item(Box::new(Item::new(ThemeChoice::NextMode.command(), labels.toggle.as_str()))));
         tidy(&mut nodes);
         nodes
     }
@@ -138,7 +139,7 @@ impl ThemeMenu {
     /// The rows for a quick menu: the Appearance Settings row running `settings`, then the
     /// favourite themes (see [`ThemeMenu::favorites`]), light then dark.
     pub fn favorite_items(&self, labels: &ThemeLabels, settings: CommandRef) -> Vec<Node> {
-        let mut nodes = vec![Node::Item(Item::new(settings, labels.settings.as_str())), Node::Separator];
+        let mut nodes = vec![Node::Item(Box::new(Item::new(settings, labels.settings.as_str()))), Node::Separator];
         nodes.extend(self.mode_groups(|r| self.favorites.contains(&r.id)));
         tidy(&mut nodes);
         nodes

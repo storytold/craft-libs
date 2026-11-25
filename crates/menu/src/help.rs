@@ -155,7 +155,7 @@ impl HelpMenu {
     /// The rows in the kit's order, with About tagged [`crate::ItemRole::About`].
     pub fn items(&self, labels: &HelpLabels) -> Vec<Node> {
         let app = self.app_name.as_str();
-        let row = |command: HelpCommand, label: &str| Node::Item(Item::new(command.command_id(), label));
+        let row = |command: HelpCommand, label: &str| Node::Item(Box::new(Item::new(command.command_id(), label)));
         let mut nodes = Vec::new();
         if self.help_center.is_some() {
             nodes.push(row(HelpCommand::HelpCenter, &labels.help_center.fill(&[("app", app)])));
@@ -163,7 +163,7 @@ impl HelpMenu {
         if self.keyboard_shortcuts {
             nodes.push(row(HelpCommand::KeyboardShortcuts, labels.keyboard_shortcuts.as_str()));
         }
-        nodes.extend(self.links.iter().map(|l| Node::Item(Item::new(l.id.as_str(), l.label.as_str()))));
+        nodes.extend(self.links.iter().map(|l| Node::Item(Box::new(Item::new(l.id.as_str(), l.label.as_str())))));
         if self.report_issue.is_some() {
             nodes.push(row(HelpCommand::ReportIssue, labels.report_issue.as_str()));
         }
@@ -176,7 +176,7 @@ impl HelpMenu {
         if self.system_info {
             nodes.push(row(HelpCommand::SystemInfo, labels.system_info.as_str()));
         }
-        nodes.push(Node::Item(Item::new(HelpCommand::About.command_id(), labels.about.fill(&[("app", app)])).role(ItemRole::About)));
+        nodes.push(Node::Item(Box::new(Item::new(HelpCommand::About.command_id(), labels.about.fill(&[("app", app)])).role(ItemRole::About))));
         nodes
     }
 

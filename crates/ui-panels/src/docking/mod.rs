@@ -85,6 +85,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use tree::{FrameRules, SplitHandle};
 
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>;
+
 const HANDLE: PartKey = PartKey::new("handle");
 
 /// The stable key of a panel.
@@ -277,7 +280,7 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     divider_label: Option<Label>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
-    source_key: Option<&'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>>,
+    source_key: Option<SourceKeyFn<'a, P>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
 }
