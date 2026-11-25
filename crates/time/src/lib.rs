@@ -683,6 +683,11 @@ fn parse_timecode_with_negative_policy(
     let off = 4 - nums.len();
     f4[off..].copy_from_slice(&nums);
     let [h, m, sec, fr] = f4;
+    // A drop-frame count skips the first frames of every minute but each tenth, so those labels name no frame. The
+    // raw fields decide, before any carry, so an overflowing entry such as `01;75;00;02` still counts forward.
+    if drop_frame && rate.supports_drop_frame() && nums.len() == 4 && m % 10 != 0 && sec == 0 && fr < df_params(rate).0 {
+        return Err(ParseError("not a drop-frame timecode".into()));
+    }
     let base = rate.timecode_base();
     let frames = if nums.len() == 1 && sign_char.is_some() {
         fr
@@ -903,6 +908,19 @@ mod tests {
         assert!(parse_timecode("00:-30:00:00", r, false, 0).is_err());
         assert!(parse_timecode("01:+5:00:00", r, false, 0).is_err());
         assert!(parse_timecode("00:00:-01:00", r, false, 0).is_err());
+    }
+
+    #[test]
+    fn a_skipped_drop_frame_label_is_not_a_time() {
+        let r = FrameRate::FPS_29_97;
+        for skipped in ["00;01;00;00", "00;01;00;01", "-00;01;00;00"] {
+            assert!(parse_timecode(skipped, r, true, 0).is_err(), "{skipped} names no drop-frame frame");
+        }
+        for kept in ["00;01;00;02", "00;10;00;00", "100"] {
+            assert!(parse_timecode(kept, r, true, 0).is_ok(), "{kept} is a drop-frame time");
+        }
+        // Without drop frame every label counts.
+        assert!(parse_timecode("00:01:00:00", r, false, 0).is_ok());
     }
 
     #[test]

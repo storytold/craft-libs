@@ -1,11 +1,14 @@
 //! Stories of the marker strip and the Marker dialog.
 
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
-use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
+use craft_ui::runtime::env::Label;
+use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{MarkerDialog, MarkerStrip};
+use super::{MarkerDialog, MarkerDraft, MarkerFields, MarkerStrip};
+use crate::interchange::MarkerKind;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeView};
@@ -31,7 +34,7 @@ fn point() -> Marker {
         name: "Intro".into(),
         comment: "Cut on the downbeat".into(),
         color: MarkerColor(2),
-        custom: None, // P3(timeline-w7): tl.T5
+        custom: None,
     }
 }
 
@@ -43,7 +46,7 @@ fn range() -> Marker {
         name: "Swell".into(),
         comment: "Strings rise".into(),
         color: MarkerColor(8),
-        custom: None, // P3(timeline-w7): tl.T5
+        custom: None,
     }
 }
 
@@ -80,4 +83,71 @@ fn dialog_on_a_range_marker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let dialog = data.value("dialog", MarkerDialog::new(&range(), format()));
     let _ = dialog.show(ui, &DialogStack::default());
     StoryOutput::default()
+}
+
+/// The story's link rule: an `http` or `https` address opens as typed.
+fn web_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    (text.starts_with("https://") || text.starts_with("http://")).then(|| text.to_owned())
+}
+
+/// The Review fields on `marker`, owned by a sequence, with the story's link rule.
+fn review(marker: &Marker) -> MarkerDialog {
+    MarkerDialog::new(marker, format()).fields(MarkerFields::Review).owner(Label::from("Sequence 01")).link_rule(web_address).automation_key("marker")
+}
+
+/// The label of the button that opens a Review story's dialog.
+const OPEN: &str = "Open marker";
+
+/// The dialog `build` makes, closed until the button opens it; an answer closes it and the next open starts afresh.
+fn opened_from_a_button(ui: &mut Ui, data: &mut StoryData, build: impl Fn() -> MarkerDialog) -> StoryOutput {
+    let (open, dialog) = data.value("review", (false, build()));
+    if clicked(&Button::new(OPEN).show(ui)) {
+        *open = true;
+    }
+    if *open && dialog.show(ui, &DialogStack::default()).is_some() {
+        *open = false;
+        *dialog = build();
+    }
+    StoryOutput::default()
+}
+
+/// Opens a Review story's dialog from its button.
+fn open(fixture: &mut Fixture) {
+    if let Some(button) = fixture.by_label(OPEN) {
+        fixture.click(&button).idle(4);
+    }
+}
+
+#[story(MarkerDialog, covers = [], drive = Drive::Custom(open), title = "Review point marker")]
+fn review_point_marker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    opened_from_a_button(ui, data, || {
+        let draft = MarkerDraft { author: "Editor".into(), ..MarkerDialog::new(&point(), format()).draft_value().clone() };
+        review(&point()).draft(draft)
+    })
+}
+
+#[story(MarkerDialog, covers = [], drive = Drive::Custom(open), title = "Review range Web Link with an address")]
+fn review_range_web_link(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    opened_from_a_button(ui, data, || {
+        let draft = MarkerDraft {
+            kind: MarkerKind::WebLink,
+            url: "https://example.com/notes".into(),
+            ..MarkerDialog::new(&range(), format()).draft_value().clone()
+        };
+        review(&range()).draft(draft).custom_colors(vec![(Label::from("Brand Red"), [200, 40, 40]), (Label::from("Sky"), [60, 150, 230])])
+    })
+}
+
+#[story(MarkerDialog, covers = [], drive = Drive::Custom(open), title = "Review invalid address")]
+fn review_invalid_address(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    opened_from_a_button(ui, data, || {
+        let draft = MarkerDraft { url: "notes on the shared drive".into(), ..MarkerDialog::new(&point(), format()).draft_value().clone() };
+        review(&point()).draft(draft)
+    })
+}
+
+#[story(MarkerDialog, covers = [], drive = Drive::Custom(open), title = "Review at the first marker")]
+fn review_at_the_first_marker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    opened_from_a_button(ui, data, || review(&point()).neighbours(false, true))
 }

@@ -1,7 +1,8 @@
 //! Stories of the ruler: frame, second and minute zoom with the marker strip above, a work area and cache bars, a
-//! playhead that differs across a selection, and one the check refuses.
+//! playhead that differs across a selection, one the check refuses, and a monitor's ruler with and without In and Out.
 
-use super::{RenderBarState, RenderSpan, SplitMarks, TimelineRuler, TimelineRulerResponse};
+use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, SplitMarks, TimelineRuler, TimelineRulerResponse};
+use crate::ui::DragEvent;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
@@ -74,7 +75,7 @@ fn markers() -> [Marker; 2] {
         name: name.into(),
         comment: String::new(),
         color: MarkerColor(color),
-        custom: None, // P3(timeline-w7): tl.T5
+        custom: None,
     };
     [marker(1, 6.0, 0.0, "Check this cut", 0), marker(2, 30.0, 8.0, "Music swell", 8)]
 }
@@ -130,6 +131,57 @@ fn ruler_at_second_zoom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Minutes")]
 fn ruler_at_minute_zoom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_markers(ui, data.value("minute", Demo::at(Tick::ZERO, MINUTE_ZOOM)))
+}
+
+/// A monitor's ruler over the whole sequence (or `zoom` points a second from `start`) with `marks`, the marker strip
+/// above it when `with_markers`; an In/Out drag moves the marks it reports.
+fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tick>, Option<Tick>), with_markers: bool) -> StoryOutput {
+    let ((view, marks), playhead) = data.value("monitor", ((view, marks), secs(20.0)));
+    let markers = markers();
+    in_view(ui, view, |ui| {
+        Stack::new()
+            .show(ui, |ui, _| {
+                if with_markers {
+                    MarkerStrip::new("Markers", &markers).show(ui);
+                }
+                let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(RulerLook::Monitor).in_out(*marks).show(ui);
+                if let Some(InOutDrag { grab, range, .. }) = shown.in_out.as_ref().and_then(DragEvent::value) {
+                    let out = range.end() - RATE.frame_duration();
+                    match grab {
+                        RangeGrab::Start => marks.0 = Some(range.start),
+                        RangeGrab::End => marks.1 = Some(out),
+                        _ => *marks = (Some(range.start), Some(out)),
+                    }
+                }
+                shown
+            })
+            .inner
+    })
+}
+
+/// The whole sequence across the ruler's width at the stories' room.
+fn whole_sequence() -> TimeView {
+    TimeView::new(Tick::ZERO, MINUTE_ZOOM * 2.0)
+}
+
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, no marks")]
+fn monitor_without_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    monitor(ui, data, whole_sequence(), (None, None), false)
+}
+
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, In only")]
+fn monitor_with_in_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), None), false)
+}
+
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, In and Out with markers")]
+fn monitor_with_in_out_and_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), Some(secs(40.0))), true)
+}
+
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, zoomed")]
+fn monitor_zoomed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    monitor(ui, data, TimeView::new(secs(10.0), FRAME_ZOOM), (Some(secs(11.0)), Some(secs(12.0))), false)
 }
 
 #[story(TimelineRuler<'static>, covers = [Mixed])]

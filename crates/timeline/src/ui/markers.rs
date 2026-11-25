@@ -9,8 +9,8 @@ pub use dialog::{MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDra
 use std::sync::Arc;
 
 use craft_behavior::{
-    Arrows, CancelReason, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, Input, Intent, Metrics, Mixed, NavShape, PartKey,
-    PointerButton, PressCancel, PressPhase, Roving, Sense,
+    Arrows, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, Input, Intent, Metrics, Mixed, NavShape, PartKey, PointerButton,
+    PressPhase, Roving, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
@@ -22,7 +22,7 @@ use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::clips::context_menu;
 use super::{TimeAxis, label_palette, time_axis};
@@ -164,19 +164,11 @@ struct Report {
     context: Option<MarkerId>,
 }
 
-fn cancel_reason(cancel: PressCancel) -> CancelReason {
-    match cancel {
-        PressCancel::Escape => CancelReason::Escape,
-        PressCancel::Removed => CancelReason::Removed,
-        _ => CancelReason::Blur,
-    }
-}
-
 /// A row of markers in the rect it is shown at (the ruler's marker band, a clip or layer bar): a flag pointing down
 /// at its time (the point at [`MARKER_POINT`] of the height), coloured by its label, a duration bar for range markers,
 /// the name beside it when there is room.
 ///
-/// After Effects' gestures (EffectCraft `markers_ui.rs:1`): drag moves (snapping to [`snap`](Self::snap)), Alt-drag
+/// After Effects' gestures (EffectCraft `markers_ui.rs:1`): a press reports [`MarkerEdit::Pressed`], drag moves (snapping to [`snap`](Self::snap)), Alt-drag
 /// sets the duration, Cmd-click (Ctrl-click on Windows and Linux) deletes, a double-click opens the dialog, a secondary
 /// click is reported for the app's menu (Settings, Convert, Delete). The drag is the strip's value, a [`MarkerSpan`]:
 /// one gesture from press to release, Esc cancels. With [`bin`](Self::bin) a marker dragged out of the bin at the
@@ -214,8 +206,9 @@ impl<'a> MarkerStrip<'a> {
         match self.snap {
             Some(targets) => {
                 let mut others = SnapTargets::new();
-                others.extend(targets.times().filter(|target| Some(*target) != own)); // P3(timeline-w7): tl.T3
-                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach, &[]).0 // P3(timeline-w7): tl.T4
+                others.extend(targets.times().filter(|target| Some(*target) != own));
+                // The marker's own place is filtered by value above, so no owner is skipped.
+                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach, &[]).0
             }
             None => t.max(Tick::ZERO),
         }
@@ -340,6 +333,14 @@ impl Component for MarkerStrip<'_> {
             let part = MARKER.at(marker.id.0);
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
+            // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The
+            // second press of a double click seeks again, then opens the dialog below.
+            if let PressPhase::Down { start, .. } = press.phase
+                && start.button == PointerButton::Primary
+                && !press.mods.cmd
+            {
+                report.edits.push(MarkerEdit::Pressed(marker.id));
+            }
             if press.double_pressed() {
                 report.edits.push(MarkerEdit::Open(marker.id));
             }
@@ -391,7 +392,7 @@ impl Component for MarkerStrip<'_> {
                 PressPhase::Cancel { reason, .. } => {
                     if let Some(grab) = cx.press_slot::<Grab>().take() {
                         let before = MarkerSpan::new(marker.id, grab.start, grab.length);
-                        report.span = Some(EditEvent::cancel(grab.id, cancel_reason(reason), Some(Mixed::Same(before))));
+                        report.span = Some(EditEvent::cancel(grab.id, reason.into(), Some(Mixed::Same(before))));
                     }
                 }
                 PressPhase::Release { click: true, .. } if press.mods.cmd => report.edits.push(MarkerEdit::Delete(marker.id)),
@@ -433,6 +434,8 @@ impl Component for MarkerStrip<'_> {
         let (style, rect) = (cx.style, cx.rect);
         let palette = label_palette(&cx.env);
         let tint = |color: MarkerColor| palette.0[usize::from(color.0) % palette.0.len()];
+        // A marker's own colour takes the place of its label's.
+        let paint_of = |marker: &Marker| marker.custom.map_or_else(|| tint(marker.color), |[r, g, b]| Color32::from_rgb(r, g, b));
         let dragged = cx.recall::<Pulled>().dragged;
         let height = rect.height().min(style.height);
         let draw = ui.draw();
@@ -450,7 +453,7 @@ impl Component for MarkerStrip<'_> {
             let end = (length > Tick::ZERO).then(|| axis.x_of(start + length, rect.left()));
             if let Some(end) = end {
                 let bar = Rect::from_min_max(pos2(x, rect.top()), pos2(end, rect.top() + height));
-                draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), DataColor::new(tint(marker.color).gamma_multiply(Opacity::SPAN)));
+                draw.data_fill(&PaintShape::Rect(bar, CornerRadius::ZERO), DataColor::new(paint_of(marker).gamma_multiply(Opacity::SPAN)));
             }
             if marker.name.is_empty() {
                 continue;
@@ -468,7 +471,7 @@ impl Component for MarkerStrip<'_> {
         }
         for &(marker, start, length) in &placed {
             let x = axis.x_of(start, rect.left());
-            let color = DataColor::new(tint(marker.color));
+            let color = DataColor::new(paint_of(marker));
             draw.data_fill(&PaintShape::Polygon(Self::flag(x, rect.top(), style.flag_width, height)), color);
             if length > Tick::ZERO {
                 let end = axis.x_of(start + length, rect.left());

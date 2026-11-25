@@ -1,12 +1,17 @@
 //! The Marker dialog: the draft it edits, its result and the dialog itself.
 
-use craft_ui::choice::{RadioGroup, Swatch};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_theme::variant::Tone;
+use craft_ui::buttons::Button;
+use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
+use craft_ui::contract::{Bind, Props, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft_ui::form::{Field, FieldGroup};
+use craft_ui::display::{Shade, Text};
+use craft_ui::form::{Field, FieldGroup, Help};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::Env;
+use craft_ui::runtime::open::{OpenRequest, request_open};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
 use egui::{Color32, Ui};
@@ -19,13 +24,25 @@ use super::MarkerWords;
 use crate::interchange::MarkerKind;
 use crate::markers::{Marker, MarkerColor, MarkerId, Srgb8};
 use crate::time::Tick;
-use crate::timecode::TimeFormat;
+use crate::timecode::{TimeFormat, format_time};
 use crate::ui::{TimecodeField, TimelineWords, label_palette};
 
 /// The Comments field's height in lines (EffectCraft `markers_ui.rs:151`).
 const COMMENT_ROWS: usize = 3;
-/// The sixteen label colours.
+/// The sixteen label colours. In the colour group's one index space label `n` is member `n` and custom swatch `k` is
+/// member `LABELS + k`.
 const LABELS: u8 = 16;
+
+/// The Type choices, each with its key part; `FlashCue` is no choice.
+const KINDS: [(MarkerKind, &str); 4] = [
+    (MarkerKind::Comment, "comment"),
+    (MarkerKind::Chapter, "chapter"),
+    (MarkerKind::Segmentation, "segmentation"),
+    (MarkerKind::WebLink, "webLink"),
+];
+
+/// The rule that turns a URL field's text into the address Open Link opens.
+type LinkRule = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// The marker as the dialog edits it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,11 +111,47 @@ pub enum MarkerDialogAction {
 /// Marker Color (the label swatches, one radio group), Delete, Previous and Next, and OK / Cancel. Enter in a
 /// single-line field is OK; Escape is Cancel; Tab walks the fields in the order they show. Result: a
 /// [`MarkerDialogResult`].
-#[derive(Clone, PartialEq, craft_ui::contract::Pattern)]
+///
+/// With [`MarkerFields::Review`] it adds the owner line, Author, a Range check box (off saves a duration of zero and
+/// keeps the duration shown; checked on a point marker it starts one frame long), the Type group, URL with Open Link
+/// (enabled where the [`link_rule`](Self::link_rule) gives an address; a non-empty URL it refuses shows the
+/// invalid-address line), the custom swatches after the labels with Add Color, and the start time in the title.
+/// Untouched, the draft keeps the marker's own start and duration ticks.
+#[derive(Clone, craft_ui::contract::Pattern)]
 pub struct MarkerDialog {
     id: MarkerId,
     draft: MarkerDraft,
     format: TimeFormat,
+    fields: MarkerFields,
+    custom_colors: Vec<(Label, Srgb8)>,
+    owner: Option<Label>,
+    neighbours: (bool, bool),
+    link_rule: Option<LinkRule>,
+    error: Option<Label>,
+    automation_key: Option<Arc<str>>,
+    add_color: bool,
+}
+
+// The link rule is a closure: two dialogs hold the same rule when they hold the same `Arc`.
+impl PartialEq for MarkerDialog {
+    fn eq(&self, other: &Self) -> bool {
+        let same_rule = match (&self.link_rule, &other.link_rule) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_rule
+            && self.id == other.id
+            && self.draft == other.draft
+            && self.format == other.format
+            && self.fields == other.fields
+            && self.custom_colors == other.custom_colors
+            && self.owner == other.owner
+            && self.neighbours == other.neighbours
+            && self.error == other.error
+            && self.automation_key == other.automation_key
+            && self.add_color == other.add_color
+    }
 }
 
 impl MarkerDialog {
@@ -110,79 +163,150 @@ impl MarkerDialog {
             start: marker.start,
             duration: marker.duration,
             color: marker.color,
-            ..MarkerDraft::default() // P3(timeline-w7): tl.T47
+            author: String::new(),
+            kind: MarkerKind::default(),
+            url: String::new(),
+            range: marker.is_range(),
+            custom: marker.custom,
         };
-        MarkerDialog { id: marker.id, draft, format }
+        MarkerDialog {
+            id: marker.id,
+            draft,
+            format,
+            fields: MarkerFields::Basic,
+            custom_colors: Vec::new(),
+            owner: None,
+            neighbours: (true, true),
+            link_rule: None,
+            error: None,
+            automation_key: None,
+            add_color: false,
+        }
     }
 
     /// Which fields the dialog shows.
-    pub fn fields(self, fields: MarkerFields) -> Self {
-        let _ = (self, fields);
-        todo!("tl.T46")
+    pub fn fields(mut self, fields: MarkerFields) -> Self {
+        self.fields = fields;
+        self
     }
 
     /// The draft the dialog starts from.
-    pub fn draft(self, draft: MarkerDraft) -> Self {
-        let _ = (self, draft);
-        todo!("tl.T47")
+    pub fn draft(mut self, draft: MarkerDraft) -> Self {
+        self.draft = draft;
+        self
     }
 
     /// The custom swatches the Review fields offer, each named.
-    pub fn custom_colors(self, colors: Vec<(Label, Srgb8)>) -> Self {
-        let _ = (self, colors);
-        todo!("tl.T47")
+    pub fn custom_colors(mut self, colors: Vec<(Label, Srgb8)>) -> Self {
+        self.custom_colors = colors;
+        self
     }
 
     /// The owner line of the Review fields.
-    pub fn owner(self, owner: Label) -> Self {
-        let _ = (self, owner);
-        todo!("tl.T47")
+    pub fn owner(mut self, owner: Label) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// Whether Previous and Next have a marker to go to.
-    pub fn neighbours(self, previous: bool, next: bool) -> Self {
-        let _ = (self, previous, next);
-        todo!("tl.T47")
+    pub fn neighbours(mut self, previous: bool, next: bool) -> Self {
+        self.neighbours = (previous, next);
+        self
     }
 
     /// The rule that turns the URL field's text into the address Open Link opens; `None` is an invalid address.
-    pub fn link_rule(self, rule: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
-        let _ = (self, rule);
-        todo!("tl.T47")
+    pub fn link_rule(mut self, rule: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        self.link_rule = Some(Arc::new(rule));
+        self
     }
 
     /// An error shown on the first pass.
-    pub fn error(self, error: Label) -> Self {
-        let _ = (self, error);
-        todo!("tl.T47")
+    pub fn error(mut self, error: Label) -> Self {
+        self.error = Some(error);
+        self
     }
 
     /// The key of the dialog's form and the prefix of its fields' keys.
-    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
-        let _ = (self, key);
-        todo!("tl.T47")
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Sets or clears the error line on the dialog held on the stack, as a link failure does.
     pub fn set_error(&mut self, error: Option<Label>) {
-        let _ = error;
-        todo!("tl.T47")
+        self.error = error;
     }
 
     /// Whether Add Color was pressed since the last call.
     pub fn take_add_color(&mut self) -> bool {
-        todo!("tl.T47")
+        std::mem::take(&mut self.add_color)
     }
 
-    /// Chooses `color` as the marker's custom colour.
+    /// Chooses `color` as the marker's custom colour; a colour the swatches lack joins them, named by its hex.
     pub fn choose_custom(&mut self, color: Srgb8) {
-        let _ = color;
-        todo!("tl.T47")
+        if !self.custom_colors.iter().any(|(_, listed)| *listed == color) {
+            self.custom_colors.push((Label::from(hex(color)), color));
+        }
+        self.draft.custom = Some(color);
     }
 
     /// The draft as the dialog holds it now.
     pub fn draft_value(&self) -> &MarkerDraft {
-        todo!("tl.T47")
+        &self.draft
+    }
+
+    /// The key of the dialog's part `part`; none without a dialog key.
+    fn key(&self, part: &str) -> Option<Arc<str>> {
+        self.automation_key.as_deref().map(|key| part_key(key, part))
+    }
+
+    /// The draft as it is saved: with the Review fields a range that is off lasts nothing; the Basic fields have no
+    /// Range box, so the duration says whether it is a range.
+    fn saved(&self, mut draft: MarkerDraft) -> MarkerDraft {
+        match self.fields {
+            MarkerFields::Review if !draft.range => draft.duration = Tick::ZERO,
+            MarkerFields::Review => {}
+            MarkerFields::Basic => draft.range = draft.duration > Tick::ZERO,
+        }
+        draft
+    }
+}
+
+/// `component` keyed `key` when there is one.
+fn keyed<P: Props>(component: P, key: Option<Arc<str>>) -> P {
+    match key {
+        Some(key) => component.automation_key(key),
+        None => component,
+    }
+}
+
+/// `color` as `#RRGGBB`.
+fn hex([r, g, b]: Srgb8) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// The colour group's member of the draft's colour: its custom swatch when one matches, else its label.
+fn chosen_member(draft: &MarkerDraft, customs: &[(Label, Srgb8)]) -> u16 {
+    draft
+        .custom
+        .and_then(|color| customs.iter().position(|(_, listed)| *listed == color))
+        .and_then(|k| u16::try_from(k).ok())
+        .map_or(u16::from(draft.color.0), |k| u16::from(LABELS) + k)
+}
+
+/// Sets the draft's colour from the colour group's `member`: a label clears the custom colour, a custom swatch sets it
+/// and keeps the label.
+fn choose_member(draft: &mut MarkerDraft, customs: &[(Label, Srgb8)], member: u16) {
+    match member.checked_sub(u16::from(LABELS)) {
+        None => {
+            draft.color = MarkerColor(u8::try_from(member).unwrap_or_default());
+            draft.custom = None;
+        }
+        Some(k) => {
+            if let Some((_, color)) = customs.get(usize::from(k)) {
+                draft.custom = Some(*color);
+            }
+        }
     }
 }
 
@@ -207,56 +331,169 @@ impl StackDialog for MarkerDialog {
         let env = Env::of(ui);
         let words = env.words::<MarkerWords>();
         let format = self.format;
-        let extras = [(Extra::Delete, &words.delete), (Extra::Previous, &words.previous), (Extra::Next, &words.next)];
-        let shown = FormDialog::new(words.title.clone(), Bind::bound(&mut self.draft))
+        let review = self.fields == MarkerFields::Review;
+        let (previous, next) = self.neighbours;
+        let extras = [
+            (Extra::Delete, &words.delete, "delete", true),
+            (Extra::Previous, &words.previous, "previous", previous),
+            (Extra::Next, &words.next, "next", next),
+        ];
+        let title = if review { Label::from(words.title_at.fill(&[("time", &format_time(self.draft.start, &format))])) } else { words.title.clone() };
+        let fields = FieldKeys {
+            name: self.key("name"),
+            author: self.key("author"),
+            time: self.key("time"),
+            duration: self.key("duration"),
+            comment: self.key("comment"),
+            range: self.key("range"),
+            kind: self.key("kind"),
+            kinds: KINDS.map(|(_, part)| self.key(&format!("kind.{part}"))),
+            url: self.key("url"),
+            open_link: self.key("openLink"),
+            add_color: self.key("addColor"),
+        };
+        // Preset keys use the English label names, so a key stays the same in every language.
+        let english = TimelineWords::default();
+        let presets: Vec<Option<Arc<str>>> = (0..LABELS).map(|n| self.key(&format!("preset.{}", english.label_name(MarkerColor(n))))).collect();
+        let customs: Vec<Option<Arc<str>>> = self.custom_colors.iter().map(|(_, color)| self.key(&format!("custom.{}", hex(*color)))).collect();
+        let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
             .outer_gesture(true)
-            .extra_buttons(extras.iter().map(|(_, label)| FooterButton::new((*label).clone(), DialogRole::Other)))
-            .shaped(|dialog| dialog.button_place(ButtonPlace::Side))
-            .show(ui, |ui, form, draft| {
-                let timeline_words = Env::of(ui).words::<TimelineWords>();
-                let palette = label_palette(&form.env);
-                FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
-                    Field::new(words.name.clone()).show(ui, |ui, _| {
-                        TextField::new(words.name.clone(), Bind::bound(&mut draft.name)).show(ui);
-                    });
-                    Field::new(words.time.clone()).show(ui, |ui, _| {
-                        let _ = TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format).show(ui);
-                    });
-                    Field::new(words.duration.clone()).show(ui, |ui, _| {
-                        let _ = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).show(ui);
-                    });
-                    Field::new(words.comment.clone()).show(ui, |ui, _| {
-                        TextField::new(words.comment.clone(), Bind::bound(&mut draft.comment)).lines(COMMENT_ROWS).show(ui);
-                    });
-                    Field::new(words.color.clone()).show(ui, |ui, _| {
-                        let mut chosen = draft.color.0;
-                        RadioGroup::new(words.color.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
-                                for n in 0..LABELS {
-                                    let label = MarkerColor(n);
-                                    Swatch::new(timeline_words.label_name(label).to_owned(), srgba(palette.0[usize::from(n)])).member(n).show(ui);
-                                }
-                            });
-                        });
-                        draft.color = MarkerColor(chosen);
-                    });
+            .extra_buttons(
+                extras.iter().map(|(_, label, part, enabled)| FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled)),
+            )
+            .shaped(|dialog| dialog.button_place(ButtonPlace::Side));
+        if let Some(key) = &self.automation_key {
+            dialog = dialog.automation_key(Arc::clone(key));
+        }
+        let (custom_colors, owner, error, link_rule) = (&self.custom_colors, &self.owner, &self.error, &self.link_rule);
+        let mut add_color = false;
+        let shown = dialog.show(ui, |ui, form, draft| {
+            let timeline_words = Env::of(ui).words::<TimelineWords>();
+            let palette = label_palette(&form.env);
+            FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+                if let Some(owner) = owner.as_ref().filter(|_| review) {
+                    Text::new(owner.clone()).shade(Shade::Muted).show(ui);
+                }
+                Field::new(words.name.clone()).show(ui, |ui, _| {
+                    keyed(TextField::new(words.name.clone(), Bind::bound(&mut draft.name)), fields.name.clone()).show(ui);
                 });
-                true
+                if review {
+                    Field::new(words.author.clone()).show(ui, |ui, _| {
+                        keyed(TextField::new(words.author.clone(), Bind::bound(&mut draft.author)), fields.author.clone()).show(ui);
+                    });
+                }
+                Field::new(words.time.clone()).show(ui, |ui, _| {
+                    let _ = keyed(TimecodeField::new(words.time.clone(), Bind::bound(&mut draft.start), format), fields.time.clone()).show(ui);
+                });
+                if review {
+                    // Checking Range on a point marker makes it one frame long at the format's rate; unchecking keeps
+                    // the duration, so checking again gives it back.
+                    let range = keyed(Checkbox::new(Bind::bound(&mut draft.range)).label(words.range.clone()), fields.range.clone()).show(ui);
+                    if range.events.committed() == Some(&true) && draft.duration <= Tick::ZERO {
+                        draft.duration = format.rate.frame_duration();
+                    }
+                }
+                Field::new(words.duration.clone()).show(ui, |ui, _| {
+                    let field = TimecodeField::new(words.duration.clone(), Bind::bound(&mut draft.duration), format).enabled(!review || draft.range);
+                    let _ = keyed(field, fields.duration.clone()).show(ui);
+                });
+                if review {
+                    Field::new(words.kind.clone()).show(ui, |ui, _| {
+                        keyed(RadioGroup::new(words.kind.clone(), Bind::bound(&mut draft.kind)), fields.kind.clone()).show(ui, |ui, _| {
+                            let names = [&words.kind_comment, &words.kind_chapter, &words.kind_segmentation, &words.kind_web_link];
+                            for (((kind, _), name), key) in KINDS.into_iter().zip(names).zip(fields.kinds.iter()) {
+                                let _ = keyed(Radio::new(kind).label(name.clone()), key.clone()).show(ui);
+                            }
+                        });
+                    });
+                }
+                Field::new(words.comment.clone()).show(ui, |ui, _| {
+                    keyed(TextField::new(words.comment.clone(), Bind::bound(&mut draft.comment)).lines(COMMENT_ROWS), fields.comment.clone())
+                        .show(ui);
+                });
+                if review {
+                    let address = link_rule.as_ref().and_then(|rule| rule(draft.url.as_str()));
+                    let invalid = address.is_none() && !draft.url.trim().is_empty();
+                    let mut url = Field::new(words.url.clone());
+                    if invalid {
+                        url = url.help(Help::Status(Tone::Bad, words.invalid_url.clone()));
+                    }
+                    url.show(ui, |ui, _| {
+                        keyed(TextField::new(words.url.clone(), Bind::bound(&mut draft.url)), fields.url.clone()).show(ui);
+                    });
+                    // A click arrives in the pass that has the frame's input only, so the request is queued once.
+                    let open = keyed(Button::new(words.open_link.clone()).enabled(address.is_some()), fields.open_link.clone()).show(ui);
+                    if clicked(&open)
+                        && let Some(url) = address
+                    {
+                        request_open(ui.ctx(), OpenRequest::Url { url, new_tab: true });
+                    }
+                }
+                Field::new(words.color.clone()).show(ui, |ui, _| {
+                    let before = chosen_member(draft, custom_colors);
+                    let mut chosen = before;
+                    RadioGroup::new(words.color.clone(), Bind::bound(&mut chosen)).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            for n in 0..LABELS {
+                                let label = MarkerColor(n);
+                                let swatch = Swatch::new(timeline_words.label_name(label).to_owned(), srgba(palette.0[usize::from(n)]));
+                                keyed(swatch, presets[usize::from(n)].clone()).member(u16::from(n)).show(ui);
+                            }
+                            if review {
+                                for (k, ((name, [r, g, b]), key)) in custom_colors.iter().zip(&customs).enumerate() {
+                                    let member = u16::from(LABELS).saturating_add(u16::try_from(k).unwrap_or(u16::MAX));
+                                    let swatch = Swatch::new(name.clone(), srgba(Color32::from_rgb(*r, *g, *b)));
+                                    keyed(swatch, key.clone()).member(member).show(ui);
+                                }
+                            }
+                        });
+                    });
+                    // Only a pick changes the colour, so a custom colour the swatches lack stays until one is picked.
+                    if chosen != before {
+                        choose_member(draft, custom_colors, chosen);
+                    }
+                    if review && clicked(&keyed(Button::new(words.add_color.clone()), fields.add_color.clone()).show(ui)) {
+                        add_color = true;
+                    }
+                });
+                if let Some(error) = error {
+                    Text::new(error.clone()).tone(Tone::Bad).show(ui);
+                }
             });
+            true
+        });
+        if add_color {
+            self.add_color = true;
+        }
         let answer = |action| Some(DialogResult::Ok(MarkerDialogResult { marker: self.id, action }));
-        if let Some((extra, _)) = shown.picked.and_then(|at| extras.get(at.checked_sub(2)?)) {
+        if let Some((extra, ..)) = shown.picked.and_then(|at| extras.get(at.checked_sub(2)?)) {
             return match extra {
                 Extra::Delete => answer(MarkerDialogAction::Delete),
-                Extra::Previous => answer(MarkerDialogAction::SaveAndPrevious(self.draft.clone())),
-                Extra::Next => answer(MarkerDialogAction::SaveAndNext(self.draft.clone())),
+                Extra::Previous => answer(MarkerDialogAction::SaveAndPrevious(self.saved(self.draft.clone()))),
+                Extra::Next => answer(MarkerDialogAction::SaveAndNext(self.saved(self.draft.clone()))),
             };
         }
         match (shown.accepted, shown.closed) {
-            (Some(draft), _) => answer(MarkerDialogAction::Save(draft)),
+            (Some(draft), _) => answer(MarkerDialogAction::Save(self.saved(draft))),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
+}
+
+/// The keys of the dialog's fields for one pass; each none without a dialog key.
+struct FieldKeys {
+    name: Option<Arc<str>>,
+    author: Option<Arc<str>>,
+    time: Option<Arc<str>>,
+    duration: Option<Arc<str>>,
+    comment: Option<Arc<str>>,
+    range: Option<Arc<str>>,
+    kind: Option<Arc<str>>,
+    kinds: [Option<Arc<str>>; 4],
+    url: Option<Arc<str>>,
+    open_link: Option<Arc<str>>,
+    add_color: Option<Arc<str>>,
 }
 
 /// `color` as the theme's colour type.

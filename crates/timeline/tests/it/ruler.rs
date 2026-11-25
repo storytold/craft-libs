@@ -1,14 +1,22 @@
 //! The ruler: a plain wheel over it zooms the timeline about the pointer, whether or not the ruler has focus, and its
-//! split-edit marks sit under the tick labels.
+//! split-edit marks sit under the tick labels. Its ticks, its scrub, the work-area bar's menu and the monitor look's
+//! In/Out drags; the marker strip's press and the Marker dialog's Review fields.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_timeline::ui::{SplitMarks, TimelineRuler, TimelineView};
-use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView};
+use craft_theme::{Contrast, Mode, TypeRole};
+use craft_timeline::interchange::MarkerKind;
+use craft_timeline::ui::{
+    DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerStrip, MarkerWords, RangeGrab, RulerLook,
+    SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
+};
+use craft_timeline::{FrameRate, Marker, MarkerId, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 
 const POINTS_PER_SECOND: f64 = 40.0;
 
@@ -77,4 +85,420 @@ fn split_edit_marks_sit_under_the_tick_labels_video_above_audio() {
         assert!(mark.top() >= ruler.center().y, "the {name} mark {mark:?} sits under the tick labels of {ruler:?}");
     }
     assert!(video.center().y < audio.center().y, "the video mark {video:?} sits above the audio mark {audio:?}");
+}
+
+fn secs(s: f64) -> Tick {
+    Tick::from_seconds_f64(s)
+}
+
+/// The height of a label line the tick trial lays its ladder out for: the ruler's caption line in the suite's theme.
+fn label_line() -> f32 {
+    craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard).typography.get(TypeRole::Caption).line_height
+}
+
+/// The width of the view the tick trial lays ticks over.
+const WIDTH: f32 = 600.0;
+
+/// The tick stride is the same all along the ruler at every rate and zoom, the labels stand on whole label steps that
+/// are whole numbers of tick steps, and a damaged rate or zoom still gives such strides (or no ticks) without a panic.
+#[trial]
+fn labels_fall_on_ticks_at_every_rate_and_zoom_even_damaged_ones() {
+    let line = label_line();
+    let damaged = [FrameRate { num: 0, den: 1 }, FrameRate { num: -24, den: 1 }, FrameRate { num: 24, den: 0 }];
+    for rate in FrameRate::COMMON.into_iter().chain(damaged) {
+        let mut labelled = false;
+        for frame_points in [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 8.0, 20.0, 400.0] {
+            let points_per_second = frame_points * rate.sane().as_f64();
+            let axis = TimeAxis { view: TimeView::new(secs(7.3), points_per_second), format: TimeFormat::timecode(rate), end: secs(3600.0) };
+            let ticks = ruler_ticks(&axis, WIDTH, ruler_ladder(rate.sane().timecode_base(), line));
+            let what = format!("{rate:?} at {frame_points} pt a frame");
+            assert!(ticks.len() >= 2, "{what}: the view holds ticks");
+            let frames: Vec<i64> = ticks.iter().map(|tick| rate.frame_at(tick.at)).collect();
+            let stride = frames[1] - frames[0];
+            assert!(stride >= 1, "{what}: the ticks go forward, {frames:?}");
+            assert!(frames.windows(2).all(|pair| pair[1] - pair[0] == stride), "{what}: one tick stride, {frames:?}");
+            let labels: Vec<i64> = ticks.iter().zip(&frames).filter(|(tick, _)| tick.label.is_some()).map(|(_, frame)| *frame).collect();
+            labelled |= !labels.is_empty();
+            if let [first, second, ..] = labels[..] {
+                let step = second - first;
+                assert!(labels.windows(2).all(|pair| pair[1] - pair[0] == step), "{what}: one label stride, {labels:?}");
+                assert_eq!(step % stride, 0, "{what}: a label step is whole tick steps, ticks {stride}, labels {step}");
+                assert!(labels.iter().all(|frame| frame % step == 0), "{what}: the labels stand on whole label steps, {labels:?}");
+                let gap = step as f64 * frame_points;
+                assert!(
+                    gap >= stride as f64 * frame_points && gap > f64::from(line),
+                    "{what}: labels {gap} pt apart, no closer than ticks, wider than a line"
+                );
+            }
+        }
+        assert!(labelled, "{rate:?}: some zoom labels the ruler");
+    }
+    // A damaged zoom draws no ticks rather than a ruler of nonsense.
+    for points_per_second in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        let axis = TimeAxis { view: TimeView::new(secs(1.0), points_per_second), format: TimeFormat::timecode(FrameRate::FPS_24), end: secs(60.0) };
+        assert!(ruler_ticks(&axis, WIDTH, ruler_ladder(24, line)).is_empty(), "{points_per_second} pt a second gives no ticks");
+    }
+    // A rate the ladder cannot multiply still gives strides that divide.
+    let (tick, label) = ruler_ladder(i64::MAX, line).steps(1.0);
+    assert!(tick >= 1 && label >= 1 && label % tick == 0, "an unrepresentable rate: tick {tick}, label {label}");
+}
+
+/// What a ruler trial sets up: the look, the marks, the work area and where the playhead starts.
+#[derive(Clone, Copy, Default)]
+struct Setup {
+    look: RulerLook,
+    in_out: (Option<Tick>, Option<Tick>),
+    work_area: Option<TimeRange>,
+    playhead: Tick,
+}
+
+/// What the ruler reported, in the order of the passes.
+#[derive(Default)]
+struct Seen {
+    context: Vec<Tick>,
+    work_area: Vec<DragEvent<TimeRange>>,
+    in_out: Vec<DragEvent<InOutDrag>>,
+}
+
+/// A ruler as `Setup` gives inside a strip view over 60 s at 30 fps, its playhead bound and its reports kept.
+struct Ruler {
+    fixture: Fixture,
+    playhead: Rc<RefCell<Tick>>,
+    seen: Rc<RefCell<Seen>>,
+}
+
+fn ruler_with(setup: Setup) -> Ruler {
+    let playhead = Rc::new(RefCell::new(setup.playhead));
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let (bound, report) = (playhead.clone(), seen.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut playhead = bound.borrow_mut();
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+            let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(setup.look).in_out(setup.in_out);
+            let ruler = match setup.work_area {
+                Some(area) => ruler.work_area(area),
+                None => ruler,
+            };
+            let out = ruler.show(ui);
+            let mut seen = report.borrow_mut();
+            seen.context.extend(out.context);
+            seen.work_area.extend(out.work_area);
+            seen.in_out.extend(out.in_out);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    Ruler { fixture, playhead, seen }
+}
+
+impl Ruler {
+    fn rect(&self) -> Rect {
+        self.fixture.by_label("Time ruler").expect("the ruler").rect
+    }
+
+    /// The point over time `t`, `above` points over the ruler's bottom edge.
+    fn at(&self, t: Tick, above: f32) -> Pos2 {
+        let rect = self.rect();
+        pos2(rect.left() + (t.seconds() * POINTS_PER_SECOND) as f32, rect.bottom() - above)
+    }
+
+    fn playhead(&self) -> Tick {
+        *self.playhead.borrow()
+    }
+
+    /// The In/Out drags that ended with a value.
+    fn in_out_commits(&self) -> Vec<InOutDrag> {
+        self.seen.borrow().in_out.iter().filter_map(|event| if let DragEvent::Commit(drag) = event { Some(drag.clone()) } else { None }).collect()
+    }
+
+    fn forget(&self) {
+        *self.seen.borrow_mut() = Seen::default();
+    }
+}
+
+/// Escape during a scrub puts the playhead back where it was before the press, and the release after it changes
+/// nothing.
+#[trial]
+fn escape_during_a_scrub_gives_back_the_time_it_began_at() {
+    let began = secs(5.0);
+    let mut ruler = ruler_with(Setup { playhead: began, ..Setup::default() });
+    let from = ruler.at(secs(10.0), ruler.rect().height() / 2.0);
+    ruler.fixture.drag_hold_at(from, vec2(100.0, 0.0));
+    assert_ne!(ruler.playhead(), began, "the scrub moved the playhead");
+    ruler.fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(ruler.playhead(), began, "Escape gave back the time the scrub began at");
+    ruler.fixture.release_at(from + vec2(100.0, 0.0));
+    assert_eq!(ruler.playhead(), began, "the release after Escape scrubs nothing");
+}
+
+/// A secondary click on the work-area bar reports the time under it for the ruler's menu, as one on the strip does; a
+/// primary click there reports none, and neither drags the work area.
+#[trial]
+fn a_secondary_click_on_the_work_area_bar_reports_the_ruler_context() {
+    let mut ruler = ruler_with(Setup { work_area: Some(TimeRange::from_bounds(secs(2.0), secs(10.0))), ..Setup::default() });
+    let left = ruler.rect().left();
+    let bar = ruler.fixture.by_label("Work Area").expect("the work-area bar").rect;
+    let at = bar.center();
+    ruler.fixture.frame(vec![pointer::moved(at)]);
+    ruler.fixture.frame(vec![pointer::secondary(at, true)]);
+    ruler.fixture.frame(vec![pointer::secondary(at, false)]);
+    ruler.fixture.frame(Vec::new());
+    let under = f64::from(at.x - left) / POINTS_PER_SECOND;
+    let context = ruler.seen.borrow().context.last().copied();
+    assert!(context.is_some_and(|t| (t.seconds() - under).abs() < 0.05), "the bar reports {context:?} for the menu, the pointer is at {under} s");
+    assert!(ruler.seen.borrow().work_area.is_empty(), "a secondary click drags no work area");
+
+    ruler.forget();
+    ruler.fixture.advance(1.0);
+    ruler.fixture.click_at(at);
+    assert!(ruler.seen.borrow().context.is_empty(), "a primary click on the bar asks for no menu");
+}
+
+/// The monitor look: an end drags only where its mark is set and the band only with both set, each by the shared range
+/// rule; a click with no drag moves no mark; the playhead's head wins over an end under it and scrubs without editing
+/// marks; Escape cancels an end drag.
+#[trial]
+fn monitor_in_out_ends_drag_only_where_set_and_the_playhead_head_wins() {
+    let (mark_in, mark_out) = (secs(4.0), secs(12.0));
+    let frame = FrameRate::FPS_30.frame_duration();
+    let monitor = |in_out, playhead| ruler_with(Setup { look: RulerLook::Monitor, in_out, playhead, ..Setup::default() });
+    let named = |ruler: &Ruler, name: &str| ruler.fixture.tree().keys().into_iter().any(|key| ruler.fixture.tree().name_of(key) == Some(name));
+
+    // In alone: its end and nothing else.
+    let mut ruler = monitor((Some(mark_in), None), Tick::ZERO);
+    assert!(named(&ruler, "In Point"), "the set In has an end");
+    assert!(!named(&ruler, "Out Point") && !named(&ruler, "In to Out"), "no Out end and no band without Out");
+    let in_end = ruler.at(mark_in, 2.0);
+    ruler.fixture.click_at(in_end);
+    assert!(ruler.seen.borrow().in_out.is_empty(), "a click with no drag moves no mark");
+    ruler.fixture.advance(1.0);
+    ruler.fixture.drag_at(in_end, vec2(40.0, 0.0));
+    let commits = ruler.in_out_commits();
+    let last = commits.last().expect("the In drag ended with a range");
+    assert_eq!(last.grab, RangeGrab::Start, "the press took the In end");
+    assert!(last.range.start > mark_in, "the In end moved later: {last:?}");
+    ruler.forget();
+    ruler.fixture.advance(1.0);
+    ruler.fixture.drag_at(ruler.at(secs(8.0), 2.0), vec2(40.0, 0.0));
+    assert!(
+        ruler.seen.borrow().in_out.iter().all(|event| event.value().is_none_or(|drag| drag.grab != RangeGrab::Move)),
+        "no band moves with Out unset"
+    );
+
+    // Both set: the band moves both, keeping the span.
+    let mut ruler = monitor((Some(mark_in), Some(mark_out)), Tick::ZERO);
+    assert!(named(&ruler, "In Point") && named(&ruler, "Out Point") && named(&ruler, "In to Out"), "both ends and the band");
+    let span = TimeRange::from_bounds(mark_in, mark_out + frame);
+    ruler.fixture.drag_at(ruler.at(secs((mark_in.seconds() + mark_out.seconds()) / 2.0), 2.0), vec2(40.0, 0.0));
+    let commits = ruler.in_out_commits();
+    let last = commits.last().expect("the band drag ended with a range");
+    assert_eq!(last.grab, RangeGrab::Move, "the press took the band");
+    assert!(last.range.start > span.start && last.range.duration == span.duration, "the band moved whole: {last:?} from {span:?}");
+
+    // Escape during an end drag cancels it.
+    ruler.forget();
+    ruler.fixture.advance(1.0);
+    let out_end = ruler.at(span.end(), 2.0);
+    ruler.fixture.drag_hold_at(out_end, vec2(40.0, 0.0));
+    assert!(!ruler.seen.borrow().in_out.is_empty(), "the Out end drag runs");
+    ruler.fixture.key(Key::Escape, Modifiers::NONE);
+    ruler.fixture.release_at(out_end + vec2(40.0, 0.0));
+    assert!(ruler.seen.borrow().in_out.iter().any(|event| matches!(event, DragEvent::Cancel)), "Escape cancelled the drag");
+    assert!(ruler.in_out_commits().is_empty(), "the cancelled drag commits nothing");
+
+    // The head over an end: the press scrubs and edits no mark, at In and at the band's Out end.
+    for (under, by) in [(mark_in, 40.0), (span.end(), -40.0)] {
+        let mut ruler = monitor((Some(mark_in), Some(mark_out)), under);
+        ruler.fixture.drag_at(ruler.at(under, 2.0), vec2(by, 0.0));
+        assert!(ruler.seen.borrow().in_out.is_empty(), "the head took the press over the end at {under:?}");
+        assert!((ruler.playhead() > under) == (by > 0.0) && ruler.playhead() != under, "the head scrubbed from {under:?} to {:?}", ruler.playhead());
+    }
+}
+
+/// A marker strip over `markers` inside a strip view, its edits kept; with `rerun` set each frame runs a second pass.
+struct Strip {
+    fixture: Fixture,
+    edits: Rc<RefCell<Vec<MarkerEdit>>>,
+    rerun: Rc<Cell<bool>>,
+}
+
+fn strip(markers: Vec<Marker>) -> Strip {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (kept, again) = (edits.clone(), rerun.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the pass again");
+        }
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).show(ui);
+            kept.borrow_mut().extend(out.edits);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0));
+    fixture.settle();
+    Strip { fixture, edits, rerun }
+}
+
+impl Strip {
+    fn pressed(&self) -> Vec<MarkerId> {
+        self.edits.borrow().iter().filter_map(|edit| if let MarkerEdit::Pressed(id) = edit { Some(*id) } else { None }).collect()
+    }
+}
+
+/// A primary press on a marker reports it on the press, once even when the frame runs a second pass, and not again
+/// on the release; of two markers at one place the later in the list takes the press; a Cmd-click deletes instead.
+#[trial]
+fn a_press_on_a_marker_reports_it_and_the_later_of_overlapping_markers_takes_it() {
+    let marker = |id: u64, name: &str| Marker { id: MarkerId(id), start: secs(3.0), name: name.into(), ..Marker::default() };
+    let mut strip = strip(vec![marker(9, "First"), marker(10, "Second")]);
+    let rect = strip.fixture.by_label("Markers").expect("the strip").rect;
+    let at = pos2(rect.left() + 3.0 * POINTS_PER_SECOND as f32, rect.center().y);
+    strip.fixture.frame(vec![pointer::moved(at)]);
+    strip.rerun.set(true);
+    strip.fixture.frame(vec![pointer::press(at)]);
+    assert_eq!(strip.fixture.passes(), 2, "the press frame ran a second pass");
+    strip.rerun.set(false);
+    assert_eq!(strip.pressed(), vec![MarkerId(10)], "the press, before its release, reported the later marker once");
+    strip.fixture.frame(vec![pointer::release(at)]);
+    strip.fixture.frame(Vec::new());
+    assert_eq!(strip.pressed(), vec![MarkerId(10)], "the release reports no second press");
+
+    strip.edits.borrow_mut().clear();
+    strip.fixture.advance(1.0);
+    strip.fixture.hold(Modifiers::COMMAND);
+    strip.fixture.click_at(at);
+    strip.fixture.hold(Modifiers::NONE);
+    let edits = strip.edits.borrow().clone();
+    assert!(edits.contains(&MarkerEdit::Delete(MarkerId(10))), "Cmd-click deletes: {edits:?}");
+    assert!(strip.pressed().is_empty(), "Cmd-click seeks to no marker: {edits:?}");
+}
+
+/// The Marker dialog on the stack, its answers kept; with `rerun` set each frame runs a second pass.
+struct Dialog {
+    fixture: Fixture,
+    answers: Rc<RefCell<Vec<Option<MarkerDialogAction>>>>,
+    rerun: Rc<Cell<bool>>,
+}
+
+fn dialog(marker_dialog: MarkerDialog) -> Dialog {
+    let held = Rc::new(RefCell::new(marker_dialog));
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let (kept, again) = (answers.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the pass again");
+        }
+        if let Some(answer) = held.borrow_mut().show(ui, &DialogStack::default()) {
+            kept.borrow_mut().push(answer.ok().map(|result| result.action));
+        }
+    });
+    fixture.room(vec2(900.0, 900.0));
+    fixture.settle();
+    Dialog { fixture, answers, rerun }
+}
+
+impl Dialog {
+    /// Clicks the control named `name`, a second after the last click so two clicks are never a double click.
+    fn press(&mut self, name: &str) {
+        self.fixture.advance(1.0);
+        let target = self.fixture.by_label(name).unwrap_or_else(|| panic!("a control named {name}"));
+        self.fixture.click(&target).settle();
+    }
+
+    /// The draft OK saved.
+    fn saved(&mut self) -> MarkerDraft {
+        self.press("OK");
+        match self.answers.borrow().last() {
+            Some(Some(MarkerDialogAction::Save(draft))) => draft.clone(),
+            other => panic!("OK saves the draft, the dialog answered {other:?}"),
+        }
+    }
+
+    /// Whether the invalid-address line shows.
+    fn says_invalid(&self) -> bool {
+        let words = MarkerWords::default();
+        self.fixture.texts().iter().any(|run| run.text == words.invalid_url.as_str())
+    }
+}
+
+/// The Review fields on `marker`, in `format`, with the link rule that takes `http` and `https` addresses.
+fn review(marker: &Marker, format: TimeFormat) -> MarkerDialog {
+    let web = |text: &str| Some(text.trim()).filter(|text| text.starts_with("https://") || text.starts_with("http://")).map(str::to_owned);
+    MarkerDialog::new(marker, format).fields(MarkerFields::Review).link_rule(web)
+}
+
+/// Range checked on a point marker starts it one frame long at the format's rate: at 119.88 fps one frame of that
+/// rate, not one frame of its 120 fps timecode base.
+#[trial]
+fn a_range_checked_on_a_point_marker_starts_one_frame_long() {
+    let rate = FrameRate::FPS_119_88;
+    let point = Marker { id: MarkerId(1), start: secs(1.0), ..Marker::default() };
+    let mut dialog = dialog(review(&point, TimeFormat::timecode(rate)));
+    dialog.press("Range");
+    let saved = dialog.saved();
+    assert!(saved.range, "the range is checked");
+    assert_eq!(saved.duration, rate.frame_duration(), "one frame at the format's rate");
+    assert_ne!(saved.duration, FrameRate::FPS_120.frame_duration(), "not one frame of the timecode base");
+}
+
+/// Range off saves a point and keeps the duration, so checking it again gives the duration back; the URL survives a
+/// change of type.
+#[trial]
+fn a_review_dialog_saves_a_point_when_range_is_off_and_gives_the_duration_back_when_it_is_checked_again() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let span = Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() };
+
+    let mut off = dialog(review(&span, format));
+    off.press("Range");
+    let saved = off.saved();
+    assert!(!saved.range && saved.duration == Tick::ZERO, "range off saves a point: {saved:?}");
+
+    let mut again = dialog(review(&span, format));
+    again.press("Range");
+    again.press("Range");
+    let saved = again.saved();
+    assert!(saved.range && saved.duration == span.duration, "checked again, the duration is back: {saved:?}");
+
+    let url = "https://example.com/cut";
+    let draft = MarkerDraft { kind: MarkerKind::WebLink, url: url.into(), ..MarkerDialog::new(&span, format).draft_value().clone() };
+    let mut kind = dialog(review(&span, format).draft(draft));
+    kind.press("Chapter");
+    let saved = kind.saved();
+    assert!(saved.kind == MarkerKind::Chapter && saved.url == url, "the type changed and the URL stayed: {saved:?}");
+}
+
+/// Open Link asks for the address the link rule gives, once per click even when the frame runs a second pass; where
+/// the rule gives none it asks for nothing, and a non-empty URL it refuses shows the invalid-address line.
+#[trial]
+fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_open_once() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(3), start: secs(1.0), ..Marker::default() };
+    let with_url = |url: &str| {
+        let draft = MarkerDraft { url: url.into(), ..MarkerDialog::new(&point, format).draft_value().clone() };
+        dialog(review(&point, format).draft(draft))
+    };
+
+    let url = "https://example.com/notes";
+    let mut valid = with_url(url);
+    assert!(!valid.says_invalid(), "an address the rule takes is valid");
+    valid.rerun.set(true);
+    valid.press("Open Link");
+    assert_eq!(valid.fixture.passes(), 2, "the click's frames ran a second pass");
+    assert_eq!(valid.fixture.opened(), [OpenRequest::Url { url: url.into(), new_tab: true }], "one open, in a new tab");
+
+    let mut refused = with_url("notes on the shared drive");
+    assert!(refused.says_invalid(), "a refused URL shows the invalid-address line");
+    refused.press("Open Link");
+    assert!(refused.fixture.opened().is_empty(), "Open Link asks for nothing without an address");
+
+    let mut empty = with_url("");
+    assert!(!empty.says_invalid(), "an empty URL is no invalid address");
+    empty.press("Open Link");
+    assert!(empty.fixture.opened().is_empty(), "Open Link asks for nothing with no URL");
 }
