@@ -223,11 +223,6 @@ fn a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_c
         fn step(rig: &mut Rig, at: Pos2, modifiers: Modifiers) -> (bool, bool) {
             let (start, row) = (rig.shown().start, rig.row_top(ROW));
             rig.turn(at, DOWN, modifiers);
-            eprintln!(
-                "DIAG a_modified_wheel_scrolls_time_or_zooms_and_the_wheel_option_swaps_plain_and_cmd: {modifiers:?} at {at:?} row {row:?} -> {:?} start {start:?} -> {:?}",
-                rig.row_top(ROW),
-                rig.shown().start
-            );
             (rig.shown().start != start, rig.row_top(ROW) != row)
         }
         let (plain, swapped) = match option {
