@@ -309,7 +309,7 @@ pub struct PartsCx<'a, C: Component> {
     pub(crate) gesture_running: bool,
     pub(crate) measure: MeasureCx<'a, C>,
     /// What the shape laid out before `parts`: a collection's rows as the item step places them this pass, a
-    /// container's header slots.
+    /// container's part slots.
     pub(crate) items: Option<std::rc::Rc<dyn std::any::Any>>,
     /// The component's memory and id, for `press_slot`; none for a collection's member.
     pub(crate) stage: Option<(&'a MemoryStage, Id)>,
@@ -319,11 +319,17 @@ impl<C: crate::contract::Container> PartsCx<'_, C> {
     /// The slot at `edge` of the header's line that `Container::header_parts` keeps for the container's own parts;
     /// `None` when it keeps none there.
     pub fn header_slot(&self, edge: crate::contract::HeaderEdge) -> Option<Rect> {
-        let slots = self.items.as_ref()?.downcast_ref::<crate::contract::body::HeaderSlots>()?;
+        let slots = self.items.as_ref()?.downcast_ref::<crate::contract::body::PartSlots>()?;
         match edge {
             crate::contract::HeaderEdge::Start => slots.start,
             crate::contract::HeaderEdge::End => slots.end,
         }
+    }
+
+    /// The band under the body that `Container::footer_parts` keeps for the container's own parts, across the body's
+    /// width; `None` when it keeps none. A part declared in it with `part` takes no room from the body.
+    pub fn footer_band(&self) -> Option<Rect> {
+        self.items.as_ref()?.downcast_ref::<crate::contract::body::PartSlots>()?.footer
     }
 
     /// Declares a part in the header slot at `edge`. Its stop sits where the part sits: at the start edge before the

@@ -1,7 +1,8 @@
 //! `TimelineView`: the one owner of the time axis. It binds the app's [`TimeView`] once, publishes the shown view to its
 //! body as the [`TimeAxis`] app value (the ruler, the lanes, the marker strip and the graph read it, so every part maps
 //! time the same way), takes the wheel's sideways and zoom share, the pinch, the time area's keys and the follow of the
-//! playhead, and shows the horizontal scroll bar as a scroll part over the view (a thumb end drag zooms).
+//! playhead, and shows the horizontal scroll bar as a scroll part in its own row under the panes (a thumb end drag
+//! zooms).
 
 use super::ruler::{SHIFT_STEP_FRAMES, STEP_FRAMES};
 use crate::clock::{Follow, FollowMode};
@@ -11,8 +12,8 @@ use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, NavMove, PartKey, Sense, Wheel};
 use craft_ui::contract::tooltip::TipStyle;
 use craft_ui::contract::{
-    Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, Name,
-    Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
+    Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
+    MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
@@ -20,7 +21,7 @@ use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
-use craft_ui::style::{ComponentStyle, ScrollBarLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -601,7 +602,7 @@ impl Component for TimelineView<'_> {
     fn style(cx: &StyleCx<'_>, _: TimelineViewStyleKey) -> TimelineViewStyle {
         TimelineViewStyle {
             metrics: Metrics::new(),
-            look: cx.scroll_bar(),
+            look: cx.scroll_bar_of(ScrollBarKind::Docked),
             playhead: cx.color(cx.tokens.color.accent.solid),
             snap: cx.color(cx.tokens.color.overlay.line),
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
@@ -626,17 +627,15 @@ impl Component for TimelineView<'_> {
         Some(self.view.reborrow())
     }
 
-    /// The bar along the bottom edge, from the end of the headers to the end edge.
+    /// The bar in its own row under the panes (`footer_parts`), from the end of the headers to the end edge.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        if !self.shows_bar() {
-            return;
-        }
+        let Some(row) = cx.footer_band() else { return };
         let Some(view) = cx.value().copied() else { return };
         let width = self.width(rect);
         if !(view.points_per_second > 0.0 && view.points_per_second.is_finite() && width > 0.0) {
             return;
         }
-        let bar = self.bar_track(rect, cx.flow, cx.style);
+        let bar = self.bar_track(row, cx.flow);
         cx.scroll(BAR, bar, Axis::X, self.span(&view, width));
     }
 
@@ -680,7 +679,7 @@ impl Component for TimelineView<'_> {
             }
         }
         let area = Rect::from_x_y_ranges(span.left()..=span.right(), cx.rect.y_range());
-        let bar = self.shows_bar().then(|| self.bar_track(cx.rect, cx.flow, cx.style));
+        let bar = self.shows_bar().then(|| self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow));
         self.auto_scroll(cx, &mut next, area, bar);
         if self.fit_asked {
             self.set_fitted(cx, true);
@@ -710,20 +709,20 @@ impl Component for TimelineView<'_> {
         values.set(InTimeline(Some(TimeAxis { view: self.shown(cx), format: self.format, end: self.end })));
     }
 
-    /// The sunken time area under the panes, from the end of the headers to the end edge.
+    /// The sunken time area under the panes, from the end of the headers to the end edge, and the bar in its row
+    /// under them.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.chrome() == Chrome::Full {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
             ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
         }
+        self.paint_bar(ui, cx);
     }
 
-    /// The bar over the bottom of the body, so a body that fills the view (a strip's ruler) does not hide it; then the
-    /// lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has reported
-    /// them.
+    /// The lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has
+    /// reported them.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        self.paint_bar(ui, cx);
         let Some(overlay) = self.overlay else { return };
         let Some((panes, left)) = overlay.panes.get() else { return };
         let axis = TimeAxis { view: self.shown(cx), format: self.format, end: self.end };
@@ -801,20 +800,31 @@ impl TimelineView<'_> {
             return;
         }
         let style = cx.style;
-        let track = self.bar_track(cx.rect, cx.flow, style);
+        let track = self.bar_track(Self::bar_row(cx.rect, style), cx.flow);
         let span = self.span(&view, width);
         ui.draw().scroll_bar(&style.look, track, Axis::X, cx.flow.is_rtl(), &span, &cx.scroll_bar_state(BAR));
     }
 
-    /// The bar's rect: the bottom edge of `rect`, from the end of the headers to the end edge.
-    fn bar_track(&self, rect: Rect, flow: craft_behavior::Flow, style: &TimelineViewStyle) -> Rect {
-        let (inset, thickness) = (self.inset(), style.look.thickness);
-        let span = flow.span(inset, (rect.width() - inset).max(0.0));
-        Rect::from_min_max(Pos2::new(span.left(), rect.bottom() - thickness), Pos2::new(span.right(), rect.bottom()))
+    /// The row `footer_parts` keeps for the bar under the panes, for a pass that has no `PartsCx::footer_band`: the
+    /// view has no padding and no footer, so the row is the bottom edge of its `rect`.
+    fn bar_row(rect: Rect, style: &TimelineViewStyle) -> Rect {
+        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - style.look.thickness), rect.max)
+    }
+
+    /// The bar's rect in its `row`: from the end of the headers to the end edge.
+    fn bar_track(&self, row: Rect, flow: craft_behavior::Flow) -> Rect {
+        let inset = self.inset();
+        let span = flow.span(inset, (row.width() - inset).max(0.0));
+        Rect::from_min_max(Pos2::new(span.left(), row.top()), Pos2::new(span.right(), row.bottom()))
     }
 }
 
-impl Container for TimelineView<'_> {}
+impl Container for TimelineView<'_> {
+    /// The bar takes its own row under the panes, always shown, as the timeline's zoom bar does.
+    fn footer_parts(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        if self.shows_bar() { cx.style.look.thickness } else { 0.0 }
+    }
+}
 
 /// What the time area reports in a pass.
 #[derive(Debug)]

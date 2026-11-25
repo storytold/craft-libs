@@ -4,8 +4,9 @@ use super::inherit::{BodyScope, register_instances};
 use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
-    LabelColumns, LabelsFound, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end, footer_rule_under,
-    gap_of, header_gap_of, label_extra_of, least_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
+    LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
+    footer_rule_under, gap_of, header_gap_of, label_extra_of, least_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels,
+    shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -330,6 +331,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     /// the room. What the regions took is recorded for the rest of the pass; a record this pass already holds serves
     /// instead when the room still allows it (`reusable`).
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
+        self.footer_band = Self::own_parts(comp, at.ui, at.env, cx, |comp, measure| comp.footer_parts(measure)).max(0.0);
         let scrolled_share = match self.measure_room(comp, at, cx) {
             Ok(scrolled_share) => scrolled_share,
             Err(extent) => return extent,
@@ -364,8 +366,13 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             // The measuring run starts from what this run's `read` found: the measuring run of a sizing parent reads
             // the same state.
             let mut stage = MemoryStage::open_peek(&ctx, id);
-            let mut fresh = self.measuring_hooks(fading);
-            crate::contract::run::measured_extent(comp, &mut *fresh, at, &mut stage, style, shown);
+            let band = {
+                let mut fresh = self.measuring_hooks(fading);
+                crate::contract::run::measured_extent(comp, &mut *fresh, at, &mut stage, style, shown);
+                fresh.footer_band
+            };
+            // The real run places the regions by the band the measuring run kept.
+            self.footer_band = band;
         }
         let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
         // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
@@ -449,7 +456,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         comp.props(Internal::new()).label.is_some()
     }
 
-    /// The slots of the container's own header parts this pass, for `PartsCx::header_slot`.
+    /// The slots of the container's own parts this pass, for `PartsCx::header_slot` and `PartsCx::footer_band`.
     fn geometry(
         &mut self,
         comp: &C,
@@ -458,9 +465,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         rtl: bool,
     ) -> Option<std::rc::Rc<dyn Any>> {
         let props = Arc::clone(&self.props);
-        let header = props.header?;
-        let parts = layout_memory::boundary(cx.ui.ctx(), true, || comp.header_parts(cx));
-        if parts == crate::contract::HeaderParts::NONE {
+        self.footer_band = layout_memory::boundary(cx.ui.ctx(), true, || comp.footer_parts(cx)).max(0.0);
+        let header = props.header.map(|header| (header, layout_memory::boundary(cx.ui.ctx(), true, || comp.header_parts(cx))));
+        let header = header.filter(|(_, parts)| *parts != crate::contract::HeaderParts::NONE);
+        if header.is_none() && self.footer_band <= 0.0 {
             return None;
         }
         let tokens = cx.tokens;
@@ -470,7 +478,9 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let regions = self
             .regions(&props, inner, pad, self.room_size(rect, inner), rtl, self.measured_sizes(), !cx.ui.is_sizing_pass())
             .below(content.min.y + band);
-        let (_, slots) = self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl);
+        let mut slots =
+            header.map_or_else(PartSlots::default, |(header, parts)| self.header_line(regions.header, pad_of(tokens, header.inset), parts, rtl).1);
+        slots.footer = (self.footer_band > 0.0).then_some(regions.parts_footer);
         Some(std::rc::Rc::new(slots))
     }
 
@@ -611,6 +621,8 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     /// functions; between them this frame holds only the `BodyPlan` the regions share.
     fn content(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, values: &AppValues) {
         let props = Arc::clone(&self.props);
+        // The band of the container's own footer parts is reserved before any region is placed.
+        self.footer_band = Self::own_parts(comp, ui, env, cx, |comp, measure| comp.footer_parts(measure)).max(0.0);
         let mut plan = self.plan_content(&props, ui, env, cx, values);
         // B1 header
         if props.header.is_some() {
@@ -1246,7 +1258,7 @@ impl BodyHooks<'_> {
     /// B1: the header region, with the container's own header parts beside it.
     fn header_step<C: Container>(&mut self, comp: &mut C, ui: &mut Ui, env: &Env, cx: &mut Cx<'_, C>, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
-        let header_parts = Self::header_parts(comp, ui, env, cx);
+        let header_parts = Self::own_parts(comp, ui, env, cx, |comp, measure| comp.header_parts(measure));
         // The stops of the parts at the header's end edge come after the header's children.
         let after_header = std::mem::take(&mut cx.core.header_stops);
         let share = plan.share(true);
