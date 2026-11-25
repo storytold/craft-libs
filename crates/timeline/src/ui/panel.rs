@@ -1383,9 +1383,11 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 shown_axis = axis;
                 zoom = reports.zoom;
                 pan = reports.pan;
+                // The pane's rows keep their offset within their own scroll range, which can begin before zero (the
+                // video pane's room above its top track).
                 for (side, step) in &reports.scroll {
                     if let Some(scroll) = scrolls[pane_index(*side)].as_mut() {
-                        scroll.y = (scroll.y - f64::from(*step)).max(0.0);
+                        scroll.y -= f64::from(*step);
                     }
                 }
                 for ((kept, scroll), model_keeps) in memory.pane_scrolls.iter_mut().zip(&scrolls).zip(model_keeps) {

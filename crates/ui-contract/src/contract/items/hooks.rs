@@ -32,6 +32,10 @@ use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// How far a bound offset may differ from the one the collection left in the binding and still be that one: an app
+/// that keeps the offset in single precision gives it back rounded.
+const SETTLED_SLACK: f64 = 0.01;
+
 impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn shape(&self) -> ShapeKind {
         ShapeKind::Item
@@ -138,12 +142,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.lead.key = self.selection.lead().filter(|key| self.index_of(key).is_some()).cloned();
         }
         (self.lead_at_read, self.renaming_at_read) = (self.lead.key.clone(), self.renaming.key.clone());
-        let scrolled = match comp.scroll() {
+        let (scrolled, bound) = match comp.scroll() {
             Some(bind) => match bind.get() {
-                Some(Mixed::Same(pos)) => Scrolled { y: pos.y, x: pos.x, anchor: None },
-                _ => Scrolled::default(),
+                Some(Mixed::Same(pos)) => (Scrolled { y: pos.y, x: pos.x, anchor: None }, true),
+                _ => (Scrolled::default(), true),
             },
-            None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
+            None => (stage.session::<Scrolled>(sub(id, "scroll")).clone(), false),
         };
         (self.offset, self.offset_x) = if self.scrolls { (scrolled.y, scrolled.x) } else { (0.0, 0.0) };
         self.anchor = scrolled.anchor.filter(|_| self.scrolls);
@@ -152,7 +156,16 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.offset_x_at_read = self.offset_x;
         self.end_anchor = self.scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
         self.end_align = self.scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
-        self.follows_end = self.end_anchor && !stage.session::<LeftEnd>(sub(id, "left_end")).0;
+        // An offset the app set in the binding, at the first pass or since the last, places the rows where it says.
+        let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();
+        let app_set = bound && end.settled.is_none_or(|settled| (settled - scrolled.y).abs() > SETTLED_SLACK);
+        self.follows_end = self.end_anchor && !end.left && !app_set;
+        if let Some(name) = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
+            eprintln!(
+                "DIAG {name}: read {id:?} bound {bound} y {} settled {:?} left {} app_set {app_set} follows {} end_anchor {} own_wheel {} scrolls {}",
+                scrolled.y, end.settled, end.left, self.follows_end, self.end_anchor, self.own_wheel, self.scrolls
+            );
+        }
         if self.scrolls {
             let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
             let taken = if self.own_wheel {
@@ -162,6 +175,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             } else {
                 wheel::take(&ctx, id)
             };
+            if let Some(name) = ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
+                eprintln!("DIAG {name}: wheel {id:?} quiet {quiet} taken {:?}", taken.as_ref().map(|share| share.scroll));
+            }
             if let Some(share) = taken {
                 self.offset -= f64::from(share.scroll.y);
                 self.follows_end &= share.scroll.y == 0.0;
@@ -767,10 +783,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 }
             }
         }
+        if let Some(name) = cx.core.ctx.data(|data| data.get_temp::<&'static str>(Id::new("DIAG"))) {
+            eprintln!("DIAG {name}: offsets {id:?} read {} now {} scrolls {}", self.offset_at_read, self.offset, self.scrolls);
+        }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.
         if self.end_anchor {
             let end = self.max_offset(self.rows_rect(cx).height());
-            cx.core.memory.session::<LeftEnd>(sub(id, "left_end")).0 = !self.follows_end && self.offset < end - 0.5;
+            let settled = comp.scroll().is_some().then_some(self.offset);
+            *cx.core.memory.session::<LeftEnd>(sub(id, "left_end")) = LeftEnd { left: !self.follows_end && self.offset < end - 0.5, settled };
         }
         *cx.core.memory.session::<Lead<C::Key>>(sub(id, "lead")) = self.lead.clone();
         cx.core.memory.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.layout.clone();

@@ -128,10 +128,14 @@ struct Scrolled {
     anchor: Option<crate::runtime::lazy::Anchor>,
 }
 
-/// An end-anchored collection's offset was left short of its end: it no longer follows the end, whether the
-/// framework or the app holds the offset.
+/// Whether an end-anchored collection's offset was left short of its end, so it no longer follows the end, whether
+/// the framework or the app holds the offset; and the offset it left in the app's binding, so a value the app sets in
+/// its place (a restored or panned scroll) is the user's position rather than one to follow the end from.
 #[derive(Clone, Default)]
-struct LeftEnd(bool);
+struct LeftEnd {
+    left: bool,
+    settled: Option<f64>,
+}
 
 #[derive(Clone)]
 struct Lead<K> {
