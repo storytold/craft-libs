@@ -722,13 +722,19 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// One AccessKit button per visible clip.
+    /// One AccessKit button per visible clip, and the nodes of the value lines whose parts [`parts`](Self::parts)
+    /// declares.
     pub fn access(&self, access: &mut Access, lane: Rect, axis: &TimeAxis, look: &ClipLook) {
         let geometry = self.geometry(axis, lane, look);
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
             node.name = Name::Text(clip.name.to_owned());
             node.value(format!("{} {}", format_time(clip.range.start, &axis.format), format_time(clip.range.duration, &axis.format)));
+        }
+        if !self.locked && self.tool.works_lines() {
+            for (owner, info, band) in self.value_lines(&geometry) {
+                ValueLine::new(owner, info, band).access(access, axis, &look.lines);
+            }
         }
     }
 
@@ -1311,13 +1317,15 @@ impl Lane<'_> {
     }
 
     /// What a secondary click at `at` asks about, resolved edge, body, then gap (a key's menu comes from its line, a
-    /// transition's from its span). The edge's kind is the trim a press there starts: Rolling and Ripple name their own, every other tool
+    /// transition's from its span). Only an edge zone inside its clip counts, so a gap narrower than the zones that
+    /// reach out of the clips beside it is still the gap. The edge's kind is the trim a press there starts: Rolling and Ripple name their own, every other tool
     /// the one the Selection tool starts with no modifier, whatever modifiers are held. A gap needs the lane's track.
     // filmcraft: crates/ui-egui/src/panels/timeline/interact.rs:1392 (the secondary click's kind).
     fn context_at(&self, at: Pos2) -> Option<(ContextTarget, Rect, Option<Pos2>)> {
         let x = at.x;
         let pointer = Some(at);
-        if let Some(hit) = self.edge_hit(x)
+        // filmcraft: crates/ui-egui/src/panels/timeline_hit.rs:149 `hit_secondary` (no outer edge zones).
+        if let Some(hit) = self.edge_hit(x).filter(|hit| hit.inside)
             && let Some(info) = self.info(hit.clip)
         {
             let partner = self.partner(hit.clip, hit.edge);

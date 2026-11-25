@@ -573,6 +573,9 @@ struct Memory {
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
     action_open: bool,
+    /// The scroll of each pane in [`PANES`] order that the model keeps none of: the panel binds every pane, so a pan
+    /// moves a pane the same way whoever keeps its scroll.
+    pane_scrolls: [ScrollPos; 3],
 }
 
 /// What a press holds from its `Down` to its release or cancel, in the panel body's press slot.
@@ -582,6 +585,9 @@ struct Held {
     track_select: Option<Vec<ClipId>>,
     /// Where the running marquee began, in the content's terms.
     marquee: Option<MarqueeAnchor>,
+    /// The running clip gesture's latest proposal was refused: the drag shows not-allowed, also in passes that
+    /// propose nothing, until a proposal is allowed or the gesture ends.
+    refused: bool,
 }
 
 /// Where a marquee began, in terms that survive a scroll or a zoom: the time under it and the row it was over with the
@@ -737,6 +743,7 @@ impl Panes<'_, '_> {
             let track = &pane[at];
             let index = indices[at];
             let lane = ClipLane::new(&self.clips[index])
+                .track(track.id)
                 .tool(self.tool)
                 .no_modifier_trims(self.no_modifier_trims)
                 .snap(self.targets)
@@ -1156,6 +1163,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
+                let model_keeps = scrolls.each_ref().map(Option::is_some);
+                for (scroll, kept) in scrolls.iter_mut().zip(memory.pane_scrolls) {
+                    if scroll.is_none() {
+                        *scroll = Some(kept);
+                    }
+                }
                 let mut held = cx.press_slot::<Held>().take().unwrap_or_default();
                 let mut reports = Reports { snapped: ruler_snapped, ..Reports::default() };
                 let mut pane_rects: Vec<(Side, Rect)> = Vec::new();
@@ -1254,6 +1267,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             .collect();
                         let rows: Vec<RowGeom> = placed.iter().map(|row| row.geom).collect();
                         let target = resolve_move(&rows, &sources, pointer.y, bounds);
+                        if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Commit { .. }))) {
+                            let spans: Vec<_> = rows.iter().map(|row| (row.kind, row.kind_index, row.span)).collect();
+                            eprintln!(
+                                "DIAG a_clip_dragged_to_another_track_of_its_kind_moves_there: y {} bounds {bounds:?} panes {pane_rects:?} rows {spans:?} target {target:?}",
+                                pointer.y
+                            );
+                        }
                         for edit in &mut edits {
                             if let TimelineEdit::Clip(event) = edit {
                                 retarget(event, target);
@@ -1280,7 +1300,22 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     TimelineEdit::Clip(EditEvent::Update { value, .. }) => model.allows(value),
                     _ => true,
                 });
-                if edits.len() < proposed || reports.refused {
+                let allowed = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
+                let ended = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Commit { .. } | EditEvent::Cancel { .. })));
+                if edits.len() < proposed {
+                    held.refused = true;
+                } else if allowed || ended || !pressed {
+                    held.refused = false;
+                }
+                if held.refused || pressed {
+                    eprintln!(
+                        "DIAG a_refused_edit_reports_no_update_and_shows_not_allowed: proposed {proposed} kept {} allowed {allowed} ended {ended} pressed {pressed} held.refused {} row refused {}",
+                        edits.len(),
+                        held.refused,
+                        reports.refused
+                    );
+                }
+                if held.refused || reports.refused {
                     cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
                 }
                 for edit in &edits {
@@ -1363,13 +1398,18 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         scroll.y = (scroll.y - f64::from(*step)).max(0.0);
                     }
                 }
+                for ((kept, scroll), model_keeps) in memory.pane_scrolls.iter_mut().zip(&scrolls).zip(model_keeps) {
+                    if let (Some(scroll), false) = (scroll, model_keeps) {
+                        *kept = *scroll;
+                    }
+                }
                 if let Some(volume) = &master {
                     edits.extend(mix_row(ui, &words, volume).into_iter().map(TimelineEdit::MasterVolume));
                 }
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
                 }
-                *cx.press_slot::<Held>() = (held.track_select.is_some() || held.marquee.is_some()).then_some(held);
+                *cx.press_slot::<Held>() = (held.track_select.is_some() || held.marquee.is_some() || held.refused).then_some(held);
                 *cx.keep::<Memory>() = memory;
             };
             let shown = match at {
