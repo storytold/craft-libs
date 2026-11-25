@@ -584,7 +584,9 @@ impl Component for Tab<'_> {
                 Some(name) => name.as_str().to_owned(),
                 None => words.close.fill(&[("tab", label)]),
             };
-            access.node(CLOSE, Role::BUTTON).name = Name::Text(name);
+            let close = access.node(CLOSE, Role::BUTTON);
+            close.name = Name::Text(name);
+            close.automation_key("close");
         }
     }
 

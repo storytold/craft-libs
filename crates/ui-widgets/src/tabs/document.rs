@@ -52,16 +52,16 @@ pub struct DocumentTab<D> {
 impl<D> DocumentTab<D> {
     /// The tab's part in the overflow list, `<strip key>.list.<list key>`.
     #[must_use]
-    pub fn list_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("tl.T54")
+    pub fn list_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.list_key = Some(key.into());
+        self
     }
 
     /// The tab's own automation key (`key`), on its member node; its close button is `<key>.close`.
     #[must_use]
-    pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("tl.T54")
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// A closable, unmodified tab for document `id` named `label`.
@@ -234,6 +234,8 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     tear_off: bool,
     large: bool,
     takes_files: bool,
+    wheel_selects: bool,
+    key: Option<std::sync::Arc<str>>,
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
 }
@@ -249,6 +251,8 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             tear_off: false,
             large: false,
             takes_files: false,
+            wheel_selects: false,
+            key: None,
             leading: None,
             trailing: None,
         }
@@ -297,27 +301,34 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
     }
 
     /// With `on`, the wheel steps the shown tab: passed to `TabStrip::wheel_selects`.
-    pub fn wheel_selects(self, on: bool) -> Self {
-        let _ = on;
-        todo!("tl.T52")
+    pub fn wheel_selects(mut self, on: bool) -> Self {
+        self.wheel_selects = on;
+        self
     }
 
     /// The strip's automation key, which goes to the `TabStrip` the pattern builds; its overflow button is
-    /// `<key>.more`, the overflow list's entries `<key>.list.<tab key>`, and a tab without a key of its own
-    /// `<key>.<index>`.
-    pub fn automation_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("tl.T54")
+    /// `<key>.more`, the overflow list's entries `<key>.list.<list key>` (`DocumentTab::list_key`), and a tab without
+    /// a key of its own `<key>.<index>`.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Shows the group's strip.
     pub fn show(self, ui: &mut Ui) -> DocumentTabsOutput<D> {
-        let DocumentTabs { label, tabs, selected, reorderable, tear_off, leading, trailing, large, takes_files } = self;
+        let DocumentTabs { label, tabs, selected, reorderable, tear_off, leading, trailing, large, takes_files, wheel_selects, key: strip_key } = self;
         let source = keyed(tabs, |tab: &DocumentTab<D>| tab.id.clone()).with_text(|tab| Cow::Borrowed(tab.label.as_str()));
         let make_strip = || {
             let mut strip = TabStrip::new(label.clone())
                 .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<D>, _| true))
-                .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable));
+                .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable))
+                .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()));
+            if let Some(key) = &strip_key {
+                strip = strip.automation_key(key.clone());
+            }
+            if wheel_selects {
+                strip = strip.wheel_selects();
+            }
             if takes_files {
                 strip = strip.takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true));
             }
@@ -350,10 +361,18 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 if cx.row.pointer_over {
                     *hovered.borrow_mut() = Some(key.clone());
                 }
-                let Some(document) = tabs.iter().find(|tab| &tab.id == key) else {
+                let Some((index, document)) = tabs.iter().enumerate().find(|(_, tab)| &tab.id == key) else {
                     return Tab::new(Label::default()).closable(false);
                 };
                 let mut tab = Tab::new(document.label.clone()).closable(document.closable);
+                // A tab's own key is whole; a tab without one is named by its place under the strip's key.
+                let tab_key = document
+                    .key
+                    .clone()
+                    .or_else(|| strip_key.as_deref().map(|strip| crate::runtime::access::part_key(strip, &index.to_string())));
+                if let Some(tab_key) = tab_key {
+                    tab = tab.automation_key(tab_key);
+                }
                 if document.modified {
                     tab = tab.modified();
                 }

@@ -183,6 +183,23 @@ fn swatch_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::with_fill("Empty", SwatchFill::Empty).show(ui).into()
 }
 
+/// A row of toggle chips, one off: a click, Space or Enter turns a chip on or off, and the off chip shows its colour
+/// as a ring.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never, title = "Swatch toggle chips, one off")]
+fn swatch_toggle_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let chips = [("Red", PALETTE[0]), ("Green", PALETTE[5]), ("Blue", PALETTE[8]), ("Purple", PALETTE[9])];
+    let shown = data.note("shown", [true, true, false, true]);
+    Row::new().show(ui, |ui, _| {
+        for ((name, color), on) in chips.into_iter().zip(shown.iter_mut()) {
+            if let Some(next) = Swatch::new(name, color).toggled(Some(*on)).show(ui).toggled {
+                *on = next;
+            }
+        }
+    });
+    let off = shown.iter().filter(|on| !**on).count();
+    StoryOutput::default().readout(format!("{off} off"))
+}
+
 /// A well and a line that counts its clicks.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_clicks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

@@ -2,7 +2,7 @@
 
 use super::{LastUsed, RailDensity, RailTool, ToolRail, ToolRailOutput, ToolSlot, ToolTips};
 use crate::buttons::ActiveLook;
-use crate::contract::{MemoProps, Show as _, Tracked};
+use crate::contract::{Props as _, Show as _, Tracked};
 use crate::display::{Shade, Text};
 use crate::runtime::env::Env;
 use crate::style::TypeRole;
@@ -138,7 +138,7 @@ fn tool_rail_active_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The tips of the brush and the eraser: the tool's name over what it does.
-#[derive(MemoProps)]
+#[derive(Clone, Copy)]
 struct StoryTips;
 
 impl ToolTips<u8> for StoryTips {
@@ -160,6 +160,35 @@ fn tool_rail_tips(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let slots = Tracked::new(slots());
     let last = Tracked::new(LastUsed::default());
     in_columns(ui, 1, slots.len(), None, ToolRail::new("Tools", &slots, &0, &last).tips(&StoryTips)).into()
+}
+
+/// The story slots with each tool keyed by its name.
+fn keyed_slots() -> Vec<ToolSlot<u8>> {
+    const NAMES: [&str; 5] = ["Move", "Brush", "Pencil", "Eraser", "Stamp"];
+    slots()
+        .into_iter()
+        .map(|mut slot| {
+            slot.tools = slot
+                .tools
+                .into_iter()
+                .map(|tool| {
+                    let name = NAMES[usize::from(tool.id) % NAMES.len()];
+                    tool.key(name)
+                })
+                .collect();
+            slot
+        })
+        .collect()
+}
+
+/// The rail keyed `tools` with keyed tools: each slot's button is `tools.<shown tool>` (the brush slot's `tools.Brush`,
+/// its pencil has no key on the rail) and, with the brush slot's flyout open, its rows are `tools.select.Brush` and
+/// `tools.select.Pencil`.
+#[story(ToolRail<'static, u8>, covers = [], drive = Drive::Never)]
+fn tool_rail_keyed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let slots = Tracked::new(keyed_slots());
+    let last = Tracked::new(LastUsed::default());
+    in_columns(ui, 1, slots.len(), None, ToolRail::new("Tools", &slots, &0, &last).automation_key("tools")).into()
 }
 
 /// The pencil marked while the brush slot shows the brush: the reveal of the first pass opens the slot's flyout, whose

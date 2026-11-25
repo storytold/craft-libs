@@ -15,6 +15,7 @@ pub struct RailTool<T> {
     /// The host's identifier for the tool, reported when the tool is selected.
     pub id: T,
     /// The command the tool runs.
+    #[plain_data(assume = "a command reference owns its id and JSON parameters and has no interior mutability")]
     pub command: CommandRef,
     /// The tool's script name, the per-entry key of its slot button and flyout row under the rail's key.
     pub key: Option<std::sync::Arc<str>>,
@@ -29,9 +30,9 @@ impl<T> RailTool<T> {
     /// The tool's script name: the slot button that shows it is `<rail key>.<key>` and its flyout row
     /// `<rail key>.select.<key>`.
     #[must_use]
-    pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("tl.T55")
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 }
 

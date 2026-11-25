@@ -5,7 +5,7 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Common, Component, Cx, DisabledLook, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _, Props as _, Role,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _, Props as _, Role,
     Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
@@ -210,7 +210,7 @@ pub struct SwatchOutput {
 }
 
 impl Outcome for SwatchOutput {
-    type Value = crate::contract::NoValue;
+    type Value = bool;
 
     fn response(&self) -> &Response {
         &self.response
@@ -242,9 +242,10 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// "Empty"; the hue wheel and a picture have no value, their label names them.
 /// `member` makes the swatch a member of the enclosing `RadioGroup`: a radio button, checked when the group holds its
 /// value, whose keys and focus are the group's. `cell` makes it a cell of a table of touching swatches, a list box
-/// option. The selected ring is `selected` or a checked radio. `marks` draws the cell marks (`CellMarks`): a thin edge
-/// in the text colour just inside the outline for a cell that stands out from its row, such as the harmony colour among
-/// its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
+/// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
+/// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
+/// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
 /// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
 /// round, or a hexagon, a cell of a honeycomb.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -282,6 +283,9 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
+    /// A toggle chip's shown state, a given `bool` as a `ToggleButton`'s is: on is the filled well with the checked
+    /// look, off the stroke ring.
+    toggle: Option<Bind<'static, bool>>,
     checked: bool,
     activation: Option<Activation>,
 }
@@ -306,6 +310,7 @@ impl Swatch<()> {
             shape: SwatchShape::default(),
             picker: None,
             icon: None,
+            toggle: None,
             checked: false,
             activation: None,
         }
@@ -324,16 +329,23 @@ impl Swatch<()> {
 }
 
 impl<T: Value + 'static> Swatch<T> {
-    /// A toggle chip: `Some(on)` shows the filled well with the checked flag when on and the stroke ring when off, and
-    /// a click, Space or Enter reports `Some(!on)` in `SwatchOutput::toggled`. Not combined with `member`.
+    /// A toggle chip: `Some(on)` shows the filled well with the accent ring when on and the stroke ring when off, is
+    /// a toggle button whose shown `bool` is `on`, and a click, Space or Enter reports `Some(!on)` in
+    /// `SwatchOutput::toggled`. Not combined with `member`.
     #[must_use]
     pub fn toggled(self, on: Option<bool>) -> Self {
-        let _ = on;
-        todo!("tl.T51")
+        debug_assert!(on.is_none() || self.member.is_none(), "a toggle chip is not a radio member");
+        Swatch { toggle: on.map(Bind::given), ..self }
+    }
+
+    /// The chip's shown state; `None` for a swatch that is not a toggle chip.
+    fn on(&self) -> Option<bool> {
+        self.toggle.as_ref().and_then(Bind::value).copied()
     }
 
     /// Makes the swatch the member standing for `value` of the enclosing `RadioGroup<U>`.
     pub fn member<U: Value + 'static>(self, value: U) -> Swatch<U> {
+        debug_assert!(self.toggle.is_none(), "a radio member is not a toggle chip");
         Swatch {
             common: self.common,
             fill: self.fill,
@@ -346,6 +358,7 @@ impl<T: Value + 'static> Swatch<T> {
             shape: self.shape,
             picker: self.picker,
             icon: self.icon,
+            toggle: self.toggle,
             checked: false,
             activation: None,
         }
@@ -426,7 +439,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
     const ROLE: Role = Role::COLOR_WELL;
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::LIST_BOX_OPTION];
+    const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::BUTTON, Role::LIST_BOX_OPTION];
     const DISABLED: DisabledLook = DisabledLook::Faded;
     type Style = SwatchStyle;
     type Output = SwatchOutput;
@@ -482,6 +495,10 @@ impl<T: Value + 'static> Component for Swatch<T> {
         self.activation = cx.activation().filter(|_| cx.resolved.enabled);
     }
 
+    fn bind(&mut self) -> Option<BindMut<'_, bool>> {
+        self.toggle.as_mut().map(Bind::reborrow)
+    }
+
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
         flags.set(Flags::CHECKED, self.checked);
@@ -491,6 +508,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.member.is_some() {
             access.role(Role::RADIO_BUTTON);
+        } else if self.toggle.is_some() {
+            // A toggle button: AccessKit has no role of its own for one, so it is a button with a pressed state.
+            access.role(Role::BUTTON);
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
@@ -526,7 +546,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             state: cx.state(),
             fill: &self.fill,
             face: self.face.as_ref(),
-            stroke: self.stroke,
+            // An off toggle chip shows its colour as the ring.
+            stroke: self.stroke || self.on() == Some(false),
             marks: self.marks,
             glyph: self.icon.as_ref(),
             shape: self.shape,
@@ -541,7 +562,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             _ => None,
         };
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
-        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color, toggled: None }
+        let toggled = self.on().map(|on| !on).filter(|_| self.activation.is_some());
+        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color, toggled }
     }
 }
 

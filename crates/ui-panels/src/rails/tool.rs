@@ -13,7 +13,7 @@ use crate::display::{Elide, Shade, TargetMark, Text};
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
-use crate::runtime::access::Name;
+use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::resolver_in;
 use crate::runtime::env::{AppValues, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
@@ -24,6 +24,7 @@ use craft_theme::ControlSize;
 use egui::{Id, Rect, Response, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 mod data;
 mod drag;
@@ -141,6 +142,10 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
 /// the group in the caption type, cut at the rail's width; without it a caption takes no room. The grid's width
 /// ([`DockGrid::rail`]) does not change for captions, which only add height. With `tear_off` a group
 /// torn off its flyout comes out in `torn_off`.
+///
+/// With an automation key (`Props::automation_key`), a slot's button is `<key>.<tool key>` of the tool it shows and
+/// each flyout row `<key>.select.<tool key>` ([`RailTool::key`]); a tool without a key, or a group's tool the button
+/// does not show, has no key on the rail.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, probe(ToolRail<'static, u8>))]
 pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
@@ -281,6 +286,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: self.tips,
             mark: self.mark,
             reveal: self.reveal,
+            key: self.automation_key_ref().map(Arc::from),
         }
     }
 }
@@ -308,6 +314,8 @@ struct GridProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
+    key: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
 }
 
@@ -332,6 +340,7 @@ struct Draw<'a, T: PlainData> {
     tips: Option<&'a dyn ToolTips<T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    key: Option<Arc<str>>,
 }
 
 impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
@@ -354,6 +363,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             tips: tips.as_ref(),
             mark: self.mark,
             reveal: self.reveal,
+            key: self.key.clone(),
             sent: Outbox::new(events),
         };
         MemoView::new("slots", props, grid::<T>).show(ui).unwrap_or_default()
@@ -378,6 +388,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
         visible.get(first..end.min(visible.len()))?.iter().find_map(|(index, _)| slots[*index].caption.clone())
     };
     let (mut edit_toolbar, mut shown_at) = (None, Vec::with_capacity(visible.len()));
+    let rail_key = props.key.clone();
+    let row_keys = rail_key.as_deref().map(|rail| part_key(rail, "select"));
     let sent = &mut props.sent;
     // The grid of buttons sits at the centre of the rail's width.
     Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
@@ -418,6 +430,16 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         }
                                         if let Some(at) = row_of(reveal) {
                                             button = button.reveal_row(at);
+                                        }
+                                        // The slot is keyed by the tool it shows; the group's other tools are reached
+                                        // through their flyout rows.
+                                        if let Some(rail) = rail_key.as_deref()
+                                            && let Some(tool) = shown.key.as_deref()
+                                        {
+                                            button = button.automation_key(part_key(rail, tool));
+                                        }
+                                        if let Some(rows) = &row_keys {
+                                            button = button.row_keys(rows.clone());
                                         }
                                         let out = match tips.filter(|tips| tips.has(&shown.id)) {
                                             Some(tips) => button.show_with_tip(ui, |ui| tips.show(&shown.id, ui)),

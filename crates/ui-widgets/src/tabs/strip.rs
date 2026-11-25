@@ -572,7 +572,6 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     roles: Option<TabRoles<'a, K>>,
     /// The key of each tab's entry in the overflow list, which names the entry's node `<strip key>.list.<key>`.
     #[prop(func = "Fn(&K) -> Option<std::sync::Arc<str>>")]
-    #[allow(dead_code)] // P3(timeline-w8): tl.T54
     entry_key: Option<TabEntryKeys<'a, K>>,
     /// What the strip takes from drags that did not start in it, in order.
     drops: Vec<DropKind<'a, K>>,
@@ -957,11 +956,25 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             .iter()
             .enumerate()
             .filter(|(at, _)| all || report.hidden.contains(at))
-            .map(|(_, (key, text))| Entry::new(key.clone(), text.clone()).checked(all && self.shown.as_ref() == Some(key)))
+            .map(|(_, (key, text))| {
+                let entry = Entry::new(key.clone(), text.clone()).checked(all && self.shown.as_ref() == Some(key));
+                match self.entry_key.as_ref().and_then(|keys| keys.key(key)) {
+                    Some(part) => entry.key(part),
+                    None => entry,
+                }
+            })
             .collect();
         let name = cx.label();
+        // The list is the strip's `<key>.list` part: its entries are `<key>.list.<entry key>`.
+        let list_key = self.automation_key_ref().map(|key| crate::runtime::access::part_key(key, "list"));
         let layer = crate::menu::layer(false).anchor(ui.anchor_part(OVERFLOW));
-        if let Some(pick) = ui.show(popup, layer, |ui, _| Menu::inline(name.clone()).pick(ui, &entries)) {
+        if let Some(pick) = ui.show(popup, layer, |ui, _| {
+            let menu = match &list_key {
+                Some(key) => Menu::inline(name.clone()).automation_key(key.clone()),
+                None => Menu::inline(name.clone()),
+            };
+            menu.pick(ui, &entries)
+        }) {
             self.picked = pick.picked.or(self.picked.take());
         }
     }
@@ -971,6 +984,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         if self.more.is_some() {
             let node = access.node(OVERFLOW, Role::BUTTON);
             node.name = Name::Text(cx.words::<StripWords>().more.as_str().to_owned());
+            node.automation_key("more");
         }
         for slot in self.report().ends {
             let Some(end) = self.trailing.get(slot.item) else { continue };

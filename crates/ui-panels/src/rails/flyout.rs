@@ -151,7 +151,6 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     reveal_row: Option<usize>,
     /// The key the flyout's rows are keyed under: `<row_keys>.<tool key>`.
     #[prop(vis = "pub(crate)")]
-    #[allow(dead_code)] // P3(timeline-w8): tl.T55
     row_keys: Option<std::sync::Arc<str>>,
     /// The index of the tool among `tools` whose row wears the target mark while the flyout is open.
     #[prop(vis = "pub(crate)")]
@@ -373,6 +372,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         }
         let popup = cx.popup("menu");
         let (tools, shown, tips, marked, tear_off) = (self.tools, self.shown, self.tips, self.marked_row, self.tear_off);
+        let row_keys = self.row_keys.clone();
         let name = self.laid.as_ref().and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_ref).map(|resolved| resolved.label.clone());
         let name = name.map_or(Label::Empty, Label::Shared);
         let bar_name = cx.words::<RailWords>().tear_off.clone();
@@ -386,7 +386,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                     let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
                         let mut ran = None;
                         for (at, tool) in tools.iter().enumerate() {
-                            let item = MenuItem::command(tool.command.clone()).radio_mark(tool.id == *shown);
+                            let mut item = MenuItem::command(tool.command.clone()).radio_mark(tool.id == *shown);
+                            // A keyed tool's row is `<row keys>.<tool key>`; a tool without a key has none.
+                            if let (Some(owner), Some(key)) = (row_keys.as_deref(), tool.key.as_deref()) {
+                                item = item.automation_key(crate::runtime::access::part_key(owner, key));
+                            }
                             let row = match tips.filter(|tips| tips.has(&tool.id)) {
                                 Some(tips) => item.show_with_tip(ui, |ui| tips.show(&tool.id, ui)),
                                 None => item.show(ui),
