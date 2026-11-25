@@ -7,7 +7,7 @@ use crate::contract::cx::gesture_key;
 use crate::contract::{Component, Cx, Resolved, ValueOf};
 use crate::runtime::focus::{self};
 use crate::runtime::keys;
-use craft_behavior::{CancelReason, Gesture, GesturePhase, Input, Intent, PartRef, PressCancel};
+use craft_behavior::{CancelReason, Gesture, GesturePhase, Input, Intent, PartRef};
 
 /// Whether the component takes activations (a click, a key, AccessKit `Click`): a disabled or read-only one drops them.
 pub(crate) fn takes_activation(resolved: &Resolved<'_>) -> bool {
@@ -69,12 +69,7 @@ pub(crate) fn edit_intents<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) {
         } else if escapes && cx.core.intents.take(Intent::Cancel) {
             Some(CancelReason::Escape)
         } else {
-            cx.core.press_cancelled().map(|reason| match reason {
-                PressCancel::Escape => CancelReason::Escape,
-                PressCancel::Removed => CancelReason::Removed,
-                PressCancel::Host => CancelReason::HostChanged,
-                _ => CancelReason::Blur,
-            })
+            cx.core.press_cancelled().map(CancelReason::from)
         };
         match reason {
             Some(CancelReason::Escape) if C::ESCAPE == crate::contract::EscapeEdit::Commit => cx.commit(),

@@ -120,8 +120,14 @@ impl CancelReason {
 impl From<crate::press::PressCancel> for CancelReason {
     /// Escape, removal and a host change keep their meaning; every other press cancel is a blur.
     fn from(cancel: crate::press::PressCancel) -> Self {
-        let _ = cancel;
-        todo!("tl.T56")
+        use crate::press::PressCancel;
+        match cancel {
+            PressCancel::Escape => CancelReason::Escape,
+            PressCancel::Removed => CancelReason::Removed,
+            // The host ended what the press acted on, so the document moved under the gesture.
+            PressCancel::Host => CancelReason::HostChanged,
+            _ => CancelReason::Blur,
+        }
     }
 }
 

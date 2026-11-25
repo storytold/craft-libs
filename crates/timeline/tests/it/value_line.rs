@@ -1,0 +1,309 @@
+//! The value line a clip lane hosts: level drags, keys, and how its presses rank against the clip under it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_behavior::{CancelReason, EditEvent, Mixed, SelectionChange};
+use craft_timeline::ui::{ContextTarget, LineOwner, Timeline, TimelineEdit, TimelineTool, ValueLineEdit};
+use craft_timeline::{
+    ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueKey, ValueLineInfo,
+};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
+
+const POINTS_PER_SECOND: f64 = 40.0;
+const A1: TrackId = TrackId(1);
+const ALPHA: ClipId = ClipId(1);
+/// The clip runs from 2 s to 6 s; its line sits at half height, with keys at 3 s and 5 s.
+const CLIP_START: f64 = 2.0;
+const CLIP_END: f64 = 6.0;
+const LEVEL: f32 = 0.5;
+
+fn seconds(at: f64) -> Tick {
+    Tick::from_seconds_f64(at)
+}
+
+struct Model {
+    view: TimeView,
+    selection: Vec<ClipId>,
+    keys: Vec<ValueKey>,
+    points: Vec<(Tick, f32)>,
+}
+
+impl Model {
+    /// The line through the clip's ends and its keys, flat at the level.
+    fn redraw(&mut self) {
+        self.keys.sort_by_key(|key| key.at);
+        self.points = std::iter::once((seconds(CLIP_START), LEVEL))
+            .chain(self.keys.iter().map(|key| (key.at, key.position)))
+            .chain(std::iter::once((seconds(CLIP_END), LEVEL)))
+            .collect();
+    }
+}
+
+impl TimelineModel for Model {
+    fn duration(&self) -> Tick {
+        seconds(60.0)
+    }
+
+    fn format(&self) -> TimeFormat {
+        TimeFormat::timecode(FrameRate::FPS_24)
+    }
+
+    fn playhead(&self) -> Tick {
+        Tick::ZERO
+    }
+
+    fn view(&mut self) -> &mut TimeView {
+        &mut self.view
+    }
+
+    fn tracks(&self) -> Vec<TrackInfo<'_>> {
+        vec![TrackInfo {
+            id: A1,
+            kind: TrackKind::Audio,
+            name: "A1",
+            height: None,
+            depth: 0,
+            label: None,
+            locked: Some(false),
+            targeted: None,
+            sync_lock: None,
+            enabled: None,
+            muted: None,
+            solo: None,
+            source_patch: None,
+            actions: &[],
+            detail: None,
+        }]
+    }
+
+    fn clips(&self, track: TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>> {
+        let range = TimeRange::from_bounds(seconds(CLIP_START), seconds(CLIP_END));
+        if track != A1 || !range.overlaps(&visible) {
+            return Vec::new();
+        }
+        vec![ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None }]
+    }
+
+    fn selection(&self) -> &[ClipId] {
+        &self.selection
+    }
+
+    fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
+        (clip == ALPHA).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume"))
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    edits: Vec<TimelineEdit>,
+    tool: TimelineTool,
+    /// Every pass of a frame runs twice: the second pass gets none of the frame's input.
+    twice: bool,
+}
+
+fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
+    let mut model = Model {
+        view: TimeView::new(Tick::ZERO, POINTS_PER_SECOND),
+        selection: Vec::new(),
+        keys: vec![ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)],
+        points: Vec::new(),
+    };
+    model.redraw();
+    let model = Rc::new(RefCell::new(model));
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let (shown_model, shown_seen) = (model.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut model, mut seen) = (shown_model.borrow_mut(), shown_seen.borrow_mut());
+        if seen.twice && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the frame runs twice");
+        }
+        let out = Timeline::new("Timeline", &mut *model).tool(seen.tool).show(ui);
+        for edit in &out.edits {
+            match edit {
+                TimelineEdit::Select { change: SelectionChange::Set(clips), .. } => model.selection = clips.clone(),
+                TimelineEdit::Line { edit: EditEvent::Set { after, .. }, .. } => {
+                    match after {
+                        ValueLineEdit::AddKey { at, position, .. } => model.keys.push(ValueKey::new(*at, *position)),
+                        ValueLineEdit::DeleteKey { at, .. } => model.keys.retain(|key| key.at != *at),
+                        _ => {}
+                    }
+                    model.redraw();
+                }
+                _ => {}
+            }
+        }
+        seen.edits.extend(out.edits);
+    });
+    fixture.room(vec2(900.0, 400.0));
+    fixture.settle();
+    (fixture, model, seen)
+}
+
+/// The line's edits since the last clear, each with its owner.
+fn line_events(seen: &Seen) -> Vec<(LineOwner, EditEvent<ValueLineEdit>)> {
+    seen.edits
+        .iter()
+        .filter_map(|edit| match edit {
+            TimelineEdit::Line { owner, edit, .. } => Some((*owner, edit.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn committed(seen: &Seen) -> Option<ValueLineEdit> {
+    line_events(seen).into_iter().rev().find_map(|(_, event)| match event {
+        EditEvent::Commit { after, .. } => Some(after),
+        _ => None,
+    })
+}
+
+fn sets(seen: &Seen) -> Vec<ValueLineEdit> {
+    line_events(seen)
+        .into_iter()
+        .filter_map(|(_, event)| match event {
+            EditEvent::Set { after, .. } => Some(after),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the clip and its line are: the clip's body and the line's height.
+struct Place {
+    clip: Rect,
+    line_y: f32,
+}
+
+impl Place {
+    fn of(fixture: &Fixture) -> Place {
+        let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
+        let line = fixture.by_label("Volume").expect("the clip's line is shown").rect;
+        assert!(clip.contains(line.center()), "the line lies on its clip: {line:?} in {clip:?}");
+        Place { clip, line_y: line.center().y }
+    }
+
+    /// The point on the line at `at` seconds.
+    fn at(&self, at: f64) -> Pos2 {
+        let share = ((at - CLIP_START) / (CLIP_END - CLIP_START)) as f32;
+        pos2(self.clip.left() + share * self.clip.width(), self.line_y)
+    }
+}
+
+fn secondary_click(fixture: &mut Fixture, at: Pos2) {
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.frame(Vec::new());
+}
+
+/// A drag on the line moves its level between the keys around the press; a key drag moves the key in time and value
+/// but stops a frame short of its neighbour; Escape ends a key drag with the edit it began from. A press on a key
+/// beats the line, and a press on the clip's edge beats the line at the same point. A primary and a secondary click on
+/// the line while not adding reach the clip. With the Pen tool a click on the line adds one frame-snapped key, also when
+/// the frame runs a second pass; Delete removes the focused key.
+#[trial]
+fn value_line_drags_levels_keys_and_ranks_between_body_and_edges() {
+    let (mut fixture, model, seen) = panel();
+    let place = Place::of(&fixture);
+    let frame = FrameRate::FPS_24.tick_of(1);
+
+    // The level between the keys at 3 s and 5 s.
+    fixture.drag_at(place.at(4.0), vec2(0.0, -10.0));
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::Level { between, position, .. }) => {
+            assert_eq!(between, Some((seconds(3.0), seconds(5.0))), "the level moves between the keys around the press");
+            assert!(position > LEVEL, "dragging up raises the level: {position}");
+        }
+        other => panic!("a drag on the line commits a level: {other:?}"),
+    }
+    assert!(line_events(&seen.borrow()).iter().all(|(owner, _)| *owner == LineOwner::Clip(ALPHA)), "the clip's line reports");
+
+    // The key at 3 s, pressed where it lies on the line, dragged past its neighbour at 5 s.
+    seen.borrow_mut().edits.clear();
+    fixture.drag_at(place.at(3.0), place.at(5.5) - place.at(3.0) + vec2(0.0, -10.0));
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::MoveKey { from, to, position, .. }) => {
+            assert_eq!(from, seconds(3.0), "the press on the key moved the key, not the line");
+            assert!(to > from && to <= seconds(5.0) - frame, "the key stops a frame short of its neighbour: {to:?}");
+            assert_eq!(FrameRate::FPS_24.snap_nearest(to), to, "the key lands on a frame");
+            assert!(position > LEVEL, "the key moved up too: {position}");
+        }
+        other => panic!("a drag on a key commits a key move: {other:?}"),
+    }
+
+    // Escape during a key drag ends it with the edit it began from.
+    seen.borrow_mut().edits.clear();
+    fixture.drag_hold_at(place.at(3.0), vec2(20.0, 0.0));
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.release_at(place.at(3.0) + vec2(20.0, 0.0));
+    let events = line_events(&seen.borrow());
+    let restored = events.iter().find_map(|(_, event)| match event {
+        EditEvent::Cancel { reason, before, .. } => Some((*reason, before.clone())),
+        _ => None,
+    });
+    match restored {
+        Some((CancelReason::Escape, Some(Mixed::Same(ValueLineEdit::MoveKey { from, to, .. })))) => {
+            assert_eq!((from, to), (seconds(3.0), seconds(3.0)), "Escape restores the key where it was");
+        }
+        other => panic!("Escape cancels the key drag: {other:?}"),
+    }
+    assert!(committed(&seen.borrow()).is_none(), "the release after Escape commits nothing");
+
+    // The clip's edge at the line's height: the trim wins over the line.
+    seen.borrow_mut().edits.clear();
+    fixture.drag_at(pos2(place.clip.left() + 1.0, place.line_y), vec2(20.0, 0.0));
+    {
+        let seen = seen.borrow();
+        assert!(seen.edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_))), "the edge press trims the clip: {:?}", seen.edits);
+        assert!(line_events(&seen).is_empty(), "the line under the edge takes nothing");
+    }
+
+    // Clicks on the line while not adding are the clip's.
+    seen.borrow_mut().edits.clear();
+    fixture.click_at(place.at(4.0));
+    let picked = seen.borrow().edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(clips), .. } if clips == &vec![ALPHA]));
+    assert!(picked, "a click on the line picks the clip under it");
+    secondary_click(&mut fixture, place.at(4.0));
+    let menu = seen
+        .borrow()
+        .edits
+        .iter()
+        .any(|edit| matches!(edit, TimelineEdit::ContextMenu { target: Some(ContextTarget::Clip(clip)), .. } if *clip == ALPHA));
+    assert!(menu, "a secondary click on the line opens the clip's menu");
+    assert!(line_events(&seen.borrow()).is_empty(), "neither click is the line's");
+
+    // With the Pen tool a click on the line adds one key on a frame, though each frame runs twice.
+    seen.borrow_mut().edits.clear();
+    {
+        let mut seen = seen.borrow_mut();
+        seen.tool = TimelineTool::Pen;
+        seen.twice = true;
+    }
+    fixture.settle();
+    let added_at = place.at(4.0) + vec2(3.0, 0.0);
+    fixture.click_at(added_at);
+    seen.borrow_mut().twice = false;
+    let added = sets(&seen.borrow());
+    assert_eq!(added.len(), 1, "one click adds one key, whatever the passes: {added:?}");
+    match added.first() {
+        Some(ValueLineEdit::AddKey { at, .. }) => {
+            assert!(*at > seconds(3.0) && *at < seconds(5.0), "the key is where the click was: {at:?}");
+            assert_eq!(FrameRate::FPS_24.snap_nearest(*at), *at, "the added key is on a frame");
+        }
+        other => panic!("the click adds a key: {other:?}"),
+    }
+    assert_eq!(model.borrow().keys.len(), 3, "the host applied the added key");
+
+    // Delete removes the key that holds the focus; the click that focused it changed nothing.
+    seen.borrow_mut().edits.clear();
+    fixture.click_at(place.at(5.0));
+    assert!(line_events(&seen.borrow()).is_empty(), "a click on a key with no drag changes nothing");
+    fixture.key(Key::Delete, Modifiers::NONE);
+    let deleted = sets(&seen.borrow());
+    assert!(
+        matches!(deleted.as_slice(), [ValueLineEdit::DeleteKey { at, .. }] if *at == seconds(5.0)),
+        "Delete removes the focused key: {deleted:?}"
+    );
+    assert!(model.borrow().keys.iter().all(|key| key.at != seconds(5.0)), "the host removed it");
+}

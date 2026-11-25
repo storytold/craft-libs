@@ -80,7 +80,7 @@ fn scrub_warp(core: &mut CxCore<'_>, drag: &ValueDrag, pos: Pos2) -> Vec2 {
 /// from the next pass on.
 pub(crate) fn scrub_by_label<C: Component>(comp: &C, cx: &mut Cx<'_, C>) {
     use crate::contract::cx::Edit as _;
-    use craft_behavior::{PressCancel, PressPhase};
+    use craft_behavior::PressPhase;
     let Some(scrub) = comp.scrub() else { return };
     let running = cx.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update));
     if cx.core.resolved.read_only || !cx.core.resolved.enabled {
@@ -120,11 +120,7 @@ pub(crate) fn scrub_by_label<C: Component>(comp: &C, cx: &mut Cx<'_, C>) {
             }
         }
         PressPhase::Release { .. } if running => cx.commit(),
-        PressPhase::Cancel { reason, .. } if running => cx.cancel(match reason {
-            PressCancel::Escape => CancelReason::Escape,
-            PressCancel::Removed => CancelReason::Removed,
-            _ => CancelReason::Blur,
-        }),
+        PressPhase::Cancel { reason, .. } if running => cx.cancel(reason.into()),
         _ => {}
     }
 }
