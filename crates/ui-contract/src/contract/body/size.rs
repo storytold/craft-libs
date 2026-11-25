@@ -267,7 +267,8 @@ impl<'b> BodyHooks<'b> {
         // A footer the body places is inside the body's size.
         let footer = if footer_in_body(props) { Vec2::ZERO } else { footer };
         let end = if in_end { Vec2::new(end.x.max(footer.x), end.y + footer.y) } else { end };
-        let across = if in_end { Vec2::ZERO } else { footer };
+        // The band of the container's own footer parts lies under the body, across with a footer there.
+        let across = (if in_end { Vec2::ZERO } else { footer }) + Vec2::new(0.0, self.footer_band);
         let gap = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
         let end_gap = self.end_gap + self.rules.end;
         let inline = props.header.is_some_and(|header| header.inline);

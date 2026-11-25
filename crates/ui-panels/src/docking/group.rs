@@ -488,7 +488,8 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     }
 
     /// Where the host's header items (`extra`) go: at the start before the tab strip, or, with `End`, after the strip and
-    /// before the panel-menu button, in at most `share` of the line.
+    /// before the panel-menu button, at their own widths in the room the tabs leave at their ideal widths, and in at
+    /// least `share` of the line where the tabs need more.
     #[must_use]
     pub fn header_place(self, place: HeaderPlace) -> Self {
         DockGroup { place, ..self }
@@ -770,8 +771,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         }
     }
 
-    /// The host's items, then the tab row, on one line, or with [`HeaderPlace::End`] the tab row, then the items in at
-    /// most their share of the line; then the shown panel's caption. The tab row is a memoized view
+    /// The host's items, then the tab row, on one line, or with [`HeaderPlace::End`] the tab row, then the items in the
+    /// room the tabs leave at their ideal widths, held to their share of the line only where the tabs need more; then
+    /// the shown panel's caption. The tab row is a memoized view
     /// (`tab_row`): it runs when its tabs, its room or the input on it change, else it replays, and what the user did
     /// on it comes out of its outbox. A titled group shows the shown panel's title, count and close button in place of
     /// the tab row.
@@ -829,16 +831,27 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 };
                 let line_rect = ui.available_rect_before_wrap();
                 let mut items_width = 0.0;
+                // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key
+                // and a mark that comes or goes repaints the row.
+                let marks = if titled { Vec::new() } else { tab_marks(ui.ctx(), self.panels.as_slice()) };
+                let keys = self.tab_keys();
                 // The host's items keep its order in a row of their own, `space.gap.item` apart.
                 let items = || Row::new().gap(Gap::Item);
                 match (extra.as_mut(), end_share) {
                     // At the start the items go straight into the header's own layout, `space.gap.item` apart like
                     // the tab row after them: no component runs around them, so a settled header replays.
                     (Some(hook), None) => hook.run(ui, cx),
-                    // The items run once, in at most `share` of the line at its end: a row aligned to the end sets their
-                    // row flush against the end parts, and the row's own width is what the tab row gives up.
+                    // The items run once, at the line's end in the room the tabs leave at their ideal widths, and in
+                    // at least `share` of the line where the tabs need more: a row aligned to the end sets their row
+                    // flush against the end parts, and the row's own width is what the tab row gives up. The tabs'
+                    // width is a measure that runs nothing, so the tab row still runs once, after the items.
                     (Some(hook), Some(share)) => {
-                        let room = craft_behavior::Flow::new(line_rect, rtl).take_end(line_rect.width() * share).0;
+                        let listed = strip_tabs(self.panels.as_slice(), self.closable);
+                        let tabs_ideal = panel_strip(Label::default(), self.tab_look)
+                            .ideal_width(ui, listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env)));
+                        let line_width = line_rect.width();
+                        let width = (line_width - tabs_ideal - gap).max(line_width * share).min(line_width);
+                        let room = craft_behavior::Flow::new(line_rect, rtl).take_end(width).0;
                         let used = ui
                             .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                                 Row::new()
@@ -865,14 +878,11 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     }
                     return None;
                 }
-                // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key
-                // and a mark that comes or goes repaints the row.
-                let marks = tab_marks(ui.ctx(), self.panels.as_slice());
                 let row = TabRow {
                     anchor: self.anchor.clone(),
                     panels: self.panels.clone(),
                     marks,
-                    keys: self.tab_keys(),
+                    keys,
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
@@ -1046,6 +1056,44 @@ fn shown_tab(panels: &[PanelTitle], active: PanelKey) -> PanelKey {
         .unwrap_or(active)
 }
 
+/// A group's tab strip as its run and its measure (`DockGroup::header`) both take it: panel tabs whether or not they
+/// close, which shrink to their first letters, the closable ones with a close button, in the group's `look`.
+fn panel_strip<'s>(name: Label, look: PanelTabLook) -> TabStrip<'s, PanelKey> {
+    TabStrip::new(name).kind(TabKind::Panel).panel_look(look)
+}
+
+/// The tab the strip shows for `key`, whose strip tab is `tab`: its title, close button, count and swatch, the mark of
+/// its panel's toggle command (`marks`) with the hint, and the host's key (`keys`) on its member node.
+fn strip_tab<'t>(
+    key: &PanelKey,
+    tab: Option<&StripTab<'_>>,
+    marks: &[(PanelKey, Option<Arc<str>>)],
+    keys: &[(PanelKey, Arc<str>)],
+    env: &crate::runtime::env::Env,
+) -> Tab<'t> {
+    let title = tab.map_or_else(Label::default, |tab| tab.title.clone());
+    // The panel's toggle command marks its tab as it marks the panel's rail button, with the hint to say why.
+    let mark = marks.iter().find(|(marked, _)| marked == key);
+    let mut shown = Tab::new(title).closable(tab.is_some_and(|tab| tab.closes)).marked(mark.is_some());
+    // The tab's key goes on its member node, the node the tab source names (`DockGroupOutput::tabs`).
+    if let Some((_, name)) = keys.iter().find(|(keyed, _)| keyed == key) {
+        shown = shown.automation_key(name.clone());
+    }
+    if let Some(count) = tab.and_then(|tab| tab.count) {
+        shown = shown.detail(env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
+    }
+    // A data colour before the name, in the tab's icon slot; not part of its name.
+    match tab.and_then(|tab| tab.swatch) {
+        Some(Some(color)) => shown = shown.icon(IconSpec::swatch(color)),
+        Some(None) => shown = shown.icon(IconSpec::empty_swatch()),
+        None => {}
+    }
+    match mark.and_then(|(_, hint)| hint.clone()) {
+        Some(hint) => shown.tooltip(hint),
+        None => shown,
+    }
+}
+
 /// What a group's tab row shows: the strip's id, each shown tab's rect and the overflow button with its node id.
 type TabRowShown = (Id, Vec<(PanelKey, Rect)>, Option<(Rect, Id)>);
 
@@ -1064,12 +1112,8 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     let tabs = &tabs;
     let documents: Vec<PanelKey> = tabs.iter().filter(|tab| tab.document).map(|tab| tab.key).collect();
     // A press on a panel tab leaves key focus where it is, as in Photoshop: the document's keys keep working.
-    let mut strip = TabStrip::new(name)
-        // Panel tabs whether or not they close: they shrink to their first letters, and the closable ones show a close
-        // button.
-        .kind(TabKind::Panel)
+    let mut strip = panel_strip(name, row.look)
         .keeps_focus()
-        .panel_look(row.look)
         .shown(shown_tab(panels, active))
         .tear_off()
         .natural_height(true)
@@ -1089,30 +1133,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     }
     let marks = &row.marks;
     let keys = &row.keys;
-    let strip = strip.show_items(ui, &source, &mut |key, _| {
-        let tab = tabs.iter().find(|tab| &tab.key == key);
-        let title = tab.map_or_else(Label::default, |tab| tab.title.clone());
-        // The panel's toggle command marks its tab as it marks the panel's rail button, with the hint to say why.
-        let mark = marks.iter().find(|(marked, _)| marked == key);
-        let mut shown = Tab::new(title).closable(tab.is_some_and(|tab| tab.closes)).marked(mark.is_some());
-        // The tab's key goes on its member node, the node the tab source names (`DockGroupOutput::tabs`).
-        if let Some((_, name)) = keys.iter().find(|(keyed, _)| keyed == key) {
-            shown = shown.automation_key(name.clone());
-        }
-        if let Some(count) = tab.and_then(|tab| tab.count) {
-            shown = shown.detail(env.format().integer(u64::try_from(count).unwrap_or(u64::MAX)));
-        }
-        // A data colour before the name, in the tab's icon slot; not part of its name.
-        match tab.and_then(|tab| tab.swatch) {
-            Some(Some(color)) => shown = shown.icon(IconSpec::swatch(color)),
-            Some(None) => shown = shown.icon(IconSpec::empty_swatch()),
-            None => {}
-        }
-        match mark.and_then(|(_, hint)| hint.clone()) {
-            Some(hint) => shown.tooltip(hint),
-            None => shown,
-        }
-    });
+    let strip = strip.show_items(ui, &source, &mut |key, _| strip_tab(key, tabs.iter().find(|tab| &tab.key == key), marks, keys, &env));
     for event in strip.response.events {
         if let crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } = event
             && let Some(key) = keys.last()

@@ -284,44 +284,58 @@ fn panel_rows() -> Vec<craft_ui::menu::PanelRow> {
     [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec()
 }
 
-// With `HeaderPlace::End` the host's items follow the tab row, before the panel menu button, in at most their share of
-// the header's line however much they would take, and the tabs keep the rest; with `Start` they stay before the tabs.
+// With `HeaderPlace::End` the host's items follow the tab row, before the panel menu button. Where the tabs at their
+// ideal widths leave the room, the items keep their own width, more than their share; where the tabs need the room,
+// the items are held to their share of the header's line and the tabs keep the rest. With `Start` they stay before the
+// tabs.
 #[trial]
-fn an_end_placed_header_takes_at_most_its_share() {
+fn an_end_placed_header_takes_its_share_only_when_the_tabs_need_the_room() {
     use craft_ui::docking::HeaderPlace;
-    let (width, share) = (320.0, 0.25);
-    let placed = |place: HeaderPlace| {
+    let (width, share, own) = (400.0, 0.2, 100.0);
+    let placed = |place: HeaderPlace, names: Vec<String>| {
         let item = Rc::new(Cell::new(Rect::NOTHING));
         let seen = Rc::clone(&item);
-        let panels = tabs_of(&[1, 2], &["Layers", "Pages"]);
+        let keys: Vec<usize> = (1..=names.len()).collect();
+        let named: Vec<&str> = names.iter().map(String::as_str).collect();
+        let panels = tabs_of(&keys, &named);
         let mut fixture = Fixture::new(move |ui| {
             let seen = Rc::clone(&seen);
             let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(panel_rows).header_place(place);
             let group = group.extra(move |ui, _| {
-                // At the end the item takes all the room it is given, so only the share bounds it; at the start a fixed
-                // width leaves the tabs their room.
-                let wide = if matches!(place, HeaderPlace::End { .. }) { ui.available_width() } else { 40.0 };
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, 12.0), egui::Sense::hover());
+                // The item is `own` wide where its room allows, as a labelled button is, and as wide as its room
+                // where the room is narrower.
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(own), 12.0), egui::Sense::hover());
                 seen.set(rect);
             });
             let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0)), |_, _| ());
         });
         fixture.settle();
-        let tabs: Vec<Rect> = ["Layers", "Pages"].iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
+        let tabs: Vec<Rect> = names.iter().filter_map(|name| fixture.by_label(name)).map(|tab| tab.rect).collect();
         let Some(menu) = fixture.by_label("Panel Menu") else { panic!("the panel menu button shows") };
-        assert_eq!(tabs.len(), 2, "both tabs show");
+        assert!(!tabs.is_empty(), "the tabs show");
         (item.get(), tabs, menu.rect)
     };
+    let few = || vec!["Layers".to_owned(), "Pages".to_owned()];
 
-    let (item, tabs, menu) = placed(HeaderPlace::End { share });
-    assert!(item.width() > 0.0, "the end items show: {item:?}");
-    assert!(item.width() <= share * width + 0.5, "the end items {item:?} take at most {share} of the {width}-point line");
+    let (item, tabs, menu) = placed(HeaderPlace::End { share }, few());
+    assert_eq!(tabs.len(), 2, "both tabs show");
+    assert!(item.width() >= own - 0.5, "with few tabs the end item {item:?} keeps its own {own}-point width");
+    assert!(item.width() > share * width, "with few tabs the end item {item:?} takes more than its share {share} of the {width}-point line");
     for tab in &tabs {
         assert!(tab.right() <= item.left() + 0.5, "the tab {tab:?} is before the end items {item:?}");
     }
     assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
 
-    let (item, tabs, _) = placed(HeaderPlace::Start);
+    let many: Vec<String> = (1..=10).map(|at| format!("Panel number {at}")).collect();
+    let (item, tabs, menu) = placed(HeaderPlace::End { share }, many);
+    assert!(item.width() > 0.0, "the end items show beside many tabs: {item:?}");
+    assert!(item.width() <= share * width + 0.5, "with many tabs the end items {item:?} take at most {share} of the {width}-point line");
+    for tab in &tabs {
+        assert!(tab.right() <= item.left() + 0.5, "the tab {tab:?} is before the end items {item:?}");
+    }
+    assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
+
+    let (item, tabs, _) = placed(HeaderPlace::Start, few());
     for tab in &tabs {
         assert!(item.right() <= tab.left() + 0.5, "with Start the items {item:?} are before the tab {tab:?}");
     }

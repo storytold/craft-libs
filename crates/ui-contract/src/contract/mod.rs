@@ -578,6 +578,13 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
     /// Fills the header's trailing region.
     fn controls(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// The height of the band the container's own parts take right under its body (a docked scroll bar), above a
+    /// footer region. The body is shorter by the band and the container taller; `parts` declares the parts in
+    /// `PartsCx::footer_band`. Zero: no band.
+    fn footer_parts(&self, _cx: &MeasureCx<'_, Self>) -> f32 {
+        0.0
+    }
+
     /// Fills the footer region.
     fn footer(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 

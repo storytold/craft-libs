@@ -14,11 +14,13 @@ use crate::runtime::overlay::CloseReason;
 use crate::style::{RuleKind, RuleLook, RuleWidth, UiTokens, rule_look};
 use egui::{Align, Id, Layout, Pos2, Rect, Ui, UiBuilder, Vec2};
 
-/// The slots of a container's own header parts at the edges of the header's line (`Container::header_parts`).
+/// The slots of a container's own parts: at the edges of the header's line (`Container::header_parts`) and in the band
+/// under the body (`Container::footer_parts`).
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct HeaderSlots {
+pub(crate) struct PartSlots {
     pub start: Option<Rect>,
     pub end: Option<Rect>,
+    pub footer: Option<Rect>,
 }
 
 /// Whether the footer sits in the end region: it asks to, and the container has one.
@@ -173,6 +175,9 @@ pub(super) struct Regions {
     /// container's bottom, less a footer placed in it.
     pub(super) end: Rect,
     footer: Rect,
+    /// The band under the body that the container's own footer parts take (`Container::footer_parts`), empty
+    /// without one.
+    pub(super) parts_footer: Rect,
     /// The width the body's line gives the regions beside the body: an inline header and the end region, with their
     /// gaps.
     pub(super) beside: f32,
@@ -279,6 +284,7 @@ impl BodyHooks<'_> {
             if props.end.is_some() && !end_full_height(props) {
                 bottom = bottom.max(regions.end.min.y + self.end_size.map_or(0.0, |size| size.y));
             }
+            let bottom = bottom + self.footer_band;
             regions.footer.min.y = bottom;
             regions.footer.max.y = bottom + self.measured_footer.y;
         }
@@ -353,19 +359,26 @@ impl<'b> BodyHooks<'b> {
         bcx.close_requested()
     }
 
-    /// The room the container's own header parts take this pass (`Container::header_parts`). The faces it measures
-    /// are a question about the parts, not content of the body around: no transcript keeps or checks them.
-    pub(super) fn header_parts<C: Container>(comp: &C, ui: &Ui, env: &Env, cx: &crate::contract::Cx<'_, C>) -> HeaderParts {
+    /// What `ask` finds of the room the container's own parts take this pass (`Container::header_parts`,
+    /// `Container::footer_parts`). The faces it measures are a question about the parts, not content of the body
+    /// around: no transcript keeps or checks them.
+    pub(super) fn own_parts<C: Container, R>(
+        comp: &C,
+        ui: &Ui,
+        env: &Env,
+        cx: &crate::contract::Cx<'_, C>,
+        ask: impl FnOnce(&C, &crate::contract::MeasureCx<'_, C>) -> R,
+    ) -> R {
         let input = crate::contract::steps::MeasureIn { ui, env, proposal: craft_behavior::Proposal::Ideal, room: None };
         let measure = crate::contract::steps::measure_cx::<C>(&input, cx.style, cx.core.resolved, cx.shown.as_deref());
-        crate::runtime::layout_memory::boundary(ui.ctx(), true, || comp.header_parts(&measure))
+        crate::runtime::layout_memory::boundary(ui.ctx(), true, || ask(comp, &measure))
     }
 
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
     /// rect the header's children get, and the slots.
-    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, HeaderSlots) {
+    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots) {
         let mut flow = craft_behavior::Flow::new(header.shrink2(Vec2::new(inset, 0.0)), rtl);
-        let mut slots = HeaderSlots::default();
+        let mut slots = PartSlots::default();
         if parts.start > 0.0 {
             let (slot, rest) = flow.take_start(parts.start);
             slots.start = Some(slot);
@@ -425,8 +438,10 @@ impl<'b> BodyHooks<'b> {
         let (in_end, full) = (footer_in_end(props), end_full_height(props));
         let header_h = if props.header.is_some() { sizes.header.unwrap_or(Vec2::ZERO).y } else { 0.0 };
         let footer_h = if props.footer.is_some() && !footer_in_body(props) { sizes.footer.y } else { 0.0 };
+        // The band of the container's own footer parts lies right under the body, above a footer across it.
+        let parts_h = self.footer_band;
         // A footer in the end region takes no band across the container: it stacks with the end region's content.
-        let across_h = if in_end { 0.0 } else { footer_h };
+        let across_h = parts_h + if in_end { 0.0 } else { footer_h };
         let end_h = sizes.end.map_or(0.0, |end| end.y) + if in_end { footer_h } else { 0.0 };
         // An inline header takes no height of its own: the line is as high as the taller of header and body. A rule
         // above the header takes its band either way.
@@ -526,6 +541,8 @@ impl<'b> BodyHooks<'b> {
         } else {
             body.max.x = (body.max.x - cut).max(body.min.x);
         }
+        let parts_footer = Rect::from_min_max(Pos2::new(body.min.x, footer_top), Pos2::new(body.max.x, footer_top + parts_h));
+        let footer_top = footer_top + parts_h;
         let footer = match props.footer.map(|footer| footer.place) {
             Some(FooterPlace::EndTop) if in_end => {
                 let footer = Rect::from_min_max(end.min, Pos2::new(end.max.x, (end.min.y + footer_h).min(end.max.y)));
@@ -562,7 +579,7 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
     }
 }
 
