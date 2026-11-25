@@ -13,7 +13,7 @@ use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Message;
-use craft_ui::testing::{StoryData, StoryOutput, story};
+use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::Ui;
 
 const RATE: FrameRate = FrameRate::FPS_29_97;
@@ -134,7 +134,8 @@ fn ruler_at_minute_zoom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// A monitor's ruler over the whole sequence (or `zoom` points a second from `start`) with `marks`, the marker strip
-/// above it when `with_markers`; an In/Out drag moves the marks it reports.
+/// above it when `with_markers`; an In/Out drag that ends with a range moves the marks it reports (the ruler draws the
+/// band as dragged until then, and Esc leaves them where they were).
 fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tick>, Option<Tick>), with_markers: bool) -> StoryOutput {
     let ((view, marks), playhead) = data.value("monitor", ((view, marks), secs(20.0)));
     let markers = markers();
@@ -145,7 +146,7 @@ fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tic
                     MarkerStrip::new("Markers", &markers).show(ui);
                 }
                 let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(RulerLook::Monitor).in_out(*marks).show(ui);
-                if let Some(InOutDrag { grab, range, .. }) = shown.in_out.as_ref().and_then(DragEvent::value) {
+                if let Some(DragEvent::Commit(InOutDrag { grab, range, .. })) = shown.in_out.as_ref() {
                     let out = range.end() - RATE.frame_duration();
                     match grab {
                         RangeGrab::Start => marks.0 = Some(range.start),
@@ -174,7 +175,8 @@ fn monitor_with_in_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, whole_sequence(), (Some(secs(12.0)), None), false)
 }
 
-#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, In and Out with markers")]
+/// The In/Out band fills the middle of this ruler, so the playhead is driven by its head.
+#[story(TimelineRuler<'static>, covers = [], drive = Drive::Drag(Grip::new(super::HEAD)), group = "Ruler", title = "Monitor, In and Out with markers")]
 fn monitor_with_in_out_and_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, whole_sequence(), (Some(secs(12.0)), Some(secs(40.0))), true)
 }
