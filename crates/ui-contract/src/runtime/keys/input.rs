@@ -90,8 +90,19 @@ fn text_key(text: &str) -> Option<Key> {
 }
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
-/// held beside Cmd (Cmd+Shift+V pastes in place).
+/// held beside Cmd (Cmd+Shift+V pastes in place). With Shift and neither Cmd nor Ctrl held, the platform sent the event
+/// for the Windows clipboard keys: a Cut is Shift+Delete and a Paste is Shift+Insert, so their own bindings run.
 fn clip_chord(command: EditCommand, mods: Mods) -> (Key, KeyInput) {
+    if mods.shift && !mods.cmd && !mods.ctrl {
+        let key = match command {
+            EditCommand::Cut => Some(Key::Delete),
+            EditCommand::Paste => Some(Key::Insert),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return (key, KeyInput::new(mods).with_typed(key));
+        }
+    }
     let key = match command {
         EditCommand::Cut => Key::X,
         EditCommand::Paste => Key::V,

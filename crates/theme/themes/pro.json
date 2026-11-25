@@ -68,5 +68,48 @@
     "text.muted": "#b2b2b2",
     "text.normal": "#dedede",
     "text.on_accent": "#ffffff"
+  },
+  "apps": {
+    "filmcraft": {
+      "light": {
+        "accent.soft": "#2f6bdf2e",
+        "accent.solid": "#2f6bdf",
+        "accent.text": "#2f6bdf",
+        "line.border": "#aaaaaa",
+        "line.control_edge": "#969696",
+        "line.divider": "#c8c8c8",
+        "state.hover": "#d2d2d2",
+        "state.pressed": "#c4c4c4",
+        "state.selected": "#aac8f0",
+        "surface.background": "#b4b4b4",
+        "surface.canvas": "#1d1d1d",
+        "surface.chrome": "#d6d6d6",
+        "surface.panel": "#e8e8e8",
+        "surface.sunken": "#fafafa",
+        "text.faint": "#8c8c8c",
+        "text.muted": "#5a5a5a",
+        "text.normal": "#222222",
+        "text.on_accent": "#ffffff"
+      },
+      "dark": {
+        "accent.soft": "#2f6bdf2e",
+        "accent.solid": "#2f6bdf",
+        "accent.text": "#4096f3",
+        "line.border": "#303030",
+        "line.control_edge": "#505050",
+        "line.divider": "#303030",
+        "state.hover": "#404040",
+        "state.pressed": "#4b4b4b",
+        "surface.background": "#141414",
+        "surface.canvas": "#323232",
+        "surface.chrome": "#323232",
+        "surface.panel": "#323232",
+        "surface.sunken": "#222222",
+        "text.faint": "#6e6e6e",
+        "text.muted": "#b0b0b0",
+        "text.normal": "#d1d1d1",
+        "text.on_accent": "#ffffff"
+      }
+    }
   }
 }

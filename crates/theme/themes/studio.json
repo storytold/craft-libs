@@ -74,5 +74,29 @@
     "text.muted": "#96969e",
     "text.normal": "#ececf0",
     "text.on_strong": "#0c0c0e"
+  },
+  "apps": {
+    "filmcraft": {
+      "dark": {
+        "accent.soft": "#2f6bdf2e",
+        "accent.solid": "#2f6bdf",
+        "accent.text": "#4096f3",
+        "line.border": "#303030",
+        "line.control_edge": "#505050",
+        "line.divider": "#303030",
+        "state.hover": "#2c2c2c",
+        "state.pressed": "#4b4b4b",
+        "state.selected": "#333333",
+        "surface.background": "#000000",
+        "surface.canvas": "#1d1d1d",
+        "surface.chrome": "#1d1d1d",
+        "surface.panel": "#1d1d1d",
+        "surface.sunken": "#0e0e0e",
+        "text.faint": "#6e6e6e",
+        "text.muted": "#b0b0b0",
+        "text.normal": "#d1d1d1",
+        "text.on_accent": "#ffffff"
+      }
+    }
   }
 }

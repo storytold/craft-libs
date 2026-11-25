@@ -1,5 +1,5 @@
 //! `NamedPresetRow`: a preset picker with a name prompt and the commands New, Rename, Delete and the file entries, as
-//! buttons or one menu.
+//! buttons, icon buttons or one menu.
 //!
 //! The host keeps the library and performs every event the row reports. New and Rename open the prompt: Enter or OK
 //! commits the name, Escape or Cancel closes it, and a name the host refuses shows its message under the field and
@@ -10,7 +10,7 @@ pub(crate) mod stories;
 
 use super::event::PresetEvent;
 use super::files::{PresetFileRequest, PresetFiles};
-use super::model::PresetError;
+use super::model::{PresetError, PresetRow};
 use super::panel_menu::PresetCommands;
 use super::picker::PresetPicker;
 use super::words::PresetWords;
@@ -230,7 +230,9 @@ enum Ask {
 /// - **Built-in presets.** `built_in` presets show "(built-in)" after their name and cannot be renamed or deleted.
 /// - **Files.** `files` adds its Load, Replace and Save entries.
 /// - **Style.** `Buttons` (the default) puts the file entries and New… as buttons after the picker, with Rename… and
-///   Delete as the picker's context menu; `Menu` puts them all in one "Manage presets" menu.
+///   Delete as the picker's context menu; `Menu` puts them all in one "Manage presets" menu; `Icons` puts Save and
+///   Delete icon buttons, then the file entries, after the picker, with the prompt on its own line under the row and
+///   Rename… as the picker's context menu.
 /// - **Keys.** F2 on the picker renames a user preset ([`NamedPresetCommands`] has the keys).
 #[must_use = "show the row with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -296,6 +298,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 picker = Some(shown.display_name(words.built_in.fill(&[("name", row.label.as_str())])));
             }
             let naming = body.memory::<Option<Draft<K>>>();
+            let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common };
+            // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
+            let below = style == NamedPresetStyle::Icons;
             Row::new().wrap(true).show(ui, |ui, row| {
                 let mut field: Option<Response> = None;
                 // The row's body runs more than once in a pass: each run shows its own copy of the picker.
@@ -311,58 +316,16 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     from_picker.extend(out.events);
                 }
 
-                let mut done = false;
-                if let Some(draft) = naming.as_mut() {
-                    let fallback = draft.target.is_none().then_some(suggestion);
-                    let target_label = draft.target.as_ref().and_then(|key| rows.iter().find(|row| row.key == *key)).map(|row| row.label.as_str());
-                    let naming = Naming {
-                        check_name: check_name.as_ref(),
-                        fallback,
-                        own: target_label,
-                        taken: &words.name_taken,
-                        invalid: &words.name_invalid,
-                    };
-                    let edit = Field::new(words.name.clone())
-                        .id_salt("name")
-                        .show(ui, |ui, _| {
-                            let bind = Bind::given(draft.text.clone()).check_with(&naming, |naming, text| {
-                                match naming.problem(&effective_name(text, naming.fallback)) {
-                                    Some(message) => Validity::Refuse(Message::new(message)),
-                                    None => Validity::Ok,
-                                }
-                            });
-                            TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits().show(ui)
-                        })
-                        .inner;
-                    let (mut submitted, mut escaped) = (false, false);
-                    if let Some(edit) = edit {
-                        if draft.focus {
-                            draft.focus = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
-                        }
-                        if let Some(value) = edit.value() {
-                            draft.text.clone_from(value);
-                        }
-                        (submitted, escaped) = (edit.submitted, edit.escaped);
-                    }
-                    let ok = clicked(&Button::new(common.ok.clone()).id_salt("ok").variant(Variant::PRIMARY).show(ui));
-                    let cancel = clicked(&Button::new(common.cancel.clone()).id_salt("cancel").show(ui));
-                    let name = effective_name(&draft.text, fallback);
-                    if cancel || escaped {
-                        done = true;
-                    } else if (ok || submitted) && !name.is_empty() && naming.problem(&name).is_none() {
-                        match draft.target.clone() {
-                            None => events.push(NamedPresetEvent::Create { name }),
-                            Some(key) if target_label != Some(name.as_str()) => events.push(NamedPresetEvent::Rename { key, text: name }),
-                            Some(_) => {}
-                        }
-                        done = true;
-                    }
-                }
-                if done {
+                if !below
+                    && let Some(draft) = naming.as_mut()
+                    && prompt.show(ui, draft, &mut events)
+                {
                     *naming = None;
                 }
 
-                let idle = naming.is_none();
+                // Under `Icons` the prompt below runs after the buttons, so Save cannot follow its open state in the
+                // same pass: Save stays enabled and asks for a new name again while a prompt is open.
+                let idle = below || naming.is_none();
                 for (command, enabled) in
                     [(NamedPresetCommands::New, idle), (NamedPresetCommands::Rename, user.is_some()), (NamedPresetCommands::Delete, user.is_some())]
                 {
@@ -371,12 +334,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 let mut asked: Vec<Ask> = Vec::new();
                 match style {
                     NamedPresetStyle::Buttons => {
-                        for command in files.map(PresetFiles::commands).unwrap_or_default() {
-                            let enabled = files.is_some_and(|files| files.enabled(command, held.as_ref()));
-                            if clicked(&Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled).show(ui)) {
-                                asked.push(Ask::File(command));
-                            }
-                        }
+                        file_buttons(ui, files, held.as_ref(), &mut asked);
                         let _ = Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true).show(ui);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
@@ -385,7 +343,21 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                             });
                         }
                     }
-                    NamedPresetStyle::Icons => todo!("au.C25"),
+                    NamedPresetStyle::Icons => {
+                        // Both buttons run their command, whose published state disables Delete for a built-in
+                        // preset or no row and Save while the prompt is open.
+                        let _ = IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New)
+                            .label(words.save_as_new.clone())
+                            .keeps_name(true)
+                            .show(ui);
+                        let _ = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true).show(ui);
+                        file_buttons(ui, files, held.as_ref(), &mut asked);
+                        if let Some(field) = &field {
+                            let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
+                                let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
+                            });
+                        }
+                    }
                     NamedPresetStyle::Menu => {
                         let more = IconButton::new(IconId::new("more")).label(words.more.clone()).show(ui);
                         let _ = Menu::new(words.more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
@@ -436,8 +408,84 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     }
                 }
             });
+            // The field's body stacks its children, so this row sits on its own line under the picker's row.
+            if below && naming.is_some() {
+                let _ = Row::new().wrap(true).show(ui, |ui, _| {
+                    if let Some(draft) = naming.as_mut()
+                        && prompt.show(ui, draft, &mut events)
+                    {
+                        *naming = None;
+                    }
+                });
+            }
         });
         NamedPresetOutput { response: shown.output, events, picker: from_picker }
+    }
+}
+
+/// The file entries as buttons after a row's own buttons; a click asks for its command.
+fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, asked: &mut Vec<Ask>) {
+    let Some(files) = files else { return };
+    for command in files.commands() {
+        let enabled = files.enabled(command, held);
+        if clicked(&Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled).show(ui)) {
+            asked.push(Ask::File(command));
+        }
+    }
+}
+
+/// What the name prompt reads: the rows, the host's check, the suggestion and the words.
+struct Prompt<'p, 'c, K> {
+    rows: &'p [PresetRow<K>],
+    check_name: Option<&'p NameCheck<'c>>,
+    suggestion: &'p str,
+    words: &'p PresetWords,
+    common: &'p CommonWords,
+}
+
+impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_, K> {
+    /// Shows the name field of `draft` with OK and Cancel, pushes a committed name to `events`, and tells whether the
+    /// prompt closed.
+    fn show(&self, ui: &mut Ui, draft: &mut Draft<K>, events: &mut Vec<NamedPresetEvent<K>>) -> bool {
+        let words = self.words;
+        let fallback = draft.target.is_none().then_some(self.suggestion);
+        let target_label = draft.target.as_ref().and_then(|key| self.rows.iter().find(|row| row.key == *key)).map(|row| row.label.as_str());
+        let naming = Naming { check_name: self.check_name, fallback, own: target_label, taken: &words.name_taken, invalid: &words.name_invalid };
+        let edit = Field::new(words.name.clone())
+            .id_salt("name")
+            .show(ui, |ui, _| {
+                let bind = Bind::given(draft.text.clone()).check_with(&naming, |naming, text| match naming.problem(&effective_name(text, naming.fallback)) {
+                    Some(message) => Validity::Refuse(Message::new(message)),
+                    None => Validity::Ok,
+                });
+                TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits().show(ui)
+            })
+            .inner;
+        let (mut submitted, mut escaped) = (false, false);
+        if let Some(edit) = edit {
+            if draft.focus {
+                draft.focus = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+            }
+            if let Some(value) = edit.value() {
+                draft.text.clone_from(value);
+            }
+            (submitted, escaped) = (edit.submitted, edit.escaped);
+        }
+        let ok = clicked(&Button::new(self.common.ok.clone()).id_salt("ok").variant(Variant::PRIMARY).show(ui));
+        let cancel = clicked(&Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
+        let name = effective_name(&draft.text, fallback);
+        if cancel || escaped {
+            return true;
+        }
+        if (ok || submitted) && !name.is_empty() && naming.problem(&name).is_none() {
+            match draft.target.clone() {
+                None => events.push(NamedPresetEvent::Create { name }),
+                Some(key) if target_label != Some(name.as_str()) => events.push(NamedPresetEvent::Rename { key, text: name }),
+                Some(_) => {}
+            }
+            return true;
+        }
+        false
     }
 }
 

@@ -33,6 +33,12 @@ const CARDS_SIZE: Vec2 = vec2(640.0, 720.0);
 /// The least size a window of cards may be resized to.
 const CARDS_MIN_SIZE: Vec2 = vec2(420.0, 320.0);
 
+/// The footer buttons' key parts: each button's identity for `on_pick`, and its automation key under the window's.
+const OK_PART: &str = "ok";
+const CANCEL_PART: &str = "cancel";
+const APPLY_PART: &str = "apply";
+const HELP_PART: &str = "help";
+
 /// When preferences changes are applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -72,7 +78,9 @@ pub struct PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-///   cancels, once the search text, a field's own gesture and a popup have had them.
+///   cancels, once the search text, a field's own gesture and a popup have had them. With
+///   [`help`](PreferencesWindow::help) a Help button leads the footer: it opens its page and applies and closes
+///   nothing. The buttons are keyed `ok`, `cancel`, `apply` and `help` under the window's key.
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list.
@@ -181,7 +189,6 @@ impl<'a> PreferencesWindow<'a> {
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
         let PreferencesWindow { state, title, embedded, remember, mode, layout, escape_keeps_typing, help } = self;
-        let _ = help; // P3(shell-w5): sh.C16
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
@@ -190,13 +197,18 @@ impl<'a> PreferencesWindow<'a> {
         let can_ok = host.can_ok() && !nested;
         let differs = host.differs() && !nested;
         let title = title.unwrap_or_else(|| words.title.clone());
-        let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok);
+        let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok).key(OK_PART);
         if !can_ok {
             ok = ok.disabled_reason(words.cannot_ok.clone());
         }
-        let apply = FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true);
-        let buttons =
-            if mode == PreferencesMode::Live { vec![ok] } else { vec![ok, apply, FooterButton::new(common.cancel.clone(), DialogRole::Cancel)] };
+        // Help leads the footer, as the production window's does; it opens a page and keeps the window as it is.
+        let mut buttons: Vec<FooterButton> =
+            help.as_ref().map(|_| FooterButton::new(words.help.clone(), DialogRole::Other).stays_open(true).key(HELP_PART)).into_iter().collect();
+        buttons.push(ok);
+        if mode == PreferencesMode::Staged {
+            buttons.push(FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true).key(APPLY_PART));
+            buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).key(CANCEL_PART));
+        }
 
         let (size, least) = match layout {
             PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
@@ -220,10 +232,17 @@ impl<'a> PreferencesWindow<'a> {
             .overlay(|overlay| overlay.size(size).min_size(least))
             .close_on_enter(can_ok)
             .escape_keeps_typing(escape_keeps_typing)
-            .on_pick(|button, cx| {
-                if button.role() == DialogRole::Other && !nested {
+            // Apply and Help are both `DialogRole::Other`: the button's key part tells them apart.
+            .on_pick(|button, cx| match button.part() {
+                Some(APPLY_PART) if !nested => {
                     session.borrow_mut().apply(cx);
                 }
+                Some(HELP_PART) => {
+                    if let Some(url) = help.as_deref() {
+                        cx.open_url(url, true);
+                    }
+                }
+                _ => {}
             })
             .close_guard(|button, cx| mode == PreferencesMode::Live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
         if !embedded {

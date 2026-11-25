@@ -201,6 +201,26 @@ fn preferences_window_cards_searching(ui: &mut Ui, data: &mut StoryData) -> Stor
     laid_out(ui, data, state, Demo::default(), PreferencesLayout::Cards)
 }
 
+/// Preferences with a Help button leading the footer, which opens the app's help page and keeps the window open.
+#[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
+fn preferences_window_with_help(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut open = *data.value("help_open", false);
+    if clicked(&Button::new("Open preferences").show(ui)) {
+        open = true;
+    }
+    let mut demo = data.value("help_demo", Demo::default()).clone();
+    let mut result = StoryOutput::default();
+    if open {
+        let state = data.value("help_state", PreferencesState::default());
+        let shown = PreferencesWindow::new(Bind::bound(state)).help("https://example.com/help/preferences").show(ui, &mut demo);
+        open = shown.closed.is_none();
+        result = shown.into();
+    }
+    *data.value("help_open", false) = open;
+    *data.value("help_demo", Demo::default()) = demo;
+    result
+}
+
 /// Preferences that apply each edit immediately.
 #[story(PreferencesWindow<'static>, covers = [], drive = Drive::Never)]
 fn preferences_window_live(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

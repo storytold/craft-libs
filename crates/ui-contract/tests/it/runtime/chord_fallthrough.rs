@@ -207,6 +207,50 @@ fn outside_a_floating_window_alt_f7_is_the_apps() {
     }
 }
 
+/// The app's single-key tool command.
+const TOOL: &str = "chordTrial.tool";
+
+/// The commands `events` fired under a typing rule that leaves plain keys to a focused text field, in a window whose
+/// one stop is a text field, focused with `field_focused`. The app binds `TOOL` to J and `SPELLING` to Alt+F7.
+fn fired_with_plain_keys_waiting(field_focused: bool, events: Vec<Event>) -> Vec<String> {
+    let parse = |text: &str| Binding::parse(text).expect("the trial's chord parses");
+    let commands = vec![
+        CommandDef::new(TOOL, "Tool", Scope::app()).with_default(parse("J")),
+        CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(parse("Alt+F7")),
+    ];
+    let catalog = AppCatalog::new(commands, 1).expect("the trial's catalog is taken").typing_rule(TypingRule::PlainKeysWait);
+    let field = named_id("plain_keys_field");
+    let mut show = |ui: &mut Ui| {
+        widget(ui, field);
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(2, &mut show);
+    if field_focused {
+        request(&frames.ctx, FocusTarget::Id(field));
+        frames.idle(2, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(field), "the field has the focus");
+    }
+    take_output(&frames.ctx);
+    frames.frame(events, &mut show);
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect()
+}
+
+/// Under `PlainKeysWait` a plain key bound to a command is the focused text field's typing, so an input method that
+/// composes from plain letters (Vietnamese Telex builds `á` from `a` and `s`) gets them; a chord with a modifier still
+/// runs its command there, and with no field focused the plain key runs its command. Guards against a key stage that
+/// let single-key tool shortcuts swallow a field's letters (#243).
+#[trial]
+fn a_plain_key_waits_for_a_focused_text_field() {
+    let plain_j = || vec![key_press(Key::J, Modifiers::NONE), Event::Text("j".into())];
+    let alt_f7 = || vec![key_press(Key::F7, Modifiers::ALT), Event::Text("x".into())];
+    assert_eq!(fired_with_plain_keys_waiting(true, plain_j()), Vec::<String>::new(), "a focused field keeps the plain J");
+    assert_eq!(fired_with_plain_keys_waiting(true, alt_f7()), vec![SPELLING.to_owned()], "a modified chord runs from the field");
+    assert_eq!(fired_with_plain_keys_waiting(false, plain_j()), vec![TOOL.to_owned()], "with no field focused J runs its command");
+}
+
 /// A chord whose only binding is disabled where the press lands runs nothing, and the output names the command it hit,
 /// so the app can say why; a chord that runs its command names none.
 #[trial]

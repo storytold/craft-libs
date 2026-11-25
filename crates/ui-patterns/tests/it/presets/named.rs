@@ -1,4 +1,5 @@
-//! `NamedPresetRow`: F2 on the picker renames a user preset and nothing else; New… opens the name prompt.
+//! `NamedPresetRow`: F2 on the picker renames a user preset and nothing else; New… opens the name prompt; the Icons
+//! style's Delete deletes only a user preset and its Save opens the prompt under the row.
 
 use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::presets::{
@@ -71,4 +72,33 @@ fn the_new_button_opens_the_prompt_with_the_suggestion() {
     let new = rig.fixture.by_label("New…").expect("the Buttons style shows New…");
     rig.fixture.click(&new).settle();
     assert_eq!(rig.prompt().as_deref(), Some("Contour 3"), "New… opened the prompt with the suggested name");
+}
+
+#[trial]
+fn an_icons_row_deletes_a_user_preset_and_keeps_a_built_in() {
+    // A built-in preset, and a value that names no row, leave Delete disabled: a click reports nothing.
+    for current in [LINEAR, 99] {
+        let mut rig = rig(NamedPresetStyle::Icons, current);
+        let delete = rig.fixture.by_label("Delete").expect("the Icons style shows Delete");
+        assert!(rig.fixture.tree().is_disabled_key(delete.node), "Delete is disabled on preset {current}");
+        rig.fixture.click(&delete).settle();
+        let events = rig.events.borrow();
+        assert!(!events.iter().any(|event| matches!(event, NamedPresetEvent::Delete(_))), "a disabled Delete deletes nothing: {events:?}");
+    }
+
+    let mut rig = rig(NamedPresetStyle::Icons, MINE);
+    let delete = rig.fixture.by_label("Delete").expect("the Icons style shows Delete");
+    assert!(!rig.fixture.tree().is_disabled_key(delete.node), "Delete is enabled on a user preset");
+    rig.fixture.click(&delete).settle();
+    {
+        let events = rig.events.borrow();
+        assert!(events.iter().any(|event| matches!(event, NamedPresetEvent::Delete(MINE))), "Delete reported the user preset: {events:?}");
+    }
+
+    assert_eq!(rig.prompt(), None, "the row opens without the prompt");
+    let save = rig.fixture.by_label("Save as New Preset…").expect("the Icons style shows Save");
+    rig.fixture.click(&save).settle();
+    assert_eq!(rig.prompt().as_deref(), Some("Contour 3"), "Save opened the prompt with the suggested name");
+    let field = rig.fixture.by_role(Role::TEXT_INPUT).into_iter().next().expect("the prompt's field");
+    assert!(field.rect.top() >= save.rect.bottom(), "the prompt sits under the row: {:?} below {:?}", field.rect, save.rect);
 }

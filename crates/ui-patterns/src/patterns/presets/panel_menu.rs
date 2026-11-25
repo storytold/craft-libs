@@ -30,6 +30,9 @@ pub enum PresetCommands {
     /// Save the presets, or the selected one, to a file.
     #[command(label = "Save…")]
     Save,
+    /// Open the folder that holds the preset files in the system's file manager.
+    #[command(label = "Show Folder")]
+    RevealFolder,
 }
 
 /// What [`PresetPanelMenu::run_command`] decided.

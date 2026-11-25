@@ -65,3 +65,38 @@ fn trace_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .show(ui)
         .into()
 }
+
+/// The label colour presets' row: a name picker, then Load…, Save…, Show Folder and New… as buttons.
+#[story(NamedPresetRow<'static, u32>, covers = [], drive = Drive::Never)]
+fn named_preset_row_with_folder(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(trace_rows));
+    let files = PresetFiles::new("label-colors", "Label colours", &["json"])
+        .export(|_| Some(PresetExport { file_name: "Label Colors.json".to_owned(), bytes: Vec::new() }))
+        .reveal_folder(true);
+    let ((preset, state), preset_at) = data.value_at("preset", (Some(1_u32), PresetState::<u32>::new()));
+    let picker = PresetPicker::new("Label colours", preset_at.bind(preset), &rows, preset_at.bind(state)).field(PickerField::Name);
+    NamedPresetRow::new("Label colours", picker)
+        .style(NamedPresetStyle::Buttons)
+        .suggest_name("Preset 7")
+        .check_name(NameCheck::new(TRACE, taken))
+        .built_in(|_| true)
+        .files(&files)
+        .show(ui)
+        .into()
+}
+
+/// A sound preset row: a name picker with Save and Delete icon buttons; the first preset is built in, the others the
+/// user's, so Delete follows the pick.
+#[story(NamedPresetRow<'static, u32>, covers = [], drive = Drive::Never)]
+fn named_preset_row_icons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(trace_rows));
+    let ((preset, state), preset_at) = data.value_at("preset", (Some(2_u32), PresetState::<u32>::new()));
+    let picker = PresetPicker::new("Preset", preset_at.bind(preset), &rows, preset_at.bind(state)).field(PickerField::Name);
+    NamedPresetRow::new("Preset", picker)
+        .style(NamedPresetStyle::Icons)
+        .suggest_name("Preset 7")
+        .check_name(NameCheck::new(TRACE, taken))
+        .built_in(|key| *key == 1)
+        .show(ui)
+        .into()
+}

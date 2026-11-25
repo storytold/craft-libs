@@ -251,6 +251,113 @@ fn a_short_choice_is_a_row_of_segments() {
     assert!(fixture.texts().iter().any(|t| t.text == "Left"), "the other option stays shown beside it");
 }
 
+/// A field label longer than its column has room for on one line.
+const LONG_FIELD: &str = "Name shown above every exported clip when the project is opened on another computer";
+
+/// Two pages; the first holds a text field, a check box and a dropdown, each with a label longer than its room, as a
+/// long translation makes them, and a dropdown whose choices are long too.
+struct LongLabels {
+    choice: String,
+}
+
+impl PreferencesModel for LongLabels {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        let choices = vec![
+            Entry::new("first", "Keep the original frame rate of every clip in the sequence"),
+            Entry::new("second", "Conform every clip to the frame rate of the sequence"),
+            Entry::new("third", "Ask each time a clip with another frame rate is added"),
+            Entry::new("fourth", "Use the frame rate of the first clip added to the sequence"),
+        ];
+        vec![
+            PageSpec::new(
+                "general",
+                "General",
+                vec![
+                    RowSpec::new("general.name", LONG_FIELD, RowKind::Text("Clip")),
+                    RowSpec::new(
+                        "general.check",
+                        "Show the full description of a clip in the tooltip that appears when the pointer rests over it on the timeline",
+                        RowKind::Bool(true),
+                    ),
+                    RowSpec::new(
+                        "general.rate",
+                        "What happens to the frame rate of a clip that differs from its sequence's frame rate",
+                        RowKind::choice(&self.choice, choices),
+                    ),
+                ],
+            ),
+            PageSpec::new("advanced", "Advanced", vec![RowSpec::new("advanced.snap", "Snap", RowKind::Bool(false))]),
+        ]
+    }
+    fn set(&mut self, _: &str, value: PrefValue) {
+        if let PrefValue::Choice(choice) = value {
+            self.choice = choice;
+        }
+    }
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, _: &str) {}
+}
+
+impl PreferencesDraft for LongLabels {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// Long labels wrap in the label column, and every control and label of the page stays right of the page list and
+/// inside the window. Guards against long translations running left over the page list or past the window's edge
+/// (#1517), a layout the shared component cases never reach because the window is a pattern.
+#[trial]
+fn long_labels_wrap_in_their_column_and_stay_on_the_page() {
+    let mut model = LongLabels { choice: "first".into() };
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).embedded().show(ui, &mut model);
+    });
+    fixture.room(egui::vec2(1100.0, 900.0)).settle();
+    let list = fixture.by_label("Pages").expect("the page list").rect;
+    let window = fixture.by_role(Role::DIALOG).into_iter().next().expect("the window").rect;
+    let inside = |rect: egui::Rect| rect.left() >= list.right() - 0.5 && rect.right() <= window.right() + 0.5;
+
+    let tree = fixture.tree();
+    for role in [Role::TEXT_INPUT, Role::CHECK_BOX, Role::COMBO_BOX] {
+        // The search field sits over the page list, not on the page.
+        let controls: Vec<_> = fixture.by_role(role).into_iter().filter(|control| tree.name_of(control.node) != Some("Search settings")).collect();
+        assert!(!controls.is_empty(), "the page shows a {role:?}");
+        for control in controls {
+            assert!(inside(control.rect), "the {role:?} at {:?} stays between the page list {list:?} and the window's edge {window:?}", control.rect);
+        }
+    }
+
+    let label: Vec<egui::Rect> = fixture
+        .texts()
+        .iter()
+        .filter(|run| {
+            let text = run.text.trim().trim_end_matches(':');
+            !text.is_empty() && LONG_FIELD.contains(text)
+        })
+        .map(|run| run.rect)
+        .collect();
+    assert!(!label.is_empty(), "the long label is painted");
+    let label = label.iter().fold(egui::Rect::NOTHING, |all, rect| all.union(*rect));
+    let one_line = fixture.texts().iter().find(|run| run.text == "Advanced").map(|run| run.rect.height()).expect("a one-line page name");
+    assert!(label.height() > 1.5 * one_line, "the long label wraps onto more lines: {label:?}");
+    assert!(inside(label), "the long label {label:?} stays in its column, right of the page list {list:?}");
+    let pages = fixture.texts().iter().filter(|run| run.text == "General" || run.text == "Advanced").map(|run| run.rect);
+    for name in pages.filter(|rect| list.contains_rect(*rect)) {
+        assert!(!name.intersects(label), "the page name {name:?} and the long label {label:?} do not meet");
+    }
+}
+
 #[trial]
 fn the_search_shows_how_many_settings_match() {
     let mut fixture = fixture();
