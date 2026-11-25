@@ -126,25 +126,53 @@ pub enum SpanInk {
     Faint,
     /// The theme's muted text colour.
     Muted,
+    /// The span in `data.series[n]`, `n` from 0 to 7.
+    Series(u8),
 }
 
 /// A band along the row from one thumb to another, under the thumbs' tips: the extent of a hue range and of its
 /// full-strength part. In a wrapping row it runs forward from `from` round to `to`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ThumbSpan {
-    /// The thumb the span starts at.
-    pub from: usize,
-    /// The thumb the span ends at.
-    pub to: usize,
+    /// Where the span starts.
+    pub from: SpanEnd,
+    /// Where the span ends.
+    pub to: SpanEnd,
     /// Its ink.
     pub ink: SpanInk,
+    /// A caption centred in the span, dropped when it does not fit.
+    pub caption: Option<Label>,
+}
+
+/// An end of a [`ThumbSpan`]: a thumb, or an end of the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanEnd {
+    /// The thumb at this index.
+    Thumb(usize),
+    /// The start of the row.
+    Start,
+    /// The end of the row.
+    End,
 }
 
 impl ThumbSpan {
     /// A span from thumb `from` to thumb `to` in `ink`.
     pub const fn new(from: usize, to: usize, ink: SpanInk) -> Self {
-        ThumbSpan { from, to, ink }
+        ThumbSpan { from: SpanEnd::Thumb(from), to: SpanEnd::Thumb(to), ink, caption: None }
+    }
+
+    /// A span between two ends, which may be the row's start or end, in `ink`.
+    pub fn between(from: SpanEnd, to: SpanEnd, ink: SpanInk) -> Self {
+        let _ = (from, to, ink);
+        todo!("au.C8")
+    }
+
+    /// Centres `caption` in the span, dropped when it does not fit.
+    #[must_use]
+    pub fn caption(self, caption: Label) -> Self {
+        let _ = caption;
+        todo!("au.C8")
     }
 }
 
@@ -711,10 +739,12 @@ impl<'r, const N: usize> Layout<'r, N> {
     /// The pieces of `span` along the row, as x ranges: between its thumbs, and in a wrapping row forward from the
     /// first round to the second, in two pieces when that passes the end of the range.
     fn span_xs(&self, values: &[f64; N], span: &ThumbSpan) -> Vec<(f32, f32)> {
-        if span.from >= N || span.to >= N {
+        // P3(audio-w1): au.C8: only thumb ends are read; `Start` and `End` are written with the span rule.
+        let (SpanEnd::Thumb(from), SpanEnd::Thumb(to)) = (span.from, span.to) else { todo!("au.C8") };
+        if from >= N || to >= N {
             return Vec::new();
         }
-        let (a, b) = (self.at(values, span.from), self.at(values, span.to));
+        let (a, b) = (self.at(values, from), self.at(values, to));
         let scale = &self.rules.scale;
         let pieces = if self.rules.wrap.is_some() && b < a { vec![(a, scale.max), (scale.min, b)] } else { vec![(a.min(b), a.max(b))] };
         pieces
@@ -879,6 +909,14 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Bands along the row between thumbs, under their tips; none by default.
     #[prop]
     spans: &'a [ThumbSpan],
+    /// The row's track mapping (`Log` for frequencies); steps stay linear.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w1): au.C6
+    scale: SliderScale,
+    /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w1): au.C7
+    value_texts: Option<[Label; N]>,
     /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
     /// the thumbs point up at it.
     #[prop]
@@ -918,6 +956,8 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             neighbours: Neighbours::Stop,
             off_thumbs: OffThumbs::Jump,
             spans: &[],
+            scale: SliderScale::Linear,
+            value_texts: None,
             track_face: None,
         }
     }
@@ -1166,6 +1206,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             let ink = match span.ink {
                 SpanInk::Faint => style.span_faint,
                 SpanInk::Muted => style.span_muted,
+                SpanInk::Series(_) => todo!("au.C9"),
             };
             for (left, right) in layout.span_xs(&shown, span) {
                 draw.fill(&PaintShape::Rect(Rect::from_x_y_ranges(left..=right, top..=top + style.span), CornerRadius::ZERO), ink);

@@ -399,6 +399,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     extra: Option<HeaderHook<'a>>,
     /// The shown panel's footer, pinned under the body: [`footer`](DockGroup::footer).
     footer: Option<HeaderHookFn<'a>>,
+    /// Opens the group's panel menu at this point once: a host's request (`open_panel_menu`).
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w4): tl.T53
+    menu_at: Option<Pos2>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
     reported: Reported,
@@ -434,10 +438,19 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             command_states: Vec::new(),
             extra: None,
             footer: None,
+            menu_at: None,
             size: Vec2::ZERO,
             reported: Reported::default(),
         }
         .label(title)
+    }
+
+    /// Where the host's header items (`extra`) go: at the start before the tab strip, or, with `End`, after the strip and
+    /// before the panel-menu button, in at most `share` of the line.
+    #[must_use]
+    pub fn header_place(self, place: super::panels::HeaderPlace) -> Self {
+        let _ = place;
+        todo!("sh.C14")
     }
 
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in

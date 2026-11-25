@@ -94,7 +94,7 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
 }
 
 /// The track of a bar: a sunken, edged groove two value-track grooves thick.
-fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
+pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     let colors = &cx.tokens.color;
     let mut track = cx.track();
     let sunken = cx.color(colors.surface.sunken);

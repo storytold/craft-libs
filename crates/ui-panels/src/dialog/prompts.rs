@@ -220,6 +220,14 @@ pub struct StandardPrompt {
 type Content = (Label, Label, Vec<(PromptChoice, Reply)>);
 
 impl StandardPrompt {
+    /// The prompt's automation key: the dialog node gets `<key>` and its footer buttons `<key>.ok`, `<key>.cancel` and
+    /// `<key>.<choice id>`; without a key nothing is keyed.
+    #[must_use]
+    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
+        let _ = key;
+        todo!("pn.K28")
+    }
+
     /// The tag attached with the `tag` builder, when it is a `T`: tells which family's prompt is open.
     pub fn tag_as<T: Any>(&self) -> Option<&T> {
         self.tag.as_deref()?.downcast_ref()

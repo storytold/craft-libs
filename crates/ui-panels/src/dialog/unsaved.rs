@@ -175,6 +175,20 @@ impl UnsavedChangesDialog {
         self
     }
 
+    /// Disables Save with `reason` as its tooltip; while blocked no Save answer comes, `set_json_field("choice",
+    /// "save")` refuses it and `json_fields` lists `saveBlocked`.
+    #[must_use]
+    pub fn save_blocked(self, reason: Option<Label>) -> Self {
+        let _ = reason;
+        todo!("dg.F3")
+    }
+
+    /// Sets or clears the reason Save is blocked, as [`save_blocked`](Self::save_blocked) does.
+    pub fn set_save_blocked(&mut self, reason: Option<Label>) {
+        let _ = reason;
+        todo!("dg.F3")
+    }
+
     /// The answers in the order the buttons are given: what each means and how it is asked. Cmd+D (Ctrl+D off macOS)
     /// also answers Don't Save, as the platform's own save sheets do; Revert has no such chord.
     fn replies(&self, words: &DialogWords, cancel: Label, os: Os) -> Vec<(CloseAnswer, Reply)> {

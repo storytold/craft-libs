@@ -136,7 +136,8 @@ fn files(names: &'static [&'static str], controls: f32) -> (Fixture, Rc<RefCell<
         let out = Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| ListRow::new(names[*key]).cells(icx.cells()));
         for event in out.events {
             if let CollectionEvent::Column(column) = event {
-                if let ColumnEvent::Resized { key, width: wide } = &column
+                // P3(project-w1): pj.P1: `Resized` gained `settled`; this trial reads every resize.
+                if let ColumnEvent::Resized { key, width: wide, .. } = &column
                     && *key == NAME
                 {
                     width.set(Some(*wide));
@@ -163,7 +164,8 @@ fn fit(fixture: &mut Fixture, label: &str) -> f32 {
 
 fn resized(events: &RefCell<Vec<ColumnEvent>>) -> Option<f32> {
     events.borrow().iter().rev().find_map(|event| match event {
-        ColumnEvent::Resized { key, width } if *key == NAME => Some(*width),
+        // P3(project-w1): pj.P1: `Resized` gained `settled`; this trial reads every resize.
+        ColumnEvent::Resized { key, width, .. } if *key == NAME => Some(*width),
         _ => None,
     })
 }

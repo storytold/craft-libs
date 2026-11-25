@@ -22,7 +22,15 @@ fn a_modified_click_opens_the_link_in_a_new_tab() {
     pointer::click(&mut frames, at, &mut show);
     frames.hold(Modifiers::COMMAND);
     pointer::click(&mut frames, at, &mut show);
-    let tabs: Vec<bool> = frames.opened().iter().map(|(_, new_tab)| *new_tab).collect();
+    // P3(platform-w6): pf.C11i: `opened` holds `OpenRequest`s; the trial reads the new-tab flag of the URL ones.
+    let tabs: Vec<bool> = frames
+        .opened()
+        .iter()
+        .filter_map(|request| match request {
+            craft_ui::runtime::open::OpenRequest::Url { new_tab, .. } => Some(*new_tab),
+            _ => None,
+        })
+        .collect();
     assert_eq!(tabs, [false, true], "a plain click opens in the same tab, a Cmd/Ctrl click in a new one");
 }
 

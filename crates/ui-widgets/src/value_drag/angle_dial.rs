@@ -113,6 +113,30 @@ pub struct AngleDial<'a> {
     /// into the range modulo its span. By default only a range of exactly one turn wraps.
     #[prop]
     wrap: Option<bool>,
+    /// What a drag does: `Point` points the needle at the pointer; `Relative` leaves the value on a press and moves it
+    /// by the drag's travel.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w2): au.C11
+    drag: DialDrag,
+    /// The range drawn as an arc of this sweep, in degrees.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w2): au.C11
+    sweep: Option<f64>,
+    /// The value in the caller's words for assistive technology; without it the dial speaks degrees.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(audio-w2): au.C11
+    value_text: Option<crate::runtime::env::Label>,
+}
+
+/// What a drag on an [`AngleDial`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DialDrag {
+    /// The needle points at the pointer.
+    #[default]
+    Point,
+    /// A press does not move the value; a drag moves it by its travel over one control's length.
+    Relative,
 }
 
 impl<'a> AngleDial<'a> {
@@ -125,6 +149,9 @@ impl<'a> AngleDial<'a> {
             step: DEFAULT_STEP,
             orientation: AngleOrientation::default(),
             wrap: None,
+            drag: DialDrag::default(),
+            sweep: None,
+            value_text: None,
         }
     }
 

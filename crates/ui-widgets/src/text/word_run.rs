@@ -18,6 +18,39 @@ use std::ops::Deref;
 /// A word of the run: its text on its fill.
 const WORD: PartKey = PartKey::new("word");
 
+/// A picked span of words by key across every run of one text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WordRange<K> {
+    /// The word the pick started at.
+    pub anchor: K,
+    /// The word the pick was extended to.
+    pub end: K,
+}
+
+impl<K: Ord + Clone> WordRange<K> {
+    /// A range of the one word `key`.
+    pub fn one(key: K) -> Self {
+        let _ = key;
+        todo!("pn.K8")
+    }
+
+    /// The first word of the range in key order.
+    pub fn first(&self) -> &K {
+        todo!("pn.K8")
+    }
+
+    /// The last word of the range in key order.
+    pub fn last(&self) -> &K {
+        todo!("pn.K8")
+    }
+
+    /// Whether `key` is in the range.
+    pub fn contains(&self, key: &K) -> bool {
+        let _ = key;
+        todo!("pn.K8")
+    }
+}
+
 /// How a word of a `WordRun` shows.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,6 +62,8 @@ pub enum WordState {
     Struck,
     /// Underlined.
     Underlined,
+    /// A search match, on the match fill under the range's selection fill.
+    Match,
 }
 
 /// A word of a `WordRun`.
@@ -71,21 +106,25 @@ pub struct WordRunStyle {
 /// A wrapping run of pickable words in one Tab stop: the arrows move focus over the words in reading order, Home and
 /// End to the first and last, and Space, Enter or a click picks the focused word into `selected`. Tab enters the run
 /// on the picked word, else on the first. Its node is a list box with an option per word.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(probe(WordRun<'static, usize>))]
 pub struct WordRun<'a, K: Value + 'static> {
     #[common]
     common: Common,
     words: &'a [RunWord<K>],
-    selected: Bind<'a, Option<K>>,
+    range: Bind<'a, Option<WordRange<K>>>,
     /// The key of the word picked this pass; set by `update`.
     picked: Option<K>,
+    /// The current word, in the accent ink.
+    #[prop]
+    #[allow(dead_code)] // P3(panels-w2): pn.K10
+    current: Option<K>,
 }
 
 impl<'a, K: Value + 'static> WordRun<'a, K> {
-    /// A run named `label` of `words`; the picked word's key is `selected`.
-    pub fn new(label: impl Into<Label>, words: &'a [RunWord<K>], selected: Bind<'a, Option<K>>) -> Self {
-        WordRun { common: Common::new(), words, selected, picked: None }.label(label)
+    /// A run named `label` of `words`; the picked span of words is `range`.
+    pub fn new(label: impl Into<Label>, words: &'a [RunWord<K>], range: Bind<'a, Option<WordRange<K>>>) -> Self {
+        WordRun { common: Common::new(), words, range, picked: None, current: None }.label(label)
     }
 
     fn part(at: usize) -> PartRef {
@@ -96,14 +135,14 @@ impl<'a, K: Value + 'static> WordRun<'a, K> {
 /// What a `WordRun` returns.
 #[non_exhaustive]
 pub struct WordRunOutput<K> {
-    /// The edit response of the picked key.
-    pub edit: EditResponse<Option<K>>,
-    /// The key of the word picked in this pass.
+    /// The edit response of the picked range.
+    pub edit: EditResponse<Option<WordRange<K>>>,
+    /// The word picked or extended in this pass.
     pub picked: Option<K>,
 }
 
 impl<K> Deref for WordRunOutput<K> {
-    type Target = EditResponse<Option<K>>;
+    type Target = EditResponse<Option<WordRange<K>>>;
 
     fn deref(&self) -> &Self::Target {
         &self.edit
@@ -111,7 +150,7 @@ impl<K> Deref for WordRunOutput<K> {
 }
 
 impl<K: Value> Outcome for WordRunOutput<K> {
-    type Value = Option<K>;
+    type Value = Option<WordRange<K>>;
 
     fn response(&self) -> &Response {
         &self.edit.response
@@ -130,19 +169,22 @@ fn word_text<K>(word: &RunWord<K>, role: TypeRole) -> TextRun<'_> {
         WordState::Underlined => span.underline(),
         // PLAN: assumed Span::strikethrough(self) -> Self (pdf-chrome-w3)
         WordState::Struck => span.strikethrough(),
+        // P3(panels-w2): pn.K11: a match paints its fill in `paint`, not in the text.
+        WordState::Match => span,
         _ => span,
     };
     TextRun::spans(vec![span]).role(role)
 }
 
 /// The position of the picked word, when `selected` names one of `words`.
-fn picked_at<K: PartialEq>(words: &[RunWord<K>], selected: Option<&Option<K>>) -> Option<usize> {
-    let key = selected?.as_ref()?;
+fn picked_at<K: PartialEq>(words: &[RunWord<K>], selected: Option<&Option<WordRange<K>>>) -> Option<usize> {
+    // P3(panels-w2): pn.K9: the range's end stands for the picked word until the range rules are written.
+    let key = &selected?.as_ref()?.end;
     words.iter().position(|word| word.key == *key)
 }
 
 /// The word Tab enters the run on: the picked word, else the first. Read from the bound value each pass.
-fn lead<K: PartialEq>(words: &[RunWord<K>], selected: Option<&Option<K>>) -> Option<usize> {
+fn lead<K: PartialEq>(words: &[RunWord<K>], selected: Option<&Option<WordRange<K>>>) -> Option<usize> {
     (!words.is_empty()).then(|| picked_at(words, selected).unwrap_or(0))
 }
 
@@ -278,8 +320,8 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
         }
     }
 
-    fn bind(&mut self) -> Option<BindMut<'_, Option<K>>> {
-        Some(self.selected.reborrow())
+    fn bind(&mut self) -> Option<BindMut<'_, Option<WordRange<K>>>> {
+        Some(self.range.reborrow())
     }
 
     /// A click on a word, or Space or Enter on the focused one, picks it and reports it; the bound key changes only
@@ -289,8 +331,9 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
         let Some(at) = (0..self.words.len()).find(|&at| cx.part_activated(Self::part(at)).is_some()) else { return };
         let key = self.words[at].key.clone();
         self.picked = Some(key.clone());
-        if cx.value().and_then(Option::as_ref) != Some(&key) {
-            cx.set(Some(key));
+        // P3(panels-w2): pn.K9: a pick is a range of the one word; shift-extension is written with the range rules.
+        if cx.value().and_then(Option::as_ref).map(|range| &range.end) != Some(&key) {
+            cx.set(Some(WordRange { anchor: key.clone(), end: key }));
         }
     }
 

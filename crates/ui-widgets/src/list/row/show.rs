@@ -40,6 +40,9 @@ const TRAILING_ICON: PartKey = PartKey::new("trailing-icon");
 const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
+/// The leading icon's access sub-node.
+#[allow(dead_code)] // P3(panels-w1): pn.K29
+const ICON: PartKey = PartKey::new("icon");
 /// A status cell, by its column's position: its tip's part and its cell node.
 const STATUS: PartKey = PartKey::new("status");
 /// A status cell's action link, by the cell's index among the row's status cells.
@@ -440,7 +443,9 @@ impl Component for ListRow<'_> {
             TrailingItem::Part { part, name, .. } if handle(part) => Some(name.as_str().to_owned()),
             _ => None,
         });
-        let percent = self.progress.map(|fraction| cx.format().percent(f64::from(Progress::clamped(fraction)), 0));
+        // P3(panels-w1): pn.K6: reads the fraction of a `RowProgress`; an unknown extent has none.
+        let percent =
+            self.progress.and_then(|progress| progress.amount).map(|fraction| cx.format().percent(f64::from(Progress::clamped(fraction)), 0));
         let described: Vec<String> = self
             .clipped
             .then(|| words.clipped.as_str().to_owned())
@@ -618,7 +623,8 @@ impl Component for ListRow<'_> {
             item.show(ui, below_key(at), Rect::from_min_size(Pos2::new(x, text_end + sizes.gap), Vec2::new(width, size.ideal.y)));
             from += width + sizes.gap;
         }
-        if let Some(fraction) = self.progress {
+        // P3(panels-w1): pn.K6: paints the fraction of a `RowProgress`; an unknown extent paints nothing yet.
+        if let Some(fraction) = self.progress.and_then(|progress| progress.amount) {
             ui.face(PROGRESS, Progress::new(fraction));
         }
         self.paint_cells(ui, cx, &placed);

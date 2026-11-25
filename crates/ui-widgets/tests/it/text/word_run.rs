@@ -4,7 +4,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{RunWord, WordRun, WordState};
+use craft_ui::text::{RunWord, WordRange, WordRun, WordState};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,9 +28,10 @@ fn run(start: Option<usize>) -> Run {
     let mut fixture = Fixture::new(move |ui| {
         let words: Vec<RunWord<usize>> =
             WORDS.iter().enumerate().map(|(at, text)| RunWord { key: at, text: (*text).to_owned(), state: WordState::Normal }).collect();
-        let mut value = *bound.borrow();
+        // P3(panels-w2): pn.K9: the run binds a range; the trial keeps the key of its end.
+        let mut value = bound.borrow().map(|key| WordRange { anchor: key, end: key });
         let out = WordRun::new("Recognised text", &words, Bind::bound(&mut value)).show(ui);
-        *bound.borrow_mut() = value;
+        *bound.borrow_mut() = value.map(|range| range.end);
         if out.picked.is_some() {
             counted.set(counted.get() + 1);
         }

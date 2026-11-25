@@ -181,6 +181,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_arrows: StepArrows,
     #[style_key]
     status_zoom: bool,
+    /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline` and arrows from
+    /// the end; `Framed` is the field as before. Named `field_look` because `look` holds the scope's `NumberLook`.
+    #[style_key]
+    #[prop(name = "look")]
+    field_look: super::FieldLook,
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
@@ -291,6 +296,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
+            field_look: super::FieldLook::default(),
             presets: None,
             popup_slider: None,
             snap_popup_slider: true,

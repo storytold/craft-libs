@@ -230,6 +230,13 @@ pub struct Prompt<'a> {
 }
 
 impl<'a> Prompt<'a> {
+    /// Escape, the close action and a press outside close the prompt with no answer: `PromptOutput::picked` is `None`
+    /// and `closed` is set.
+    #[must_use]
+    pub fn dismissable(self) -> Self {
+        todo!("dg.F4")
+    }
+
     /// A prompt titled `title` asking `message`; add its answers with `answers`.
     pub fn new(title: impl Into<Label>, message: impl Into<Label>) -> Self {
         Prompt {

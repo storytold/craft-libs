@@ -16,12 +16,22 @@ pub struct RailTool<T> {
     pub id: T,
     /// The command the tool runs.
     pub command: CommandRef,
+    /// The tool's script name, the per-entry key of its slot button and flyout row under the rail's key.
+    pub key: Option<std::sync::Arc<str>>,
 }
 
 impl<T> RailTool<T> {
     /// A tool reported as `id` that runs `command`.
     pub fn new(id: T, command: impl Into<CommandRef>) -> Self {
-        RailTool { id, command: command.into() }
+        RailTool { id, command: command.into(), key: None }
+    }
+
+    /// The tool's script name: the slot button that shows it is `<rail key>.<key>` and its flyout row
+    /// `<rail key>.select.<key>`.
+    #[must_use]
+    pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("tl.T55")
     }
 }
 

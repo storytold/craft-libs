@@ -66,6 +66,10 @@ pub struct FooterBar {
     arms: Vec<f64>,
     /// The seconds the footer has been shown, as this pass counted them.
     armed_for: f64,
+    /// The key of the dialog the bar is the footer of: its buttons are `<owner key>.<part>`.
+    #[prop(vis = "pub(crate)")]
+    #[allow(dead_code)] // P3(project-w2): pj.P34
+    owner_key: Option<Arc<str>>,
 }
 
 /// The payload a dropped-on action reports, type-erased so actions of different payload types share one footer.
@@ -95,6 +99,9 @@ pub struct FooterAction {
     takes_drops_disabled: bool,
     drop_hint: Option<Label>,
     drops: Option<Arc<DropShow>>,
+    /// The action's part under its bar's key.
+    #[allow(dead_code)] // P3(project-w2): pj.P13
+    key: Option<&'static str>,
 }
 
 impl fmt::Debug for FooterAction {
@@ -128,7 +135,16 @@ impl FooterAction {
             takes_drops_disabled: false,
             drop_hint: None,
             drops: None,
+            key: None,
         }
+    }
+
+    /// The action's key under its bar: the bar passes `<bar key>.<part>` to the action's button as its automation key;
+    /// without a bar key or a part the button has none.
+    #[must_use]
+    pub fn key(self, part: &'static str) -> Self {
+        let _ = part;
+        todo!("pj.P13")
     }
 
     /// Whether a click or the keyboard can activate the action. A disabled action takes no drop unless
@@ -451,6 +467,9 @@ pub struct FooterButton {
     tooltip: Option<Label>,
     stays_open: bool,
     armed_after: Option<f64>,
+    /// The button's part under its owner's key.
+    #[allow(dead_code)] // P3(project-w2): pj.P34
+    key: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl FooterButton {
@@ -485,7 +504,16 @@ impl FooterButton {
             tooltip: None,
             stays_open: false,
             armed_after: None,
+            key: None,
         }
+    }
+
+    /// The button's key is its `part` under its owner's key (`<owner>.<part>`); the caller names the part, never a full
+    /// key. A literal part stays borrowed, a runtime id is owned.
+    #[must_use]
+    pub fn key(self, part: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        let _ = part;
+        todo!("pj.P34")
     }
 
     /// The letter that activates the button while its dialog holds focus and no text part owns the keys. On Windows
@@ -633,6 +661,7 @@ impl FooterBar {
             start: 0,
             arms: Vec::new(),
             armed_for: 0.0,
+            owner_key: None,
         }
     }
 

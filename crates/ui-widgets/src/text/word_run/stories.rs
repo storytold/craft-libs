@@ -1,6 +1,6 @@
 //! Stories of `WordRun`.
 
-use super::{RunWord, WordRun, WordState};
+use super::{RunWord, WordRange, WordRun, WordState};
 use crate::contract::{Bind, Show as _, Validity};
 use crate::runtime::env::Message;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -26,7 +26,7 @@ fn pick_quick(fixture: &mut Fixture) {
 #[story(WordRun<'static, usize>, covers = [Default], drive = Drive::Custom(pick_quick))]
 fn word_run(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let line = words(LINE, |_| WordState::Normal);
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", None::<usize>))).show(ui).into()
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", None::<WordRange<usize>>))).show(ui).into()
 }
 
 /// A word the reader struck as wrong and one it marked for a check, beside plain words.
@@ -37,13 +37,13 @@ fn word_run_states(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         5 => WordState::Underlined,
         _ => WordState::Normal,
     });
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", None::<usize>))).show(ui).into()
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", None::<WordRange<usize>>))).show(ui).into()
 }
 
 #[story(WordRun<'static, usize>, covers = [], drive = Drive::Never)]
 fn word_run_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let line = words(LINE, |at| if at == 3 { WordState::Underlined } else { WordState::Normal });
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", Some(3usize)))).show(ui).into()
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", Some(WordRange { anchor: 3, end: 3 })))).show(ui).into()
 }
 
 /// The words wrap over several lines, and a word wider than a line is cut to it with its whole text as its tooltip.
@@ -51,13 +51,17 @@ fn word_run_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn word_run_long_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ui.set_max_width(NARROW.min(ui.available_width()));
     let line = words("Notwithstanding the aforementioned considerations, counterrevolutionaries hesitated", |_| WordState::Normal);
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", None::<usize>))).show(ui).into()
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", None::<WordRange<usize>>))).show(ui).into()
 }
 
 #[story(WordRun<'static, usize>, covers = [Invalid], drive = Drive::Never)]
 fn word_run_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let line = words(LINE, |_| WordState::Normal);
-    let refuse_dog =
-        |picked: &Option<usize>| if *picked == Some(8) { Validity::Refuse(Message::new("Pick a recognised word")) } else { Validity::Ok };
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("refused", Some(8usize))).check(refuse_dog)).show(ui).into()
+    // P3(panels-w2): pn.K9: the picked value is a range; this story refuses the one that ends on the dog.
+    let refuse_dog = |picked: &Option<WordRange<usize>>| {
+        if picked.as_ref().is_some_and(|range| range.end == 8) { Validity::Refuse(Message::new("Pick a recognised word")) } else { Validity::Ok }
+    };
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("refused", Some(WordRange { anchor: 8, end: 8 }))).check(refuse_dog))
+        .show(ui)
+        .into()
 }

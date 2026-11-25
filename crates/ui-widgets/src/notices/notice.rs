@@ -62,17 +62,28 @@ pub struct NoticeAction {
     label: Label,
     command: Option<CommandRef>,
     default: bool,
+    /// The name of the action's part in the notice's automation key.
+    #[allow(dead_code)] // P3(panels-w4): pn.K18
+    part: Option<&'static str>,
 }
 
 impl NoticeAction {
     /// An action named `label`; the notice reports it as `NoticeOutput.action`.
     pub fn new(label: impl Into<Label>) -> Self {
-        NoticeAction { label: label.into(), command: None, default: false }
+        NoticeAction { label: label.into(), command: None, default: false, part: None }
     }
 
     /// An action that shows `command`'s label and fires it when taken; the notice reports it as well.
     pub fn command(command: impl Into<CommandRef>) -> Self {
-        NoticeAction { label: Label::Empty, command: Some(command.into()), default: false }
+        NoticeAction { label: Label::Empty, command: Some(command.into()), default: false, part: None }
+    }
+
+    /// Names the action's part: its automation key is `<notice key>.<name>`, `<notice key>.action.<index>` without a
+    /// name.
+    #[must_use]
+    pub fn part(self, name: &'static str) -> Self {
+        let _ = name;
+        todo!("pn.K18")
     }
 
     /// Makes this the notice's default action: a layer with `Initial::Default` focuses it when it opens, so Enter

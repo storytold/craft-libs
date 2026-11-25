@@ -132,6 +132,22 @@ pub struct PointPicker<'a> {
     /// How the point is marked.
     #[prop]
     mark: PointMark,
+    /// What a drag does: `Jump` moves the point to the pointer; `Relative` leaves it on a press and moves it by the
+    /// pointer's travel.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w2): au.C12
+    drag: PointDrag,
+}
+
+/// What a drag on a [`PointPicker`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PointDrag {
+    /// The point moves to the pointer.
+    #[default]
+    Jump,
+    /// A press does not move the point; a drag anywhere moves it by the pointer's travel.
+    Relative,
 }
 
 impl<'a> PointPicker<'a> {
@@ -171,6 +187,7 @@ impl<'a> PointPicker<'a> {
             backdrop: None,
             same: None,
             mark: PointMark::Cross,
+            drag: PointDrag::default(),
         }
         .ltr_axis()
     }

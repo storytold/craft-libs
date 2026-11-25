@@ -28,12 +28,30 @@ pub struct RecoveredDocument {
     pub blocked: Option<String>,
     /// The copy is password-protected: the dialog says so, and Recover stays available (a flag apart from `blocked`).
     pub protected: bool,
+    /// A line under the message, such as why the session ended.
+    pub note: Option<String>,
+    /// Where the copy lives, shown as the muted note.
+    pub location: Option<String>,
 }
 
 impl RecoveredDocument {
     /// A document autosaved `age` ago, with Recover available.
     pub fn new(key: impl Into<String>, name: impl Into<String>, age: Duration) -> Self {
-        RecoveredDocument { key: key.into(), name: name.into(), age, blocked: None, protected: false }
+        RecoveredDocument { key: key.into(), name: name.into(), age, blocked: None, protected: false, note: None, location: None }
+    }
+
+    /// A line under the message.
+    #[must_use]
+    pub fn note(self, text: impl Into<String>) -> Self {
+        let _ = text;
+        todo!("dg.F6")
+    }
+
+    /// Where the copy lives, as the muted note.
+    #[must_use]
+    pub fn location(self, text: impl Into<String>) -> Self {
+        let _ = text;
+        todo!("dg.F6")
     }
 
     /// Marks the copy password-protected.

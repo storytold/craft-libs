@@ -43,9 +43,18 @@ pub struct DocumentTab<D> {
     pub tooltip: Option<Label>,
     /// The tab can be dragged and key-moved, and other tabs can be dropped past it (default true).
     pub movable: bool,
+    /// The tab's own automation key, on its member node; its close button is `<key>.close`.
+    pub key: Option<std::sync::Arc<str>>,
 }
 
 impl<D> DocumentTab<D> {
+    /// The tab's own automation key (`key`), on its member node; its close button is `<key>.close`.
+    #[must_use]
+    pub fn key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("tl.T54")
+    }
+
     /// A closable, unmodified tab for document `id` named `label`.
     pub fn new(id: D, label: impl Into<Label>) -> Self {
         DocumentTab {
@@ -59,6 +68,7 @@ impl<D> DocumentTab<D> {
             close_label: None,
             tooltip: None,
             movable: true,
+            key: None,
         }
     }
 
@@ -274,6 +284,20 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
     pub fn trailing(mut self, area: impl FnMut(&mut Ui) + 'a) -> Self {
         self.trailing = Some(Box::new(area));
         self
+    }
+
+    /// With `on`, the wheel steps the shown tab: passed to `TabStrip::wheel_selects`.
+    pub fn wheel_selects(self, on: bool) -> Self {
+        let _ = on;
+        todo!("tl.T52")
+    }
+
+    /// The strip's automation key, which goes to the `TabStrip` the pattern builds; its overflow button is
+    /// `<key>.more`, the overflow list's entries `<key>.list.<tab key>`, and a tab without a key of its own
+    /// `<key>.<index>`.
+    pub fn automation_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        let _ = key;
+        todo!("tl.T54")
     }
 
     /// Shows the group's strip.

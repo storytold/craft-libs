@@ -123,6 +123,14 @@ impl StatusProgress {
         self
     }
 
+    /// The time left, shown after the percentage; the width reserves room for the widest percentage and time of the
+    /// shown unit, so the start stays put.
+    #[must_use]
+    pub fn remaining(self, left: Option<std::time::Duration>) -> Self {
+        let _ = left;
+        todo!("sh.C12")
+    }
+
     /// Shows the name and the bar, the percentage and the cancel button, in reading order.
     pub fn show(self, ui: &mut Ui) -> StatusProgressOutput {
         Text::new(self.label.clone()).shade(Shade::Muted).show(ui);

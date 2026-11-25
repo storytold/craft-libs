@@ -21,6 +21,12 @@ pub enum WorkspaceCommands {
     /// Refuse moves and closes until it is unlocked; resizing still works.
     #[command(label = "Lock Workspace", kind = "toggle")]
     Lock,
+    /// Save the live layout as the current workspace's layout.
+    #[command(label = "Save Workspace Changes")]
+    SaveChanges,
+    /// Ask which workspaces to edit.
+    #[command(label = "Edit Workspaces…")]
+    Edit,
 }
 
 /// What the host asks the user after a workspace command.
@@ -31,6 +37,8 @@ pub enum WorkspaceAsk {
     Name,
     /// A saved workspace for `WorkspaceSet::delete`.
     Which,
+    /// The workspaces to edit: the host shows its workspace editor.
+    Edit,
 }
 
 /// Runs a workspace command: Reset and Lock take effect, New and Delete say what to ask.
@@ -46,6 +54,8 @@ pub fn run_workspace<P: Clone + Eq + Hash>(set: &mut WorkspaceSet<P>, live: &mut
         }
         WorkspaceCommands::New => Some(WorkspaceAsk::Name),
         WorkspaceCommands::Delete => Some(WorkspaceAsk::Which),
+        WorkspaceCommands::SaveChanges => todo!("sh.C6"),
+        WorkspaceCommands::Edit => Some(WorkspaceAsk::Edit),
     }
 }
 
@@ -57,5 +67,8 @@ pub fn workspace_states<P: Clone + Eq + Hash>(set: &WorkspaceSet<P>) -> Vec<(Wor
         (WorkspaceCommands::New, CommandState::new()),
         (WorkspaceCommands::Delete, CommandState::new().enabled(!set.saved.is_empty())),
         (WorkspaceCommands::Lock, CommandState::new().checked(set.locked)),
+        // P3(shell-w2): sh.C6: enabled with an edit, as Reset is; the override rule is written with the commands.
+        (WorkspaceCommands::SaveChanges, CommandState::new().enabled(set.edited.contains_key(&set.current))),
+        (WorkspaceCommands::Edit, CommandState::new()),
     ]
 }

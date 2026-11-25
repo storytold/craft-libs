@@ -105,6 +105,9 @@ pub struct Bar<'a> {
     committed: bool,
     cancelled: bool,
     trailing: Option<TrailingFn<'a>>,
+    /// The group at the reading start, outside the scroll.
+    #[allow(dead_code)] // P3(audio-w5): au.C31
+    leading: Option<TrailingFn<'a>>,
 }
 
 impl<'a> Bar<'a> {
@@ -132,7 +135,8 @@ impl<'a> Bar<'a> {
         if kind == BarKind::Options {
             props = props.child_glyphs(GlyphRole::Tool);
         }
-        Bar { common: Common::new(), props, kind, commit_cancel: None, committed: false, cancelled: false, trailing: None }.label(label)
+        Bar { common: Common::new(), props, kind, commit_cancel: None, committed: false, cancelled: false, trailing: None, leading: None }
+            .label(label)
     }
 
     /// Sets the number of rows the body holds.
@@ -200,6 +204,15 @@ impl<'a> Bar<'a> {
         self.commit_cancel = Some((commit.into(), cancel.into()));
         self.props = self.props.end(EndRegion::new().gap(Gap::Stack)).command_scope(BarCommands::SCOPE);
         self
+    }
+
+    /// Starts the bar with a group of controls that stays at the reading start, outside the scroll, as
+    /// [`trailing`](Self::trailing) does at the end; the group gets the bar's body context and runs before the body in
+    /// a measuring run.
+    #[must_use]
+    pub fn leading(self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        let _ = group;
+        todo!("au.C31")
     }
 
     /// Ends the bar with a group of controls that stays at the reading end, outside the scroll, while the members

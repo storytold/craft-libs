@@ -152,7 +152,7 @@ impl<'a> RangeSlider<'a> {
 
     /// The track in `rect` for thumbs of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &RangeSliderStyle, flow: Flow) -> Along {
-        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb_width }
+        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb_width, axis: craft_behavior::flow::Axis::X }
     }
 
     /// The ends the next interaction starts from: the binding's, each mixed or not; both mixed without one.

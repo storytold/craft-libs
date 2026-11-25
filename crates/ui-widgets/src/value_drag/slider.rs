@@ -73,6 +73,11 @@ pub struct Slider<'a> {
     /// How positions along the track map to values.
     #[prop]
     scale: SliderScale,
+    /// The axis the track runs along: `Y` runs it bottom to top (not mirrored by right-to-left), the thumb travels
+    /// vertically and Up and Page Up raise the value.
+    #[style_key]
+    #[prop]
+    axis: craft_behavior::flow::Axis,
     /// Whether the part of the track from the start edge to the thumb is filled.
     #[prop]
     fill: bool,
@@ -113,6 +118,8 @@ pub enum SliderThumb {
     /// A pointer under the track, as colour channel sliders draw it: a track face shows as a colour band
     /// (`size.ramp.bar`) over the pointer, not at the groove's thickness.
     Triangle,
+    /// A rectangular cap across the track with a centre line, from the slider thumb tokens; accent while held.
+    Cap,
 }
 
 impl<'a> Slider<'a> {
@@ -127,6 +134,7 @@ impl<'a> Slider<'a> {
             range,
             step: None,
             scale: SliderScale::Linear,
+            axis: craft_behavior::flow::Axis::X,
             fill: true,
             thumb: SliderThumb::Round,
             marks: Marks::default(),
@@ -175,12 +183,13 @@ impl<'a> Slider<'a> {
         match self.thumb {
             SliderThumb::Triangle => Rect::from_center_size(along.span().center(), Vec2::new(along.span().width(), style.band)),
             SliderThumb::Round => track::ramp_rect(&style.track, along),
+            SliderThumb::Cap => todo!("au.C4"),
         }
     }
 
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
-        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb.x }
+        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb.x, axis: self.axis }
     }
 }
 
@@ -391,6 +400,7 @@ impl Component for Slider<'_> {
                 style.ring.paint_pointer(&draw, &points, ring);
                 track::paint_pointer(&draw, points, &knob);
             }
+            SliderThumb::Cap => todo!("au.C4"),
         }
     }
 

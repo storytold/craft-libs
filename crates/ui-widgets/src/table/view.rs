@@ -84,6 +84,10 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     accepts: Option<DropTest<'a, K>>,
     /// The components hosted in header cells, by column; each is shown once, in the pass that draws its cell.
     header_fields: Vec<(ColumnKey, Option<HeaderField<'a, K>>)>,
+    /// Rows first in the header menu, before Columns and Reset Columns and a divider; each runs its command.
+    #[prop]
+    #[allow(dead_code)] // P3(project-w1): pj.P3
+    header_commands: Vec<crate::runtime::commands::CommandRef>,
 }
 
 /// A component and its output taker, hosted in a header cell.
@@ -107,8 +111,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
             drops: Vec::new(),
             accepts: None,
             header_fields: Vec::new(),
+            header_commands: Vec::new(),
         }
         .label(label)
+    }
+
+    /// Every row's thumbnail side is `factor` times its `ThumbSize`, passed to `ListRow::thumb_scale`.
+    #[must_use]
+    pub fn thumb_zoom(self, factor: f32) -> Self {
+        let _ = factor;
+        todo!("pj.P4")
     }
 
     /// Hosts `field` in the header cell of `column`, in place of its label; `output` gets what the field returns, once

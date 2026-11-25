@@ -260,6 +260,10 @@ pub struct MenuItem<'a> {
     /// line. It is the row's accessible description unless the row has a tooltip.
     #[prop(into)]
     detail: Option<Label>,
+    /// A swatch of a data colour in the mark column; a checked row draws its check instead.
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w4): sh.C13
+    swatch: Option<craft_theme::Srgba>,
     /// A user label colour behind the row.
     #[style_key]
     #[prop(into)]
@@ -299,6 +303,7 @@ impl<'a> MenuItem<'a> {
             radio_mark: None,
             mnemonic: None,
             detail: None,
+            swatch: None,
             tint: None,
             shortcut: MenuShortcut::default(),
             sample_only: false,

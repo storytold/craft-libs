@@ -188,9 +188,19 @@ pub(crate) struct Along {
     pub area: Rect,
     pub flow: Flow,
     pub thumb: f32,
+    /// The axis the track runs along: `X` for every track today.
+    #[allow(dead_code)] // P3(audio-w1): au.C5
+    pub axis: craft_behavior::flow::Axis,
 }
 
 impl Along {
+    /// The coordinate of `position` (0 to 1) along the track on its axis: one geometry along either axis.
+    #[allow(dead_code)] // P3(audio-w1): au.C5
+    pub fn at(&self, position: f64) -> f32 {
+        let _ = position;
+        todo!("au.C5")
+    }
+
     /// The span the thumbs' centres travel, left to right.
     pub fn travel(&self) -> Rangef {
         travel(self.area, self.thumb)
@@ -299,6 +309,23 @@ pub enum SliderScale {
     /// The value grows with the position raised to the exponent: above 1 the start edge gets more room, below 1 the
     /// end edge. The exponent must be positive.
     Power(f32),
+    /// Piecewise linear over ascending `(value, position)` pairs; a table not ascending in both falls back to `Linear`.
+    Table(&'static [(f64, f64)]),
+}
+
+impl SliderScale {
+    /// Where `value` lies along a track over `range`, 0 at the start edge and 1 at the end edge: the track mapping for
+    /// code that draws a value on its own axis.
+    pub fn position(self, range: &RangeInclusive<f64>, value: f64) -> f64 {
+        let _ = (range, value);
+        todo!("au.C3")
+    }
+
+    /// The value at `position` (0 to 1) along a track over `range`: the inverse of [`SliderScale::position`].
+    pub fn value_at(self, range: &RangeInclusive<f64>, position: f64) -> f64 {
+        let _ = (range, position);
+        todo!("au.C3")
+    }
 }
 
 /// The decimals of a track's value text when it has no step.
@@ -327,6 +354,7 @@ impl Scale {
             SliderScale::Linear => true,
             SliderScale::Power(k) => k.is_finite() && k > 0.0,
             SliderScale::Log => min > 0.0 && max > min,
+            SliderScale::Table(_) => true, // P3(audio-w1): au.C2
         };
         debug_assert!(fits, "a slider's {kind:?} scale does not fit {min}..={max}");
         Scale { min, max, step: step.filter(|step| step.is_finite() && *step > 0.0), kind: if fits { kind } else { SliderScale::Linear } }
@@ -346,6 +374,7 @@ impl Scale {
             SliderScale::Linear => linear,
             SliderScale::Power(k) => linear.powf(1.0 / f64::from(k)),
             SliderScale::Log => ((value.max(self.min) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
+            SliderScale::Table(_) => todo!("au.C2"),
         }
     }
 
@@ -356,6 +385,7 @@ impl Scale {
             SliderScale::Linear => self.min + t * self.span(),
             SliderScale::Power(k) => self.min + t.powf(f64::from(k)) * self.span(),
             SliderScale::Log => self.min * (self.max / self.min).powf(t),
+            SliderScale::Table(_) => todo!("au.C2"),
         }
     }
 

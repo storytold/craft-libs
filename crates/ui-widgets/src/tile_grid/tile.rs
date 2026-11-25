@@ -389,6 +389,10 @@ pub struct Tile<'a> {
     /// The app's name for the colour label, read by a screen reader.
     #[prop(into)]
     label_name: Option<Label>,
+    /// The tooltip of the offline band and of the status failure badge, joined to the accessible description.
+    #[prop]
+    #[allow(dead_code)] // P3(project-w2): pj.P10
+    status_tip: Option<Label>,
     /// Offline, unreadable or failed.
     #[prop]
     status: TileStatus,
@@ -466,6 +470,7 @@ impl<'a> Tile<'a> {
             rating: None,
             flag: None,
             label_color: None,
+            status_tip: None,
             label_name: None,
             status: TileStatus::Normal,
             range: None,

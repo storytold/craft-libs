@@ -65,6 +65,14 @@ impl<'a> SelectableText<'a> {
         self
     }
 
+    /// One line cut where `elide` says; while the text is cut the whole text is the tooltip, and selection and copy act
+    /// on the whole text.
+    #[must_use]
+    pub fn elide(self, elide: crate::display::Elide) -> Self {
+        let _ = elide;
+        todo!("sh.C10")
+    }
+
     fn run(&self, role: TypeRole) -> TextRun<'_> {
         let spans = if self.mono { self.spans.iter().cloned().map(Span::mono).collect() } else { self.spans.clone() };
         TextRun::spans(spans).role(role).wrap(self.wrap)

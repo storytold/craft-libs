@@ -30,7 +30,8 @@ pub enum EventLevel {
 }
 
 impl EventLevel {
-    fn icon(self) -> IconId {
+    /// The icon of the level: the one level-to-icon mapping.
+    pub fn icon(self) -> IconId {
         match self {
             EventLevel::Info => IconId::new("info"),
             EventLevel::Warning => IconId::new("warning"),

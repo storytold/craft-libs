@@ -102,6 +102,11 @@ pub struct SliderField<'a> {
     /// a short field and the number, as production's Opacity, not the room it is offered.
     #[prop]
     short: bool,
+    /// The number field accepts and clamps to this range while the slider spans `range`; a value outside `range` pins
+    /// the thumb.
+    #[prop]
+    #[allow(dead_code)] // P3(audio-w1): au.C10
+    typed_range: Option<RangeInclusive<f64>>,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -159,6 +164,7 @@ impl<'a> SliderField<'a> {
             field_sizing: None,
             marks: None,
             short: false,
+            typed_range: None,
             field_width: 0.0,
             out_of_range: None,
         }

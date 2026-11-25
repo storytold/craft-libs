@@ -26,6 +26,16 @@ craft_ui::words! {
         /// The details line over the selected event's message: `{level}`, `{source}` and `{time}`.
         details: template "eventLog.details" = "{level} \u{b7} {source} \u{b7} {time}";
         none: "eventLog.none" = "No events.";
+        /// The label of the level filter.
+        filter: "eventLog.filter" = "Show";
+        /// The filter choice that shows every event.
+        all_events: "eventLog.allEvents" = "All Events";
+        /// The filter choice that shows warnings and errors.
+        warnings_and_errors: "eventLog.warningsAndErrors" = "Warnings and Errors";
+        /// The filter choice that shows errors only.
+        errors_only: "eventLog.errorsOnly" = "Errors Only";
+        /// The command that clears the log.
+        clear_all: "eventLog.clearAll" = "Clear All";
         error_count: count "eventLog.errorCount" = "{n} error" | "{n} errors";
         warning_count: count "eventLog.warningCount" = "{n} warning" | "{n} warnings";
         message_count: count "eventLog.messageCount" = "{n} message" | "{n} messages";

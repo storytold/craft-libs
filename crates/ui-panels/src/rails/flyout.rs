@@ -149,6 +149,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// when the tool is not the shown one, opens its flyout.
     #[prop(vis = "pub(crate)")]
     reveal_row: Option<usize>,
+    /// The key the flyout's rows are keyed under: `<row_keys>.<tool key>`.
+    #[prop(vis = "pub(crate)")]
+    #[allow(dead_code)] // P3(timeline-w8): tl.T55
+    row_keys: Option<std::sync::Arc<str>>,
     /// The index of the tool among `tools` whose row wears the target mark while the flyout is open.
     #[prop(vis = "pub(crate)")]
     marked_row: Option<usize>,
@@ -176,6 +180,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             tear_off: false,
             tips: None,
             reveal_row: None,
+            row_keys: None,
             marked_row: None,
             laid: None,
             picked: None,

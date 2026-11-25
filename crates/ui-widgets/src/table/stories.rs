@@ -137,7 +137,8 @@ fn table(
         });
     let widths = data.value("widths", Widths::new());
     for event in &out.events {
-        let CollectionEvent::Column(ColumnEvent::Resized { key, width }) = event else { continue };
+        // P3(project-w1): pj.P1: the story keeps every resize, not only a settled one.
+        let CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) = event else { continue };
         match widths.iter_mut().find(|(held, _)| held == key) {
             Some((_, held)) => *held = *width,
             None => widths.push((key.clone(), *width)),

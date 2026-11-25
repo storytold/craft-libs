@@ -90,9 +90,27 @@ pub struct Text {
     /// without parsing the translated text.
     #[prop(quantity = "an accessible numeric value: a position or a count")]
     numeric: Option<f64>,
+    /// The largest role the text grows to when offered a finite room (`grow_to`).
+    #[allow(dead_code)] // P3(panels-w2): pn.K13
+    grow: Option<TypeRole>,
+}
+
+/// The role the text takes when it may grow from `own` to `largest`: the largest role between them whose line, as
+/// `fit` measures it, fits `room`. The one role-step rule, used by `Text::grow_to` and the timecode readout.
+pub fn grown_role(fit: impl Fn(TypeRole) -> Vec2, own: TypeRole, largest: TypeRole, room: Vec2, sizes: &craft_theme::TypeTokens) -> TypeRole {
+    let _ = (fit, own, largest, room, sizes);
+    todo!("pn.K14")
 }
 
 impl Text {
+    /// Offered a finite room, the text takes the largest role between its own and `largest` whose line fits; chosen
+    /// from this pass's room only.
+    #[must_use]
+    pub fn grow_to(self, largest: TypeRole) -> Self {
+        let _ = largest;
+        todo!("pn.K13")
+    }
+
     /// `text`, which is also its accessible name, in body type and the normal shade.
     pub fn new(text: impl Into<Label>) -> Self {
         Text {
@@ -106,6 +124,7 @@ impl Text {
             sample: None,
             italic: false,
             numeric: None,
+            grow: None,
         }
         .label(text)
     }

@@ -87,6 +87,11 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// length (`size.length.field`).
     #[style_key]
     width_chars: Option<u16>,
+    /// `Inline` removes the field surface until the field is in edit and sets `inline`; the field keeps its own ink and
+    /// sizing and shows no resize cursor.
+    #[style_key]
+    #[prop]
+    look: super::FieldLook,
 }
 
 impl<'a> TextField<'a, PlainText> {
@@ -125,6 +130,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             caret: None,
             max_lines: None,
             width_chars: None,
+            look: super::FieldLook::default(),
         }
         .label(label)
     }
@@ -212,6 +218,12 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     pub fn max_lines(mut self, lines: usize) -> Self {
         self.max_lines = Some(lines.max(1));
         self
+    }
+
+    /// For a field whose host applies each change as typed: Escape keeps the text and leaves the field.
+    #[must_use]
+    pub fn escape_keeps(self) -> Self {
+        todo!("pn.K17")
     }
 
     /// The field asks for the width of `chars` characters instead of the field length (`size.length.field`): `chars`

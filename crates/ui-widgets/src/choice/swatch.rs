@@ -204,6 +204,9 @@ pub struct SwatchOutput {
     pub activation: Option<Activation>,
     /// The request for the host's colour picker, set on a click of a `picker` swatch; it has no colour while the swatch is `Mixed`.
     pub pick_color: Option<ColorRequest>,
+    /// The state a toggle chip asks for on a click, Space or Enter: `Some(!on)`; `None` for a swatch that is not a
+    /// toggle chip or was not activated.
+    pub toggled: Option<bool>,
 }
 
 impl Outcome for SwatchOutput {
@@ -321,6 +324,14 @@ impl Swatch<()> {
 }
 
 impl<T: Value + 'static> Swatch<T> {
+    /// A toggle chip: `Some(on)` shows the filled well with the checked flag when on and the stroke ring when off, and
+    /// a click, Space or Enter reports `Some(!on)` in `SwatchOutput::toggled`. Not combined with `member`.
+    #[must_use]
+    pub fn toggled(self, on: Option<bool>) -> Self {
+        let _ = on;
+        todo!("tl.T51")
+    }
+
     /// Makes the swatch the member standing for `value` of the enclosing `RadioGroup<U>`.
     pub fn member<U: Value + 'static>(self, value: U) -> Swatch<U> {
         Swatch {
@@ -530,7 +541,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             _ => None,
         };
         let pick_color = self.picker.filter(|_| self.activation.is_some()).map(|key| ColorRequest::new(key, color).title(cx.label()));
-        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color }
+        SwatchOutput { response: cx.response.clone(), clicked: self.activation.is_some(), activation: self.activation, pick_color, toggled: None }
     }
 }
 

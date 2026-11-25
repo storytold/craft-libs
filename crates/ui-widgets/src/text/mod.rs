@@ -24,7 +24,7 @@ pub use number::{
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
-pub use word_run::{RunWord, WordRun, WordRunOutput, WordRunStyle, WordState};
+pub use word_run::{RunWord, WordRange, WordRun, WordRunOutput, WordRunStyle, WordState};
 pub use words::TextWords;
 pub use zoom_field::{InvalidZoom, ZoomField, ZoomFieldOutput, ZoomScale};
 
@@ -34,6 +34,17 @@ use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
+
+/// How a text-like field shows itself at rest.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FieldLook {
+    /// The field with its surface, as before.
+    #[default]
+    Framed,
+    /// No field surface until the field is in edit; the value sits on the panel as text.
+    Inline,
+}
 
 /// The style of a text field: padding and minimum size from the control metrics, and the sizes of the adornments
 /// a field draws beside its text (`adorn::place`).
@@ -69,6 +80,14 @@ impl FieldStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
+    }
+
+    /// The style for `look`: `Inline` makes the surface fill and edge transparent off focus and brings them back
+    /// while the field has focus; `Framed` returns `self`. It sets no sizing.
+    #[must_use]
+    pub fn look(self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
+        let _ = (self, cx, look);
+        todo!("wd.C2")
     }
 
     /// The style of a field whose `measure` gives its whole width (its widest value or time): the look, padding and

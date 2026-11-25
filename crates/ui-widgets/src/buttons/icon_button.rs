@@ -148,6 +148,14 @@ impl<'a> IconButton<'a> {
         }
     }
 
+    /// Makes the button a drag source: a primary drag past the slop starts one session carrying `payload`, shown as
+    /// `preview`, at most once per press. The button senses drags, not clicks, so a press never activates it.
+    #[must_use]
+    pub fn drag_source<P: Clone + Send + Sync + 'static>(self, payload: P, preview: crate::contract::DragPreview) -> Self {
+        let _ = (payload, preview);
+        todo!("mn.M5")
+    }
+
     /// An icon button bound to `command`: its label, enabled state and activation follow the command.
     pub fn command(icon: impl Into<IconSpec<'a>>, command: impl Into<CommandRef>) -> Self {
         <IconButton as Props>::command(IconButton::new(icon), command)

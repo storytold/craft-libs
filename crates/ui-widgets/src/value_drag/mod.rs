@@ -8,13 +8,13 @@ pub(crate) mod thumb_row;
 pub(crate) mod track;
 mod words;
 
-pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation};
-pub use point_picker::{Backdrop, PointMark, PointPicker, PointPickerStyle, PointPickerWords, SamePoint};
+pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation, DialDrag};
+pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerStyle, PointPickerWords, SamePoint};
 pub use range_slider::{RangeSlider, RangeSliderStyle};
 pub use slider::{Slider, SliderStyle, SliderThumb};
 pub use thumb_row::{
-    Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput, ThumbRowStyle,
-    ThumbSpan,
+    Anchor, Follow, Neighbours, OffThumbs, Order, RowOp, RowRules, SpanEnd, SpanInk, Thumb, ThumbHold, ThumbOp, ThumbRow, ThumbRowOutput,
+    ThumbRowStyle, ThumbSpan,
 };
 pub use track::{SliderScale, TrackFace};
 pub use words::ValueDragWords;

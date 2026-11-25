@@ -6,7 +6,7 @@ use crate::contract::{BodyCx, PlainData, Revision, Tracked};
 use crate::menu::PanelRow;
 use crate::runtime::memory;
 use craft_behavior::dock::{Action, Permissions};
-use egui::{Context, Id, Ui};
+use egui::{Context, Id, Pos2, Ui};
 
 /// What a dock reads of the host's panels: each panel's spec and permissions. The host keeps an implementation in a
 /// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision or the
@@ -102,12 +102,38 @@ pub trait DockPanels<P> {
     /// before its tab strip (the default shows none). It does not run for a group whose `group_view` took it.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// Where the host's `group_header` items sit in the header of the group holding `panels`, whose tab `active` is
+    /// selected: `Start` (the default) before the tab strip, `End` after it.
+    fn header_place(&self, _panels: &[P], _active: usize) -> HeaderPlace {
+        HeaderPlace::Start
+    }
+
     /// The host's rows of `panel`'s menu, shown before the dock's own rows (the default has none): command rows,
     /// which run by themselves. Read while the menu of `panel`'s group is open, and once per pass for whether the
     /// group shows its panel menu button.
     fn panel_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }
+}
+
+/// Where the host's header items sit in a group's header.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum HeaderPlace {
+    /// Before the tab strip.
+    #[default]
+    Start,
+    /// After the tab strip and before the panel-menu button, in at most `share` of the header's line.
+    End {
+        /// The most of the line the items take, between 0 and 1.
+        share: f32,
+    },
+}
+
+/// Asks the running dock area to open the panel menu of the group holding `panel` at `at`, once; a request no group
+/// takes drops at the end of the pass.
+pub fn open_panel_menu<P: Clone + Send + Sync + 'static>(ctx: &Context, panel: P, at: Pos2) {
+    let _ = (ctx, panel, at);
+    todo!("tl.T53")
 }
 
 /// The request lists of the dock areas over panels `P` whose pass runs on a context, the innermost last.
