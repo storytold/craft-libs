@@ -172,7 +172,8 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .show(ui);
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
-    let mut timeline = Timeline::new("Timeline", &mut *sequence).tool(tool).no_modifier_trims(no_modifier_trims);
+    // Keyed as a host keys it, so each track row carries its track key.
+    let mut timeline = Timeline::new("Timeline", &mut *sequence).automation_key("timeline").tool(tool).no_modifier_trims(no_modifier_trims);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
     }
