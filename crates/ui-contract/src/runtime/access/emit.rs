@@ -21,7 +21,8 @@ pub(crate) struct Own<'a> {
     /// The node's one control carries its label as its name: the node itself has no name.
     pub names_nothing: bool,
     pub tooltip: Option<&'a str>,
-    /// The full text of the first elided run, the name when nothing else names the node.
+    /// The full text of the first elided run: the name when nothing else names the node, else, with no tooltip given,
+    /// the description, as it is the tooltip.
     pub elided: Option<&'a str>,
     pub description: Option<&'a str>,
     /// What the control's check says while it warns or refuses: the description after `Common.description`,
@@ -266,7 +267,12 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        .or_else(|| own.tooltip.filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
+        // The tooltip a sighted user sees describes the node: the given one, else the whole text of a cut run
+        // (`contract::tooltip`), which describes it where it is not already its name.
+        .or_else(|| match own.tooltip {
+            Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
+            None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
+        });
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
