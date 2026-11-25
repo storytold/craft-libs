@@ -236,7 +236,7 @@ fn param_dialog_shared_rows_below(ui: &mut Ui, data: &mut StoryData) -> StoryOut
 
 /// The preview pager of the pending and tinted stories: page 2 of 5.
 fn pager() -> PanePager {
-    PanePager { shown: 2, count: 5, shown_label: None, back: true, next: true, unit: PagerUnit::Page }
+    PanePager { shown: 2, count: 5, shown_label: None, back: true, next: true, unit: PagerUnit::Page, keys: None }
 }
 
 /// The host's drawing over the preview picture: the picture's edge in the surface's ink.

@@ -437,6 +437,12 @@ pub(crate) struct Lifted {
 }
 
 impl CustomContext {
+    /// The automation key `<prefix>.<field>` for a custom row's own control `field`; `None` when the dialog has no prefix.
+    pub fn part_key(&self, field: &str) -> Option<Arc<str>> {
+        let _ = field;
+        todo!("dg.F9")
+    }
+
     /// The context of a row labelled `title`; `sampling_ended` says an Escape ended sampling in the previous pass.
     pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool) -> Self {
         CustomContext {

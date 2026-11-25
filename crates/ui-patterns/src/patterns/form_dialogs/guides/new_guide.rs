@@ -13,6 +13,7 @@ use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDial
 use crate::runtime::memory::{saved_value, set_saved_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::form::{Field, FieldGroup};
 
@@ -86,6 +87,17 @@ impl Outcome for NewGuideOutput {
     }
 }
 
+/// How a [`NewGuideDialog`] colours the guide it makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GuideColoring {
+    /// The user picks the colour in a Colour row.
+    #[default]
+    Chosen,
+    /// No Colour row: the guide has no colour of its own (`color: None`) and is drawn in the app's preference.
+    Preference,
+}
+
 /// New Guide, and Edit Selected Guides when it edits a guide: an orientation, a position with a unit and a colour.
 ///
 /// - Keys: Tab walks the fields, Enter is OK, Escape cancels. Holding Alt turns Cancel into Reset, which restores the
@@ -124,6 +136,10 @@ pub struct NewGuideDialog<'a> {
     /// Whether the values already start from the remembered ones, so the first pass recalls nothing: a hosted
     /// dialog recalls before any pass, and automation may have set a field since.
     recalled: bool,
+    /// How the guide is coloured: with a Colour row, or in the app's preference.
+    #[prop]
+    coloring: GuideColoring,
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a> NewGuideDialog<'a> {
@@ -139,7 +155,18 @@ impl<'a> NewGuideDialog<'a> {
             open: None,
             remember: None,
             recalled: false,
+            coloring: GuideColoring::default(),
+            automation_key: None,
         }
+    }
+
+    /// Gives the dialog the automation key `key`: the footer takes `<key>.ok` and `<key>.cancel`, the orientation's
+    /// entries `<key>.horizontal` and `<key>.vertical`, and the Position field `<key>.position`. Without a key nothing
+    /// is keyed.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// The key the values are remembered under: a new guide's `remember`, none for an edit.
@@ -156,7 +183,8 @@ impl<'a> NewGuideDialog<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewGuideOutput {
         let memory = self.memory_key().cloned();
-        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, .. } = self;
+        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, .. } = self;
+        let _ = (coloring, automation_key); // P3(monitors-w1): mn.M4
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();

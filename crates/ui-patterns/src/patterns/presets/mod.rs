@@ -27,8 +27,8 @@ pub use files::{PresetExport, PresetFileEvent, PresetFileFailure, PresetFileRequ
 pub use footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions, PresetFooterOutput};
 pub use manager::{HostedPresetManager, PresetManager, PresetManagerOutput, PresetManagerTaken};
 pub use model::{
-    CellShape, GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetKind, PresetLibrary, PresetNames, PresetRow,
-    PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,
+    CellShape, GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetKind, PresetLibrary, PresetMark,
+    PresetNames, PresetRow, PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,
 };
 pub use named::{NameCheck, NameRefuses, NamedPresetCommands, NamedPresetEvent, NamedPresetOutput, NamedPresetRow, NamedPresetStyle, Naming};
 pub use panel_menu::{PresetCommands, PresetMenuAction, PresetPanelMenu};

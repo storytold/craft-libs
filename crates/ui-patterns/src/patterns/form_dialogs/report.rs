@@ -15,6 +15,7 @@ use crate::text::SelectableText;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -125,12 +126,21 @@ pub struct ReportDialog<'a> {
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a> ReportDialog<'a> {
     /// A report titled `title` with one `summary` line and the `notes`.
     pub fn new(title: impl Into<Label>, summary: impl Into<Label>, notes: Vec<ReportNote>) -> Self {
-        ReportDialog { title: title.into(), summary: summary.into(), notes, lines: Vec::new(), groups: Vec::new(), open: None }
+        ReportDialog { title: title.into(), summary: summary.into(), notes, lines: Vec::new(), groups: Vec::new(), open: None, automation_key: None }
+    }
+
+    /// Gives the dialog node the automation key `key`; its OK and Copy buttons take `<key>.ok` and `<key>.copy`. Without
+    /// a key nothing is keyed.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// The notes as the Copy button hands them back, one per line with the tone's word first (a note with a detail
@@ -169,7 +179,8 @@ impl<'a> ReportDialog<'a> {
         let words = env.words::<ReportWords>();
         let common = env.words::<CommonWords>();
         let text = self.as_text(&env);
-        let ReportDialog { title, summary, notes, lines, groups, open } = self;
+        let ReportDialog { title, summary, notes, lines, groups, open, automation_key } = self;
+        let _ = automation_key; // P3(dialogs-w1): dg.F15
         let accept = FooterButton::new(common.ok.clone(), DialogRole::Accept);
         let copy = FooterButton::new(words.copy.clone(), DialogRole::Other).stays_open(true);
         let mut dialog = Dialog::new(title).buttons([accept, copy]);
@@ -244,6 +255,7 @@ pub struct HostedReport {
     copied: Option<String>,
     /// The notes shown as notices; plain `lines` take their place when there are any.
     notes: Vec<ReportNote>,
+    automation_key: Option<Arc<str>>,
 }
 
 impl HostedReport {
@@ -258,7 +270,15 @@ impl HostedReport {
             open: true,
             copied: None,
             notes: Vec::new(),
+            automation_key: None,
         }
+    }
+
+    /// Gives the dialog the automation key `key`, which it passes to the [`ReportDialog`] it shows.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Shows `notes` with the report; `json_fields` lists them.
@@ -297,6 +317,7 @@ impl crate::dialog::StackDialog for HostedReport {
             lines,
             groups: self.groups.clone(),
             open: Some(Bind::bound(&mut self.open)),
+            automation_key: self.automation_key.clone(),
         }
         .show(ui);
         if let Some(text) = shown.copied {

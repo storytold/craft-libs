@@ -1,4 +1,4 @@
-//! Panel and overlay patterns: `Panel`, `Inspector`, `HistoryPanel`, `ModifierKeysPanel`, `CommandPalette` (a centred
+//! Panel and overlay patterns: `Panel`, `Inspector`, `HistoryPanel`, `EventsPanel`, `ModifierKeysPanel`, `CommandPalette` (a centred
 //! box, or in place under a search box through `PaletteFace::InPlace`) and `Tour`.
 
 mod words;
@@ -12,6 +12,10 @@ pub use inspector::Inspector;
 pub(crate) mod history;
 pub(crate) mod modifier_keys;
 
+// Events.
+pub(crate) mod events;
+
+pub use events::{EventsPanel, EventsPanelOutput};
 pub use history::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryPanelOutput, HistoryRow};
 pub use modifier_keys::ModifierKeysPanel;
 

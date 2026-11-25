@@ -226,6 +226,7 @@ pub struct FormDialog<'a, V: Value + Default> {
     opening: Option<V>,
     /// Where OK files the values instead of closing; a refusal shows until the values change.
     held: Option<&'a mut HeldAnswer<V>>,
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a, V: Value + Default> FormDialog<'a, V> {
@@ -259,7 +260,16 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             opening: None,
             on_reset: None,
             held: None,
+            automation_key: None,
         }
+    }
+
+    /// Gives the dialog node the automation key `key`; the footer's OK, Cancel and extra buttons take `<key>.ok`,
+    /// `<key>.cancel` and `<key>.<part>` under it. Without a key nothing is keyed.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// OK files the values in `held` and the dialog stays open; a refusal shows through `Dialog::refusal` until the
@@ -455,7 +465,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             on_reset,
             opening,
             held: hold,
+            automation_key,
         } = self;
+        let _ = automation_key; // P3(dialogs-w1): dg.F10
         // A measuring run files and closes nothing: the real run that follows does.
         let measuring_run = crate::runtime::measure::active(ui.ctx());
         // The app accepted the held OK: this pass finishes it. A second pass of the frame finds the answer already taken.

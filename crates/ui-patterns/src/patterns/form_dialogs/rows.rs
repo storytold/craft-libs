@@ -180,6 +180,7 @@ pub struct ParamRows<'a> {
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
     heading: Option<Label>,
+    automation_prefix: Option<Arc<str>>,
 }
 
 impl<'a> ParamRows<'a> {
@@ -197,7 +198,16 @@ impl<'a> ParamRows<'a> {
             sliders: SliderFieldLayout::Inline,
             labels: None,
             heading: None,
+            automation_prefix: None,
         }
+    }
+
+    /// Gives each row's control the automation key `<prefix>.<param key>`; a Choice row's options and a `browse` row's
+    /// path field and Browse button take the keys under it. Without a prefix no row has a key.
+    #[must_use]
+    pub fn automation_prefix(mut self, prefix: impl Into<Arc<str>>) -> Self {
+        self.automation_prefix = Some(prefix.into());
+        self
     }
 
     /// The heading the rows stand under, when the host shows one. In a `LabelScheme::Inline` form a radio row of the
@@ -257,7 +267,21 @@ impl<'a> ParamRows<'a> {
 
     /// Shows the rows across the width offered.
     pub fn show(self, ui: &mut Ui) -> ParamRowsOutput {
-        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading } = self;
+        let ParamRows {
+            label,
+            params,
+            mut fields,
+            mut seed,
+            read_only,
+            canvas,
+            patterns,
+            preview_colors,
+            sliders,
+            labels,
+            heading,
+            automation_prefix,
+        } = self;
+        let _ = automation_prefix; // P3(dialogs-w1): dg.F8
         let env = Env::of(ui);
         let words = env.words::<ParamWords>();
         let units = env.units();

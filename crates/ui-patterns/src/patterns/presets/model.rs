@@ -6,10 +6,12 @@ mod library;
 
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
-use crate::list::ThumbAspect;
+use crate::list::{ThumbAspect, ToggleFace};
 use crate::primitives::{FacePaint, IconSpec};
+use crate::runtime::env::Label;
 use craft_behavior::IconId;
 use std::fmt;
+use std::sync::Arc;
 
 /// The shape of a grid cell's thumbnail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
@@ -133,6 +135,37 @@ pub struct PresetRow<K> {
     /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
     /// translated name.
     pub search_name: Option<String>,
+    /// Extra texts the browser's search matches, never shown.
+    pub keywords: Vec<String>,
+    /// List view: the row's state in the mark column; `None` when the row has no mark.
+    pub mark: Option<bool>,
+    /// List view: a muted trailing text; the grid ignores it.
+    pub tag: Option<String>,
+    /// The row's script name: the browser writes it as the list row's automation key; a row without one has no key.
+    pub automation_key: Option<Arc<str>>,
+}
+
+/// The mark column of a browser's list view: a toggle per row (`PresetRow::mark`) that reports `PresetEvent::Mark`.
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // P3(export-w1): ex.F2
+pub struct PresetMark {
+    face: ToggleFace,
+    name: Label,
+    tooltip: Option<Label>,
+}
+
+impl PresetMark {
+    /// A mark drawn with the icon `on` while on and `off` while off, named `name` for a screen reader.
+    pub fn new(on: IconId, off: IconId, name: impl Into<Label>) -> Self {
+        PresetMark { face: ToggleFace::icons(on, off), name: name.into(), tooltip: None }
+    }
+
+    /// Sets the tooltip of the mark.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
 }
 
 /// What the row menu of a browser or picker shows.
@@ -164,6 +197,10 @@ impl<K> PresetRow<K> {
             accessible_name: None,
             trailing: Vec::new(),
             search_name: None,
+            keywords: Vec::new(),
+            mark: None,
+            tag: None,
+            automation_key: None,
         }
     }
 
@@ -223,6 +260,34 @@ impl<K> PresetRow<K> {
     #[must_use]
     pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
         self.accessible_name = Some(name.into());
+        self
+    }
+
+    /// Adds texts the browser's search matches besides the label; they are never shown.
+    #[must_use]
+    pub fn keywords<S: Into<String>>(mut self, words: impl IntoIterator<Item = S>) -> Self {
+        self.keywords = words.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the row's state in the list view's mark column.
+    #[must_use]
+    pub fn mark(mut self, on: bool) -> Self {
+        self.mark = Some(on);
+        self
+    }
+
+    /// Sets a muted trailing text shown in list view.
+    #[must_use]
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    /// Sets the row's script name, which the browser gives the list row as its automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
         self
     }
 

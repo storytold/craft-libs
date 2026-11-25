@@ -113,6 +113,8 @@ pub struct PresetPickerOutput<K> {
     pub create: bool,
     /// The row `PresetPicker::detach_row` added was chosen in this pass; the popover has closed.
     pub detach: bool,
+    /// The index, among the `action_rows`, of the row chosen in this pass; the popover has closed.
+    pub action: Option<usize>,
     /// The modifiers the pick carried; `Mods::NONE` when nothing was picked.
     pub mods: Mods,
 }
@@ -226,6 +228,7 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The label of the action row after the presets that detaches the value from its preset.
     #[prop(into)]
     detach_row: Option<Label>,
+    action_rows: Vec<Label>,
     /// Paints the thumbnail of the closed field in place of the picked preset's `preview`, whatever is picked: the
     /// value the host holds when it is more than a preset (a brush's current tip). Without it the field shows the
     /// picked preset's preview.
@@ -279,11 +282,19 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face: self.edit_face,
             create_row: self.create_row.clone(),
             detach_row: self.detach_row.clone(),
+            action_rows: self.action_rows.clone(),
             face_thumb: self.face_thumb.clone(),
             columns: self.columns,
             resizable: self.resizable.clone(),
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
         }
+    }
+
+    /// Rows after the presets, below a divider; choosing one sets [`PresetPickerOutput::action`] to its index and closes.
+    #[must_use]
+    pub fn action_rows(mut self, rows: impl IntoIterator<Item = Label>) -> Self {
+        self.action_rows = rows.into_iter().collect();
+        self
     }
 
     /// A picker of patterns, built as [`new`](PresetPicker::new) is: the face shows the picked pattern's tile.
@@ -321,6 +332,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face: false,
             create_row: None,
             detach_row: None,
+            action_rows: Vec::new(),
             face_thumb: None,
             columns: 6,
             resizable: None,
@@ -378,6 +390,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face,
             create_row,
             detach_row,
+            action_rows: _, // P3(export-w1): ex.F4
             face_thumb,
             columns,
             resizable,
@@ -502,6 +515,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 edit_requested,
                 create: false,
                 detach: false,
+                action: None,
                 mods: Mods::NONE,
             };
             let mut pick: Option<(K, bool)> = None;
@@ -555,6 +569,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 edit_requested: false,
                 create: false,
                 detach: false,
+                action: None,
                 mods: Mods::NONE,
             },
         }

@@ -14,7 +14,7 @@ pub use reorder::PresetReorder;
 
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions};
-use super::model::{CellShape, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
+use super::model::{CellShape, PresetMark, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
@@ -377,6 +377,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// What the browser shows when `rows` is empty, in place of the default words.
     #[prop(into)]
     empty: Option<Label>,
+    /// List view: a leading toggle column that shows each row's `PresetRow::mark` and reports `PresetEvent::Mark`.
+    #[prop]
+    mark: Option<PresetMark>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -415,6 +418,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             room_height: None,
             columns: 0,
             empty: None,
+            mark: None,
         }
     }
 
@@ -742,7 +746,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             room_height,
             columns,
             empty: empty_text,
+            mark,
         } = self;
+        let _ = mark; // P3(export-w1): ex.F2
 
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();

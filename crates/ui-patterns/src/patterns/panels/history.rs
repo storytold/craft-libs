@@ -51,11 +51,20 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
+    /// The row's script name, which the row's list row takes as its automation key; without one the row has no key.
+    pub automation_key: Option<Arc<str>>,
 }
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
-        HistoryRow { key, label, icon: None, redo: false }
+        HistoryRow { key, label, icon: None, redo: false, automation_key: None }
+    }
+
+    /// Sets the row's script name, which its list row takes as its automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// A row for the snapshot `id` named `label`.

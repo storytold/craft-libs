@@ -2,7 +2,7 @@
 
 use super::words::PanelWords;
 use crate::contract::{BodyCx, LabelScheme, Pad, Props as _, Show as _, ShowContainer as _};
-use crate::notices::{Notice, NoticeLayout};
+use crate::notices::{Notice, NoticeAction, NoticeLayout};
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, Panel, PanelOutput};
@@ -33,6 +33,7 @@ pub struct Inspector<'a> {
     name: Option<Label>,
     kind: Option<Label>,
     empty: Option<Label>,
+    empty_action: Option<NoticeAction>,
     strength: HeaderStrength,
     actions: Vec<HeaderAction>,
     menu: Option<MenuRows<'a>>,
@@ -48,6 +49,7 @@ impl<'a> Inspector<'a> {
             name: None,
             kind: None,
             empty: None,
+            empty_action: None,
             strength: HeaderStrength::Section,
             actions: Vec::new(),
             menu: None,
@@ -96,6 +98,13 @@ impl<'a> Inspector<'a> {
         self
     }
 
+    /// An action the empty notice carries when there is no target; a command-bound action fires its command.
+    #[must_use]
+    pub fn empty_action(mut self, action: NoticeAction) -> Self {
+        self.empty_action = Some(action);
+        self
+    }
+
     /// The action parts at the end of the header, in reading order.
     #[must_use]
     pub fn actions(mut self, actions: impl IntoIterator<Item = HeaderAction>) -> Self {
@@ -112,7 +121,8 @@ impl<'a> Inspector<'a> {
 
     /// Shows the panel across the room offered and fills its body with `body`, or the empty notice.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> PanelOutput {
-        let Inspector { label, target, icon, name, kind, empty, strength, actions, menu } = self;
+        let Inspector { label, target, icon, name, kind, empty, empty_action, strength, actions, menu } = self;
+        let _ = empty_action; // P3(graphics-w1): gr.C5
         let shown = target.is_some();
         let title = if shown { name.unwrap_or(label) } else { label };
         let mut panel = Panel::new(title).titled().strength(strength).actions(actions).labels(LabelScheme::Inspector).pad(Pad::None);

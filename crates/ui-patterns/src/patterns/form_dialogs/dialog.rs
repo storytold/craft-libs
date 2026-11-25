@@ -128,12 +128,20 @@ pub struct ParamTab {
     pub note: Option<Label>,
     /// Whether the rows show their values without controls.
     pub read_only: bool,
+    /// The tab's key: the tab gets the automation key `<dialog key>.tab.<key>`, or `.tab.<index>` without one.
+    pub key: Option<String>,
 }
 
 impl ParamTab {
     /// A tab titled `title` with the rows `params`.
     pub fn new(title: impl Into<Label>, params: Vec<Param>) -> Self {
-        ParamTab { title: title.into(), params, note: None, read_only: false }
+        ParamTab { title: title.into(), params, note: None, read_only: false, key: None }
+    }
+
+    /// Sets the tab's key, which names it in the dialog's automation keys.
+    #[must_use]
+    pub fn key(self, key: impl Into<String>) -> Self {
+        ParamTab { key: Some(key.into()), ..self }
     }
 
     /// The tab as a read-only one, with `note` above its rows.
@@ -1588,6 +1596,19 @@ impl HostedParamDialog {
     /// through automation, as one hidden by [`Param::visible_when`]; its value stays in the fields and the result.
     pub fn set_param_shown(&mut self, key: impl Into<String>, shown: bool) {
         HostRows::put(&mut self.rows.shown, key.into(), shown);
+    }
+
+    /// Sets whether the extra footer button `id` shows from the next pass on, as [`set_param_shown`](Self::set_param_shown)
+    /// does for a row: a hidden button takes no key and no Tab stop.
+    pub fn set_action_shown(&mut self, id: impl Into<String>, shown: bool) {
+        let _ = (id.into(), shown);
+        todo!("au.C30f")
+    }
+
+    /// Withdraws the held answer: nothing is held, OK is enabled again, the values are kept and the dialog stays open.
+    /// With [`set_notes`](Self::set_notes) the notes show a neutral result line.
+    pub fn withdraw_ok(&mut self) {
+        todo!("dg.F13")
     }
 
     /// Sets whether the host lets OK be pressed from the next pass on: `Err` disables OK, Enter and `confirm`, with

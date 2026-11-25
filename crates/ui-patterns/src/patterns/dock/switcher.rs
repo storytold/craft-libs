@@ -33,6 +33,16 @@ impl Outcome for WorkspaceSwitcherOutput {
     }
 }
 
+/// How a [`WorkspaceSwitcher`] shows the current workspace's name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwitcherKind {
+    /// A select showing the name as it is.
+    #[default]
+    Select,
+    /// A compact caption-role text button showing the name upper-cased for the interface language; it opens the same list.
+    Caps,
+}
+
 /// The switcher at the end of an options bar: a small select showing the current workspace's name. Its list has the
 /// built-in and saved workspaces, then Reset, New, Delete and Lock Workspace as the `WorkspaceCommands` rows. A row
 /// fires its command, which the host takes with its other app commands and runs with `run_workspace`; the host
@@ -45,12 +55,13 @@ pub struct WorkspaceSwitcher<'a, P> {
     /// The header menu's command rows in place of the default ones ([`WorkspaceSwitcher::commands`]).
     commands: Option<Vec<CommandRef>>,
     look: SelectLook,
+    kind: SwitcherKind,
 }
 
 impl<'a, P> WorkspaceSwitcher<'a, P> {
     /// A switcher over `set`.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        WorkspaceSwitcher { set, commands: None, look: SelectLook::Field }
+        WorkspaceSwitcher { set, commands: None, look: SelectLook::Field, kind: SwitcherKind::default() }
     }
 
     /// The header menu's command rows, in place of the default `WorkspaceCommands` rows.
@@ -66,9 +77,16 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
         self
     }
 
+    /// How the current name is shown: as a select, or upper-cased in a compact caption button that opens the same list.
+    pub fn kind(mut self, kind: SwitcherKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     /// Shows the switcher and reports the workspace picked.
     pub fn show(self, ui: &mut Ui) -> WorkspaceSwitcherOutput {
-        let WorkspaceSwitcher { set, commands, look } = self;
+        let WorkspaceSwitcher { set, commands, look, kind } = self;
+        let _ = kind; // P3(shell-w3): sh.C8
         let words = Env::of(ui).words::<DockWords>();
         let entries: Vec<Entry<String>> = set.builtin.iter().chain(&set.saved).map(|w| Entry::new(w.id.clone(), w.name.clone())).collect();
         let shown = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)

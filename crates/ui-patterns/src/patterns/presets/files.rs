@@ -66,6 +66,12 @@ pub enum PresetFileRequest {
         /// What to write.
         bytes: Vec<u8>,
     },
+    /// Show Folder: the host opens the folder of the preset files of `purpose`.
+    #[non_exhaustive]
+    RevealFolder {
+        /// The purpose whose folder to show.
+        purpose: String,
+    },
 }
 
 impl PresetFileRequest {
@@ -159,6 +165,8 @@ pub struct PresetFiles<'a, K> {
     replace: bool,
     export: Option<Export<'a, K>>,
     can_export: Option<CanExport<'a, K>>,
+    #[allow(dead_code)] // P3(shell-w5): sh.C17
+    reveal_folder: bool,
 }
 
 impl<'a, K> PresetFiles<'a, K> {
@@ -173,7 +181,15 @@ impl<'a, K> PresetFiles<'a, K> {
             replace: false,
             export: None,
             can_export: None,
+            reveal_folder: false,
         }
+    }
+
+    /// Offers a Show Folder entry, reported as [`PresetFileRequest::RevealFolder`]; the host opens the folder.
+    #[must_use]
+    pub fn reveal_folder(mut self, on: bool) -> Self {
+        self.reveal_folder = on;
+        self
     }
 
     /// Offers Replace… beside Load….

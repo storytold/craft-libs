@@ -17,7 +17,7 @@ pub(crate) mod trials;
 
 pub use layout::{GuideGroup, GuideLayoutError, GuideLayoutOptions, GuideLayoutPreset, GuideLength, GuideRect, GuideTarget, GuideUnits, MAX_COUNT};
 
-pub use new_guide::{HostedNewGuideDialog, NewGuideDialog, NewGuideOutput, NewGuideValues};
+pub use new_guide::{GuideColoring, HostedNewGuideDialog, NewGuideDialog, NewGuideOutput, NewGuideValues};
 
 use super::color_choice::{self, ColorChoice, ColorRowTexts, apply_color_answers};
 use crate::runtime::requests::HostAnswer;

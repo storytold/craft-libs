@@ -109,6 +109,9 @@ pub struct PreferencesWindow<'a> {
     /// the typed value stays applied when Escape closes the window. Off by default: Escape cancels the typing.
     #[prop(flag)]
     escape_keeps_typing: bool,
+    /// A Help footer button that opens `url` through `Cx::open_url`; the host opens nothing itself.
+    #[prop(into)]
+    help: Option<String>,
 }
 
 /// What the body, the footer and the buttons' guard share during one pass: the host, the window's state as the pass
@@ -171,12 +174,14 @@ impl<'a> PreferencesWindow<'a> {
             mode: PreferencesMode::Staged,
             layout: PreferencesLayout::Paged,
             escape_keeps_typing: false,
+            help: None,
         }
     }
 
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, escape_keeps_typing } = self;
+        let PreferencesWindow { state, title, embedded, remember, mode, layout, escape_keeps_typing, help } = self;
+        let _ = help; // P3(shell-w5): sh.C16
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();

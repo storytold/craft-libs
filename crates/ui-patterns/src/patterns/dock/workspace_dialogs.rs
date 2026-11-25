@@ -10,7 +10,7 @@ use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, Show
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
-use crate::patterns::form_dialogs::FormDialog;
+use crate::patterns::form_dialogs::{FormDialog, HostedListManager};
 use crate::pickers::Select;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
@@ -385,5 +385,94 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
             }
             _ => Err(rejected(field, &value)),
         }
+    }
+}
+
+/// What [`EditWorkspacesDialog`] edits: the workspace picked in its list and the name in its name box.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditWorkspaces {
+    /// The id of the picked workspace, if any.
+    pub selected: Option<String>,
+    /// The name box's text.
+    pub name: String,
+}
+
+/// An action the user ran in [`EditWorkspacesDialog`]; the host runs it on the workspace set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditWorkspacesAction {
+    /// Rename the saved workspace `id` to `name`.
+    Rename {
+        /// The id of the workspace.
+        id: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Delete the workspace with this id.
+    Delete(String),
+    /// Restore the built-in workspace with this id, dropping its saved override.
+    RestoreOriginal(String),
+}
+
+/// What [`EditWorkspacesDialog`] reports.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct EditWorkspacesOutput {
+    /// The dialog's response.
+    pub response: Response,
+    /// The action run in this pass; the dialog stays open after it.
+    pub action: Option<EditWorkspacesAction>,
+}
+
+impl Outcome for EditWorkspacesOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// Edit Workspaces…: the workspaces of the set in a list manager with Rename, Delete, Restore Original and Close. It
+/// stays open after an action and reports it; the host runs it on the set. Delete is offered where the set allows
+/// deleting, as in [`DeleteWorkspaceDialog`].
+#[must_use = "show the dialog with `show`"]
+#[derive(crate::contract::Pattern, crate::contract::Props)]
+#[pattern(probe(EditWorkspacesDialog<'static, u32>))]
+pub struct EditWorkspacesDialog<'a, P> {
+    set: &'a WorkspaceSet<P>,
+    /// Binds the open state to `open`.
+    #[prop(name = "opened")]
+    open: Option<Bind<'a, bool>>,
+    /// Binds the picked workspace and the name box to `value`.
+    #[prop(name = "value")]
+    bound: Option<Bind<'a, EditWorkspaces>>,
+}
+
+impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
+    /// Edit Workspaces over `set`.
+    pub fn new(set: &'a WorkspaceSet<P>) -> Self {
+        EditWorkspacesDialog { set, open: None, bound: None }
+    }
+
+    /// Shows the dialog and reports the action run.
+    pub fn show(self, ui: &mut Ui) -> EditWorkspacesOutput {
+        let EditWorkspacesDialog { set, open, bound } = self;
+        let _ = (ui, set, open, bound);
+        todo!("sh.C9")
+    }
+}
+
+/// An [`EditWorkspacesDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set and
+/// a [`HostedListManager`].
+#[allow(dead_code)] // P3(shell-w3): sh.C9
+pub struct HostedEditWorkspaces<P> {
+    list: HostedListManager,
+    set: WorkspaceSet<P>,
+}
+
+impl<P: Clone> HostedEditWorkspaces<P> {
+    /// Edit Workspaces over a copy of `set`.
+    pub fn new(set: &WorkspaceSet<P>) -> Self {
+        let _ = set;
+        todo!("sh.C9")
     }
 }

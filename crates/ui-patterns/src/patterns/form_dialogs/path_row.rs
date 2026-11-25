@@ -11,6 +11,7 @@ use crate::text::TextField;
 use craft_behavior::EditEvents;
 use craft_host::{PickId, PickRequest};
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 craft_ui::words! {
     /// The words of the path row.
@@ -68,6 +69,8 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    automation_key: Option<Arc<str>>,
+    browse_key: Option<Arc<str>>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -77,12 +80,27 @@ struct Ticket(Option<PickId>);
 impl<'a> PathRow<'a> {
     /// A row over the path `value`, its field named `name`.
     pub fn new(name: impl Into<Label>, value: Bind<'a, String>) -> Self {
-        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None }
+        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None, automation_key: None, browse_key: None }
+    }
+
+    /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
+    #[must_use]
+    pub fn browse_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.browse_key = Some(key.into());
+        self
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key } = self;
+        let _ = (automation_key, browse_key); // P3(dialogs-w1): dg.F16
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;

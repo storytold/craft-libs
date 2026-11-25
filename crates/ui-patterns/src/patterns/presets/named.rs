@@ -59,6 +59,9 @@ pub enum NamedPresetStyle {
     /// One "Manage presets" button with a menu: Save as New Preset…, Rename…, Delete, then the file entries
     /// (Illustrator's Image Trace).
     Menu,
+    /// After the picker, icon buttons Save and Delete (Delete disabled for a built-in preset or no row); the name prompt
+    /// sits inline under the row and Rename is on the context menu.
+    Icons,
 }
 
 /// A host's check of a typed preset name, as a closure: why it refuses the name, `None` when it accepts it.
@@ -382,6 +385,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                             });
                         }
                     }
+                    NamedPresetStyle::Icons => todo!("au.C25"),
                     NamedPresetStyle::Menu => {
                         let more = IconButton::new(IconId::new("more")).label(words.more.clone()).show(ui);
                         let _ = Menu::new(words.more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
