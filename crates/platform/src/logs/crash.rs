@@ -84,8 +84,7 @@ impl std::error::Error for Panicked {}
 impl Panicked {
     /// The panic a caught `payload` carries: its message decoded and redacted as the crash hook does.
     pub fn of(payload: &(dyn std::any::Any + Send)) -> Panicked {
-        let _ = payload;
-        todo!("pf.C14")
+        Panicked { message: redact_quoted(&payload_message(payload)) }
     }
 }
 
@@ -107,7 +106,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
         #[cfg(target_arch = "wasm32")]
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let message = redact_quoted(&payload_message(info.payload()));
+            let message = Panicked::of(info.payload()).message;
             let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
@@ -184,12 +183,12 @@ pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, Panicked> {
     // pc: apps/photocraft/src/crash_guard.rs:20
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
         // The hook stored the redacted message; comparing the raw one would keep a quoted panic.
-        let message = redact_quoted(&payload_message(&*payload));
+        let panicked = Panicked::of(&*payload);
         let mut last = lock(&LAST);
-        if last.as_deref().is_some_and(|summary| summary.starts_with(&message)) {
+        if last.as_deref().is_some_and(|summary| summary.starts_with(&panicked.message)) {
             *last = None;
         }
-        Panicked { message }
+        panicked
     })
 }
 
