@@ -1,15 +1,27 @@
 //! Transitions over cuts: [`TransitionSpans`], the one span part of [`ClipLane`](super::ClipLane) and
 //! [`TransitionLane`], and the [`TransitionLane`] that shows one transition with the clips on both sides.
 
-use craft_behavior::{EditEvent, Metrics, SelectionChange};
-use craft_ui::contract::{Component, ContentPainter, Cx, EditResponse, PaintUi, PartsCx, Role};
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+use std::sync::Arc;
+
+use craft_behavior::{
+    CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
+};
+use craft_ui::contract::{
+    Access, Component, ContentPainter, Cx, Edit as _, EditResponse, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
+};
+use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::Rect;
+use egui::{CornerRadius, Rect, Vec2, pos2};
 
-use super::clips::ClipLook;
+use super::clips::{ClipLane, ClipLook, context_menu};
+use super::time_axis;
 use super::view::TimeAxis;
-use crate::clips::SnapTargets;
+use crate::clips::{SnapTargets, edge_zone, snap_time};
 use crate::model::ClipInfo;
 use crate::time::{Tick, TimeRange};
 
@@ -149,22 +161,89 @@ pub struct TransitionSpanEvents {
     pub open: Option<u64>,
     /// A secondary click on this transition's span asked for its menu: the transition, the span's rect and the press
     /// point.
-    // owed by effects-w4: ef.C30 (the span senses `CONTEXT_CLICK` and fills this; until then it stays `None`).
     pub context: Option<(u64, egui::Rect, Option<egui::Pos2>)>,
 }
 
 /// The one span part for [`ClipLane`](super::ClipLane) and [`TransitionLane`], drawn below the row's top inset: end
 /// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`].
-#[allow(dead_code)] // P3(effects-w4): ef.C30
 pub struct TransitionSpans<'a> {
     transitions: &'a [TransitionInfo],
     snap: Option<&'a SnapTargets>,
+    lane: bool,
+    roll_enabled: bool,
+}
+
+const A: PartKey = PartKey::new("a");
+const B: PartKey = PartKey::new("b");
+const LANE_SPAN: PartKey = PartKey::new("span");
+const LANE_IN: PartKey = PartKey::new("span.in");
+const LANE_OUT: PartKey = PartKey::new("span.out");
+const LANE_CUT: PartKey = PartKey::new("cut");
+const SPAN: PartKey = PartKey::new("transition");
+const IN: PartKey = PartKey::new("transition.in");
+const OUT: PartKey = PartKey::new("transition.out");
+const CUT: PartKey = PartKey::new("transition.cut");
+const CUT_A: PartKey = PartKey::new("cut.a");
+const CUT_B: PartKey = PartKey::new("cut.b");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Grab {
+    #[default]
+    Slide,
+    In,
+    Out,
+    Cut,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Drag {
+    id: GestureId,
+    transition: u64,
+    grab: Grab,
+    origin: f32,
+    span: TimeRange,
+    cut: Tick,
+    now: Option<TransitionEdit>,
+}
+
+fn span_rect(info: &TransitionInfo, row: Rect, axis: &TimeAxis) -> Rect {
+    Rect::from_min_max(pos2(axis.x_of(info.span.start, row.left()), row.top()), pos2(axis.x_of(info.span.end(), row.left()), row.bottom()))
+}
+
+fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Option<&SnapTargets>, tolerance: f32) -> TransitionEdit {
+    let moved = axis.format.rate.snap_nearest(axis.tick_at(x, 0.0) - axis.tick_at(drag.origin, 0.0));
+    if drag.grab == Grab::Cut {
+        let cut = if info.roll.start <= info.roll.end() { (drag.cut + moved).clamp(info.roll.start, info.roll.end()) } else { drag.cut };
+        return TransitionEdit::Roll { id: info.id, delta: cut - drag.cut };
+    }
+    let frame = axis.frame().max(Tick(1));
+    let (lo, hi) = match drag.grab {
+        Grab::In => (info.reach.start, info.cut.min(drag.span.end() - frame).max(info.reach.start)),
+        Grab::Out => (info.cut.max(drag.span.start + frame).min(info.reach.end()), info.reach.end()),
+        Grab::Slide => (info.reach.start.max(info.cut - drag.span.duration), (info.reach.end() - drag.span.duration).min(info.cut)),
+        Grab::Cut => (info.roll.start, info.roll.end()),
+    };
+    let anchor = if drag.grab == Grab::Out { drag.span.end() } else { drag.span.start };
+    let mut at = if lo <= hi { (anchor + moved).clamp(lo, hi) } else { anchor };
+    // Filter before finding the closest target: an unreachable target must not hide a reachable one.
+    if let Some(targets) = snap {
+        let mut reachable = SnapTargets::new();
+        reachable.extend(targets.times().filter(|target| *target >= lo && *target <= hi && axis.format.rate.snap_nearest(*target) == *target));
+        at = snap_time(&reachable, at, &axis.view, tolerance, &[]).0;
+    }
+    let span = match drag.grab {
+        Grab::In if info.ends != TransitionEnds::NoOutgoing => TimeRange::from_bounds(at, drag.span.end()),
+        Grab::Out if info.ends != TransitionEnds::NoIncoming => TimeRange::from_bounds(drag.span.start, at),
+        Grab::Slide if info.ends == TransitionEnds::Both => TimeRange::new(at, drag.span.duration),
+        _ => drag.span,
+    };
+    TransitionEdit::Span { id: info.id, span }
 }
 
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        Self { transitions, snap: None }
+        Self { transitions, snap: None, lane: false, roll_enabled: true }
     }
 
     /// The snap targets of the drags; `None` turns snapping off.
@@ -173,23 +252,177 @@ impl<'a> TransitionSpans<'a> {
         self
     }
 
+    fn lane(mut self, roll_enabled: bool) -> Self {
+        self.lane = true;
+        self.roll_enabled = roll_enabled;
+        self
+    }
+
+    fn part(&self, key: PartKey, id: u64) -> PartRef {
+        if self.lane {
+            if key == SPAN {
+                LANE_SPAN.into()
+            } else if key == IN {
+                LANE_IN.into()
+            } else if key == OUT {
+                LANE_OUT.into()
+            } else if key == CUT {
+                LANE_CUT.into()
+            } else {
+                key.into()
+            }
+        } else {
+            key.at(id)
+        }
+    }
+
     /// Registers the spans' parts in `row`.
-    // owed by effects-w4: ef.C30 (the pilot app batch reaches it; effects-w4 writes the behaviour)
     pub fn parts<C: Component>(&self, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
-        let _ = (row, axis, look, cx);
+        for info in self.transitions {
+            let rect = span_rect(info, row, axis);
+            let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
+            let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
+            let priority = HitPriority::new(HitLevel::Edge, 1);
+            for (key, area, cursor) in [
+                (SPAN, rect, CursorIcon::Grab),
+                (IN, Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom())), CursorIcon::ResizeColumn),
+                (OUT, Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max), CursorIcon::ResizeColumn),
+            ] {
+                let area = area.intersect(row);
+                if area.is_positive() {
+                    cx.part(self.part(key, info.id), area)
+                        .sense(sense)
+                        .priority(if key == SPAN { priority } else { HitPriority::new(HitLevel::Edge, 2) })
+                        .cursor(cursor)
+                        .pointer_only("the host's transition commands edit without a pointer");
+                }
+            }
+            if info.ends == TransitionEnds::Both && self.roll_enabled {
+                let x = axis.x_of(info.cut, row.left());
+                let area = Rect::from_min_max(pos2(x - look.zones.roll, row.top()), pos2(x + look.zones.roll, row.bottom()))
+                    .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
+                    .intersect(row);
+                if area.is_positive() {
+                    cx.part(self.part(CUT, info.id), area)
+                        .sense(sense)
+                        .priority(HitPriority::new(HitLevel::Edge, 2))
+                        .cursor(CursorIcon::ResizeHorizontal)
+                        .pointer_only("the host's roll command edits the cut");
+                }
+            }
+        }
     }
 
     /// Turns the pass's presses on the spans into the drag and the picks.
-    // owed by effects-w4: ef.C30 (the pilot app batch reaches it; effects-w4 writes the behaviour)
-    pub fn update<C: Component>(&mut self, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
-        let _ = (row, axis, look, cx);
-        TransitionSpanEvents::default()
+    pub fn update<C: Component>(&mut self, _row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
+        let mut out = TransitionSpanEvents::default();
+        for info in self.transitions {
+            for (key, grab) in [(SPAN, Grab::Slide), (IN, Grab::In), (OUT, Grab::Out), (CUT, Grab::Cut), (CUT_A, Grab::Cut), (CUT_B, Grab::Cut)] {
+                let part = self.part(key, info.id);
+                let Some(result) = cx.part_if_declared(part) else { continue };
+                let (press, part_rect) = (result.press, result.rect);
+                if press.double_pressed() {
+                    out.open = Some(info.id);
+                }
+                if let Some((point, pointer)) = context_menu(cx, part) {
+                    out.context = Some((info.id, part_rect, pointer.then_some(point)));
+                }
+                let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
+                match press.phase {
+                    PressPhase::DragStart { .. } => {
+                        let id = next_gesture_id(&cx.response.ctx);
+                        let before = if grab == Grab::Cut {
+                            TransitionEdit::Roll { id: info.id, delta: Tick::ZERO }
+                        } else {
+                            TransitionEdit::Span { id: info.id, span: info.span }
+                        };
+                        *cx.press_slot::<Drag>() = Some(Drag {
+                            id,
+                            transition: info.id,
+                            grab,
+                            origin: start.origin.x,
+                            span: info.span,
+                            cut: info.cut,
+                            now: Some(before.clone()),
+                        });
+                        out.edit = Some(EditEvent::begin(id, Mixed::Same(before), Arc::from(cx.resolved.label.to_owned()), None));
+                    }
+                    PressPhase::Drag { pos, .. } => {
+                        if let Some(drag) = cx.press_slot::<Drag>().clone().filter(|d| d.transition == info.id) {
+                            let value = dragged(info, &drag, pos.x, axis, self.snap, look.snap_reach);
+                            if let Some(held) = cx.press_slot::<Drag>().as_mut() {
+                                held.now = Some(value.clone());
+                            }
+                            out.edit = Some(EditEvent::update(drag.id, value));
+                        }
+                    }
+                    PressPhase::Release { pos, click: false, .. } => {
+                        if let Some(drag) = cx.press_slot::<Drag>().take() {
+                            let before = if drag.grab == Grab::Cut {
+                                TransitionEdit::Roll { id: info.id, delta: Tick::ZERO }
+                            } else {
+                                TransitionEdit::Span { id: info.id, span: drag.span }
+                            };
+                            let after = dragged(info, &drag, pos.x, axis, self.snap, look.snap_reach);
+                            out.edit = Some(EditEvent::commit(drag.id, Mixed::Same(before), after));
+                        }
+                    }
+                    PressPhase::Cancel { reason, .. } => {
+                        if let Some(drag) = cx.press_slot::<Drag>().take() {
+                            let before = if drag.grab == Grab::Cut {
+                                TransitionEdit::Roll { id: info.id, delta: Tick::ZERO }
+                            } else {
+                                TransitionEdit::Span { id: info.id, span: drag.span }
+                            };
+                            out.edit = Some(EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(before))));
+                        }
+                    }
+                    PressPhase::Release { click: true, .. } => {
+                        out.select = Some(if press.mods.shift || press.mods.cmd {
+                            SelectionChange::Toggle(info.id)
+                        } else {
+                            SelectionChange::Set(vec![info.id])
+                        })
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Paint has an immutable Cx, which cannot read the mutable press slot; copy it for this pass.
+        let preview = cx.press_slot::<Drag>().clone();
+        *cx.memory::<Option<Drag>>() = preview;
+        out
     }
 
     /// Paints the spans.
-    // owed by effects-w4: ef.C30 (the pilot app batch reaches it; effects-w4 writes the behaviour)
-    pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
-        let _ = (ui, row, axis, look, cx);
+    pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, row: Rect, axis: &TimeAxis, _look: &ClipLook, cx: &Cx<'_, C>) {
+        let preview = cx.recall::<Option<Drag>>();
+        let draw = ui.draw();
+        for info in self.transitions {
+            let mut shown = info.clone();
+            if let Some(drag) = preview.as_ref().filter(|drag| drag.transition == info.id) {
+                match &drag.now {
+                    Some(TransitionEdit::Span { span, .. }) => shown.span = *span,
+                    Some(TransitionEdit::Roll { delta, .. }) => shown.span = TimeRange::new(info.span.start + *delta, info.span.duration),
+                    _ => {}
+                }
+            }
+            let rect = span_rect(&shown, row, axis).intersect(row);
+            if !rect.is_positive() {
+                continue;
+            }
+            let fill = draw.role(|c| c.surface.raised);
+            let ink = draw.role(|c| c.text.muted);
+            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), fill);
+            draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, ink);
+            if info.kind == TransitionKind::Video {
+                draw.stroke(&PaintShape::Path(vec![rect.left_top(), rect.right_bottom()]), StrokeWidth::Hairline, ink);
+            }
+            if info.selected {
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+            }
+            draw.text(rect, &TextRun::new(info.name.as_str()).elide());
+        }
     }
 }
 
@@ -201,25 +434,45 @@ pub struct TransitionLaneStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    clip: ClipLook,
+    row_height: f32,
+    row_step: f32,
+    height: f32,
 }
 
 /// The A, span and B rows of one transition with the cut line through all three. It has no view of its own: it reads
 /// the [`TimeAxis`] of the enclosing view.
-#[allow(dead_code)] // P3(effects-w4): ef.C31
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(content_painter)]
 pub struct TransitionLane<'a> {
     #[common]
     common: craft_ui::contract::Common,
     transition: &'a TransitionInfo,
     a: Option<&'a ClipInfo<'a>>,
     b: Option<&'a ClipInfo<'a>>,
+    snap: Option<&'a SnapTargets>,
+    event: Option<EditEvent<TransitionEdit>>,
 }
 
 impl<'a> TransitionLane<'a> {
     /// A lane named `label` for `transition`, with the clips `a` before and `b` after the cut.
     pub fn new(label: impl Into<Label>, transition: &'a TransitionInfo, a: Option<&'a ClipInfo<'a>>, b: Option<&'a ClipInfo<'a>>) -> Self {
-        let _ = (label, transition, a, b);
-        todo!("ef.C31")
+        use craft_ui::contract::Props as _;
+        Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label)
+    }
+
+    /// Snap span drags to the reachable targets.
+    pub fn snap(mut self, targets: Option<&'a SnapTargets>) -> Self {
+        self.snap = targets;
+        self
+    }
+
+    fn rows(rect: Rect, style: &TransitionLaneStyle) -> [Rect; 3] {
+        let height = style.row_height;
+        std::array::from_fn(|i| {
+            let top = rect.top() + style.row_step * i as f32;
+            Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + height))
+        })
     }
 }
 
@@ -228,13 +481,118 @@ impl Component for TransitionLane<'_> {
     type Style = TransitionLaneStyle;
     type Output = EditResponse<TransitionEdit>;
 
-    fn style(cx: &StyleCx<'_>, key: TransitionLaneStyleKey) -> TransitionLaneStyle {
-        let _ = (cx, key);
-        todo!("ef.C31")
+    fn style(cx: &StyleCx<'_>, _key: TransitionLaneStyleKey) -> TransitionLaneStyle {
+        let row_height = cx.control().height;
+        let gap = cx.tokens.space.gap.tight;
+        TransitionLaneStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            clip: ClipLook::of(cx),
+            row_height,
+            row_step: row_height + gap,
+            height: row_height * 3.0 + gap * 2.0,
+        }
+    }
+
+    fn fills(&self) -> Option<craft_behavior::Axis> {
+        Some(craft_behavior::Axis::X)
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(0.0, cx.style.height)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let rows = Self::rows(rect, &cx.style);
+        for (clip, row, key) in [(self.a, rows[0], A), (self.b, rows[2], B)] {
+            if let Some(clip) = clip {
+                let area = Rect::from_min_max(
+                    pos2(axis.x_of(clip.range.start, row.left()), row.top()),
+                    pos2(axis.x_of(clip.range.end(), row.left()), row.bottom()),
+                )
+                .intersect(row);
+                if area.is_positive() {
+                    cx.part(key, area);
+                }
+            }
+        }
+        let info = self.transition.clone();
+        TransitionSpans::new(std::slice::from_ref(&info)).lane(self.a.is_some() && self.b.is_some()).parts(
+            rows[1],
+            &axis,
+            &cx.style.clip.clone(),
+            cx,
+        );
+        if info.ends == TransitionEnds::Both && self.a.is_some() && self.b.is_some() {
+            let x = axis.x_of(info.cut, rect.left());
+            for (key, row) in [(CUT_A, rows[0]), (CUT_B, rows[2])] {
+                let area = Rect::from_min_max(pos2(x - cx.style.clip.zones.roll, row.top()), pos2(x + cx.style.clip.zones.roll, row.bottom()))
+                    .intersect(row);
+                if area.is_positive() {
+                    cx.part(key, area)
+                        .sense(Sense::CLICK | Sense::DRAG)
+                        .priority(HitPriority::new(HitLevel::Edge, 1))
+                        .cursor(CursorIcon::ResizeHorizontal)
+                        .pointer_only("the host's roll command edits the cut");
+                }
+            }
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let info = self.transition.clone();
+        let look = cx.style.clip.clone();
+        self.event = TransitionSpans::new(std::slice::from_ref(&info))
+            .lane(self.a.is_some() && self.b.is_some())
+            .snap(self.snap)
+            .update(Self::rows(cx.rect, &cx.style)[1], &axis, &look, cx)
+            .edit;
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let rows = Self::rows(cx.rect, &cx.style);
+        let preview = cx.recall::<Option<Drag>>();
+        let roll = preview
+            .and_then(|drag| match drag.now {
+                Some(TransitionEdit::Roll { delta, .. }) => Some(delta),
+                _ => None,
+            })
+            .unwrap_or(Tick::ZERO);
+        for (clip, row, outgoing) in [(self.a, rows[0], true), (self.b, rows[2], false)] {
+            if let Some(clip) = clip {
+                let mut shown = clip.clone();
+                shown.range = if outgoing {
+                    TimeRange::from_bounds(clip.range.start, (clip.range.end() + roll).max(clip.range.start))
+                } else {
+                    TimeRange::from_bounds((clip.range.start + roll).min(clip.range.end()), clip.range.end())
+                };
+                ClipLane::new(std::slice::from_ref(&shown)).paint(ui, row, &axis, &cx.style.clip, cx);
+            }
+        }
+        let info = self.transition.clone();
+        TransitionSpans::new(std::slice::from_ref(&info)).paint(ui, rows[1], &axis, &cx.style.clip, cx);
+        let x = axis.x_of(info.cut + roll, cx.rect.left());
+        let draw = ui.draw();
+        draw.stroke(&PaintShape::Path(vec![pos2(x, cx.rect.top()), pos2(x, cx.rect.bottom())]), StrokeWidth::Hairline, draw.role(|c| c.text.muted));
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        for (part, key) in [(A, "a"), (B, "b"), (LANE_IN, "span.in"), (LANE_OUT, "span.out"), (LANE_CUT, "cut"), (CUT_A, "cut.a"), (CUT_B, "cut.b")] {
+            access.node(part, Role::BUTTON).automation_key(key);
+        }
+        let node = access.node(LANE_SPAN, Role::BUTTON);
+        node.automation_key("span");
+        node.name = Name::Text(self.transition.name.as_str().to_owned());
+        node.bounds(span_rect(self.transition, Self::rows(cx.rect, &cx.style)[1], &axis).intersect(cx.rect));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<TransitionEdit> {
-        let _ = cx;
-        todo!("ef.C31")
+        let mut response = cx.edit_response();
+        response.events = self.event.into();
+        response
     }
 }
