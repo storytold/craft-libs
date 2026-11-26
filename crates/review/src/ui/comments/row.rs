@@ -401,8 +401,16 @@ impl CommentRow<'_> {
             let (author_size, when_size) = (sink.size(author_spec, author), sink.size(caption, &when));
             if author_size.x + gap + when_size.x <= name_room {
                 let line = author_size.y.max(when_size.y).max(h);
-                sink.text(strip(Pos2::new(name_at, y + (line - author_size.y) / 2.0), author_size.x), author_spec, author);
-                sink.text(strip(Pos2::new(name_at + author_size.x + gap, y + (line - when_size.y) / 2.0), when_size.x), caption, &when);
+                // Both fit whole, so set them without eliding: an elide pass in a strip only as
+                // wide as the measured text can round up and cut the last glyph into "…".
+                let plain_author = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Line);
+                let plain_caption = Spec::new(TypeRole::Caption, Tone::Muted, Wrap::Line);
+                sink.text(strip(Pos2::new(name_at, y + (line - author_size.y) / 2.0), name_room), plain_author, author);
+                sink.text(
+                    strip(Pos2::new(name_at + author_size.x + gap, y + (line - when_size.y) / 2.0), name_room - author_size.x - gap),
+                    plain_caption,
+                    &when,
+                );
                 line
             } else {
                 let a = sink.text(strip(Pos2::new(name_at, y), name_room), author_spec, author);
