@@ -4,15 +4,17 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, Sizing};
+use crate::buttons::Button;
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, Sizing, clicked};
 use crate::display::Divider;
 use crate::docking::{DockWords, WorkspaceCommands};
 use crate::menu::MenuItem;
 use crate::pickers::{Select, SelectLook};
+use crate::primitives::HAlign;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Env;
 use craft_behavior::dock::WorkspaceSet;
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Variant};
 use egui::{Response, Ui};
 use std::sync::Arc;
 
@@ -46,10 +48,21 @@ pub enum SwitcherKind {
     Caps,
 }
 
+/// Where a [`WorkspaceSwitcher`]'s command rows show in its open list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwitcherActions {
+    /// In the menu the list's More options button opens.
+    #[default]
+    Menu,
+    /// Under the workspace names, after a rule, directly in the list: an app header's workspace menu.
+    Inline,
+}
+
 /// The switcher at the end of an options bar: a small select showing the current workspace's name. Its list has the
-/// built-in and saved workspaces, then Reset, New, Delete and Lock Workspace as the `WorkspaceCommands` rows. A row
-/// fires its command, which the host takes with its other app commands and runs with `run_workspace`; the host
-/// switches with `WorkspaceSet::select`. The switcher edits nothing.
+/// built-in and saved workspaces, then Reset, New, Delete and Lock Workspace as the `WorkspaceCommands` rows, behind
+/// the list's More options button or, with [`SwitcherActions::Inline`], under the names. A row fires its command,
+/// which the host takes with its other app commands and runs with `run_workspace`; an inline row closes the list. The
+/// host switches with `WorkspaceSet::select`. The switcher edits nothing.
 #[must_use = "show the switcher with `show`"]
 #[derive(crate::contract::Pattern)]
 #[pattern(probe(WorkspaceSwitcher<'static, u32>))]
@@ -59,6 +72,7 @@ pub struct WorkspaceSwitcher<'a, P> {
     commands: Option<Vec<CommandRef>>,
     look: SelectLook,
     kind: SwitcherKind,
+    actions: SwitcherActions,
     /// The face's script name and the key the header rows are keyed under ([`WorkspaceSwitcher::automation_keys`]).
     keys: Option<(Arc<str>, Arc<str>)>,
 }
@@ -66,7 +80,20 @@ pub struct WorkspaceSwitcher<'a, P> {
 impl<'a, P> WorkspaceSwitcher<'a, P> {
     /// A switcher over `set`.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        WorkspaceSwitcher { set, commands: None, look: SelectLook::Field, kind: SwitcherKind::default(), keys: None }
+        WorkspaceSwitcher {
+            set,
+            commands: None,
+            look: SelectLook::Field,
+            kind: SwitcherKind::default(),
+            actions: SwitcherActions::default(),
+            keys: None,
+        }
+    }
+
+    /// Where the command rows show: behind the list's More options button by default, or under the names.
+    pub fn actions(mut self, actions: SwitcherActions) -> Self {
+        self.actions = actions;
+        self
     }
 
     /// Script names: the face is keyed `face`, and each header row `<rows>.<action>`, where `action` is the last
@@ -99,16 +126,21 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
 
     /// Shows the switcher and reports the workspace picked.
     pub fn show(self, ui: &mut Ui) -> WorkspaceSwitcherOutput {
-        let WorkspaceSwitcher { set, commands, look, kind, keys } = self;
-        // A header row, keyed under the rows key when the switcher has one.
-        let row = |ui: &mut Ui, command: CommandRef| {
-            let key = keys.as_ref().map(|(_, rows)| format!("{rows}.{}", command.id.rsplit('.').next().unwrap_or(command.id.as_str())));
-            let mut item = MenuItem::command(command);
-            if let Some(key) = key {
-                item = item.automation_key(key);
-            }
-            item.show(ui);
+        let WorkspaceSwitcher { set, commands, look, kind, actions, keys } = self;
+        // The command rows, each with whether a rule goes before it.
+        let rows: Vec<(CommandRef, bool)> = match commands {
+            Some(rows) => rows.into_iter().map(|command| (command, false)).collect(),
+            None => [WorkspaceCommands::Reset, WorkspaceCommands::New, WorkspaceCommands::Delete, WorkspaceCommands::Lock]
+                .into_iter()
+                .map(|ran| {
+                    let rule = ran == WorkspaceCommands::Lock;
+                    (CommandRef::from(ran), rule)
+                })
+                .collect(),
         };
+        // A row's key, under the rows key when the switcher has one.
+        let key_of =
+            |command: &CommandRef| keys.as_ref().map(|(_, rows)| format!("{rows}.{}", command.id.rsplit('.').next().unwrap_or(command.id.as_str())));
         let env = Env::of(ui);
         let words = env.words::<DockWords>();
         let named = set.builtin.iter().chain(&set.saved);
@@ -124,22 +156,36 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
         let mut select = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)
             .size(ControlSize::Sm)
             .sizing(Sizing::Content)
-            .look(look)
-            .header_menu(|ui, _| match &commands {
-                Some(rows) => {
-                    for command in rows {
-                        row(ui, command.clone());
+            .look(look);
+        select = match actions {
+            SwitcherActions::Menu => select.header_menu(|ui, _| {
+                for (command, rule) in &rows {
+                    if *rule {
+                        Divider::horizontal().show(ui);
                     }
-                }
-                None => {
-                    for ran in [WorkspaceCommands::Reset, WorkspaceCommands::New, WorkspaceCommands::Delete, WorkspaceCommands::Lock] {
-                        if ran == WorkspaceCommands::Lock {
-                            Divider::horizontal().show(ui);
-                        }
-                        row(ui, CommandRef::from(ran));
+                    let mut item = MenuItem::command(command.clone());
+                    if let Some(key) = key_of(command) {
+                        item = item.automation_key(key);
                     }
+                    item.show(ui);
                 }
-            });
+            }),
+            // Full-width rows that name their command at the reading start, as the list's own rows do.
+            SwitcherActions::Inline => select.list_actions(|ui, _| {
+                let mut ran = false;
+                for (command, rule) in &rows {
+                    if *rule {
+                        Divider::horizontal().show(ui);
+                    }
+                    let mut button = Button::command(command.clone()).variant(Variant::GHOST).sizing(Sizing::FillWidth).align(HAlign::Start);
+                    if let Some(key) = key_of(command) {
+                        button = button.automation_key(key);
+                    }
+                    ran |= clicked(&button.show(ui));
+                }
+                ran
+            }),
+        };
         if let Some((face, _)) = &keys {
             select = select.automation_key(face.clone());
         }
