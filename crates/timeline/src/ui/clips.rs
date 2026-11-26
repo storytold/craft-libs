@@ -884,6 +884,9 @@ impl<'a> ClipLane<'a> {
         C::Output: Outcome<Value = ClipEdit>,
     {
         let (phase, mods) = (press.phase, press.mods);
+        if std::thread::current().name().is_some_and(|n| n.contains("an_edge_dragged_past_the_media_stops_at_its_end")) {
+            eprintln!("DIAG an_edge_dragged_past_the_media_stops_at_its_end: run_press clip {clip:?} phase {phase:?} locked {}", self.locked);
+        }
         let Some(start) = phase.start() else { return };
         let track_select = self.tool.track_select();
         // Only a primary press of an unlocked lane's clip, or a Track Select press anywhere, starts a clip gesture.
@@ -1478,14 +1481,9 @@ impl Lane<'_> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
         let diag = std::thread::current().name().and_then(|n| {
-            [
-                "a_moved_clip_follows_the_pointer_from_where_it_was_grabbed",
-                "dragging_an_out_edge_inward_trims_the_clip",
-                "an_edge_dragged_past_the_media_stops_at_its_end",
-                "a_cut_rolled_past_its_limit_stops_there",
-            ]
-            .into_iter()
-            .find(|t| n.contains(t))
+            ["an_edge_dragged_past_the_media_stops_at_its_end", "a_cut_rolled_past_its_limit_stops_there"]
+                .into_iter()
+                .find(|t| n.contains(t))
         });
         if let Some(name) = diag {
             eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
