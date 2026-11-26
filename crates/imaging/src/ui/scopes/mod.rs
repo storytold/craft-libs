@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! let frame = ScopeFrame::histogram(HistogramSet::new(&channels).original(adjusted_over.as_deref()).stale(stale))
-//!     .vectorscope(VectorscopeFrame { counts: &scope.counts, hues: HUES, saturations: SATURATIONS, hover: pointer_sample, targets: &[] })
+//!     .vectorscope(VectorscopeFrame::new(&scope.counts, HUES, SATURATIONS, pointer_sample))
 //!     .clipping(ClippingFrame { shadows, highlights });
 //! let out = ScopePanel::new(&mut state.scope).frame(&frame).sources(&sources).markers(&marks).show(ui);
 //! if out.refresh { uncached_refresh(app); }
@@ -23,6 +23,7 @@
 //! | Commands | [`ScopeCommand`], [`ScopePanel::panel_rows`], [`ScopePanel::run_command`], [`ScopeMenuAction`] |
 //! | Clipping | [`ClipWarning`], [`ClippingOverlay`], [`ClippingMode`], [`ClippingWarnings`], [`ClippingDiagnostic`] |
 //! | Vectorscope alone | [`VectorscopePlot`], [`scope_point`] |
+//! | Video scopes | [`VideoScopes`], [`VideoScopeFrame`], [`VideoScope`] |
 
 pub(crate) mod clipping;
 pub(crate) mod levels;
@@ -44,6 +45,6 @@ pub use panel::{
     ScopeSettings, ScopeSource, ScopeView,
 };
 pub use vectorscope::{ScopeTarget, VectorscopeFrame, VectorscopePlot, scope_point};
-pub use video::{VideoScope, VideoScopeFrame, VideoScopes, VideoScopesStyle, video_scope_cells};
+pub use video::{VideoScope, VideoScopeFrame, VideoScopes, video_scope_cells};
 pub use words::ScopeWords;
 pub use zones::{ToneZone, ToneZones, ZoneScale, ZoneValues};

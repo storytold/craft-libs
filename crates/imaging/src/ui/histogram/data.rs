@@ -117,7 +117,8 @@ pub enum HistogramAxis {
     /// Levels run across, counts up: the plot as it is by default.
     #[default]
     LevelsAcross,
-    /// Levels run bottom to top and counts to the right, lined up with the waveform and parade cells beside it.
+    /// Levels run bottom to top and counts to the right, lined up with waveform and parade cells. Selection and
+    /// captions are not shown in this orientation.
     LevelsUp,
 }
 

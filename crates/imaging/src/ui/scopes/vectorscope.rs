@@ -68,8 +68,7 @@ pub struct ScopeTarget {
 impl ScopeTarget {
     /// A target at `hue` and `saturation` captioned `label`, drawn strong or not.
     pub fn new(hue: f32, saturation: f32, label: impl Into<Label>, strong: bool) -> Self {
-        let _ = (hue, saturation, label, strong);
-        todo!("mn.M17")
+        Self { hue, saturation, label: label.into(), strong }
     }
 }
 
@@ -141,6 +140,9 @@ fn scope_hue(hue: f32, saturation: f32, level: f32) -> Color32 {
     Color32::from_rgb(channel(5.0), channel(3.0), channel(1.0))
 }
 
+/// Production draws the weaker target at 45% opacity.
+const WEAK_TARGET_ALPHA: f32 = 0.45;
+
 /// The style of the vectorscope: dark in every theme, so the plot sits in a dark theme scope.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -161,6 +163,8 @@ pub struct VectorscopeStyle {
     /// The brightness of the hue colours, from `data.red`.
     level: f32,
     letter_size: f32,
+    target_strong: f32,
+    target_weak: f32,
     /// The default height range.
     height: [f32; 2],
 }
@@ -188,7 +192,6 @@ pub struct VectorscopePlot<'a> {
     skin_tone: bool,
     /// A multiplier of the counts' ink; 1 by default.
     #[prop]
-    #[allow(dead_code)] // P3(monitors-w8): mn.M17
     gain: f32,
 }
 
@@ -224,6 +227,8 @@ impl Component for VectorscopePlot<'_> {
             target_arm: cx.control().icon * ARM_SHARE,
             level: f32::from(colors.data.red.0[0]) / 255.0,
             letter_size: cx.tokens.typography.caption.size,
+            target_strong: cx.control().icon,
+            target_weak: cx.control().icon * 0.55,
             height: [rows * MIN_ROWS, rows * MAX_ROWS],
         }
     }
@@ -262,7 +267,7 @@ impl Component for VectorscopePlot<'_> {
                 let saturation = (index % frame.saturations) as f32 / (frame.saturations - 1) as f32;
                 let color = scope_hue(hue, saturation, style.level);
                 let square = Rect::from_center_size(point(hue, saturation), vec2(dot * 2.0, dot * 2.0));
-                draw.faded(density_share(*count as f32 / peak), |dot| {
+                draw.faded((density_share(*count as f32 / peak) * self.gain).clamp(0.0, 1.0), |dot| {
                     dot.data_fill(&PaintShape::Rect(square, CornerRadius::ZERO), DataColor::new(color))
                 });
             }
@@ -281,6 +286,24 @@ impl Component for VectorscopePlot<'_> {
         }
         if self.skin_tone {
             draw.stroke(&PaintShape::Path(vec![center, point(SKIN_TONE_DEGREES / 360.0, 1.0)]), StrokeWidth::Thin, style.skin_tone);
+        }
+        for target in frame.targets {
+            let at = point(target.hue, target.saturation);
+            let size = if target.strong { style.target_strong } else { style.target_weak };
+            let square = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(size)), CornerRadius::ZERO);
+            draw.faded(if target.strong { 1.0 } else { WEAK_TARGET_ALPHA }, |draw| {
+                draw.stroke(&square, StrokeWidth::Medium, style.ring);
+            });
+            if target.strong {
+                let runs = [DocRun::new(
+                    target.label.as_str(),
+                    FontRef::proportional(),
+                    style.letter_size,
+                    DataColor::new(scope_hue(target.hue, 1.0, style.level)),
+                )];
+                let text = painter.layout(&DocText::new(&runs));
+                painter.painter.galley(at + vec2(size / 2.0, -text.size().y / 2.0), text.galley.clone(), scope_hue(target.hue, 1.0, style.level));
+            }
         }
         if let Some([hue, saturation]) = frame.hover {
             let at = point(hue, saturation);

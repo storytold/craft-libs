@@ -1,7 +1,7 @@
 //! Stories of the histogram: one per state the plot shows.
 
 use super::plot::PLOT;
-use super::{ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange, StaleMark};
+use super::{ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale, LevelRange, StaleMark};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::runtime::env::Message;
@@ -48,7 +48,7 @@ fn tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
-    let scale = *story.choice("scale", HistogramScale::Typical, &[("Peak", HistogramScale::Peak), ("Typical", HistogramScale::Typical)]);
+    let scale = *story.choice("scale", HistogramScale::Typical, &[("Peak", HistogramScale::Peak), ("Typical", HistogramScale::Typical), ("Sqrt", HistogramScale::Sqrt)]);
     let marker = *story.value("marker", true);
     let (mut r, mut g, mut b) = (bell(100.0, 36.0, 9000.0), bell(120.0, 40.0, 8000.0), bell(150.0, 30.0, 7000.0));
     // Clipped pixels at both ends, far above the interior.
@@ -59,6 +59,24 @@ fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
     let data = HistogramData::rgb([&r, &g, &b]).scale(scale);
     let histogram = Histogram::new("RGB histogram", &data).value("Red, green and blue channels");
     if marker { histogram.marker(100.0) } else { histogram }.show(ui).into()
+}
+
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn histogram_levels_up(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let data = HistogramData::tone(&humps(), ChannelColor::Red);
+    Histogram::new("Histogram", &data).axis(HistogramAxis::LevelsUp).show(ui).into()
+}
+
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn histogram_sqrt(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let data = HistogramData::tone(&humps(), ChannelColor::Red).scale(HistogramScale::Sqrt);
+    Histogram::new("Histogram", &data).show(ui).into()
+}
+
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn histogram_gain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let data = HistogramData::tone(&humps(), ChannelColor::Red);
+    Histogram::new("Histogram", &data).gain(0.5).show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]

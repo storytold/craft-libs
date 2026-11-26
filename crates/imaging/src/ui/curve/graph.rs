@@ -185,7 +185,7 @@ impl PlotLook {
         paint_frame(painter, plot, &self.frame, true);
         let area = plot.shrink(self.pad);
         if let Some(data) = histogram {
-            paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks);
+            paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
         }
         painter.with_draw(|draw| {
             for i in 1..4 {

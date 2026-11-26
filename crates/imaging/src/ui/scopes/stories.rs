@@ -6,9 +6,9 @@
 
 use super::zones::ZONE;
 use super::{
-    COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, ScopeChannel,
-    ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeView, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot,
-    ZoneScale, ZoneValues,
+    COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, LevelCodes,
+    LevelFrame, LevelScale, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeTarget, ScopeView, ToneZone,
+    ToneZones, VectorscopeFrame, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
 };
 use crate::scopes::{ChannelMask, ClippingMask, HUES, SATURATIONS, Vectorscope, hue_saturation};
 use crate::ui::histogram::ChannelColor;
@@ -247,7 +247,7 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     let channels = scope_channels(&curves);
     let counts = Vectorscope::from_rgba(&scope_pixels());
     let (hue, saturation) = hue_saturation([0.88, 0.66, 0.54]);
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: Some([hue, saturation]), targets: &[] }; // P3(monitors-w8): mn.M17
+    let scope = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, Some([hue, saturation]));
     let frame = ScopeFrame::histogram(HistogramSet::new(&channels)).vectorscope(scope);
     ScopePanel::new(state).frame(&frame).show(ui).into()
 }
@@ -255,8 +255,56 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 #[story(VectorscopePlot<'static>, covers = [Default], drive = Drive::Never)]
 fn vectorscope_alone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let counts = Vectorscope::from_rgba(&scope_pixels());
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: None, targets: &[] }; // P3(monitors-w8): mn.M17
+    let scope = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None);
     VectorscopePlot::new("Vectorscope", &scope).red_right(true).show(ui).into()
+}
+
+#[story(VectorscopePlot<'static>, covers = [], drive = Drive::Never)]
+fn vectorscope_targets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let counts = Vectorscope::from_rgba(&scope_pixels());
+    let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
+    let frame = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
+    VectorscopePlot::new("Vectorscope", &frame).show(ui).into()
+}
+
+fn video_story(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale) -> StoryOutput {
+    let counts: Vec<u32> = (0..256).map(|i| ((i * 17) % 73) as u32).collect();
+    let vectors = Vectorscope::from_rgba(&scope_pixels());
+    let vector = VectorscopeFrame::new(&vectors.counts, HUES, SATURATIONS, None);
+    let curves = curves(Mode::Rgb, 0.0);
+    let channels = scope_channels(&curves);
+    let histogram = HistogramSet::new(&channels).colors(ChannelOverlay::Light);
+    let frame = VideoScopeFrame::new(scale)
+        .levels(LevelFrame::new(&counts, 16, 16, 1, 0))
+        .parade(LevelFrame::new(&counts, 4, 16, 4, 0))
+        .histogram(&histogram)
+        .yuv(&vector)
+        .hls(&vector);
+    VideoScopes::new("Video scopes", shown, &frame).show(ui).into()
+}
+
+#[story(VideoScopes<'static>, covers = [Default], drive = Drive::Never)]
+fn video_scopes_default(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[VideoScope::Waveform], LevelScale::percent((0.0, 1.0), LevelCodes::Bits8))
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(
+        ui,
+        &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv, VideoScope::VectorscopeHls],
+        LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+    )
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[], LevelScale::percent((0.0, 1.0), LevelCodes::None))
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_hdr(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[VideoScope::Waveform, VideoScope::Histogram], LevelScale::nits(1000.0))
 }
 
 const IMAGE_SIZE: [usize; 2] = [96, 64];

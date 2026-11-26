@@ -8,7 +8,8 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
-    CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, MAX_SAMPLERS, PickedColor,
+    CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, EyedropperOptions,
+    EyedropperTool, MAX_SAMPLERS, PickedColor,
     SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords, StillCapture,
 };
 use craft_theme::Srgba;
@@ -260,6 +261,18 @@ fn every_way_out_of_the_capture_windows_ends_the_pick() {
 fn the_sampler_tool_meets_the_tool_rules() {
     let mut tool = ToolFixture::with_view("Color Sampler", sampler_tool(&[]), sampler_view, |_, _| {});
     tool.check();
+}
+
+#[trial]
+fn escape_while_the_eyedropper_is_armed_reports_a_dismissal_and_no_pick() {
+    let eyedropper = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| Some(PICKED));
+    let mut tool = ToolFixture::with_view("Eyedropper", eyedropper, sampler_view, |_, _| {});
+    tool.fixture().room(vec2(800.0, 600.0));
+    tool.fixture().settle();
+    tool.escape();
+    assert!(tool.tool_mut().cancelled());
+    assert!(!tool.tool_mut().cancelled());
+    assert!(tool.tool_mut().take().is_none());
 }
 
 /// A monitor of `size` pixels at `origin` in the virtual desktop whose pixel (x, y) is (x, y, `tag`), so a pick shows

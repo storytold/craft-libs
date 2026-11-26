@@ -2,7 +2,7 @@
 
 use super::data::{HistogramAxis, HistogramData, HistogramLook, LevelRange, Plot};
 use super::paint::{
-    HistogramInks, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_bins, paint_edge, paint_frame, selection_band, selection_edges,
+    HistogramInks, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_edge, paint_frame, selection_band, selection_edges,
     selection_shapes, sum,
 };
 use super::words::HistogramWords;
@@ -220,7 +220,6 @@ pub struct Histogram<'a> {
     axis: HistogramAxis,
     /// A multiplier of the bar ink before its cap.
     #[prop]
-    #[allow(dead_code)] // P3(monitors-w8): mn.M20
     gain: f32,
     shaped: Vec<Caption>,
     stale_text: Option<Label>,
@@ -263,7 +262,7 @@ impl<'a> Histogram<'a> {
 
     /// Whether the plot takes the pointer and the keys for its selection.
     fn selectable(&self) -> bool {
-        self.selection.is_some() && self.bins() > 0
+        self.axis == HistogramAxis::LevelsAcross && self.selection.is_some() && self.bins() > 0
     }
 
     /// The selection as the pass shows it: a running drag's proposal, else the binding's.
@@ -281,7 +280,7 @@ impl<'a> Histogram<'a> {
 
     /// The caption's rect beside the tick of `level`: its bottom level with the tick's top, on the side with room.
     fn caption_rect(rect: Rect, bins: usize, level: f32, size: Vec2, style: Geometry) -> Option<Rect> {
-        let x = level_x(rect, bins, level);
+        let x = level_x(rect, bins, level, HistogramAxis::LevelsAcross);
         if !super::paint::usable(rect) || !x.is_finite() {
             return None;
         }
@@ -351,7 +350,7 @@ impl Component for Histogram<'_> {
         let bins = self.bins();
         let selectable = self.selectable();
         let (geometry, role) = (Geometry::of(cx.style), cx.style.caption.role);
-        if bins > 0 {
+        if bins > 0 && self.axis == HistogramAxis::LevelsAcross {
             if selectable {
                 cx.part(PLOT, rect)
                     .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
@@ -374,6 +373,7 @@ impl Component for Histogram<'_> {
         let markers = self.markers;
         self.shaped = markers
             .iter()
+            .filter(|_| self.axis == HistogramAxis::LevelsAcross)
             .map(|(level, label)| {
                 let text = label.as_str().to_owned();
                 let size = cx.layout(&TextRun::new(text.clone()).role(role)).size();
@@ -410,7 +410,10 @@ impl Component for Histogram<'_> {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(pos),
             _ => cx.hover_pos(PLOT),
         };
-        self.hovered = pointer.filter(|_| bins > 0).map(|at| level_at(rect, bins, at.x));
+        self.hovered = pointer.filter(|_| bins > 0).map(|at| {
+            let coordinate = if self.axis == HistogramAxis::LevelsUp { at.y } else { at.x };
+            level_at(rect, bins, coordinate, self.axis)
+        });
         self.double_click = press.double_pressed();
         self.refresh = self.stale.as_ref().is_some_and(|mark| mark.is_button() && cx.part_activated(STALE).is_some());
         if !self.selectable() {
@@ -418,7 +421,7 @@ impl Component for Histogram<'_> {
         }
         let current = Self::current(cx);
         let last = bins as f32 - 1.0;
-        let dragged = |origin: f32, at: f32| LevelRange::new(level_at(rect, bins, origin), level_at(rect, bins, at));
+        let dragged = |origin: f32, at: f32| LevelRange::new(level_at(rect, bins, origin, self.axis), level_at(rect, bins, at, self.axis));
         match press.phase {
             PressPhase::DragStart { start, pos, .. } => {
                 cx.begin();
@@ -520,19 +523,33 @@ impl Component for Histogram<'_> {
         paint_frame(&painter, rect, &frame, false);
         if bins > 0 {
             let look = if self.ribbons { HistogramLook::Rgb } else { HistogramLook::Tone };
-            paint_bins(&painter, rect, self.data, look, &style.inks);
+            super::paint::paint_bins(
+                &painter,
+                rect,
+                self.data,
+                look,
+                &style.inks,
+                super::paint::PlotOrientation { axis: self.axis, gain: self.gain },
+            );
             if let Some((original, channel)) = self.outline_bins() {
-                painter.data_shapes(outline_shapes(rect, self.data, original, channel, &style.inks));
+                painter.data_shapes(outline_shapes(rect, self.data, original, channel, &style.inks, self.axis));
             }
-            if let Some(range) = Self::current(cx) {
+            if let Some(range) = Self::current(cx).filter(|_| self.axis == HistogramAxis::LevelsAcross) {
                 painter.painter.extend(selection_shapes(rect, bins, range, style.marker_width, style.selection));
             }
             let tick = (style.marker_width, style.marker_height);
             for level in self.marker.into_iter().chain(self.shaped.iter().map(|(level, ..)| *level)) {
-                painter.painter.extend(marker_shapes(rect, bins, level, tick, style.marker));
+                painter.painter.extend(marker_shapes(rect, bins, level, tick, style.marker, self.axis));
             }
             if let Some(level) = self.cut {
-                painter.painter.extend(marker_shapes(rect, bins, level, (style.marker_width, rect.height()), style.cut));
+                painter.painter.extend(marker_shapes(
+                    rect,
+                    bins,
+                    level,
+                    (style.marker_width, if self.axis == HistogramAxis::LevelsUp { rect.width() } else { rect.height() }),
+                    style.cut,
+                    self.axis,
+                ));
             }
         }
         if self.bordered {

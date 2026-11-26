@@ -1,14 +1,19 @@
 //! [`VideoScopes`]: the video scopes of a monitor, one framed cell each, in a grid nearest 4:3.
 
-use craft_behavior::Metrics;
-use craft_ui::contract::{Common, Component, Cx, Role};
-use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
+use craft_ui::contract::{Pad, Props as _, Show as _, ShowContainer as _};
+use craft_ui::display::Text;
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::access::part_key;
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::{SurfaceKind, TypeRole};
 use egui::{Rect, Response};
 
-use super::levels::{LevelFrame, LevelScale};
-use super::panel::HistogramSet;
-use super::vectorscope::VectorscopeFrame;
+use super::levels::{LevelFrame, LevelPlot, LevelScale};
+use super::panel::{COLORS_CHANNEL, HistogramSet};
+use super::plot::{plot_data, resolve_channel};
+use super::vectorscope::{VectorscopeFrame, VectorscopePlot};
+use super::words::ScopeWords;
+use crate::ui::histogram::{Histogram, HistogramAxis, HistogramScale};
 
 /// A scope a [`VideoScopes`] cell shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,66 +53,80 @@ pub struct VideoScopeFrame<'a> {
 impl<'a> VideoScopeFrame<'a> {
     /// A frame with no cells counted, graticules in `scale` and `gain` 1.
     pub fn new(scale: LevelScale) -> Self {
-        let _ = scale;
-        todo!("mn.M15")
+        Self { levels: None, parade: None, histogram: None, yuv: None, hls: None, scale, gain: 1.0 }
     }
 
     /// The waveform's counts.
-    pub fn levels(self, levels: LevelFrame<'a>) -> Self {
-        let _ = (self, levels);
-        todo!("mn.M15")
+    pub fn levels(mut self, levels: LevelFrame<'a>) -> Self {
+        self.levels = Some(levels);
+        self
     }
 
     /// The parade's counts.
-    pub fn parade(self, parade: LevelFrame<'a>) -> Self {
-        let _ = (self, parade);
-        todo!("mn.M15")
+    pub fn parade(mut self, parade: LevelFrame<'a>) -> Self {
+        self.parade = Some(parade);
+        self
     }
 
     /// The histogram's channels.
-    pub fn histogram(self, histogram: &'a HistogramSet<'a>) -> Self {
-        let _ = (self, histogram);
-        todo!("mn.M15")
+    pub fn histogram(mut self, histogram: &'a HistogramSet<'a>) -> Self {
+        self.histogram = Some(histogram);
+        self
     }
 
     /// The YUV vectorscope's frame.
-    pub fn yuv(self, yuv: &'a VectorscopeFrame<'a>) -> Self {
-        let _ = (self, yuv);
-        todo!("mn.M15")
+    pub fn yuv(mut self, yuv: &'a VectorscopeFrame<'a>) -> Self {
+        self.yuv = Some(yuv);
+        self
     }
 
     /// The HLS vectorscope's frame.
-    pub fn hls(self, hls: &'a VectorscopeFrame<'a>) -> Self {
-        let _ = (self, hls);
-        todo!("mn.M15")
+    pub fn hls(mut self, hls: &'a VectorscopeFrame<'a>) -> Self {
+        self.hls = Some(hls);
+        self
     }
 
     /// A multiplier of every cell's ink.
-    pub fn gain(self, gain: f32) -> Self {
-        let _ = (self, gain);
-        todo!("mn.M15")
+    pub fn gain(mut self, gain: f32) -> Self {
+        self.gain = gain;
+        self
     }
 }
 
+// Production penalizes grids with unfilled cells by this amount.
+const EMPTY_CELL_PENALTY: f32 = 0.15;
+
 /// The cells of `n` scopes in `area`: the grid whose cells are nearest 4:3.
 pub fn video_scope_cells(area: Rect, n: usize) -> Vec<Rect> {
-    let _ = (area, n);
-    todo!("mn.M15")
+    cells_with_inset(area, n, 0.0)
 }
 
-/// The style of the video scopes.
-#[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[non_exhaustive]
-pub struct VideoScopesStyle {
-    #[style(metrics)]
-    metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
+fn cells_with_inset(area: Rect, n: usize, inset: f32) -> Vec<Rect> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let cols = (1..=n)
+        .min_by(|&a, &b| {
+            let score = |cols: usize| {
+                let rows = n.div_ceil(cols);
+                let aspect = (area.width() / cols as f32) / (area.height() / rows as f32).max(1.0);
+                (aspect / (4.0 / 3.0)).ln().abs() + if cols * rows > n { EMPTY_CELL_PENALTY } else { 0.0 }
+            };
+            score(a).total_cmp(&score(b))
+        })
+        .unwrap_or(1);
+    let rows = n.div_ceil(cols);
+    let size = egui::vec2(area.width() / cols as f32, area.height() / rows as f32);
+    (0..n)
+        .map(|i| {
+            Rect::from_min_size(area.min + egui::vec2((i % cols) as f32 * size.x, (i / cols) as f32 * size.y), size)
+                .shrink(inset.min(size.x.min(size.y) / 2.0))
+        })
+        .collect()
 }
 
 /// The scopes in `shown` order, each a framed cell: a level plot, the histogram or a vectorscope.
 #[must_use = "show the scopes with `show`"]
-#[allow(dead_code)] // P3(monitors-w8): mn.M15
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct VideoScopes<'a> {
     label: Label,
@@ -119,8 +138,7 @@ pub struct VideoScopes<'a> {
 impl<'a> VideoScopes<'a> {
     /// The scopes `shown`, named `label`, drawn from `frame`.
     pub fn new(label: impl Into<Label>, shown: &'a [VideoScope], frame: &'a VideoScopeFrame<'a>) -> Self {
-        let _ = (label, shown, frame);
-        todo!("mn.M15")
+        Self { label: label.into(), shown, frame, automation_key: None }
     }
 
     /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
@@ -132,32 +150,82 @@ impl<'a> VideoScopes<'a> {
 
     /// Shows the scopes.
     pub fn show(self, ui: &mut egui::Ui) -> Response {
-        let _ = (self, ui);
-        todo!("mn.M15")
-    }
-}
-
-/// The painted cells of [`VideoScopes`].
-#[allow(dead_code)] // P3(monitors-w8): mn.M15
-#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(content_painter)]
-struct VideoScopeCells {
-    #[common]
-    common: Common,
-}
-
-impl Component for VideoScopeCells {
-    const ROLE: Role = Role::GROUP;
-    type Style = VideoScopesStyle;
-    type Output = Response;
-
-    fn style(cx: &StyleCx<'_>, key: VideoScopeCellsStyleKey) -> VideoScopesStyle {
-        let _ = (cx, key);
-        todo!("mn.M15")
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        let _ = cx;
-        todo!("mn.M15")
+        let words = Env::of(ui).words::<ScopeWords>();
+        Stack::new()
+            .label(self.label)
+            .fill()
+            .show(ui, |ui, cx| {
+                let cells = cells_with_inset(cx.rect, self.shown.len(), Env::of(ui).tokens.space.gap.tight);
+                let mut hdr = matches!(self.frame.scale, LevelScale::Nits { .. });
+                if self.shown.is_empty() {
+                    Text::new(words.no_scopes.clone()).show(ui);
+                }
+                for (&kind, rect) in self.shown.iter().zip(cells.iter().copied()) {
+                    let (name, key, level) = match kind {
+                        VideoScope::Waveform => (words.waveform.clone(), "waveform", true),
+                        VideoScope::Parade => (words.parade.clone(), "parade", true),
+                        VideoScope::Histogram => (words.histogram.clone(), "histogram", true),
+                        VideoScope::VectorscopeYuv => (words.vectorscope_yuv.clone(), "vectorscopeYuv", false),
+                        VideoScope::VectorscopeHls => (words.vectorscope_hls.clone(), "vectorscopeHls", false),
+                    };
+                    let plot_key = if hdr && level {
+                        hdr = false;
+                        self.automation_key.as_deref().map(|k| part_key(k, "hdrWaveform"))
+                    } else {
+                        None
+                    };
+                    let mut cell = Stack::new().label(name.clone()).fill().pad(Pad::Control);
+                    if self.shown.len() > 1 {
+                        cell = cell.surface(SurfaceKind::Frame);
+                    }
+                    if let Some(owner) = self.automation_key.as_deref() {
+                        cell = cell.automation_key(part_key(owner, &format!("view.{key}")));
+                    }
+                    cell.show_at(ui, rect, |ui, cx| {
+                        let title = Text::new(name.clone()).role(TypeRole::Caption).show(ui);
+                        let mut plot_rect = cx.rect;
+                        plot_rect.min.y = title.rect.bottom().min(plot_rect.bottom());
+                        match kind {
+                            VideoScope::Waveform | VideoScope::Parade => {
+                                let data = if kind == VideoScope::Waveform { self.frame.levels } else { self.frame.parade };
+                                if let Some(data) = data {
+                                    let mut plot = LevelPlot::new(name.clone(), data, self.frame.scale).gain(self.frame.gain);
+                                    if let Some(key) = &plot_key {
+                                        plot = plot.automation_key(key.clone());
+                                    }
+                                    plot.show_at(ui, plot_rect);
+                                } else {
+                                    Text::new(words.no_data.clone()).show(ui);
+                                }
+                            }
+                            VideoScope::Histogram => {
+                                if let Some((set, shown)) =
+                                    self.frame.histogram.and_then(|set| resolve_channel(set, COLORS_CHANNEL).map(|shown| (set, shown)))
+                                {
+                                    let data = plot_data(set, shown, true, words.colors.as_str()).data.scale(HistogramScale::Sqrt);
+                                    let mut plot = Histogram::new(name.clone(), &data).axis(HistogramAxis::LevelsUp).gain(self.frame.gain);
+                                    if let Some(key) = &plot_key {
+                                        plot = plot.automation_key(key.clone());
+                                    }
+                                    plot.show_at(ui, plot_rect);
+                                } else {
+                                    Text::new(words.no_data.clone()).show(ui);
+                                }
+                            }
+                            VideoScope::VectorscopeYuv | VideoScope::VectorscopeHls => {
+                                let frame = if kind == VideoScope::VectorscopeYuv { self.frame.yuv } else { self.frame.hls };
+                                if let Some(frame) = frame {
+                                    let side = plot_rect.width().min(plot_rect.height());
+                                    let square = Rect::from_center_size(plot_rect.center(), egui::vec2(side, side));
+                                    VectorscopePlot::new(name.clone(), frame).gain(self.frame.gain).show_at(ui, square);
+                                } else {
+                                    Text::new(words.no_data.clone()).show(ui);
+                                }
+                            }
+                        }
+                    });
+                }
+            })
+            .output
     }
 }

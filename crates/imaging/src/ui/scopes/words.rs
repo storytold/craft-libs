@@ -51,6 +51,8 @@ craft_ui::words! {
         zone_tooltip: template "scopes.zoneTooltip" = "{zone}  {value}";
         /// The video scopes' text when none is shown.
         no_scopes: "scopes.noScopes" = "No scopes shown";
+        /// A scope whose data has not arrived.
+        no_data: "scopes.noData" = "No data";
         /// The waveform plot's accessible name.
         waveform: "scopes.waveform" = "Waveform";
         /// The parade plot's accessible name.
@@ -59,6 +61,10 @@ craft_ui::words! {
         nits_axis: "scopes.nitsAxis" = "HDR levels (cd/m²)";
         /// The vectorscope's accessible name.
         vectorscope: "scopes.vectorscope" = "Vectorscope";
+        /// The YUV vectorscope cell.
+        vectorscope_yuv: "scopes.vectorscopeYuv" = "Vectorscope YUV";
+        /// The HLS vectorscope cell.
+        vectorscope_hls: "scopes.vectorscopeHls" = "Vectorscope HLS";
         /// The vectorscope's value text.
         vectorscope_value: template "scopes.vectorscopeValue" = "Peak saturation {saturation} %, mean hue {hue} degrees";
         /// The hover badge, RGB form: `{r}`, `{g}`, `{b}` in 0..=255, no decimals.
