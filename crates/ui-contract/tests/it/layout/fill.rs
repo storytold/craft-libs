@@ -5,7 +5,7 @@
 use crate::collection::kit::{Count, List, Row as ListRow};
 use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{
-    Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Common, Component, ContainerProps, Cx, Lazy, MeasureCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Sizing,
 };
 use craft_ui::layout::BodyLayout;
@@ -381,4 +381,63 @@ fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
         craft_ui::testing::contract::queue_reveal(&frames.ctx, owner, Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(20.0, 20.0)));
         assert_eq!(frames.frame(vec![], &mut show), idle, "a reveal of a rect in view runs no extra pass");
     }
+}
+
+#[trial]
+fn an_out_of_view_lazy_unit_keeps_its_extent_when_the_row_shrinks() {
+    let first = Rc::new(RefCell::new(Seen::default()));
+    let last = Rc::new(RefCell::new(Seen::default()));
+    let end = Rc::new(Cell::new(Rect::NOTHING));
+    let viewport = Rc::new(Cell::new(Rect::NOTHING));
+    let skipped = Rc::new(Cell::new(false));
+    let (shown_first, shown_last, shown_end) = (Rc::clone(&first), Rc::clone(&last), Rc::clone(&end));
+    let shown_skipped = Rc::clone(&skipped);
+    let shown_viewport = Rc::clone(&viewport);
+    let mut fixture = Fixture::new(move |ui| {
+        let view = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal());
+        let view = Slab::new(view).id_salt("view").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                let asked = Asked::default();
+                Lazy::new("first", IDEAL).show(ui, |ui| {
+                    Stretch::new(&shown_first, &asked).id_salt("first").show(ui);
+                });
+                Block::new(Vec2::new(250.0, LINE)).show(ui);
+                let last = Lazy::new("last", IDEAL).show(ui, |ui| {
+                    Stretch::new(&shown_last, &asked).id_salt("last").show(ui);
+                });
+                if !is_measuring(ui.ctx()) && last.is_none() {
+                    shown_skipped.set(true);
+                }
+                shown_end.set(Block::new(Vec2::new(LEAST, LINE)).show(ui).rect);
+            });
+        });
+        shown_viewport.set(view.output.rect);
+    });
+    fixture.room(Vec2::new(1000.0, 100.0)).settle();
+    let kept = last.borrow().rect.width();
+    let wide = first.borrow().rect;
+    let distance = end.get().left() - wide.right();
+    assert!(kept > LEAST, "the second unit has a shown extent to keep");
+    skipped.set(false);
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    assert!(skipped.get(), "the remembered unit must be out of view when the row narrows");
+    let narrowed = first.borrow().rect;
+    assert!(
+        narrowed.width() < wide.width() && narrowed.width() >= LEAST - 1.0,
+        "the visible unit narrows from {wide:?} while its neighbour keeps its extent: {narrowed:?}"
+    );
+    let after = end.get().left() - narrowed.right();
+    assert!((after - distance).abs() < 1.0, "the off-screen unit keeps its shown extent: {distance} -> {after}");
+    fixture.frame(vec![pointer::moved(Pos2::new(100.0, 50.0)), egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: Vec2::new(-10000.0, 0.0), modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+    }]).settle();
+    let reached = last.borrow().rect;
+    let view = viewport.get();
+    assert!(reached.width() > 0.0 && reached.intersects(view), "scrolling brings the kept neighbour into the view: {reached:?} in {view:?}");
+    let trailing = end.get();
+    assert!(
+        trailing.left() >= reached.right() - 1.0,
+        "the following child stays after the neighbour when it comes back into view: {reached:?}, {trailing:?}"
+    );
 }

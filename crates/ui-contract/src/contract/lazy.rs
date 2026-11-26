@@ -122,7 +122,7 @@ impl Lazy {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let (took, _) = take_in_flow(ui, size);
+                let took = if env.shrink.is_some() { place_unit(ui, (env.shrink, None), id, at(size), rtl) } else { take_in_flow(ui, size).0 };
                 if real {
                     layout_memory::backstop(&ctx, id, size);
                     lazy::replay(&ctx, id);
