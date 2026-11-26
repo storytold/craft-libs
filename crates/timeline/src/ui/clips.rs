@@ -720,7 +720,21 @@ impl<'a> ClipLane<'a> {
                 if !self.tool.trims_edge(edge) {
                     continue;
                 }
-                let area = Rect::from_min_max(pos2(at - zone, lane.top()), pos2(at + zone, lane.bottom())).intersect(lane);
+                // Where another clip touches the cut, each edge claims only its own clip's side of it, so the pointer's
+                // winner matches `edge_at` (inside beats outside).
+                let touched = self.clips.iter().any(|other| {
+                    other.id != clip.id
+                        && match edge {
+                            ClipEdge::In => other.range.end() == clip.range.start,
+                            ClipEdge::Out => other.range.start == clip.range.end(),
+                        }
+                });
+                let (before, after) = match (edge, touched) {
+                    (ClipEdge::In, true) => (0.0, zone),
+                    (ClipEdge::Out, true) => (zone, 0.0),
+                    _ => (zone, zone),
+                };
+                let area = Rect::from_min_max(pos2(at - before, lane.top()), pos2(at + after, lane.bottom())).intersect(lane);
                 if area.is_positive() {
                     cx.part(key.at(clip.id.0), area)
                         .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
@@ -1437,6 +1451,14 @@ impl Lane<'_> {
     fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods) -> Option<(ClipEdit, Option<Tick>)> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
+        let diag = std::thread::current().name().and_then(|n| {
+            ["a_moved_clip_follows_the_pointer_from_where_it_was_grabbed", "dragging_an_out_edge_inward_trims_the_clip", "an_edge_dragged_past_the_media_stops_at_its_end", "a_cut_rolled_past_its_limit_stops_there"]
+                .into_iter()
+                .find(|t| n.contains(t))
+        });
+        if let Some(name) = diag {
+            eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
+        }
         let frame = self.axis.frame();
         match pressed.grab {
             Grab::Empty => None,
@@ -1486,6 +1508,12 @@ impl Lane<'_> {
                     lowest = lowest.max(source.start - right.range.start);
                 }
                 let delta = (target - cut).clamp(lowest, highest);
+                if let Some(name) = diag {
+                    eprintln!(
+                        "DIAG {name}: roll cut {cut:?} target {target:?} lowest {lowest:?} highest {highest:?} delta {delta:?} lsrc {:?} rsrc {:?} right {:?}",
+                        left.source, right.source, right.range
+                    );
+                }
                 let hit = hit.filter(|_| delta == target - cut);
                 Some((ClipEdit::Roll { left: left.id, right: right.id, delta }, hit))
             }
@@ -1512,6 +1540,9 @@ impl Lane<'_> {
                     }
                 }
                 let delta = (target - base).clamp(lowest, highest);
+                if let Some(name) = diag {
+                    eprintln!("DIAG {name}: trim base {base:?} target {target:?} lowest {lowest:?} highest {highest:?} delta {delta:?} source {:?}", info.source);
+                }
                 let hit = hit.filter(|_| delta == target - base);
                 Some((ClipEdit::Trim { clip, edge, kind, delta, linked: pressed.linked }, hit))
             }

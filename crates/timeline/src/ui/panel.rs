@@ -1311,14 +1311,33 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     }
                 }
                 // An update the model does not allow is never reported: the drag shows not-allowed instead.
-                let proposed = edits.len();
-                edits.retain(|edit| match edit {
-                    TimelineEdit::Clip(EditEvent::Update { value, .. }) => model.allows(value),
-                    _ => true,
-                });
+                // A refusal after an earlier allowed update (the drag crossed into a locked row) or at the drop takes the
+                // preview back with a `Cancel`, so a prohibited move never stays shown nor lands.
+                let mut refused_now = false;
+                let mut kept = Vec::with_capacity(edits.len());
+                for edit in std::mem::take(&mut edits) {
+                    let refused = match &edit {
+                        TimelineEdit::Clip(EditEvent::Update { value, .. }) => !model.allows(value),
+                        TimelineEdit::Clip(EditEvent::Commit { after, .. }) => !model.allows(after),
+                        _ => false,
+                    };
+                    if !refused {
+                        kept.push(edit);
+                        continue;
+                    }
+                    refused_now = true;
+                    let commit_id = match &edit {
+                        TimelineEdit::Clip(EditEvent::Commit { id, .. }) => Some(*id),
+                        _ => None,
+                    };
+                    if let Some(id) = memory.moving.take().map(|(id, _)| id).or(commit_id) {
+                        kept.push(TimelineEdit::Clip(EditEvent::cancel(id, craft_behavior::CancelReason::Refused, None)));
+                    }
+                }
+                edits = kept;
                 let allowed = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
                 let ended = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Commit { .. } | EditEvent::Cancel { .. })));
-                if edits.len() < proposed {
+                if refused_now {
                     held.refused = true;
                 } else if allowed || ended || !pressed {
                     held.refused = false;
