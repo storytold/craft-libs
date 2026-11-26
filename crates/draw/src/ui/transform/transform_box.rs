@@ -1598,8 +1598,8 @@ pub(crate) mod hit_trials {
             }
             let mut last = None;
             for reference in references {
-                let target = fixture.part(id, reference).expect("configured geometry declares its part");
-                for at in [target.center(), target.rect.min.lerp(target.center(), 0.75)] {
+                let target = fixture.part_rect(id, reference).expect("configured geometry declares its part");
+                for at in [target.center(), target.min.lerp(target.center(), 0.75)] {
                     fixture.frame(vec![pointer::moved(at)]).settle();
                     let seen = seen.borrow();
                     assert_eq!(seen.1, seen.2, "query and pointer resolve the same semantic part: {reference:?} at {at:?}");
@@ -1616,7 +1616,7 @@ pub(crate) mod hit_trials {
             shown.set(true);
             fixture.settle();
             assert_eq!(seen.borrow().1, query, "a shown box retains its geometric answer");
-            assert!(fixture.part(id, reference).is_none(), "a shown box registers no hit part");
+            assert!(fixture.part_rect(id, reference).is_none(), "a shown box registers no hit part");
             fixture.frame(vec![pointer::press(at)]);
             fixture.frame(vec![pointer::moved(at + egui::vec2(20.0, 10.0))]);
             fixture.frame(vec![pointer::release(at + egui::vec2(20.0, 10.0))]);

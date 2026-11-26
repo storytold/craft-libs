@@ -49,13 +49,13 @@ fn show(ui: &mut Ui, data: &mut StoryData, document: bool, long: bool) -> StoryO
     let shown = data.value("shown", HOME);
     let top = [
         BackstageEntry::page(HOME, "Home", IconId::new("home")),
-        BackstageEntry::page(NEW, if long { "Create a presentation from a template" } else { "New" }, IconId::new("file_plus")),
+        BackstageEntry::page(NEW, if long { "Create a presentation from a template" } else { "New" }, IconId::new("new_file")),
         BackstageEntry::page(OPEN, "Open", IconId::new("open")),
     ];
     let file = [
         BackstageEntry::page(INFO, "Info", IconId::new("info")),
         BackstageEntry::action(SAVE, "Save", IconId::new("save")),
-        BackstageEntry::action(EXPORT, "Export", IconId::new("download")).enabled(false),
+        BackstageEntry::action(EXPORT, "Export", IconId::new("arrow_down")).enabled(false),
     ];
     let bottom = [
         BackstageEntry::page(ABOUT, "About", IconId::new("info")),

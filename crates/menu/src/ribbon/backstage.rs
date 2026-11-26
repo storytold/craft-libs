@@ -120,7 +120,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'static> BackstageView<'a,
                             .show(ui, |ui, _| {
                                 if self.back {
                                     let back = Button::new(words.back.clone())
-                                        .icon(craft_behavior::IconId::new("arrow_left"))
+                                        .icon(craft_behavior::IconId::new("chevron_left"))
                                         .variant(Variant::GHOST)
                                         .sizing(Sizing::FillWidth)
                                         .align(HAlign::Start)
