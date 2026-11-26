@@ -37,8 +37,16 @@ impl ToastStack {
                     .content(Progress::new(fraction).label(name), |_| {})
                     .content(Text::new(percent).role(TypeRole::Mono).shade(Shade::Muted), |_| {});
             }
+            // PLAN: `<key>.close` needs `Notice` to key its dismiss part `close` (notice.rs, panels-w4, beside pn.K18).
+            if let Some(key) = &toast.automation_key {
+                notice = notice.automation_key(key.clone());
+            }
             for action in &toast.actions {
-                notice = notice.action(NoticeAction::new(action.label.clone()));
+                let mut shown = NoticeAction::new(action.label.clone());
+                if let Some(part) = action.part {
+                    shown = shown.part(part);
+                }
+                notice = notice.action(shown);
             }
             let out = notice.show(ui);
             let end = match (out.action, out.dismissed) {

@@ -31,12 +31,21 @@ const ENDS_KEPT: usize = 32;
 pub struct ToastAction {
     /// The action's text.
     pub label: Label,
+    /// The action's part name under the card's key: its script name is `<card key>.<part>`.
+    pub part: Option<&'static str>,
 }
 
 impl ToastAction {
     /// An action named `label`.
     pub fn new(label: impl Into<Label>) -> Self {
-        ToastAction { label: label.into() }
+        ToastAction { label: label.into(), part: None }
+    }
+
+    /// Names the action's part under the card's key ([`Toast::automation_key`]).
+    #[must_use]
+    pub fn part(mut self, part: &'static str) -> Self {
+        self.part = Some(part);
+        self
     }
 }
 
@@ -73,6 +82,8 @@ pub struct Toast {
     pub actions: Vec<ToastAction>,
     /// The fraction done, `0..=1`; a card with progress has no timer and is never the one the cap drops.
     pub progress: Option<f32>,
+    /// The card's script name: the card is `key`, a named action `<key>.<part>` and the close `<key>.close`.
+    pub automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl Toast {
@@ -87,7 +98,15 @@ impl Toast {
             lines: Vec::new(),
             actions: Vec::new(),
             progress: None,
+            automation_key: None,
         }
+    }
+
+    /// Sets the card's script name; its named actions and its close are parts under it.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Sets the tone the card reads in.

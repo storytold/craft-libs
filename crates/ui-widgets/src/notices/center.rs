@@ -68,16 +68,16 @@ impl PostedNotice {
 
     /// The script name of the toast card: the card is `key`, its action `<key>.<action part>` and its close `<key>.close`.
     #[must_use]
-    pub fn automation_key(self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        let _ = key;
-        todo!("sh.C21")
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// The part name of the notice's own action under the card's key (default `action`).
     #[must_use]
-    pub fn action_key(self, part: &'static str) -> Self {
-        let _ = part;
-        todo!("sh.C21")
+    pub fn action_key(mut self, part: &'static str) -> Self {
+        self.action_key = part;
+        self
     }
 }
 
@@ -200,8 +200,11 @@ impl NoticeCenter {
         if let Some(fraction) = notice.progress {
             card = card.progress(fraction);
         }
+        if let Some(key) = &notice.automation_key {
+            card = card.automation_key(key.clone());
+        }
         if let Some(action) = &notice.action {
-            card = card.action(ToastAction::new(action.clone()));
+            card = card.action(ToastAction::new(action.clone()).part(notice.action_key));
         }
         if notice.dismiss_key.is_some() {
             card = card.action(ToastAction::new(dont_show_again()));
