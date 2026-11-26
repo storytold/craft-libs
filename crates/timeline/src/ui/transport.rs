@@ -3,19 +3,24 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{EditEvents, IconId};
-use craft_ui::bars::{Bar, BarKind};
+use craft_behavior::fit::{FitItem, FitKeep, fit_items};
+use craft_behavior::{EditEvents, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
+use craft_ui::bars::{Bar, BarKind, BarWords};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
+use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, WordSetCx as _};
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout::RowAlign;
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::popover::Popover;
+use craft_ui::runtime::access::{Name, part_key};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
+use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::value_drag::Slider;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui, Vec2, pos2};
 use std::cell::RefCell;
 
 /// How far the arrows and the seek keys move the position, in seconds.
@@ -134,19 +139,35 @@ impl TransportButton {
 
     /// An app-defined button `id` showing `icon`, named `label`.
     pub fn custom(id: impl Into<String>, icon: IconId, label: impl Into<String>) -> Self {
-        TransportButton::Custom { id: id.into(), icon, label: label.into(), toggle: false } // P3(audio-w5): mn.M9
+        TransportButton::Custom { id: id.into(), icon, label: label.into(), toggle: false }
     }
 
     /// An app-defined toggle `id` showing `icon`, named `label`.
     pub fn custom_toggle(id: impl Into<String>, icon: IconId, label: impl Into<String>) -> Self {
-        let _ = (id, icon, label);
-        todo!("mn.M9")
+        TransportButton::Custom { id: id.into(), icon, label: label.into(), toggle: true }
     }
 
     /// The button's id: `addMarker`, `markIn`, `markOut`, `goToIn`, `stepBack`, `playStop`, `stepForward`, `goToOut`,
     /// `insert`, `overwrite`, `lift`, `extract`, `exportFrame`, `loop`, `record`, or a custom button's `id`.
     pub fn id(&self) -> &str {
-        todo!("mn.M9")
+        match self {
+            Self::AddMarker => "addMarker",
+            Self::MarkIn => "markIn",
+            Self::MarkOut => "markOut",
+            Self::GoToIn => "goToIn",
+            Self::StepBack => "stepBack",
+            Self::PlayStop => "playStop",
+            Self::StepForward => "stepForward",
+            Self::GoToOut => "goToOut",
+            Self::Insert => "insert",
+            Self::Overwrite => "overwrite",
+            Self::Lift => "lift",
+            Self::Extract => "extract",
+            Self::ExportFrame => "exportFrame",
+            Self::Loop => "loop",
+            Self::Record => "record",
+            Self::Custom { id, .. } => id,
+        }
     }
 
     /// The button's icon; Play shows as Pause while `playing`.
@@ -235,6 +256,187 @@ impl Outcome for TransportBarOutput {
 #[derive(Clone, Debug, Default)]
 struct EditorOpen(bool);
 
+const TRANSPORT_ITEM: PartKey = PartKey::new("item");
+const TRANSPORT_MORE: PartKey = PartKey::new("more");
+
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+struct TransportItemsStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+struct TransportEntry {
+    button: TransportButton,
+    label: String,
+    key: String,
+    toggle: Option<bool>,
+    icon: IconId,
+}
+
+struct TransportItemsOutput {
+    response: Response,
+    pressed: Option<TransportButton>,
+}
+
+impl Outcome for TransportItemsOutput {
+    type Value = NoValue;
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(unregistered)]
+struct TransportItems {
+    #[common]
+    common: Common,
+    entries: Vec<TransportEntry>,
+    shown: Vec<(usize, Rect)>,
+    overflow: Vec<usize>,
+    more: Option<Rect>,
+    pressed: Option<TransportButton>,
+}
+
+impl TransportItems {
+    fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
+        let entry = &self.entries[at];
+        if let Some(on) = entry.toggle {
+            cx.face(ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only())
+        } else {
+            cx.face(IconButton::new(entry.icon.clone()).label(entry.label.clone()))
+        }
+    }
+}
+
+impl Component for TransportItems {
+    const ROLE: Role = Role::GROUP;
+    type Style = TransportItemsStyle;
+    type Output = TransportItemsOutput;
+
+    fn style(cx: &StyleCx<'_>, _: TransportItemsStyleKey) -> TransportItemsStyle {
+        TransportItemsStyle { metrics: Metrics::new().gap(cx.tokens.space.gap.inline) }
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
+        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()));
+        let natural = sizes.iter().map(|size| size.x).sum::<f32>() + cx.gap() * sizes.len().saturating_sub(1) as f32;
+        let width = if cx.proposal == Proposal::Min { more.x } else { cx.room.map_or(natural, |room| natural.min(room)) };
+        Vec2::new(width, sizes.iter().map(|size| size.y).fold(more.y, f32::max))
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
+        let more = cx.face(IconButton::new(IconId::new("more")).label(cx.env.words::<BarWords>().items_more.clone()));
+        let items: Vec<_> = self
+            .entries
+            .iter()
+            .zip(&sizes)
+            .map(|(entry, size)| FitItem::new(size.x, 0, if entry.button == TransportButton::PlayStop { FitKeep::Pinned } else { FitKeep::Free }))
+            .collect();
+        let fit = fit_items(&items, rect.width(), cx.gap(), cx.gap(), more.x);
+        let mut x = 0.0;
+        self.shown.clear();
+        for at in fit.shown {
+            if !self.shown.is_empty() {
+                x += cx.gap();
+            }
+            let left = if cx.flow.is_rtl() { rect.max.x - x - sizes[at].x } else { rect.min.x + x };
+            let cell = Rect::from_min_size(pos2(left, rect.center().y - sizes[at].y / 2.0), sizes[at]);
+            cx.part(TRANSPORT_ITEM.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(self.entries[at].label.clone());
+            self.shown.push((at, cell));
+            x += sizes[at].x;
+        }
+        self.overflow = fit.overflow;
+        self.more = if self.overflow.is_empty() {
+            None
+        } else {
+            if !self.shown.is_empty() {
+                x += cx.gap();
+            }
+            let left = if cx.flow.is_rtl() { rect.max.x - x - more.x } else { rect.min.x + x };
+            let cell = Rect::from_min_size(pos2(left, rect.center().y - more.y / 2.0), more);
+            cx.part(TRANSPORT_MORE, cell).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles("menu");
+            Some(cell)
+        };
+        cx.roving(Roving::new(NavShape::Flat));
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // Activations belong to this pass; an input-free rerun has none to apply again.
+        cx.join_roving();
+        for &(at, _) in &self.shown {
+            if cx.part_activated(TRANSPORT_ITEM.at(at as u64)).is_some() {
+                self.pressed = Some(self.entries[at].button.clone());
+            }
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        if self.more.is_none() {
+            return;
+        }
+        let popup = cx.popup("menu");
+        let name = cx.words::<BarWords>().items_more.clone();
+        let layer = craft_ui::menu::layer(false).anchor(ui.anchor_part(TRANSPORT_MORE));
+        ui.show(popup, layer, |ui, _| {
+            Menu::inline(name.clone()).show(ui, |ui, _| {
+                for &at in &self.overflow {
+                    let entry = &self.entries[at];
+                    let mut item = MenuItem::new(entry.label.clone());
+                    if let Some(on) = entry.toggle {
+                        item = item.check(on);
+                    }
+                    if item.show(ui).ran {
+                        self.pressed = Some(entry.button.clone());
+                    }
+                }
+            });
+        });
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        for &(at, _) in &self.shown {
+            let entry = &self.entries[at];
+            let node = access.node(TRANSPORT_ITEM.at(at as u64), Role::BUTTON);
+            node.name = Name::Text(entry.label.clone());
+            node.automation_key(&entry.key);
+        }
+        if self.more.is_some() {
+            let node = access.node(TRANSPORT_MORE, Role::BUTTON);
+            node.name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+            node.automation_key("more");
+            node.has_popup(PopupKind::Menu);
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        for &(at, _) in &self.shown {
+            let entry = &self.entries[at];
+            if let Some(on) = entry.toggle {
+                ui.face(TRANSPORT_ITEM.at(at as u64), ToggleButton::new(entry.label.clone(), Bind::given(on)).icon(entry.icon.clone()).icon_only());
+            } else {
+                ui.face(TRANSPORT_ITEM.at(at as u64), IconButton::new(entry.icon.clone()).label(entry.label.clone()));
+            }
+        }
+        if self.more.is_some() {
+            ui.face(TRANSPORT_MORE, IconButton::new(IconId::new("more")).label(cx.words::<BarWords>().items_more.clone()));
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
+        TransportItemsOutput { response: cx.response.clone(), pressed: self.pressed }
+    }
+}
+
+fn key_id<'a>(ids: &'a [(TransportButton, &'a str)], button: &'a TransportButton) -> &'a str {
+    ids.iter().find(|(item, _)| item == button).map_or_else(|| button.id(), |(_, id)| *id)
+}
+
 /// A monitor's transport row (Premiere's, as FilmCraft draws it): a tool `Bar` of icon buttons centred in the room the
 /// editor leaves, Pause in place of Play while playing, Loop pressed while on, and with `editable` a "+" button editor
 /// at the end edge (a popover with a checkbox per button and Reset).
@@ -261,22 +463,19 @@ pub struct TransportBar<'a> {
     editable: bool,
     /// Whether Record is on; the Record button shows pressed.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w5): au.C24
     recording: bool,
     /// The custom toggles that are on.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w5): mn.M9
     toggled: &'a [TransportButton],
     /// The settings Reset in the button editor writes.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w5): mn.M9
     reset_to: TransportBarSettings,
     /// The automation key id of a button, where it is not the button's own [`id`](TransportButton::id).
     #[prop]
-    #[allow(dead_code)] // P3(audio-w5): mn.M9
     ids: &'a [(TransportButton, &'a str)],
-    #[allow(dead_code)] // P3(audio-w5): mn.M9
     automation_key: Option<std::sync::Arc<str>>,
+    leading: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
+    trailing: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
 }
 
 impl<'a> TransportBar<'a> {
@@ -294,6 +493,8 @@ impl<'a> TransportBar<'a> {
             reset_to: TransportBarSettings::default(),
             ids: &[],
             automation_key: None,
+            leading: None,
+            trailing: None,
         }
     }
 
@@ -305,31 +506,56 @@ impl<'a> TransportBar<'a> {
     }
 
     /// A group filling the bar's start region.
-    pub fn leading(self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
-        let _ = (self, group);
-        todo!("au.C24")
+    pub fn leading(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.leading = Some(Box::new(group));
+        self
     }
 
     /// A group filling the bar's end region, before the button editor.
-    pub fn trailing(self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
-        let _ = (self, group);
-        todo!("au.C24")
+    pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.trailing = Some(Box::new(group));
+        self
     }
 
     /// Shows the row and reports the button pressed.
     pub fn show(self, ui: &mut Ui) -> TransportBarOutput {
-        let TransportBar { label, buttons, settings, playing, looping, editable, .. } = self; // P3(audio-w5): au.C24
+        let TransportBar {
+            label,
+            buttons,
+            settings,
+            playing,
+            looping,
+            editable,
+            recording,
+            toggled,
+            reset_to,
+            ids,
+            automation_key,
+            leading,
+            mut trailing,
+        } = self;
         let words = Env::of(ui).words::<TransportWords>();
         // The editor in the end region writes the settings the body reads; in a measuring run it runs first.
         let held = RefCell::new(settings.map(Held::new));
         let editor = editable && held.borrow().is_some();
+        let has_trailing = editor || trailing.is_some();
         let (mut pressed, mut changed) = (None, false);
         let trailing = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+            if let Some(group) = &mut trailing {
+                group(ui, cx);
+            }
+            if !editor {
+                return;
+            }
             let mut held = held.borrow_mut();
             let Some(held) = held.as_mut() else { return };
             let before = held.read(cx).unwrap_or_default();
             let mut next = before.clone();
-            let opener = IconButton::new(IconId::new("plus")).label(words.button_editor.clone()).popup(PopupKind::Dialog).show(ui);
+            let mut opener = IconButton::new(IconId::new("plus")).label(words.button_editor.clone()).popup(PopupKind::Dialog);
+            if let Some(key) = &automation_key {
+                opener = opener.automation_key(part_key(key, "editor"));
+            }
+            let opener = opener.show(ui);
             let mut open = cx.keep::<EditorOpen>().0;
             if clicked(&opener) {
                 open = !open;
@@ -337,7 +563,12 @@ impl<'a> TransportBar<'a> {
             Popover::new(words.button_editor.clone(), Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
                 for button in buttons {
                     let mut visible = !next.hidden.contains(button);
-                    let edit = Checkbox::new(Bind::bound(&mut visible)).label(button.label(&words).to_owned()).show(ui);
+                    let mut checkbox = Checkbox::new(Bind::bound(&mut visible)).label(button.label(&words).to_owned());
+                    if let Some(key) = &automation_key {
+                        let id = key_id(ids, button);
+                        checkbox = checkbox.automation_key(part_key(&part_key(key, "editor"), id));
+                    }
+                    let edit = checkbox.show(ui);
                     if !edit.events.is_empty() {
                         next.hidden.retain(|hidden| hidden != button);
                         if !visible {
@@ -346,8 +577,12 @@ impl<'a> TransportBar<'a> {
                     }
                 }
                 Divider::horizontal().show(ui);
-                if clicked(&Button::new(words.reset.clone()).show(ui)) {
-                    next.hidden.clear();
+                let mut reset = Button::new(words.reset.clone());
+                if let Some(key) = &automation_key {
+                    reset = reset.automation_key(part_key(&part_key(key, "editor"), "reset"));
+                }
+                if clicked(&reset.show(ui)) {
+                    next = reset_to.clone();
                 }
             });
             cx.keep::<EditorOpen>().0 = open;
@@ -357,21 +592,29 @@ impl<'a> TransportBar<'a> {
             }
         };
         let bar = Bar::new(label.clone(), BarKind::Tool).align(RowAlign::Center);
-        let bar = if editor { bar.trailing(trailing) } else { bar };
+        let bar = if let Some(leading) = leading { bar.leading(leading) } else { bar };
+        let bar = if has_trailing { bar.trailing(trailing) } else { bar };
         let shown = bar.show(ui, |ui, cx| {
             let shown = held.borrow_mut().as_mut().and_then(|held| held.read(cx)).unwrap_or_default();
-            for button in buttons.iter().filter(|button| !shown.hidden.contains(button)) {
-                let name = button.label(&words).to_owned();
-                if *button == TransportButton::Loop {
-                    let mut on = looping;
-                    let edit = ToggleButton::new(name, Bind::bound(&mut on)).icon(button.icon(playing)).icon_only().show(ui);
-                    if !edit.events.is_empty() {
-                        pressed = Some(button.clone());
-                    }
-                } else if clicked(&IconButton::new(button.icon(playing)).label(name).show(ui)) {
-                    pressed = Some(button.clone());
-                }
+            let entries = buttons
+                .iter()
+                .filter(|button| !shown.hidden.contains(button))
+                .map(|button| {
+                    let toggle = match button {
+                        TransportButton::Loop => Some(looping),
+                        TransportButton::Record => Some(recording),
+                        TransportButton::Custom { toggle: true, .. } => Some(toggled.contains(button)),
+                        _ => None,
+                    };
+                    let key = key_id(ids, button).to_owned();
+                    TransportEntry { button: button.clone(), label: button.label(&words).to_owned(), key, toggle, icon: button.icon(playing) }
+                })
+                .collect();
+            let mut items = TransportItems { common: Common::new(), entries, shown: Vec::new(), overflow: Vec::new(), more: None, pressed: None };
+            if let Some(key) = &automation_key {
+                items = items.automation_key(key.clone());
             }
+            pressed = items.show(ui).pressed;
         });
         TransportBarOutput { response: shown.output.response, pressed, settings_changed: changed }
     }

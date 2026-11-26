@@ -4,8 +4,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft_behavior::{IconId, Mixed};
 use craft_timeline::ui::{TransportBar, TransportBarSettings, TransportButton};
-use craft_ui::contract::{Bind, Role};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::{Fixture, trial};
 use egui::vec2;
 
@@ -47,4 +50,74 @@ fn unchecking_a_button_in_the_end_edge_editor_hides_it_from_the_row() {
     assert!(seen.changed, "the bar reports the settings changed");
     drop(seen);
     assert_eq!(in_row(&fixture), buttons - 1, "the row left the hidden button out");
+}
+
+#[trial]
+fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_them() {
+    let presses = Rc::new(RefCell::new(Vec::new()));
+    let saved = Rc::new(RefCell::new(TransportBarSettings::default()));
+    let (reported, settings) = (presses.clone(), saved.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise the second pass");
+        }
+        let custom = TransportButton::custom_toggle("proxy", IconId::new("image"), "Toggle proxies");
+        let buttons = [TransportButton::MarkIn, TransportButton::PlayStop, TransportButton::StepForward, custom.clone()];
+        let reset = TransportBarSettings::new(vec![TransportButton::MarkIn]);
+        let out = TransportBar::new("Transport", &buttons)
+            .toggled(&[custom])
+            .reset_to(reset)
+            .settings(Bind::bound(&mut *settings.borrow_mut()))
+            .automation_key("transport")
+            .show(ui);
+        if let Some(button) = out.pressed {
+            reported.borrow_mut().push(button);
+        }
+    });
+    fixture.room(vec2(150.0, 100.0)).settle();
+    assert!(fixture.by_label("Toggle proxies").is_none(), "the last button leaves the row");
+    let more = fixture.by_label("More").expect("overflow opens from More");
+    fixture.click(&more).settle();
+    let row = fixture.by_label("Toggle proxies").expect("the toggle is in the menu");
+    assert_eq!(fixture.tree().toggled_of(row.node), Some(Mixed::Same(true)), "the menu reports the toggle on");
+    fixture.click(&row).settle();
+    assert_eq!(presses.borrow().as_slice(), &[TransportButton::custom_toggle("proxy", IconId::new("image"), "Toggle proxies")]);
+    let editor = fixture.by_label("Button Editor").expect("editor");
+    fixture.click(&editor).settle();
+    let reset = fixture.by_label("Reset").expect("reset");
+    fixture.click(&reset).settle();
+    assert_eq!(saved.borrow().hidden, vec![TransportButton::MarkIn], "reset uses the supplied settings");
+}
+
+#[trial]
+fn the_bar_keeps_leading_first_and_trailing_before_the_editor_with_the_buttons_between() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut settings = TransportBarSettings::default();
+        let mut fixture = Fixture::new(move |ui| {
+            TransportBar::new("Transport", &[TransportButton::PlayStop])
+                .settings(Bind::bound(&mut settings))
+                .leading(|ui, _| {
+                    Button::new("Leading").show(ui);
+                })
+                .trailing(|ui, _| {
+                    Button::new("Trailing").show(ui);
+                })
+                .show(ui);
+        });
+        fixture.direction(direction).room(vec2(800.0, 100.0)).settle();
+        let lead = fixture.by_label("Leading").expect("leading");
+        let trail = fixture.by_label("Trailing").expect("trailing");
+        let editor = fixture.by_label("Button Editor").expect("editor");
+        let button = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|target| target.node != lead.node && target.node != trail.node && target.node != editor.node)
+            .expect("transport button");
+        let (lead, button, trail, editor) = (lead.center().x, button.center().x, trail.center().x, editor.center().x);
+        if direction == Direction::Ltr {
+            assert!(lead < button && button < trail && trail < editor);
+        } else {
+            assert!(lead > button && button > trail && trail > editor);
+        }
+    }
 }

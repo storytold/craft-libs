@@ -3,8 +3,8 @@
 use super::words::BarWords;
 use crate::buttons::IconButton;
 use crate::contract::{
-    Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, InBar, NoValue, Outcome, Pad, Politeness,
-    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
+    Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
@@ -110,7 +110,6 @@ pub struct Bar<'a> {
     surface_clicked: bool,
     trailing: Option<TrailingFn<'a>>,
     /// The group at the reading start, outside the scroll.
-    #[allow(dead_code)] // P3(audio-w5): au.C31
     leading: Option<TrailingFn<'a>>,
 }
 
@@ -224,9 +223,10 @@ impl<'a> Bar<'a> {
     /// [`trailing`](Self::trailing) does at the end; the group gets the bar's body context and runs before the body in
     /// a measuring run.
     #[must_use]
-    pub fn leading(self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
-        let _ = group;
-        todo!("au.C31")
+    pub fn leading(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.leading = Some(Box::new(group));
+        self.props = self.props.header(HeaderRegion::new().inline(true));
+        self
     }
 
     /// Ends the bar with a group of controls that stays at the reading end, outside the scroll, while the members
@@ -302,6 +302,13 @@ impl Component for Bar<'_> {
 }
 
 impl Container for Bar<'_> {
+    fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if let Some(group) = &mut self.leading {
+            // The inline header measures the group as one horizontal row, like the end region.
+            Row::new().show(ui, |ui, _| group(ui, cx));
+        }
+    }
+
     /// Reads the surface click once the members ran: a press a member took is none.
     fn body_end(&mut self, _ui: &mut Ui, cx: &mut BodyCx<'_>) {
         self.surface_clicked |= cx.surface_clicked();
