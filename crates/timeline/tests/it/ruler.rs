@@ -183,7 +183,7 @@ fn ruler_with(setup: Setup) -> Ruler {
             targets.push(*playhead);
             targets.extend(setup.snap);
             let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(setup.look).in_out(setup.in_out);
-            let ruler = if setup.snap.is_some() { ruler.snap(Some(&targets)) } else { ruler };
+            let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
                 None => ruler,

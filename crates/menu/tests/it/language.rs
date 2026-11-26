@@ -4,7 +4,7 @@ use craft_menu::{LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, Node
 use craft_ui::testing::trial;
 
 fn rows() -> Vec<LanguageRow> {
-    [("en", "English"), ("es", "Español"), ("uk", "Українська")].into_iter().map(|(code, name)| LanguageRow { code: code.into(), name: name.into() }).collect()
+    [("en", "English"), ("es", "Español"), ("uk", "Українська")].into_iter().map(|(code, name)| LanguageRow::new(code, name)).collect()
 }
 
 /// The (code, label, checked) of each language row; the Automatic row carries the code `auto`.
