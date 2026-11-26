@@ -8,16 +8,17 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
-use craft_theme::{ControlSize, Variant};
+use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange};
+use craft_theme::{ControlSize, Variant, variant::Tone};
 use craft_ui::buttons::{Button, ButtonOutput};
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, BodyCx, CollectionEvent, Held, NoValue, Outcome, Pattern, Props, ReorderMove, ReorderRule, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::list::{List, ListRow};
+use craft_ui::list::{List, ListRow, RowProgress};
 use craft_ui::runtime::env::{Env, Label};
 use egui::{Response, Ui};
 
@@ -85,12 +86,11 @@ impl RenderStatus {
 
     /// A running job that is not an encode, `progress` of the way done when it is known, with the host's `detail` text.
     pub fn working(progress: Option<f32>, detail: impl Into<String>) -> Self {
-        let _ = (progress, detail);
-        todo!("ex.F8")
+        RenderStatus::Working { progress, detail: detail.into() }
     }
 
     /// Whether the job is running: encoding, or working.
-    fn is_encoding(&self) -> bool {
+    fn is_running(&self) -> bool {
         matches!(self, RenderStatus::Encoding { .. } | RenderStatus::Working { .. })
     }
 }
@@ -216,9 +216,7 @@ pub fn format_eta(env: &Env, time: Duration) -> String {
     }
 }
 
-/// The row of `item`: "source \u{2192} file", the preset and status as its detail, an encoding item's progress bar
-/// under it with its time left at the end, and the row's buttons: Cancel or Retry, then Remove (disabled while
-/// encoding), whose clicks go to `events`.
+/// Builds a row and reports its button actions to `events`.
 fn queue_row<'r>(
     env: &Env,
     words: &RenderQueueWords,
@@ -226,9 +224,10 @@ fn queue_row<'r>(
     index: usize,
     len: usize,
     list_key: Option<&Arc<str>>,
+    style: RenderQueueStyle,
+    label: &str,
     events: &'r RefCell<Vec<RenderQueueEvent>>,
 ) -> ListRow<'r> {
-    let _ = (index, len, list_key); // P3(export-w2): ex.F6
     let format = env.format();
     let status = match &item.status {
         RenderStatus::Ready => words.ready.as_str().to_owned(),
@@ -239,10 +238,17 @@ fn queue_row<'r>(
         RenderStatus::Done => words.done.as_str().to_owned(),
         RenderStatus::Failed(error) => words.failed.fill(&[("e", error)]),
         RenderStatus::Cancelled => words.cancelled.as_str().to_owned(),
-        RenderStatus::Working { .. } => todo!("ex.F8"),
+        RenderStatus::Working { detail, .. } => detail.clone(),
     };
     let id = item.id;
-    let button = |text: &Label| Button::new(text.clone()).size(ControlSize::Sm);
+    let row_key = list_key.map(|key| format!("{key}.item.{}", id.0));
+    let button = |text: &Label, part: &str| {
+        let button = Button::new(text.clone()).size(ControlSize::Sm);
+        match &row_key {
+            Some(key) => button.automation_key(format!("{key}.{part}")),
+            None => button,
+        }
+    };
     let on_click = move |event: RenderQueueEvent| {
         move |shown: ButtonOutput| {
             if clicked(&shown) {
@@ -250,25 +256,56 @@ fn queue_row<'r>(
             }
         }
     };
-    let mut row = ListRow::new(format!("{} \u{2192} {}", item.source, item.file))
-        .detail(format!("{} \u{b7} {status}", item.preset))
-        .trailing_field(button(&words.remove).enabled(!item.status.is_encoding()), on_click(RenderQueueEvent::Remove(id)));
-    row = match item.status {
-        RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
-            row.trailing_field(button(&words.cancel), on_click(RenderQueueEvent::Cancel(id)))
-        }
-        _ => row.trailing_field(button(&words.retry), on_click(RenderQueueEvent::Retry(id))),
+    let (name, detail) = if style == RenderQueueStyle::Jobs {
+        (item.source.clone(), status)
+    } else {
+        (format!("{} \u{2192} {}", item.source, item.file), format!("{} \u{b7} {status}", item.preset))
     };
-    if let RenderStatus::Encoding { progress, remaining } = item.status {
-        row = row.progress(progress);
-        if let Some(time) = remaining {
-            row = row.optional(words.time_left.fill(&[("time", &format_eta(env, time))]));
+    let tone = match item.status {
+        RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
+        RenderStatus::Done => Tone::Good,
+        RenderStatus::Failed(_) => Tone::Bad,
+        _ => Tone::Neutral,
+    };
+    let mut row = ListRow::new(name).detail(detail).detail_tone(tone);
+    if let Some(key) = &row_key {
+        row = row.automation_key(key.clone());
+    }
+    if style == RenderQueueStyle::Queue {
+        row = row.trailing_field(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
+    }
+    if matches!(item.status, RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. }) {
+        row = row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)));
+    } else if style == RenderQueueStyle::Queue {
+        row = row.trailing_field(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)));
+    }
+    if style == RenderQueueStyle::Queue {
+        let reorder = |to| RenderQueueEvent::Reorder(EditEvent::set(
+            Mixed::Same(ReorderMove::new(id, vec![id], index, false)),
+            ReorderMove::new(id, vec![id], to, false), Arc::from(label), None,
+        ));
+        row = row.trailing_field(button(&words.down, "down").enabled(index + 1 < len), on_click(reorder(index + 1)));
+        row = row.trailing_field(button(&words.up, "up").enabled(index > 0 && !item.status.is_running()), on_click(reorder(index.saturating_sub(1))));
+    }
+    match &item.status {
+        RenderStatus::Encoding { progress, remaining } => {
+            row = row.progress(*progress);
+            if style == RenderQueueStyle::Jobs {
+                row = row.detail_tabular();
+            }
+            if let Some(time) = remaining {
+                row = row.optional(words.time_left.fill(&[("time", &format_eta(env, *time))]));
+            }
         }
+        RenderStatus::Working { progress, .. } => {
+            row = row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)).detail_tabular();
+        }
+        _ => {}
     }
     row
 }
 
-/// FilmCraft's export queue (Premiere's queue in Export mode): a `List` of the items, each row "source \u{2192}
+/// FilmCraft's export queue: a `List` of the items, each row "source \u{2192}
 /// file" with the preset and status as its detail line and, while encoding, the time left. Row buttons: Cancel (Ready
 /// or Encoding) or Retry (Failed or Cancelled), and Remove (not while encoding). Under the list: Start Queue (when
 /// something is Ready and the queue is stopped), Stop (while running) and Clear Finished (when an item is Done,
@@ -286,14 +323,11 @@ pub struct RenderQueueList<'a> {
     running: bool,
     /// How the list shows its items.
     #[prop]
-    #[allow(dead_code)] // P3(export-w2): ex.F7
     style: RenderQueueStyle,
     /// The `Jobs` style's "Show finished jobs" checkbox binding.
     #[prop(into)]
-    #[allow(dead_code)] // P3(export-w2): ex.F7
     show_finished: Option<Bind<'a, bool>>,
     /// The prefix of the list's automation keys; none: nothing is keyed.
-    #[allow(dead_code)] // P3(export-w2): ex.F6
     key: Option<Arc<str>>,
 }
 
@@ -305,14 +339,14 @@ impl<'a> RenderQueueList<'a> {
 
     /// The prefix `k` of the list's automation keys: `k.item.<id>` for a row, its buttons `.up`, `.down`, `.cancel`,
     /// `.retry` and `.remove`, and `k.start`, `k.stop` and `k.clear` in the footer.
-    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
-        let _ = (self, key);
-        todo!("ex.F6")
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Shows the list and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> RenderQueueListOutput {
-        let RenderQueueList { label, items, selection, running, .. } = self; // P3(export-w2): ex.F7
+        let RenderQueueList { label, items, selection, running, style, show_finished, key } = self;
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
         let name = label.as_str().to_owned();
@@ -320,23 +354,37 @@ impl<'a> RenderQueueList<'a> {
         let ready = items.iter().any(|item| item.status == RenderStatus::Ready);
         let finished = items.iter().any(|item| matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled));
         let mut held = Held::new(selection);
+        let mut held_finished = show_finished.map(Held::new);
 
         let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+            let mut show_all = true;
+            if style == RenderQueueStyle::Jobs {
+                if let Some(held_finished) = &mut held_finished {
+                    let before = held_finished.read(cx).unwrap_or(false);
+                    show_all = before;
+                    let mut checkbox = Checkbox::new(Bind::bound(&mut show_all)).label(words.show_finished.clone());
+                    if let Some(key) = &key { checkbox = checkbox.automation_key(format!("{key}.showFinished")); }
+                    checkbox.show(ui);
+                    if show_all != before { held_finished.write(cx, &before, show_all, &name); }
+                }
+            }
+            let visible: Vec<_> = items.iter().filter(|item| style != RenderQueueStyle::Jobs || show_all || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled)).cloned().collect();
             let before = held.read(cx).unwrap_or_default();
             let mut selected = before.clone();
-            if items.is_empty() {
-                Text::new(words.empty.clone()).shade(Shade::Muted).show(ui);
+            if visible.is_empty() {
+                Text::new(if style == RenderQueueStyle::Jobs { words.no_jobs.clone() } else { words.empty.clone() }).shade(Shade::Muted).show(ui);
             } else {
-                let source = Items { items };
-                let out = List::<RenderItemId>::new(words.title.clone())
+                let source = Items { items: &visible };
+                let mut list = List::<RenderItemId>::new(words.title.clone())
                     .select(SelectMode::Multi)
-                    .deletable(true)
-                    .reorder(ReorderRule::new())
-                    .selection(Bind::bound(&mut selected))
-                    .show_items(ui, &source, &mut |key, _| {
-                        let item = items.iter().find(|item| item.id == *key).expect("the list asks for its own keys");
-                        let index = items.iter().position(|other| other.id == item.id).unwrap_or(0); // P3(export-w2): ex.F6
-                        queue_row(&env, &words, item, index, items.len(), None, &events)
+                    .deletable(style == RenderQueueStyle::Queue)
+                    .selection(Bind::bound(&mut selected));
+                if let Some(key) = &key { list = list.automation_key(key.clone()); }
+                if style == RenderQueueStyle::Queue { list = list.reorder(ReorderRule::new()); }
+                let out = list.show_items(ui, &source, &mut |item_key, _| {
+                        let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
+                        let item = &visible[index];
+                        queue_row(&env, &words, item, index, visible.len(), key.as_ref(), style, &name, &events)
                     });
                 let mut out_events = events.borrow_mut();
                 for event in out.events {
@@ -344,7 +392,7 @@ impl<'a> RenderQueueList<'a> {
                         CollectionEvent::Selection { change, .. } => out_events.push(RenderQueueEvent::Selection(change)),
                         CollectionEvent::Reorder(edit) => out_events.push(RenderQueueEvent::Reorder(edit)),
                         CollectionEvent::Delete(keys) => {
-                            let removable = |key: &RenderItemId| items.iter().any(|item| item.id == *key && !item.status.is_encoding());
+                            let removable = |key: &RenderItemId| items.iter().any(|item| item.id == *key && !item.status.is_running());
                             out_events.extend(keys.into_iter().filter(removable).map(RenderQueueEvent::Remove));
                         }
                         _ => {}
@@ -356,23 +404,27 @@ impl<'a> RenderQueueList<'a> {
             }
         };
 
+        fn keyed<'a>(button: Button<'a>, key: Option<&Arc<str>>, part: &str) -> Button<'a> {
+            match key { Some(key) => button.automation_key(format!("{key}.{part}")), None => button }
+        }
         let footer = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 let mut out_events = events.borrow_mut();
-                let start = Button::new(words.start.clone()).variant(Variant::PRIMARY).enabled(!running && ready).show(ui);
+                let start = keyed(Button::new(words.start.clone()).variant(Variant::PRIMARY).enabled(!running && ready), key.as_ref(), "start").show(ui);
                 if clicked(&start) {
                     out_events.push(RenderQueueEvent::Start);
                 }
-                if clicked(&Button::new(words.stop.clone()).enabled(running).show(ui)) {
+                if clicked(&keyed(Button::new(words.stop.clone()).enabled(running), key.as_ref(), "stop").show(ui)) {
                     out_events.push(RenderQueueEvent::Stop);
                 }
-                if clicked(&Button::new(words.clear_finished.clone()).enabled(finished).show(ui)) {
+                if clicked(&keyed(Button::new(words.clear_finished.clone()).enabled(finished), key.as_ref(), "clear").show(ui)) {
                     out_events.push(RenderQueueEvent::ClearFinished);
                 }
             });
         };
 
-        let shown = Stack::new().fill().label(label.clone()).footer(footer).show(ui, body);
+        let stack = Stack::new().fill().label(label.clone());
+        let shown = if style == RenderQueueStyle::Queue { stack.footer(footer).show(ui, body) } else { stack.show(ui, body) };
         RenderQueueListOutput { response: shown.output, events: events.into_inner() }
     }
 }
