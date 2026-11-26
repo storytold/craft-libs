@@ -39,6 +39,10 @@ impl DockPanels<usize> for Host {
     fn menu_key(&self, panel: &usize) -> Option<Arc<str>> {
         self.keyed.then(|| Arc::from(format!("panel.menu.{panel}")))
     }
+
+    fn panel_key(&self, panel: &usize) -> Option<Arc<str>> {
+        self.keyed.then(|| Arc::from(format!("panel.{panel}")))
+    }
 }
 
 /// The host's key of `source`: one per source the area draws here (the right grip only, of the window's grips).
@@ -108,10 +112,22 @@ fn dock_sources_carry_their_host_keys() {
     for key in &menus {
         assert_eq!(tree.find_key(key).len(), 1, "one panel menu button carries the host's key {key}");
     }
+    // Each group, docked or floating, carries the key of the panel it shows, around that panel's tab; a panel behind
+    // another tab is not found.
+    let bounds = |key: &str| tree.find_key(key).first().and_then(|node| tree.bounds_of(*node));
+    let groups: Vec<String> = [UPPER, LOWER, LEFT, RIGHT, FLOATING].iter().map(|panel| format!("panel.{panel}")).collect();
+    for panel in [UPPER, LOWER, LEFT, RIGHT, FLOATING] {
+        let key = format!("panel.{panel}");
+        assert_eq!(tree.find_key(&key).len(), 1, "one group carries the host's key {key}");
+        if let (Some(group), Some(tab)) = (bounds(&key), bounds(&format!("panel.tab.{panel}"))) {
+            assert!(group.contains_rect(tab), "the node keyed {key} is the group around its tab");
+        }
+    }
+    assert!(tree.find_key(&format!("panel.{LEFT_TWO}")).is_empty(), "a panel behind another tab carries no group key");
 
     let (fixture, sources) = shown(false);
     let tree = fixture.tree();
-    let keys = sources.iter().filter_map(|source| key_of(&source.kind)).map(|key| key.to_string()).chain(menus);
+    let keys = sources.iter().filter_map(|source| key_of(&source.kind)).map(|key| key.to_string()).chain(menus).chain(groups);
     for key in keys {
         assert!(tree.find_key(&key).is_empty(), "with no host key no node carries {key}");
     }
