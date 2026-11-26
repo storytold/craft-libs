@@ -8,6 +8,62 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui::tile_grid::{BadgeVisibility, CardText, Tile, TileFlag};
 use egui::{Color32, Rect, Shape, pos2, vec2};
 
+#[trial]
+fn a_status_tip_shows_on_hover() {
+    use craft_ui::testing::{Fixture, pointer};
+    use craft_ui::tile_grid::TileStatus;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for (status, tip, expected) in [
+        (TileStatus::Offline(Some("Missing media".into())), Some("Reconnect the media".into()), "Reconnect the media"),
+        (TileStatus::Offline(Some("Missing media".into())), None, "Missing media"),
+        (TileStatus::Unreadable, Some("Permission denied".into()), "Permission denied"),
+    ] {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let unreadable = matches!(status, TileStatus::Unreadable);
+        let mut fixture = Fixture::new(move |ui| {
+            let tile = Tile::new("Asset").status(status.clone());
+            let tile = if let Some(tip) = &tip { tile.status_tip(tip.clone()) } else { tile };
+            seen.set(tile.show(ui).response.rect);
+        });
+        fixture.settle();
+        let tile = rect.get();
+        let at = if unreadable {
+            fixture.texts().iter().find(|run| run.text == "Unreadable").expect("failure badge").rect.center()
+        } else {
+            fixture.texts().iter().find(|run| run.text == "Missing media").map_or(tile.center(), |run| run.rect.center())
+        };
+        if expected != "Missing media" {
+            let node = fixture.by_label("Asset").expect("tile").node;
+            assert!(fixture.tree().description_of(node).is_some_and(|description| description.contains(expected)));
+        }
+        let before = fixture.texts().iter().filter(|run| run.text == expected && !run.elided).count();
+        fixture.frame(vec![pointer::moved(at)]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        let after = fixture.texts().iter().filter(|run| run.text == expected && !run.elided).count();
+        assert!(after > before, "the status tip shows on hover");
+    }
+}
+
+#[trial]
+fn a_cut_caption_shows_its_full_name_on_hover() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for (name, cut) in [("A very long recording name that cannot fit inside a tile caption.mov", true), ("Short", false)] {
+        let caption = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = caption.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(Tile::new(name).show(ui).caption.expect("caption"));
+        });
+        fixture.settle();
+        let before = fixture.texts().iter().filter(|run| run.text == name && !run.elided).count();
+        fixture.frame(vec![pointer::moved(caption.get().center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        let after = fixture.texts().iter().filter(|run| run.text == name && !run.elided).count();
+        assert_eq!(after > before, cut, "only a cut caption shows its whole name");
+    }
+}
+
 /// The tile's rect and the bounds of the glyphs (stars and flag) and colour dots it paints in a region `width` wide.
 fn badges(width: f32) -> (Rect, Vec<Rect>, Vec<Rect>) {
     let mut frames = Frames::new();

@@ -16,6 +16,52 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[craft_ui::testing::trial]
+fn a_marquee_selects_the_tiles_it_sweeps() {
+    let selection = Rc::new(RefCell::new(craft_behavior::Selection::<usize>::default()));
+    let held = selection.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut selected = held.borrow_mut();
+        TileGrid::new("Library").marquee(true).selection(Bind::bound(&mut *selected)).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let first = fixture.by_label("Tile 0").expect("first tile").rect;
+    let second = fixture.by_label("Tile 1").expect("second tile").rect;
+    let from = first.left_top() - Vec2::splat(2.0);
+    fixture.drag_at(from, second.center() - from).settle();
+    let selected = selection.borrow();
+    assert!(selected.items.contains(&0) && selected.items.contains(&1));
+    assert!(!selected.items.contains(&2));
+}
+
+#[craft_ui::testing::trial]
+fn escape_mid_drag_puts_the_thumbnail_slider_back() {
+    let value = Rc::new(Cell::new(1.0));
+    let cancelled = Rc::new(Cell::new(false));
+    let held = value.clone();
+    let seen = cancelled.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = held.get();
+        let out = craft_ui::tile_grid::ThumbnailSlider::new("Size", Bind::bound(&mut current), TileZoom::Ladder).show(ui);
+        seen.set(seen.get() || out.events.iter().any(|event| matches!(event, craft_behavior::EditEvent::Cancel { .. })));
+        held.set(current);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(craft_ui::contract::Role::SLIDER).first().expect("slider").rect;
+    let from = slider.center();
+    let to = egui::pos2(slider.right() - slider.width() * 0.1, from.y);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    assert_ne!(value.get(), 1.0, "the drag changes the value before cancellation");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::release(to)]).settle();
+    assert_eq!(value.get(), 1.0, "Escape restores the starting value");
+    assert!(cancelled.get(), "the edit reports cancellation");
+}
+
 const WIDTH: f32 = 400.0;
 const ROW: f32 = 100.0;
 const GAP: f32 = 8.0;

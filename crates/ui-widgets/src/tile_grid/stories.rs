@@ -149,6 +149,21 @@ fn tile_unreadable_folder(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_offline_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Interview.mov").status(TileStatus::Offline(Some("Media moved".into()))).status_tip("Reconnect the media".into()).show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_unreadable_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Scans").status(TileStatus::Unreadable).status_tip("Permission denied".into()).show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_with_a_cut_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("A very long recording name that cannot fit in its tile caption.mov").show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_icon_face(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Settings").icon(IconId::new("settings")).show(ui).into()
 }

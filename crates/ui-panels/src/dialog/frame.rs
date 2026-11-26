@@ -196,7 +196,10 @@ pub(crate) fn footer_in(
     if buttons.is_empty() {
         show_content(ui, cx, content, &mut close);
     } else {
-        let bar = FooterBar::buttons(buttons.iter().cloned()).enter_activates(enter);
+        let mut bar = FooterBar::buttons(buttons.iter().cloned()).enter_activates(enter);
+        if let Some(key) = cx.resolved.automation_key {
+            bar = bar.owner_key(std::sync::Arc::from(key));
+        }
         *picked = if column {
             bar.column().show_footer(ui).picked
         } else if content.is_some() {

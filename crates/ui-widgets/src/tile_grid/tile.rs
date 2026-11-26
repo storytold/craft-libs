@@ -112,6 +112,8 @@ const PILL: PartKey = PartKey::new("pill");
 const MARK: PartKey = PartKey::new("mark");
 const PICTURE: PartKey = PartKey::new("picture");
 const ACTION: PartKey = PartKey::new("action");
+const BAND_TIP: PartKey = PartKey::new("band_tip");
+const CAPTION_TIP: PartKey = PartKey::new("caption_tip");
 
 const CHECK_REASON: &str = "In a tile grid with checks, Space toggles the lead tile's check";
 const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate the selected tiles";
@@ -418,7 +420,6 @@ pub struct Tile<'a> {
     label_name: Option<Label>,
     /// The tooltip of the offline band and of the status failure badge, joined to the accessible description.
     #[prop]
-    #[allow(dead_code)] // P3(project-w2): pj.P10
     status_tip: Option<Label>,
     /// Offline, unreadable or failed.
     #[prop]
@@ -635,7 +636,7 @@ impl<'a> Tile<'a> {
         if let Some(n) = self.stack.filter(|_| self.stack_look == StackLook::Badge) {
             all.push(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text(Label::from(units.times(n as f64))), Tone::Neutral, None));
         }
-        let failure = |text: &Label| TileBadge::new(BadgeSlot::StartBottom, BadgeKind::Text(text.clone()), Tone::Bad, None);
+        let failure = |text: &Label| TileBadge::new(BadgeSlot::StartBottom, BadgeKind::Text(text.clone()), Tone::Bad, self.status_tip.clone());
         match &self.status {
             TileStatus::Unreadable => all.push(failure(&words.unreadable)),
             TileStatus::Failed => all.push(failure(&words.failed)),
@@ -990,6 +991,17 @@ impl Component for Tile<'_> {
             placed.picture = cx.content_rect;
         }
         let _ = cx.part(PICTURE, placed.picture).sense(Sense::HOVER);
+        if let (Some(band), TileStatus::Offline(text)) = (placed.band, &self.status)
+            && let Some(tip) = self.status_tip.as_ref().or(text.as_ref())
+        {
+            cx.part(BAND_TIP, band).tooltip(tip.clone());
+        }
+        if let Some((area, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), &placed)
+            && cx.layout_at(&run, area.width()).elided
+        {
+            let tip = Label::from(cx.resolved.label.to_owned());
+            cx.part(CAPTION_TIP, area).tooltip(tip);
+        }
         if let (Some(state), Some((at, _))) = (self.check, &placed.check) {
             let mut flags = Flags::empty();
             flags.set(Flags::CHECKED, state == ToggleState::On);
@@ -1063,6 +1075,14 @@ impl Component for Tile<'_> {
         let words = cx.words::<TileWords>();
         let label = cx.resolved.label;
         access.name(Name::Text(self.full_name(cx, &words)));
+        if let Some(tip) = &self.status_tip {
+            let description = cx
+                .resolved
+                .description
+                .filter(|text| !text.is_empty())
+                .map_or_else(|| tip.as_str().to_owned(), |text| format!("{text}, {}", tip.as_str()));
+            access.description(description);
+        }
         if self.check.is_some() {
             access.node(CHECK, Role::CHECK_BOX).name = Name::Text(words.select.fill(&[("name", label)]));
         }
@@ -1189,6 +1209,27 @@ impl Component for Tile<'_> {
 }
 
 impl Tile<'_> {
+    fn name_run<'a>(&self, style: &TileStyle, label: &'a str, rtl: bool, placed: &Placed) -> Option<(Rect, TextRun<'a>)> {
+        if let Some(action) = &self.summary_action {
+            let picture = placed.picture;
+            let icon_side = style.face.side.min(picture.width()).min(picture.height());
+            let area = if action.as_str().is_empty() {
+                Rect::from_min_max(egui::pos2(picture.left(), picture.center().y + style.sizes.tight), picture.max)
+            } else {
+                Flow::new(picture, rtl).take_start(icon_side + style.sizes.tight).1.rect()
+            };
+            Some((area, TextRun::new(label).role(style.name.role).elide()))
+        } else if self.caption != CaptionPlace::None && !self.renaming {
+            let look = if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name };
+            let run = TextRun::new(label).role(look.role);
+            let lines = if style.sizes.card { style.sizes.text.name_lines() } else { 1 };
+            let run = if lines > 1 { run.wrap(Wrap::Clamp(lines)).align(HAlign::Center) } else { run.wrap(Wrap::ElideMiddle) };
+            Some((placed.name, run))
+        } else {
+            None
+        }
+    }
+
     fn paint_summary_card(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, action: &str) {
         let style = cx.style;
         let picture = placed.picture;
@@ -1209,12 +1250,8 @@ impl Tile<'_> {
         if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }
-        let title = TextRun::new(cx.resolved.label).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
-        let title_area = if centered {
-            Rect::from_min_max(egui::pos2(picture.left(), icon.bottom() + style.sizes.tight), picture.max)
-        } else {
-            flow.take_start(icon_side + style.sizes.tight).1.rect()
-        };
+        let (title_area, title) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed).expect("summary card has a title");
+        let title = title.color(cx.resolve(&style.name.color));
         let title_layout = draw.layout(&title, title_area.width());
         let title_x =
             if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
@@ -1372,9 +1409,8 @@ impl Tile<'_> {
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
         if !self.renaming {
-            let lines = if style.sizes.card { style.sizes.text.name_lines() } else { 1 };
-            let run = TextRun::new(cx.resolved.label).role(look.role).color(ink);
-            let run = if lines > 1 { run.wrap(Wrap::Clamp(lines)).align(HAlign::Center) } else { run.wrap(Wrap::ElideMiddle) };
+            let (_, run) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed).expect("visible caption has a name");
+            let run = run.color(ink);
             let layout = draw.layout(&run, placed.name.width());
             let at = Pos2::new(Self::text_x(placed.name, layout.size().x, cx), placed.name.top());
             draw.galley(at, &layout);

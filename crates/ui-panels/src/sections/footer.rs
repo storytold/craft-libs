@@ -25,6 +25,7 @@ use craft_theme::{
 };
 use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use std::any::Any;
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -68,7 +69,6 @@ pub struct FooterBar {
     armed_for: f64,
     /// The key of the dialog the bar is the footer of: its buttons are `<owner key>.<part>`.
     #[prop(vis = "pub(crate)")]
-    #[allow(dead_code)] // P3(project-w2): pj.P34
     owner_key: Option<Arc<str>>,
 }
 
@@ -84,7 +84,7 @@ struct DropShown {
 }
 
 /// Shows an action's drop slot around its button.
-type DropShow = dyn Fn(&mut Ui, &FooterAction) -> DropShown + Send + Sync;
+type DropShow = dyn Fn(&mut Ui, &FooterAction, Option<&str>) -> DropShown + Send + Sync;
 
 /// An icon action of a panel footer: an `IconButton` named by its label.
 #[derive(Clone)]
@@ -100,7 +100,6 @@ pub struct FooterAction {
     drop_hint: Option<Label>,
     drops: Option<Arc<DropShow>>,
     /// The action's part under its bar's key.
-    #[allow(dead_code)] // P3(project-w2): pj.P13
     key: Option<&'static str>,
 }
 
@@ -117,6 +116,7 @@ impl fmt::Debug for FooterAction {
             .field("takes_drops_disabled", &self.takes_drops_disabled)
             .field("drop_hint", &self.drop_hint)
             .field("accepts_drops", &self.drops.is_some())
+            .field("key", &self.key)
             .finish()
     }
 }
@@ -142,9 +142,9 @@ impl FooterAction {
     /// The action's key under its bar: the bar passes `<bar key>.<part>` to the action's button as its automation key;
     /// without a bar key or a part the button has none.
     #[must_use]
-    pub fn key(self, part: &'static str) -> Self {
-        let _ = part;
-        todo!("pj.P13")
+    pub fn key(mut self, part: &'static str) -> Self {
+        self.key = Some(part);
+        self
     }
 
     /// Whether a click or the keyboard can activate the action. A disabled action takes no drop unless
@@ -205,10 +205,10 @@ impl FooterAction {
     #[must_use]
     pub fn accepts_drops<P: Clone + Send + Sync + 'static>(mut self, accepts: impl Fn(&P) -> bool + Send + Sync + 'static) -> Self {
         let accepts: Arc<dyn Fn(&P) -> bool + Send + Sync> = Arc::new(accepts);
-        self.drops = Some(Arc::new(move |ui, action| {
+        self.drops = Some(Arc::new(move |ui, action, key| {
             let accepts = Arc::clone(&accepts);
             let slot = DropAction::new(move |payload: &P| accepts(payload)).enabled(action.enabled || action.takes_drops_disabled);
-            let shown = slot.show(ui, |ui, _| action.icon_button(DropAction::<P>::accepting(ui)).show(ui).response);
+            let shown = slot.show(ui, |ui, _| action.icon_button(DropAction::<P>::accepting(ui), key).show(ui).response);
             let response = shown.inner.unwrap_or_else(|| shown.output.response.clone());
             DropShown { response, dropped: shown.output.dropped.map(|payload| Arc::new(payload) as Dropped), over: shown.output.over }
         }));
@@ -216,8 +216,11 @@ impl FooterAction {
     }
 
     /// The button, enabled when the action is or when `accepting` lifts it for an accepted drag over it.
-    fn icon_button(&self, accepting: bool) -> IconButton<'static> {
+    fn icon_button(&self, accepting: bool, key: Option<&str>) -> IconButton<'static> {
         let mut button = IconButton::new(self.icon.clone()).label(self.label.clone()).enabled(self.enabled || accepting).selected(self.pressed);
+        if let Some(key) = child_key(key, self.key) {
+            button = button.automation_key(key);
+        }
         if let Some(tone) = self.tone {
             button = button.variant(Variant::look(Emphasis::Ghost, tone));
         }
@@ -468,8 +471,7 @@ pub struct FooterButton {
     stays_open: bool,
     armed_after: Option<f64>,
     /// The button's part under its owner's key.
-    #[allow(dead_code)] // P3(project-w2): pj.P34
-    key: Option<std::borrow::Cow<'static, str>>,
+    key: Option<Cow<'static, str>>,
 }
 
 impl FooterButton {
@@ -516,8 +518,7 @@ impl FooterButton {
     /// The button's key is its `part` under its owner's key (`<owner>.<part>`); the caller names the part, never a full
     /// key. A literal part stays borrowed, a runtime id is owned.
     #[must_use]
-    pub fn key(mut self, part: impl Into<std::borrow::Cow<'static, str>>) -> Self {
-        // owed by project-w2: pj.P34 (the pilot app batch calls it; project-w2 keeps or replaces these bodies and keys the button)
+    pub fn key(mut self, part: impl Into<Cow<'static, str>>) -> Self {
         self.key = Some(part.into());
         self
     }
@@ -722,6 +723,8 @@ impl FooterBar {
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
         let content = std::mem::take(&mut self.content);
+        let action_key = self.automation_key_ref().map(str::to_owned);
+        let owner_key = self.owner_key.clone();
         let (enter, column, start) = (self.enter, self.column, self.start);
         let mut led = None;
         let shown = self.show(ui, |ui, bar| match &content {
@@ -734,13 +737,16 @@ impl FooterBar {
                     // The leading controls are units of the bar's row, so they narrow to leave the actions their
                     // width; the end group fills the rest.
                     led = Some(leading(ui, bar));
-                    show_actions(ui, actions, 0..start, &mut shown);
-                    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown));
+                    show_actions(ui, actions, 0..start, &mut shown, action_key.as_deref());
+                    Row::new()
+                        .fill_width()
+                        .align(RowAlign::End)
+                        .show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown, action_key.as_deref()));
                 } else if start == 0 {
-                    show_actions(ui, actions, from_end(), &mut shown);
+                    show_actions(ui, actions, from_end(), &mut shown, action_key.as_deref());
                 } else {
-                    Row::new().show(ui, |ui, _| show_actions(ui, actions, 0..start, &mut shown));
-                    Row::new().show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown));
+                    Row::new().show(ui, |ui, _| show_actions(ui, actions, 0..start, &mut shown, action_key.as_deref()));
+                    Row::new().show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown, action_key.as_deref()));
                 }
                 shown.responses.sort_by_key(|(at, _)| *at);
                 shown
@@ -773,6 +779,9 @@ impl FooterBar {
                         };
                         let live = button.live(armed_for);
                         let mut widget = Button::new(button.label.clone()).variant(variant).enabled(live).least_width(least);
+                        if let Some(key) = child_key(owner_key.as_deref(), button.key.as_deref()) {
+                            widget = widget.automation_key(key);
+                        }
                         if column {
                             widget = widget.sizing(Sizing::FillWidth);
                         }
@@ -841,13 +850,19 @@ impl FooterBar {
     }
 }
 
-/// Shows the bar's `actions` at the indexes `order`, in display order, and collects what happened to them.
-fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item = usize>, shown: &mut Shown) {
+/// Composes a child's key only when both its owner and part are named.
+fn child_key(owner: Option<&str>, part: Option<&str>) -> Option<Arc<str>> {
+    owner.zip(part).map(|(owner, part)| crate::runtime::access::part_key(owner, part))
+}
+
+/// Shows `actions` at the indexes `order`, in display order, each keyed `<key>.<part>` under the bar's `key`,
+/// and collects what happened to them.
+fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item = usize>, shown: &mut Shown, key: Option<&str>) {
     for at in order {
         let action = &actions[at];
         let response = match &action.drops {
             Some(drops) => {
-                let slot = drops(ui, action);
+                let slot = drops(ui, action, key);
                 if let Some(payload) = slot.dropped {
                     shown.dropped = Some(FooterDrop { index: at, payload });
                 }
@@ -856,7 +871,7 @@ fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item
                 }
                 slot.response
             }
-            None => action.icon_button(false).show(ui).response,
+            None => action.icon_button(false, key).show(ui).response,
         };
         if crate::contract::clicked(&response) {
             shown.picked = Some(at);
