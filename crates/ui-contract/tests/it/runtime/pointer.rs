@@ -82,7 +82,7 @@ fn a_press_uses_its_event_modifiers_when_the_frame_has_released_them() {
 fn active_part_survives_a_drag_outside_its_shape() {
     let area = rect(100.0, 100.0, 80.0, 80.0);
     let root = ProbeRoot::new("active-part", area, Sense::empty()).part(ProbePart::new(BACKGROUND, area, Sense::DRAG));
-    let (mut show_frame, _) = scene(vec![root]);
+    let (mut show_frame, log) = scene(vec![root]);
     let mut frames = Frames::new();
     frames.idle(2, &mut show_frame);
     let point = area.center();
@@ -91,7 +91,17 @@ fn active_part_survives_a_drag_outside_its_shape() {
     frames.frame(vec![pointer::press(point)], &mut show_frame);
     frames.frame(vec![pointer::moved(point + Vec2::new(150.0, 0.0))], &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), Some(BACKGROUND.into()));
-    frames.frame(vec![pointer::release(point + Vec2::new(150.0, 0.0))], &mut show_frame);
+    let further = point + Vec2::new(180.0, 0.0);
+    frames.frame(vec![pointer::moved(further)], &mut show_frame);
+    assert!(
+        matches!(log.borrow().last().root.phase(BACKGROUND), PressPhase::Drag { pos, .. } if pos == further),
+        "the captured part receives movement beyond its rect"
+    );
+    frames.frame(vec![pointer::release(further)], &mut show_frame);
+    assert!(
+        matches!(log.borrow().last().root.phase(BACKGROUND), PressPhase::Release { pos, .. } if pos == further),
+        "the captured part receives release beyond its rect"
+    );
     frames.idle(1, &mut show_frame);
     assert_eq!(craft_ui::runtime::pointer::active_part(&frames.ctx, ProbeRoot::id("active-part")), None);
 }
