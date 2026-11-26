@@ -745,7 +745,16 @@ impl<'a> ClipLane<'a> {
                     (ClipEdge::Out, true) => (zone, 0.0),
                     _ => (zone, zone),
                 };
-                let area = Rect::from_min_max(pos2(at - before, lane.top()), pos2(at + after, lane.bottom())).intersect(lane);
+                let mut area = Rect::from_min_max(pos2(at - before, lane.top()), pos2(at + after, lane.bottom())).intersect(lane);
+                // The edge being dragged stays declared where the preview carries it out of the lane's view, so the
+                // press that holds it is not lost and the trim goes on to the media's end.
+                let held = matches!(
+                    cx.press_slot::<Pressed>(),
+                    Some(Pressed { grab: Grab::Edge { clip: held, edge: held_edge, .. }, .. }) if held == clip.id && held_edge == edge
+                );
+                if held && !area.is_positive() {
+                    area = lane;
+                }
                 if area.is_positive() {
                     cx.part(key.at(clip.id.0), area)
                         .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
@@ -1468,7 +1477,9 @@ impl Lane<'_> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
         let diag = std::thread::current().name().and_then(|n| {
-            ["an_edge_dragged_past_the_media_stops_at_its_end", "a_cut_rolled_past_its_limit_stops_there"].into_iter().find(|t| n.contains(t))
+            ["an_edge_dragged_past_the_media_stops_at_its_end"]
+                .into_iter()
+                .find(|t| n.contains(t))
         });
         if let Some(name) = diag {
             eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
@@ -1531,12 +1542,6 @@ impl Lane<'_> {
                     lowest = lowest.max(source.start - right.range.start);
                 }
                 let delta = (target - cut).clamp(lowest, highest);
-                if let Some(name) = diag {
-                    eprintln!(
-                        "DIAG {name}: roll cut {cut:?} target {target:?} lowest {lowest:?} highest {highest:?} delta {delta:?} lsrc {:?} rsrc {:?} right {:?}",
-                        left.source, right.source, right.range
-                    );
-                }
                 let hit = hit.filter(|_| delta == target - cut);
                 Some((ClipEdit::Roll { left: left.id, right: right.id, delta }, hit))
             }
