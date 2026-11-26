@@ -32,6 +32,17 @@ use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Rgba;
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
+/// How guide positions are read: from the ruler zero or from the bounds' centre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GuideReadout {
+    /// Reads from the rulers' zero.
+    #[default]
+    Ruler,
+    /// Reads the distance and side from the bounds' centre, falling back to the ruler without bounds.
+    FromCentre,
+}
+
 /// The part of one guide: `GUIDE.at(key)` with the guide's `GuideKey::get`.
 pub(super) const GUIDE: PartKey = PartKey::new("guide");
 
@@ -165,6 +176,9 @@ pub struct Guides<'a> {
     /// Where guides may live, in document units; a guide released outside is removed. Without bounds, the canvas.
     #[prop]
     bounds: Option<DocRect>,
+    /// Reads guide positions from the ruler or the bounds' centre.
+    #[prop]
+    readout: GuideReadout,
     /// The distance an arrow key moves a guide, in document units.
     #[prop(quantity = "document units")]
     step: f64,
@@ -193,6 +207,7 @@ impl<'a> Guides<'a> {
             interactive: false,
             moves_with_command: false,
             bounds: None,
+            readout: Default::default(), // P3(canvas-w2): cv.F15
             step: NUDGE,
             big_step: NUDGE_FAR,
             report: Report::default(),

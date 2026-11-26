@@ -106,3 +106,10 @@ fn fit_first(ctx: &Context) -> bool {
     }
     true
 }
+
+/// Lists the root window's distinct monitors through an opt-in window system.
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    let _ = cc;
+    todo!("ss.F7")
+}

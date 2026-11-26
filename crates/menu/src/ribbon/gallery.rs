@@ -10,8 +10,9 @@ use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, Na
 use craft_keymap::{Chord, CommandRef, Key};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Access, Bind, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome, Overlay,
-    OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _, WordSetCx as _,
+    Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome,
+    Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
+    WordSetCx as _,
 };
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::{ThumbAspect, ThumbSize};
@@ -276,7 +277,7 @@ pub enum GalleryMore<'a> {
     /// The command that opens the app's own surface.
     Command(CommandRef),
     /// The app's menu body.
-    Body(&'a mut dyn FnMut(&mut Ui)),
+    Body(&'a mut dyn FnMut(&mut Ui, &mut BodyCx<'_>)),
 }
 
 /// What a gallery reports for a pass.
@@ -637,9 +638,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let name = cx.label();
         let (items, current, aspect, size) = (self.items, self.current_at(), self.aspect, self.thumb_size);
         let more = &mut self.more;
-        let shown = ui.show(popup, Overlay::popover(), |ui, _| match more {
+        let shown = ui.show(popup, Overlay::popover(), |ui, body_cx| match more {
             GalleryMore::Body(body) => {
-                (**body)(ui);
+                // P3(ribbon-w2): rb.F8
+                (**body)(ui, body_cx);
                 GridResult::default()
             }
             _ => grid(ui, &name, items, current, aspect, size),

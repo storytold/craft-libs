@@ -101,6 +101,10 @@ pub struct SplitButton<'a, T: Value + 'static> {
     /// A leading icon on the main part.
     #[prop(into)]
     icon: Option<IconSpec<'a>>,
+    /// The main part shows only its icon; the label stays the name and tooltip.
+    #[style_key]
+    #[prop(flag)]
+    icon_only: bool,
     /// How the icon and label are laid out: beside each other with the arrow part at the end, or the icon over the
     /// label with the arrow part (the label and its chevron) under the icon.
     #[style_key]
@@ -128,7 +132,16 @@ impl<'a, T: Value + 'static> SplitButton<'a, T> {
     }
 
     fn with_menu(menu: SplitMenu<'a, T>) -> Self {
-        SplitButton { common: Common::new(), menu, arrow_label: None, icon: None, arrangement: Arrangement::default(), chosen: None }
+        // P3(widgets-w1): wg.F1
+        SplitButton {
+            common: Common::new(),
+            menu,
+            arrow_label: None,
+            icon: None,
+            icon_only: Default::default(),
+            arrangement: Arrangement::default(),
+            chosen: None,
+        }
     }
 
     /// The face: a stacked face shows the chevron after its label, so the arrow part holds both.

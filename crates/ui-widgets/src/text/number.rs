@@ -68,6 +68,8 @@ pub enum StepArrows {
     /// Up and down halves at the start edge. A press steps once as ArrowUp or ArrowDown, one edit step each; a held
     /// press repeats after the hold delay at the hold interval; disabled or read-only arrows take no press.
     Leading,
+    /// Up and down halves at the end edge, flush with the box after the unit and chevrons.
+    Trailing,
 }
 
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
@@ -609,6 +611,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             }
         }
         before
+    }
+
+    #[allow(dead_code)] // P3(widgets-w2): wg.F7
+    fn steps_at(&self, placed: &Placed) -> Option<(&Adornment, Rect)> {
+        let _ = placed;
+        todo!("wg.F7")
     }
 
     /// The leading adornment that is the step strip (`steps`) or the inside label's glyph, with its rect.

@@ -2,13 +2,15 @@
 
 use craft_svg::tree::draw::{self as svg_draw, tiny_skia};
 use egui::{Color32, ColorImage};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use super::svg_tree;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
 /// An app's own icon set: SVG documents drawn beside the built-in catalog in every `IconSet`.
+/// Unclassed parts take the ink, `accent` parts take the accent ink, and `fixed` parts keep their colours, in document
+/// order; `on` and `off` parts paint only in the enabled and disabled look, respectively.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct AppIcons {
@@ -141,43 +143,67 @@ pub(crate) fn entry_stroke_width(entry: Entry, set: IconSet) -> Option<f32> {
     }
 }
 
-/// One class set of an icon's drawing. An app icon's parts marked `class="accent"` read in the accent ink and those
-/// marked `class="fixed"` keep their own colours; every other part reads in the icon's ink.
+/// The ink class of a run of consecutive icon parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Class {
+    /// Unclassed parts take the icon's ink.
+    Ink,
+    /// Accent parts take the accent ink.
+    Accent,
+    /// Fixed parts retain their drawn colours.
+    Fixed,
+}
+
+/// The paint order of an icon's runs, split once at registration.
+#[allow(dead_code)] // P3(widgets-w1): wg.F15
+pub(crate) fn runs_of(entry: Entry) -> Arc<[(u16, Class)]> {
+    let _ = entry;
+    todo!("wg.F15")
+}
+
+/// One run under its class sheet, or the whole icon as one silhouette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Layer {
-    /// The parts outside both classes, in white.
-    Ink,
-    /// The `accent` parts, in white.
-    Accent,
-    /// The `fixed` parts in their own colours.
-    Fixed,
-    /// The `fixed` parts in white, for an icon that paints every layer in one ink (disabled).
-    FixedMask,
+    /// A run in document order, painted under its class sheet.
+    Run {
+        /// The run's position in the icon.
+        run: u16,
+        /// The run's ink class.
+        class: Class,
+    },
+    /// The whole icon in one ink.
+    Silhouette,
 }
 
 impl Layer {
     /// The style sheet that hides every part outside the layer; the SVG engine applies it, so the class is matched
     /// by its own selectors.
     fn style_sheet(self) -> &'static str {
+        // P3(widgets-w1): wg.F17
+        if let Layer::Run { run, .. } = self {
+            let _ = run;
+        }
         match self {
-            Layer::Ink => ".accent, .accent *, .fixed, .fixed * { visibility: hidden }",
-            Layer::Accent => "* { visibility: hidden } .accent, .accent * { visibility: visible }",
-            Layer::Fixed | Layer::FixedMask => "* { visibility: hidden } .fixed, .fixed * { visibility: visible }",
+            Layer::Run { class: Class::Ink, .. } => ".accent, .accent *, .fixed, .fixed * { visibility: hidden }",
+            Layer::Run { class: Class::Accent, .. } => "* { visibility: hidden } .accent, .accent * { visibility: visible }",
+            Layer::Run { class: Class::Fixed, .. } | Layer::Silhouette => "* { visibility: hidden } .fixed, .fixed * { visibility: visible }",
         }
     }
 }
 
-/// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for [`Layer::Fixed`], as drawn. A catalog entry
+/// The `layer` of `entry` at `px` x `px` physical pixels, in white or, for a [`Class::Fixed`] run, as drawn. A catalog entry
 /// has only an ink layer, drawn as [`rasterise`]; its other layers are transparent. An app entry is drawn with its
 /// set's stroke width, the layer's parts only.
 pub(crate) fn rasterise_entry(entry: Entry, set: IconSet, px: u32, stroke_px: f32, mirrored: bool, layer: Layer) -> ColorImage {
     match (entry, layer) {
-        (Entry::Catalog(index), Layer::Ink) => rasterise(index, set, px, stroke_px, mirrored),
+        // P3(widgets-w1): wg.F17
+        (Entry::Catalog(index), Layer::Run { class: Class::Ink, .. }) => rasterise(index, set, px, stroke_px, mirrored),
         (Entry::Catalog(_), _) => ColorImage::filled([px as usize; 2], Color32::TRANSPARENT),
         (Entry::App { set: s, icon }, layer) => {
             let (name, svg, own) = app_icon(s, icon);
             let drawn = draw(svg, Some(layer.style_sheet()), own, px, stroke_px, mirrored);
-            image(drawn, px, layer == Layer::Fixed, || format!("app icon {name}"))
+            // P3(widgets-w1): wg.F17
+            image(drawn, px, matches!(layer, Layer::Run { class: Class::Fixed, .. }), || format!("app icon {name}"))
         }
     }
 }

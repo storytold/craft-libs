@@ -36,6 +36,8 @@ pub enum PictureSize {
     /// The full width of the room the parent gives, as high as the picture's `aspect` makes it: for a preview that
     /// fills a dialog's slot. With no room offered it takes the icon side as its height.
     Fill,
+    /// The largest rect at the picture's aspect inside the room in both axes.
+    Fit,
 }
 
 /// The style of a picture.
@@ -151,6 +153,8 @@ impl Component for Picture<'_> {
             PictureSize::Icon | PictureSize::DevicePixels | PictureSize::Fill => cx.control().icon,
             PictureSize::Thumb(step) => step.pick([thumbs.sm, thumbs.md, thumbs.lg]),
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
+            // P3(show-w2): ss.F8
+            PictureSize::Fit => todo!("ss.F8"),
         };
         PictureStyle { metrics: Metrics::new(), height }
     }

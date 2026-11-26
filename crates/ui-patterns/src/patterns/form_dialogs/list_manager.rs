@@ -186,6 +186,8 @@ impl ListManagerAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ListManagerChoice {
+    /// The second labelled text box's value.
+    pub field: Option<String>,
     /// The pressed action's id.
     pub action: String,
     /// The id of the selected entry; `None` for a new name.
@@ -262,6 +264,31 @@ impl HostedListManager {
         }
     }
 
+    /// Sets the name box's opening text.
+    #[must_use]
+    pub fn name(self, name: impl Into<String>) -> Self {
+        let _ = name;
+        todo!("dl.F19")
+    }
+
+    /// Sets the text shown when the list is empty.
+    pub fn empty(self, empty: impl Into<Label>) -> Self {
+        let _ = empty;
+        todo!("dl.F19")
+    }
+
+    /// Sets the note below the list.
+    pub fn note(self, note: impl Into<Label>) -> Self {
+        let _ = note;
+        todo!("dl.F19")
+    }
+
+    /// Adds a second labelled text box with the supplied opening text.
+    pub fn field(self, label: impl Into<Label>, text: impl Into<String>) -> Self {
+        let _ = (label, text);
+        todo!("dl.F19")
+    }
+
     /// The entries the list opens with.
     #[must_use]
     pub fn entries(mut self, entries: Vec<ListManagerEntry>) -> Self {
@@ -314,6 +341,15 @@ impl StackDialog for HostedListManager {
                 None
             }
         }
+    }
+
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        todo!("dl.F19")
+    }
+
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let _ = (field, value);
+        todo!("dl.F19")
     }
 
     fn key(&self) -> Option<&str> {
@@ -414,6 +450,9 @@ pub struct ListManager<'a> {
     /// shows on the next pass. The `name` prop does not apply then.
     #[prop]
     name_box: Option<Bind<'a, String>>,
+    /// A second labelled text box.
+    #[prop]
+    field: Option<(Label, Bind<'a, String>)>,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -450,6 +489,7 @@ impl<'a> ListManager<'a> {
             searchable: false,
             name: None,
             name_box: None,
+            field: Default::default(), // P3(dialogs-w3): dl.F19
             open: None,
             renames: None,
             name_check: None,
@@ -470,12 +510,14 @@ impl<'a> ListManager<'a> {
             searchable,
             name,
             name_box,
+            field,
             open,
             renames,
             name_check,
             cancel_label,
             under,
         } = self;
+        let _ = field; // P3(dialogs-w3): dl.F19
         let under = RefCell::new(under);
         // The dialog keeps the text unless the caller binds it; a kept text starts each open from `name`.
         let kept = name_box.is_none();
@@ -626,10 +668,22 @@ impl<'a> ListManager<'a> {
         let choice = at.map(|at| {
             let typed = typed.take();
             let entry = entries.iter().find(|entry| is_named(entry, &folder, &typed) && accepts(&actions[at], entry));
-            ListManagerChoice { action: actions[at].id.clone(), entry: entry.map(|entry| entry.id.clone()), name: typed.trim().to_owned() }
+            // P3(dialogs-w3): dl.F19
+            ListManagerChoice {
+                field: Default::default(),
+                action: actions[at].id.clone(),
+                entry: entry.map(|entry| entry.id.clone()),
+                name: typed.trim().to_owned(),
+            }
         });
         let rename = renamed.take().and_then(|(at, name)| {
-            entries.get(at).map(|entry| ListManagerChoice { action: ListManagerChoice::RENAME.to_owned(), entry: Some(entry.id.clone()), name })
+            // P3(dialogs-w3): dl.F19
+            entries.get(at).map(|entry| ListManagerChoice {
+                field: Default::default(),
+                action: ListManagerChoice::RENAME.to_owned(),
+                entry: Some(entry.id.clone()),
+                name,
+            })
         });
         ListManagerOutput { response, closed, choice: choice.or(rename) }
     }

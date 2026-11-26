@@ -42,6 +42,8 @@ pub enum PreferencesMode {
     Staged,
     /// Apply changes as they happen; OK closes the window.
     Live,
+    /// Applies each change immediately with OK and Cancel, without keeping opening values.
+    LiveCancel,
 }
 
 /// What the window keeps between passes; the host owns it and binds it with [`PreferencesWindow::new`].

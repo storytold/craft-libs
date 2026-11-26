@@ -42,7 +42,8 @@ pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, Strin
     let direction = env.direction();
     let painter = painter(ctx);
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel });
+    // P3(canvas-w4): cv.F5
+    let draw = Draw::new(&painter, &record, DrawEnv { tokens, direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
     let runs: Vec<(String, String)> = rows.iter().map(|(label, value)| (env.resolve(label).as_str().to_owned(), value.clone())).collect();
     let layouts: Vec<_> = runs
         .iter()
@@ -159,7 +160,12 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
         }
     }
     let record = RefCell::new(PaintRecord::default());
-    let draw = &Draw::new(painter, &record, DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel });
+    // P3(canvas-w4): cv.F5
+    let draw = &Draw::new(
+        painter,
+        &record,
+        DrawEnv { tokens: &env.tokens, direction: env.direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() },
+    );
     let Some(at) = pointer::frame_raw(ctx).pos else { return };
     match &session.preview {
         DragPreview::Badge(label) => {
@@ -192,7 +198,9 @@ fn paint_region_name(painter: &egui::Painter, tokens: &UiTokens, env: &Env, area
         return;
     }
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(painter, &record, DrawEnv { tokens, direction: env.direction, ink: Ink::OnPanel });
+    // P3(canvas-w4): cv.F5
+    let draw =
+        Draw::new(painter, &record, DrawEnv { tokens, direction: env.direction, ink: Ink::OnPanel, mark: env.get::<crate::primitives::FlagMark>() });
     let layout = draw.layout(&TextRun::new(name.as_str()).elide(), inner.width());
     if layout.size().y > inner.height() {
         return;

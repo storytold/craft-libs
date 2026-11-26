@@ -221,3 +221,9 @@ fn preferences_window_live(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     *data.value("live_demo", Demo::default()) = demo;
     result
 }
+
+/// Live preferences show OK and Cancel.
+#[crate::testing::story(PreferencesWindow<'static>, covers = [], drive = crate::testing::Drive::Never)]
+fn preferences_window_live_cancel(_: &mut egui::Ui, _: &mut crate::testing::StoryData) -> crate::testing::StoryOutput {
+    todo!("dl.F20")
+}

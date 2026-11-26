@@ -1,5 +1,6 @@
 //! `Draw`: what a component paints content with. It takes only `StyleColor` or `DataColor`.
 
+use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
@@ -211,6 +212,8 @@ pub struct DrawEnv<'a> {
     pub tokens: &'a UiTokens,
     pub direction: Direction,
     pub ink: Ink,
+    /// The shape used to paint the layout's flagged spans.
+    pub mark: FlagMark,
 }
 
 /// How a `Draw` paints colours from data.

@@ -303,6 +303,19 @@ struct Parts {
     dropped: bool,
 }
 
+/// The page arrangement: the whole window, below its title, or a full-screen presentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageKind {
+    /// Fills the window with its usual page band.
+    #[default]
+    Window,
+    /// Keeps the title slot above the page and skips the page band.
+    BelowTitle,
+    /// Holds the window in full screen while the page shows.
+    Presentation,
+}
+
 /// What [`AppShell::show`] drew.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -560,6 +573,12 @@ impl<'a, S> AppShell<'a, S> {
         self
     }
 
+    /// Sets the shown page's kind; a page below the title keeps its title slot and skips the page band.
+    pub fn page_kind(self, kind: PageKind) -> Self {
+        let _ = kind;
+        todo!("sh.F6")
+    }
+
     /// A slot at the reading end, inside the ones added before it.
     pub fn end(self, slot: Slot, add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a) -> Self {
         self.place(PaneEdge::End, slot, add)
@@ -641,7 +660,7 @@ impl<'a, S> AppShell<'a, S> {
             let mut kept = cx.keep::<ShellState>().clone();
 
             let name: Arc<str> = words.screen_mode.as_str().into();
-            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), !embedded, mode_set);
+            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), !embedded, mode_set, None); // P3(shell-w2): ss.F2
             if changed {
                 kept.reveal.clear();
             }

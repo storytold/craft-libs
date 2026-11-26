@@ -348,17 +348,23 @@ pub struct MediaControls {
     /// The trimmed start and end, in seconds, marked on the track.
     #[prop(into, quantity = "seconds")]
     trim: Option<(f64, f64)>,
+    /// An error caption under the bar, in the bad tone and inside the bar's room.
+    #[prop(into)]
+    error: Option<Label>,
 }
 
 impl MediaControls {
     /// Controls named `label` at `position` of `duration` seconds.
     pub fn new(label: impl Into<Label>, position: f64, duration: f64) -> Self {
-        MediaControls { label: label.into(), position, duration, playing: false, trim: None }
+        // P3(canvas-w5): cv.F22
+        MediaControls { label: label.into(), position, duration, playing: false, trim: None, error: None }
     }
 
     /// Shows the controls and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> MediaControlsOutput {
-        let MediaControls { label, position, duration, playing, trim } = self;
+        // P3(canvas-w5): cv.F22
+        let MediaControls { label, position, duration, playing, trim, error } = self;
+        let _ = error;
         let env = Env::of(ui);
         let words = env.words::<TransportWords>();
         let units = env.units();

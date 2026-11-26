@@ -25,7 +25,7 @@ mod reveal;
 mod screen_mode;
 pub(crate) mod screen_mode_button;
 
-pub use app_shell::{AppShell, AppShellOutput, ChromeState, ShellDialogsCx, ShellRegion, ShellRegionOutput, WindowDialogs, chrome_state};
+pub use app_shell::{AppShell, AppShellOutput, ChromeState, PageKind, ShellDialogsCx, ShellRegion, ShellRegionOutput, WindowDialogs, chrome_state};
 pub use canvas_shell::{CanvasPanel, CanvasPanelOutput, slots};
 pub use opening::{OpeningCard, OpeningCardOutput};
 pub use options_place::{BarGrip, OptionsBarDrag, OptionsBarPlace};

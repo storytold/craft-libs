@@ -72,8 +72,8 @@ mod zoom_motion;
 
 pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
 pub use navigate::{
-    Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, WheelAction, WheelInput,
-    WheelNavigation, WheelScheme, pan,
+    Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, TurnAxis, WheelAction,
+    WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
 pub use tools::{HandTool, LayerBounds, RotateViewTool, ViewCommands, ViewRequest, ViewTarget, ZoomTool};
@@ -84,7 +84,7 @@ pub(crate) mod scrollbars;
 pub use rulers::{
     INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerCommands, RulerMargins, RulerPart, RulerTick, Rulers, RulersOutput, StepLadder, TickRule,
 };
-pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput};
+pub use scrollbars::{CanvasScrollbars, CanvasScrollbarsOutput, ShownBars};
 
 // canvas-navigator-a
 pub(crate) mod navigator;
@@ -854,6 +854,8 @@ impl<'a> Canvas<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct CanvasOutput {
+    /// True when this pass's wheel, pinch or zoom command zoomed.
+    pub zoomed: bool,
     /// The canvas's response.
     pub response: Response,
     /// The press on the background part: a press no canvas control claimed. A middle-button press pans the view and
@@ -1101,6 +1103,7 @@ impl Component for Canvas<'_> {
         let autoscroll = self.settled.and_then(|settled| settled.mark);
         let auto_scrolling = self.settled.is_some_and(|settled| settled.auto_scrolling);
         CanvasOutput {
+            zoomed: Default::default(), // P3(canvas-w1): cv.F11
             response: cx.response.clone(),
             press: pass.press,
             space: pass.space,

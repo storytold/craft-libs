@@ -30,6 +30,7 @@
 //! The main types of each module are also re-exported here.
 
 pub mod add_beside;
+pub mod adjust_handles;
 pub mod artboard;
 pub mod brush_presets;
 pub mod brush_settings;
@@ -52,6 +53,7 @@ pub mod symmetry;
 pub mod transform;
 
 pub use add_beside::{AddBesideHandles, AddBesideOutput, AddBesideWords, AddSide, add_beside_places};
+pub use adjust_handles::AdjustHandles;
 pub use artboard::ArtboardBarTarget;
 pub use artboard::{
     ArtboardBackground, ArtboardBar, ArtboardBarOutput, ArtboardEvent, ArtboardItem, ArtboardPreset, ArtboardProperties, ArtboardPropertiesOutput,

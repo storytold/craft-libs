@@ -133,7 +133,7 @@ impl Component for ToggleButton<'_> {
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
     type Style = ToggleButtonStyle;
-    type Output = EditResponse<bool>;
+    type Output = ToggleButtonOutput;
 
     fn shows_label(&self) -> bool {
         !self.icon_only
@@ -201,7 +201,43 @@ impl Component for ToggleButton<'_> {
         face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &self.spec(cx.resolved.label, on), cx.content_rect);
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {
-        cx.edit_response()
+    fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {
+        // P3(ribbon-w2): rb.F7
+        ToggleButtonOutput { edit: cx.edit_response(), clicks: Default::default() }
+    }
+}
+
+/// The toggle's edit and the press count of the click that activated it this pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ToggleButtonOutput {
+    /// The toggle's edit response.
+    pub edit: EditResponse<bool>,
+    /// Two for a double click, one for a click, key or accessibility activation, and zero otherwise.
+    pub clicks: u32,
+}
+
+impl std::ops::Deref for ToggleButtonOutput {
+    type Target = EditResponse<bool>;
+
+    fn deref(&self) -> &Self::Target {
+        todo!("rb.F6")
+    }
+}
+
+impl crate::contract::Outcome for ToggleButtonOutput {
+    type Value = bool;
+
+    fn response(&self) -> &egui::Response {
+        todo!("rb.F6")
+    }
+
+    fn value_text(&self) -> Option<&str> {
+        todo!("rb.F6")
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        todo!("rb.F6")
     }
 }

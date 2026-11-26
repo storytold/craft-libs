@@ -10,3 +10,5 @@ pub(crate) mod panels;
 pub(crate) mod picker;
 pub(crate) mod profile_prompts;
 pub(crate) mod sampling;
+#[cfg(feature = "drawingml")]
+mod theme_menu;

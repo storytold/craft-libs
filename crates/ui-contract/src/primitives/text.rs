@@ -7,6 +7,7 @@ pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
 use craft_i18n::Direction;
+use craft_theme::variant::Tone;
 use egui::epaint::text::FontCacheRevision;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
@@ -805,6 +806,9 @@ pub struct TextLayout {
     runs: Arc<OnceLock<Vec<LayoutRun>>>,
     /// The run's paint angle, in radians clockwise about the layout's top-left corner.
     pub rotation: f32,
+    /// Flagged spans as character ranges and their tones.
+    #[allow(dead_code)] // P3(canvas-w4): cv.F4
+    pub(crate) flags: Vec<(Range<usize>, Tone)>,
 }
 
 impl TextLayout {
@@ -819,7 +823,8 @@ impl TextLayout {
             Some(glyph) => placed.pos.y + glyph.pos.y,
             None => placed.pos.y + placed.row.size.y,
         });
-        TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0 }
+        // P3(canvas-w4): cv.F4
+        TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0, flags: Default::default() }
     }
 
     /// The layout with `galley` in place of its own, the same text placed elsewhere.

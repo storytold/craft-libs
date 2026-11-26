@@ -28,6 +28,8 @@ pub(crate) struct FaceLook {
     pub stacked_top: bool,
     /// The room of a trailing menu arrow where the ribbon sets one (`RibbonLook::arrow`); else the icon side.
     pub arrow: Option<f32>,
+    /// Most characters a stacked ribbon label keeps on one line.
+    pub one_line: usize,
 }
 
 impl FaceLook {
@@ -41,6 +43,8 @@ impl FaceLook {
             divide_gap: cx.tokens.space.gap.tight,
             stacked_top: stacked_lines(cx.env::<ControlPlace>()) > 0,
             arrow: arrow_room(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
+            // P3(widgets-w2): wg.F3
+            one_line: one_line_chars(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
         }
     }
 }
@@ -66,7 +70,12 @@ pub(crate) fn arrow_room(place: ControlPlace, icons: RibbonLook) -> Option<f32> 
 
 /// The most characters a stacked label keeps on one line, as the ribbon's large buttons always kept them: a longer
 /// label breaks at the space nearest its middle.
-const ONE_LINE_CHARS: usize = 10;
+pub(crate) const DEFAULT_ONE_LINE: usize = 10;
+
+fn one_line_chars(place: ControlPlace, look: RibbonLook) -> usize {
+    let _ = (place, look);
+    todo!("wg.F3")
+}
 
 /// The label and icon looks of the instance's variant: the variant's text colours at the control's icon side.
 pub(super) fn ink(cx: &StyleCx<'_>) -> (TextLook, IconLook) {
@@ -210,8 +219,10 @@ impl<'a> FaceSpec<'a> {
 
     /// The lines of a stacked label: broken where the label breaks its line itself (`"Page\nNumber"`, as the ribbon's
     /// large buttons name the break), else whole, or broken at its middle space when it has more than
-    /// `ONE_LINE_CHARS` characters. The mnemonic stays on the character it marks.
-    fn lines(&self) -> Vec<TextRun<'a>> {
+    /// `DEFAULT_ONE_LINE` characters. The mnemonic stays on the character it marks.
+    fn lines(&self, one_line: usize) -> Vec<TextRun<'a>> {
+        // P3(widgets-w2): wg.F3
+        let _ = one_line;
         if self.label.is_empty() {
             return Vec::new();
         }
@@ -219,7 +230,7 @@ impl<'a> FaceSpec<'a> {
         let whole = self.line(label, self.mnemonic);
         let split = match label.split_once('\n') {
             Some(lines) => Some(lines),
-            None => middle_space(label).filter(|_| label.chars().count() > ONE_LINE_CHARS).and_then(|at| label.split_at_checked(at)),
+            None => middle_space(label).filter(|_| label.chars().count() > DEFAULT_ONE_LINE).and_then(|at| label.split_at_checked(at)),
         };
         let Some((first, rest)) = split else { return vec![whole] };
         let (first, second) = (first.trim_end(), rest.trim_start());
@@ -460,7 +471,8 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>) 
     if spec.arrangement == Arrangement::Stacked {
         let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or_else(|| measured_icon(cx));
         let lead_side = stacked_side(cx.tokens, cx.icon(), cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>());
-        let lines = spec.lines();
+        // P3(widgets-w2): wg.F3
+        let lines = spec.lines(one_line_chars(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()));
         let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), side);
         let size = stack(spec, (lead_side, side), cx.gap(), &sizes, Rect::ZERO, false, false).size;
         // Room for the lines the place keeps (`stacked_lines`) under the icon, whatever the label's own count.
@@ -629,7 +641,8 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
     let (text_color, icon_color) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color));
     let side = look.arrow.unwrap_or(icon_look.side);
     let draw = ui.draw();
-    let lines = spec.lines();
+    // P3(widgets-w2): wg.F3
+    let lines = spec.lines(look.one_line);
     let colored: Vec<TextRun<'_>> = lines.into_iter().map(|run| run.color(text_color)).collect();
     let count = colored.len();
     let layouts: Vec<TextLayout> =
@@ -653,7 +666,8 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
 
 /// A stacked face placed in `area` as `paint_stacked` places it, its lines laid out for `area`'s width.
 fn stacked_in<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, look: &FaceLook, side: f32, area: Rect, rtl: bool) -> Stack {
-    let lines = spec.lines();
+    // P3(widgets-w2): wg.F3
+    let lines = spec.lines(look.one_line);
     let count = lines.len();
     let sizes: Vec<Vec2> =
         lines.iter().enumerate().map(|(i, run)| cx.layout_at(run, line_room(spec, i + 1 == count, area.width(), side, look.gap)).size()).collect();

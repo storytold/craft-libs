@@ -39,12 +39,16 @@ pub struct IconPickerItem<K> {
     /// The cell's icon; a cell without one shows the placeholder.
     #[prop(into)]
     pub icon: Option<IconSpec<'static>>,
+    /// The cell shows this text instead of an icon; search also matches the glyph.
+    #[prop(into)]
+    pub glyph: Option<String>,
 }
 
 impl<K> IconPickerItem<K> {
     /// A cell that picks `key`, named `label`, found by no other words.
     pub fn new(key: K, label: impl Into<String>) -> Self {
-        Self { key, label: label.into(), keywords: Vec::new(), icon: None }
+        // P3(dialogs-w2): dl.F9
+        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: Default::default() }
     }
 
     /// Whether the name or a keyword matches `matcher`.
@@ -115,6 +119,20 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Shown when there are no cells.
     #[prop(into)]
     empty: Option<Label>,
+    /// Whether the picker draws a search field.
+    #[prop]
+    search: IconPickerSearch,
+}
+
+/// Whether the icon picker draws its search field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IconPickerSearch {
+    /// Draw the search field.
+    #[default]
+    Field,
+    /// Draw no search field.
+    None,
 }
 
 /// How an [`IconPicker`] shows its groups.
@@ -160,12 +178,14 @@ impl<K> ItemSource<usize> for Cells<'_, K> {}
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Option<K>>, groups: &'a [IconPickerGroup<K>]) -> Self {
-        IconPicker { label: label.into(), value, groups, group_display: IconPickerGroups::default(), empty: None }
+        // P3(dialogs-w2): dl.F10
+        IconPicker { label: label.into(), value, groups, group_display: IconPickerGroups::default(), empty: None, search: Default::default() }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty } = self;
+        // P3(dialogs-w2): dl.F10
+        let IconPicker { label, mut value, groups, group_display, empty, search: _ } = self;
         let shown = Stack::new().show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref())));
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
     }

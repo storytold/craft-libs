@@ -144,3 +144,9 @@ fn hosted_list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .entries(entries())
     })
 }
+
+/// A button opens a hosted list manager with a second labelled field.
+#[crate::testing::story(ListManager<'static>, covers = [], drive = crate::testing::Drive::Never)]
+fn hosted_list_manager_field(_: &mut egui::Ui, _: &mut crate::testing::StoryData) -> crate::testing::StoryOutput {
+    todo!("dl.F19")
+}

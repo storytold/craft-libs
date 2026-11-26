@@ -267,10 +267,12 @@ impl Bars {
         doc: DocRect,
         overscroll: bool,
         horizontal: bool,
+        vertical: bool,
         rect: Rect,
         style: &ScrollbarsStyle,
         held: Option<&HeldThumb>,
     ) -> Bars {
+        let _ = vertical; // P3(canvas-w1): cv.F10
         let document_chrome = style.document.is_some();
         let margin = style.margin;
         let mut width = style.look.thickness;
@@ -383,6 +385,19 @@ fn doc_corners(doc: DocRect) -> [Point; 4] {
     [Point::new(doc.x0, doc.y0), Point::new(doc.x1, doc.y0), Point::new(doc.x1, doc.y1), Point::new(doc.x0, doc.y1)]
 }
 
+/// Which canvas scroll bars show: both, vertical only, or only overflowing axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShownBars {
+    /// Shows both axes.
+    #[default]
+    Both,
+    /// Shows only the vertical axis.
+    Vertical,
+    /// Shows an axis only while it overflows.
+    Overflowing,
+}
+
 /// The scroll bars of a canvas. They sit inside the rect they are shown at, over its bottom and right edges, and take
 /// a press before the canvas below does; the app reads [`CanvasScrollbarsOutput::over`] to keep its tool from reacting to the
 /// same press. Show them at the view's rect inside the `Canvas` body. The bars are AccessKit scroll bars and no Tab
@@ -402,6 +417,9 @@ pub struct CanvasScrollbars<'a> {
     /// horizontal bar or corner is shown.
     #[prop(flag)]
     vertical_only: bool,
+    /// The axes whose scroll bars show.
+    #[prop]
+    bars: ShownBars,
     /// Wider bars with inset thumbs, step arrows and a corner for a document window.
     #[prop(flag)]
     #[style_key]
@@ -423,6 +441,7 @@ impl<'a> CanvasScrollbars<'a> {
             document,
             overscroll: false,
             vertical_only: false,
+            bars: Default::default(), // P3(canvas-w1): cv.F10
             document_chrome: false,
             tip: None,
             held: None,
@@ -476,10 +495,10 @@ impl<'a> CanvasScrollbars<'a> {
         changed
     }
 
-    fn bars(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
+    fn layout(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         // A horizontal thumb held keeps its bar until the press ends, so its release closes the drag.
         let horizontal = !self.vertical_only || held.is_some_and(|held| held.on(Axis::X));
-        Bars::of(view, self.document, self.overscroll, horizontal, rect, style, held)
+        Bars::of(view, self.document, self.overscroll, horizontal, true, rect, style, held) // P3(canvas-w1): cv.F10
     }
 }
 
@@ -524,7 +543,7 @@ impl Component for CanvasScrollbars<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(view) = cx.value().copied() else { return };
         let held = cx.press_slot::<HeldThumb>();
-        let bars = self.bars(&view, rect, cx.style, held.as_ref());
+        let bars = self.layout(&view, rect, cx.style, held.as_ref()); // P3(canvas-w1): cv.F10
         for (key, axis, bar) in bars.each() {
             cx.scroll(key, bar.track, axis, bar.span.clone());
             for (part, rect, _) in bar.arrows(key, axis) {
@@ -559,7 +578,7 @@ impl Component for CanvasScrollbars<'_> {
             *cx.press_slot::<HeldThumb>() = None;
             held = None;
         }
-        let bars = self.bars(&view, cx.rect, cx.style, held.as_ref());
+        let bars = self.layout(&view, cx.rect, cx.style, held.as_ref()); // P3(canvas-w1): cv.F10
         let mut ended = false;
         let rtl = cx.flow.is_rtl();
         let min_thumb = cx.style.look.min_thumb;
@@ -584,7 +603,7 @@ impl Component for CanvasScrollbars<'_> {
             if let Some(start) = phase.start().filter(|_| !matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }))
                 && !held.as_ref().is_some_and(|held| held.of_press(axis, &start))
             {
-                let fresh = Bars::of(&view, self.document, self.overscroll, !self.vertical_only, cx.rect, cx.style, None);
+                let fresh = Bars::of(&view, self.document, self.overscroll, !self.vertical_only, true, cx.rect, cx.style, None); // P3(canvas-w1): cv.F10
                 let span = if axis == Axis::X { fresh.horizontal } else { fresh.vertical }.map_or_else(|| bar.span.clone(), |bar| bar.span);
                 let taken = HeldThumb::of(axis, start, &span);
                 *cx.press_slot::<HeldThumb>() = Some(taken.clone());
@@ -652,7 +671,7 @@ impl Component for CanvasScrollbars<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(view) = cx.value().copied() else { return };
         let style = cx.style;
-        let bars = self.bars(&view, cx.rect, style, self.held.as_ref());
+        let bars = self.layout(&view, cx.rect, style, self.held.as_ref()); // P3(canvas-w1): cv.F10
         let draw = ui.draw();
         let rtl = cx.flow.is_rtl();
         let fill = |rect, color| draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), color);
@@ -679,7 +698,7 @@ impl Component for CanvasScrollbars<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(view) = cx.value().copied() else { return };
         let words = cx.words::<CanvasWords>();
-        let bars = self.bars(&view, cx.rect, cx.style, self.held.as_ref());
+        let bars = self.layout(&view, cx.rect, cx.style, self.held.as_ref()); // P3(canvas-w1): cv.F10
         for (key, axis, bar) in bars.each() {
             let name = if axis == Axis::X { &words.scroll_horizontal } else { &words.scroll_vertical };
             let room = (bar.span.content.end - bar.span.content.start - (bar.span.visible.end - bar.span.visible.start)).max(0.0);

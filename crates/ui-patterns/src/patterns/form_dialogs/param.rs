@@ -452,6 +452,18 @@ impl CustomContext {
         }
     }
 
+    /// Makes OK and Enter wait while a custom row holds text that does not parse.
+    pub fn unparsed(&mut self, unparsed: bool) {
+        let _ = unparsed;
+        todo!("dl.F7")
+    }
+
+    /// Whether a custom row holds text that does not parse.
+    #[allow(dead_code)] // P3(dialogs-w1): dl.F7
+    pub(crate) fn is_unparsed(&self) -> bool {
+        todo!("dl.F7")
+    }
+
     /// The gesture steps the row reported, once.
     pub(crate) fn take_gestures(&mut self) -> Vec<Lifted> {
         std::mem::take(&mut self.gestures)
@@ -741,6 +753,8 @@ pub struct Param {
     /// The row is shown only while every condition holds: `fields[key]` equals the value, or one of the values
     /// ([`Param::visible_when`]). A hidden row takes no space; its value stays in the fields and in the result.
     pub visible_when: Vec<(String, Vec<FieldValue>)>,
+    /// The row takes input only while every condition holds.
+    pub enabled_when: Vec<(String, Vec<FieldValue>)>,
     /// Whether the row is shown at all, whatever the values ([`Param::shown`]): what decides it lies outside the
     /// values, such as what a host's job found. A hidden row takes no space; its value stays in the fields and in the
     /// result.
@@ -753,6 +767,10 @@ pub struct Param {
     options: Option<Box<RowOptions>>,
 }
 
+/// A rule run after a changed value drops its dependent keys.
+#[allow(dead_code)] // P3(dialogs-w1): dl.F2
+pub(crate) type ChangeRule = fn(&mut DialogFields);
+
 impl Param {
     /// A row with the field `key`, the `label` and the control `kind`.
     pub fn new(key: impl Into<String>, label: impl Into<Label>, kind: ParamKind) -> Self {
@@ -763,11 +781,33 @@ impl Param {
             unit: None,
             enable: Enable::Always,
             visible_when: Vec::new(),
+            enabled_when: Default::default(), // P3(dialogs-w1): dl.F1
             shown: true,
             browse: None,
             texts: None,
             options: None,
         }
+    }
+
+    /// Runs the rule after a changed value drops its reset keys for user, automation and host edits.
+    #[must_use]
+    pub fn on_change(self, rule: fn(&mut DialogFields)) -> Self {
+        let _ = rule;
+        todo!("dl.F2")
+    }
+
+    /// Drops reset keys and runs the rule when the row's value changed.
+    #[allow(dead_code)] // P3(dialogs-w1): dl.F2
+    pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
+        let _ = (before, fields);
+        todo!("dl.F2")
+    }
+
+    /// Indents the row under the preceding check row through the same nesting path as an option.
+    #[must_use]
+    pub fn under_row(self, key: impl Into<String>) -> Self {
+        let _ = key;
+        todo!("dl.F21")
     }
 
     /// A row of files or one folder: a [`ParamKind::Files`] list the user fills with Browse.

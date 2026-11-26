@@ -28,3 +28,8 @@ fn gray_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn white_point_armed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     button(ui, data, DropperKind::White, true)
 }
+
+#[story(DropperButton<'static>, covers = [], drive = Drive::Never)]
+fn dropper_pick_loupe(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("cv.F20")
+}
