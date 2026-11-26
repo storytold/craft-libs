@@ -1396,7 +1396,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                                 })
                             });
                         let keys = marquee.selection(items);
-                        eprintln!("DIAG escape_cancels_the_box_and_restores_the_selection: keys={:?} rect={:?} ended={}", keys, marquee.rect(), report.ended);
+                        eprintln!(
+                            "DIAG escape_cancels_the_box_and_restores_the_selection: keys={:?} rect={:?} ended={}",
+                            keys,
+                            marquee.rect(),
+                            report.ended
+                        );
                         if keys != selection {
                             let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
                             edits.push(TimelineEdit::Select { change, unlinked: report.unlinked });

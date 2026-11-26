@@ -192,8 +192,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts);
     // Where each shortcut's press is in egui's input now that the held presses left it.
-    let gone: Vec<usize> =
-        batch.presses.iter().zip(&held).filter(|(_, held)| !host && **held).filter_map(|(press, _)| press.in_egui).collect();
+    let gone: Vec<usize> = batch.presses.iter().zip(&held).filter(|(_, held)| !host && **held).filter_map(|(press, _)| press.in_egui).collect();
     for shortcut in &mut shortcuts.keys {
         shortcut.egui_press = shortcut
             .press

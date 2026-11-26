@@ -1457,9 +1457,14 @@ impl Lane<'_> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
         let diag = std::thread::current().name().and_then(|n| {
-            ["a_moved_clip_follows_the_pointer_from_where_it_was_grabbed", "dragging_an_out_edge_inward_trims_the_clip", "an_edge_dragged_past_the_media_stops_at_its_end", "a_cut_rolled_past_its_limit_stops_there"]
-                .into_iter()
-                .find(|t| n.contains(t))
+            [
+                "a_moved_clip_follows_the_pointer_from_where_it_was_grabbed",
+                "dragging_an_out_edge_inward_trims_the_clip",
+                "an_edge_dragged_past_the_media_stops_at_its_end",
+                "a_cut_rolled_past_its_limit_stops_there",
+            ]
+            .into_iter()
+            .find(|t| n.contains(t))
         });
         if let Some(name) = diag {
             eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
@@ -1546,7 +1551,10 @@ impl Lane<'_> {
                 }
                 let delta = (target - base).clamp(lowest, highest);
                 if let Some(name) = diag {
-                    eprintln!("DIAG {name}: trim base {base:?} target {target:?} lowest {lowest:?} highest {highest:?} delta {delta:?} source {:?}", info.source);
+                    eprintln!(
+                        "DIAG {name}: trim base {base:?} target {target:?} lowest {lowest:?} highest {highest:?} delta {delta:?} source {:?}",
+                        info.source
+                    );
                 }
                 let hit = hit.filter(|_| delta == target - base);
                 Some((ClipEdit::Trim { clip, edge, kind, delta, linked: pressed.linked }, hit))
