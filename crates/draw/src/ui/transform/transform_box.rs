@@ -1019,6 +1019,19 @@ impl<'a> TransformBox<'a> {
 }
 
 impl TransformBox<'_> {
+    /// Hit-tests the configured transform handles and edges in this view, clip and scoped style.
+    pub fn hit_part(
+        &self,
+        state: &craft_behavior::geometry::quad::BoxState,
+        view: &craft_behavior::CanvasView,
+        within: egui::Rect,
+        at: egui::Pos2,
+        style: &craft_ui::style::StyleCx<'_>,
+    ) -> Option<craft_behavior::geometry::quad::BoxPart> {
+        let _ = (state, view, within, at, style);
+        todo!("cv.F31")
+    }
+
     /// The shape of a handle of `side` at `at`: a square, or a circle of that diameter with round handles.
     fn handle_shape(&self, at: Pos2, side: f32) -> PaintShape {
         if self.round_handles {

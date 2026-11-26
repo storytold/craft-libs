@@ -76,7 +76,7 @@ pub use navigate::{
     WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
-pub use tools::{HandTool, LayerBounds, RotateViewTool, ViewCommands, ViewRequest, ViewTarget, ZoomTool};
+pub use tools::{HandTool, LayerBounds, RotateViewTool, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;

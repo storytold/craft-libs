@@ -292,6 +292,31 @@ pub(crate) struct March {
 }
 
 impl<'a> ToolContext<'a> {
+    /// Queues an ordered URL request for one delivery through the runtime output route.
+    pub fn open_url(&mut self, url: impl Into<String>) {
+        let _ = url;
+        todo!("ss.F15")
+    }
+
+    /// Whether this input pass received a pointer move or entry event; defaults to false.
+    pub fn pointer_moved(&self) -> bool {
+        todo!("ss.F16")
+    }
+
+    /// Paints a marquee through the control painter with this tool paint context, space and style.
+    /// Without a paint context or space, paints nothing.
+    pub fn paint_marquee(&self, marquee: &crate::canvas_controls::Marquee) {
+        let _ = marquee;
+        todo!("cv.F29")
+    }
+
+    /// Paints complete guides and measurements through the control painter in the scoped style.
+    /// Without a paint context or space, paints nothing.
+    pub fn paint_smart_guides(&self, guides: &crate::canvas_controls::SmartGuides<'_>) {
+        let _ = guides;
+        todo!("cv.F29")
+    }
+
     /// A context over the canvas `rect`, which shows its document through `space` (`None` for a canvas without a
     /// view), with no key held: the host builds one per call; a test of a tool builds its own.
     pub fn new(rect: Rect, space: Option<CanvasSpace>) -> Self {

@@ -172,6 +172,12 @@ pub struct LinkedFields<'a, const N: usize> {
 }
 
 impl<'a, const N: usize> LinkedFields<'a, N> {
+    /// Shows percentages from the opening dimensions through the same linked dimension gesture and ratio policy.
+    pub fn scales(self, base: [f64; N], captions: [Label; N]) -> Self {
+        let _ = (self, base, captions);
+        todo!("dl.F22")
+    }
+
     /// Fields named after `label`, showing `values`, joined by a link toggle that edits `link`.
     pub fn new(label: impl Into<Label>, values: Bind<'a, Parts<N>>, link: Bind<'a, bool>) -> Self {
         LinkedFields {

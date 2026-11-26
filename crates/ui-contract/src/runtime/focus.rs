@@ -30,6 +30,13 @@ pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
 pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach};
 
+/// Consumes one keyboard, request or opening arrival at the focused own stop.
+/// Measurement and held, pointer or removal focus do not consume an arrival.
+pub fn take_own_arrival(ctx: &Context, id: Id) -> bool {
+    let _ = (ctx, id);
+    todo!("sh.F15")
+}
+
 /// The shape the focus ring takes around a part.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

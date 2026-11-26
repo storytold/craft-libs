@@ -163,7 +163,8 @@ impl Edits<'_> {
 
     fn clamp_selection(&mut self) {
         let chars = self.chars();
-        self.selection = TextSelection { caret: self.selection.caret.min(chars), anchor: self.selection.anchor.min(chars) };
+        self.selection =
+            TextSelection { caret: self.selection.caret.min(chars), anchor: self.selection.anchor.min(chars), affinity: Default::default() }; // P3(canvas-w3): cv.F28
     }
 
     /// Ends the composition in the editor's state, keeping the marked text as typed.
@@ -190,7 +191,7 @@ impl Edits<'_> {
     /// Replace `range` through the host and put the caret after the chars the host inserted. Returns them, `None`
     /// when the host refused.
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<Range<usize>> {
-        let kept = self.host.replace(range.clone(), text, kind)?;
+        let kept = self.host.replace(range.clone(), text, kind)?.range.len(); // P3(canvas-w3): cv.F27
         let chars = self.chars();
         let start = range.start.min(chars);
         let end = start.saturating_add(kept).min(chars);
@@ -295,7 +296,11 @@ impl Edits<'_> {
             return false;
         }
         let shift = start - from;
-        self.selection = TextSelection { caret: self.selection.caret.saturating_sub(shift), anchor: self.selection.anchor.saturating_sub(shift) };
+        self.selection = TextSelection {
+            caret: self.selection.caret.saturating_sub(shift),
+            anchor: self.selection.anchor.saturating_sub(shift),
+            affinity: Default::default(),
+        }; // P3(canvas-w3): cv.F28
         if let Some(r) = self.session.preedit.as_mut() {
             *r = r.start.saturating_sub(shift)..r.end.saturating_sub(shift);
         }
@@ -359,12 +364,18 @@ impl Edits<'_> {
                 if matches!(mods.by, Granularity::Paragraph | Granularity::Document) {
                     if up { 0 } else { chars }
                 } else {
-                    self.host.line_step(caret, if up { -1 } else { 1 })
+                    // P3(canvas-w3): cv.F28
+                    self.host.line_step(caret, self.selection.affinity, if up { -1 } else { 1 }).0
                 }
             }
             NavMove::Start | NavMove::End => {
                 let end = step == NavMove::End;
-                if mods.by == Granularity::Document { if end { chars } else { 0 } } else { self.host.line_edge(caret, end) }
+                // P3(canvas-w3): cv.F28
+                if mods.by == Granularity::Document {
+                    if end { chars } else { 0 }
+                } else {
+                    self.host.line_edge(caret, self.selection.affinity, end).0
+                }
             }
             NavMove::PageUp => 0,
             NavMove::PageDown => chars,
@@ -383,7 +394,10 @@ impl Edits<'_> {
         let range = if range.is_empty() {
             let at = range.start;
             let to = match (forward, by) {
-                (false, Granularity::Line | Granularity::Paragraph | Granularity::Document) => self.host.line_edge(at, false),
+                // P3(canvas-w3): cv.F28
+                (false, Granularity::Line | Granularity::Paragraph | Granularity::Document) => {
+                    self.host.line_edge(at, self.selection.affinity, false).0
+                }
                 (false, Granularity::Word) => word_boundary(&text, at, false),
                 (false, _) => at.saturating_sub(1),
                 (true, Granularity::Unit) => (at + 1).min(chars),
@@ -402,7 +416,7 @@ impl Edits<'_> {
     /// Select everything.
     pub fn select_all(&mut self) {
         self.session.word = None;
-        self.selection = TextSelection { anchor: 0, caret: self.chars() };
+        self.selection = TextSelection { anchor: 0, caret: self.chars(), affinity: Default::default() }; // P3(canvas-w3): cv.F28
     }
 
     /// A primary press at `at` (document units), the `clicks`-th of its run, at pass time `time`: places the caret
@@ -422,11 +436,11 @@ impl Edits<'_> {
         self.session.drag_origin = offset..offset;
         if let Some(word) = word {
             self.selection = if offset < word.start {
-                TextSelection { anchor: word.end, caret: offset }
+                TextSelection { anchor: word.end, caret: offset, affinity: Default::default() } // P3(canvas-w3): cv.F28
             } else if offset > word.end {
-                TextSelection { anchor: word.start, caret: offset }
+                TextSelection { anchor: word.start, caret: offset, affinity: Default::default() } // P3(canvas-w3): cv.F28
             } else {
-                TextSelection { anchor: word.start, caret: word.end }
+                TextSelection { anchor: word.start, caret: word.end, affinity: Default::default() } // P3(canvas-w3): cv.F28
             };
             self.session.word = Some(word);
         } else {
@@ -438,7 +452,7 @@ impl Edits<'_> {
         if count >= 2 {
             let line = (count == 3).then(|| self.host.line_range(line));
             let range = click_selection(self.host.text(), offset, line, count);
-            self.selection = TextSelection { anchor: range.start, caret: range.end };
+            self.selection = TextSelection { anchor: range.start, caret: range.end, affinity: Default::default() }; // P3(canvas-w3): cv.F28
             self.session.word = (count == 2 && !range.is_empty()).then(|| range.clone());
             self.session.drag_origin = range;
         }
@@ -459,9 +473,9 @@ impl Edits<'_> {
         let range = click_selection(self.host.text(), offset, line, count);
         let origin = self.session.drag_origin.clone();
         self.selection = if range.start < origin.start {
-            TextSelection { anchor: origin.end, caret: range.start }
+            TextSelection { anchor: origin.end, caret: range.start, affinity: Default::default() } // P3(canvas-w3): cv.F28
         } else {
-            TextSelection { anchor: origin.start, caret: range.end.max(origin.end) }
+            TextSelection { anchor: origin.start, caret: range.end.max(origin.end), affinity: Default::default() } // P3(canvas-w3): cv.F28
         };
     }
 }

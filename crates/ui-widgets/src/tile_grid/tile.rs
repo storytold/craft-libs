@@ -477,6 +477,12 @@ pub struct Tile<'a> {
 }
 
 impl<'a> Tile<'a> {
+    /// Shows a text glyph in the resolved state ink; the last glyph, icon, picture or thumb setter wins.
+    pub fn glyph(self, text: impl Into<String>) -> Self {
+        let _ = (self, text);
+        todo!("dl.F9")
+    }
+
     /// A tile named `label`, which is its caption and its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
         Tile {

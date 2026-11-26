@@ -31,8 +31,8 @@ fn options(dir: &str) -> OpenOptions<Web> {
 }
 
 /// The old item's text is the theme name.
-fn parse_legacy(files: &[Option<&[u8]>]) -> Result<(Web, Vec<SectionError>), String> {
-    let bytes = files.first().copied().flatten().ok_or_else(|| "missing".to_string())?; // P3(shell-w1): sh.F2
+fn parse_legacy(files: &[craft_settings::migrate::LegacyInput<'_>]) -> Result<(Web, Vec<SectionError>), String> {
+    let bytes = files.first().and_then(|slot| slot.as_ref().ok()).copied().flatten().ok_or_else(|| "missing".to_string())?; // P3(shell-w1): sh.F2
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     Ok((Web { dark: text == "dark", note: String::new() }, Vec::new()))
 }

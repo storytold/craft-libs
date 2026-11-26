@@ -11,6 +11,9 @@ include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 /// An app's own icon set: SVG documents drawn beside the built-in catalog in every `IconSet`.
 /// Unclassed parts take the ink, `accent` parts take the accent ink, and `fixed` parts keep their colours, in document
 /// order; `on` and `off` parts paint only in the enabled and disabled look, respectively.
+/// Each non-shared root child has one inherited colour class; differing nested colour classes are refused.
+/// Visibility wrappers sit inside colour wrappers, and differing fill and stroke colours use consecutive parts,
+/// fill first. Adjacent equal-colour runs retain source order; disabled icons form one silhouette.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct AppIcons {

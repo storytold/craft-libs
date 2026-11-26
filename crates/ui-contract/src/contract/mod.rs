@@ -59,9 +59,9 @@ pub use body::pad_of;
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use collection::{
     ActivateOn, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
-    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DeleteTarget, DragPayload, DropAt, DropKind, DropPayload, DropPlace, EdgePress,
-    HeaderMenuRequest, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove, ReorderRule, RowHeight,
-    RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DeleteTarget, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload,
+    DropPlace, EdgePress, HeaderMenuRequest, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
+    ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
@@ -644,22 +644,22 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// The layout of `source` at `width`.
     fn item_layout(&self, source: &dyn ItemSource<Self::Key>, width: f32, cx: &StyleCx<'_>) -> Self::ItemLayout;
 
-    /// The layout of `source` at `width`, given the layout of the last pass. An implementor may reuse `previous`
+    /// The layout of `source` in `room`, given the layout of the last pass. An implementor may reuse `previous`
     /// when the width and the rows stamp are the same and the source's revision has not moved; the default builds
     /// the layout anew. `item` is the largest ideal size of the items when the collection `measures_items`.
-    fn item_layout_from(
+    fn item_layout_in_room(
         &self,
         _previous: Option<Self::ItemLayout>,
         source: &dyn ItemSource<Self::Key>,
-        width: f32,
+        room: Vec2,
         _item: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> Self::ItemLayout {
-        self.item_layout(source, width, cx)
+        self.item_layout(source, room.x, cx) // P3(panels-w2): pn.F33
     }
 
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
-    /// size and hands the largest to `item_layout_from` and `ideal_width`. The measure is kept while the items' inputs
+    /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
     /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
     fn measures_items(&self) -> bool {
         false
@@ -671,7 +671,7 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// The width the collection asks for when it takes its width from its content, over its widest row: a grid of
-    /// cards asks for its declared number of columns. 0 asks for nothing. `item` is as `item_layout_from` gets it;
+    /// cards asks for its declared number of columns. 0 asks for nothing. `item` is as `item_layout_in_room` gets it;
     /// `rows` is the number of rows the source holds, for a collection whose rows stand side by side.
     fn ideal_width(&self, _item: Option<Vec2>, _rows: usize, _cx: &StyleCx<'_>) -> f32 {
         0.0

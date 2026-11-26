@@ -12,6 +12,20 @@ use craft_behavior::kurbo::{Line, ParamCurveNearest as _, PathEl, Point, Rect as
 use craft_behavior::{CanvasView, PixelSize};
 use egui::{Color32, ColorImage, Rect, Ui};
 
+/// Converts fixed-cell text to filled glyph outlines, with flipped Y and each glyph centred in its cell.
+/// Newlines start a row and absent glyphs use glyph zero through the shared font outline engine.
+pub fn text_shapes(
+    face: &craft_font_catalog::FontOutline<'_>,
+    text: &str,
+    origin: craft_behavior::kurbo::Point,
+    cell: craft_behavior::kurbo::Vec2,
+    size: f64,
+    fill: egui::Color32,
+) -> Result<Vec<StoryShape>, craft_font_catalog::OutlineError> {
+    let _ = (face, text, origin, cell, size, fill);
+    todo!("cv.F25")
+}
+
 /// A document with no picture: the ground shows over all of it. [`StoryDocument::STANDARD`] is the document of a
 /// story that shows no picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

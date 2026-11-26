@@ -63,6 +63,53 @@ const FIELD_LINE_ENDS: [(Chord, EditorEnd); 3] = [(ENTER, EditorEnd::Commit), (T
 /// The keys that end a multi-line field's session; Enter is a line break there.
 const FIELD_LINES_ENDS: [(Chord, EditorEnd); 2] = [(TAB, EditorEnd::Next), (SHIFT_TAB, EditorEnd::Previous)];
 
+/// The side of a soft wrap to which a caret belongs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaretAffinity {
+    /// Chooses the row starting at the wrap.
+    #[default]
+    Downstream,
+    /// Chooses the row ending at the wrap.
+    Upstream,
+}
+
+/// The host's live marked character range and active subset relative to that range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EditorComposition {
+    /// The marked character range.
+    pub range: Range<usize>,
+    /// The active subset relative to the marked range.
+    pub active: Option<Range<usize>>,
+}
+
+impl EditorComposition {
+    /// Describes existing host composition without reinserting it.
+    pub fn new(range: Range<usize>, active: Option<Range<usize>>) -> Self {
+        let _ = (range, active);
+        todo!("cv.F26")
+    }
+}
+
+/// An accepted replacement's actual inserted range and authoritative post-edit selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextReplacement {
+    /// The actual resulting inserted or marked character range.
+    pub range: Range<usize>,
+    /// The authoritative post-edit selection, including affinity.
+    pub selection: TextSelection,
+}
+
+impl TextReplacement {
+    /// Describes the accepted inserted range and post-edit selection.
+    pub fn new(range: Range<usize>, selection: TextSelection) -> Self {
+        let _ = (range, selection);
+        todo!("cv.F27")
+    }
+}
+
 /// The selection: `anchor` stays where it started, `caret` moves. Equal: a caret with nothing selected. Char
 /// offsets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -72,17 +119,25 @@ pub struct TextSelection {
     pub caret: usize,
     /// Char offset of the anchor, the end that stays.
     pub anchor: usize,
+    /// The caret's side of a soft wrap; downstream by default.
+    pub affinity: CaretAffinity,
 }
 
 impl TextSelection {
+    /// Chooses the caret's side of a soft wrap as part of selection equality and navigation.
+    pub fn with_affinity(self, affinity: CaretAffinity) -> Self {
+        let _ = (self, affinity);
+        todo!("cv.F28")
+    }
+
     /// A selection from `anchor` to `caret`.
     pub fn new(anchor: usize, caret: usize) -> Self {
-        TextSelection { caret, anchor }
+        TextSelection { caret, anchor, affinity: Default::default() } // P3(canvas-w3): cv.F28
     }
 
     /// A caret at `at` with nothing selected.
     pub fn caret_at(at: usize) -> Self {
-        TextSelection { caret: at, anchor: at }
+        TextSelection { caret: at, anchor: at, affinity: Default::default() } // P3(canvas-w3): cv.F28
     }
 
     /// The selected chars, start before end.
@@ -260,6 +315,16 @@ impl<T: FacesCx> Faces for T {
 /// Geometry is in document units; the editor maps it to the screen with the canvas view of the pass. Layout calls
 /// take `&mut self` so the host may cache its layout between them.
 pub trait TextEditorHost {
+    /// Returns the host's live marked range and active subset, or none without external composition.
+    fn composition(&self) -> Option<EditorComposition> {
+        todo!("cv.F26")
+    }
+
+    /// Settles composition when the editor ends it; hosts without external composition do nothing.
+    fn settle_composition(&mut self) {
+        todo!("cv.F26")
+    }
+
     /// The whole text, including the marked text while composing.
     fn text(&self) -> &str;
 
@@ -270,17 +335,16 @@ pub trait TextEditorHost {
 
     /// Replace the chars `range` with `text`. The host applies its insertion style (the style the Character panel
     /// set at the caret), records history (one step per editing session) and lays the text out again. It returns the
-    /// chars it inserted in place of `text`: fewer when it kept only part of it (a field's maximum length), and the
-    /// editor puts the caret after them. `None` when it refused (a locked layer): the editor leaves its selection as
-    /// it was.
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize>;
+    /// actual resulting inserted range and authoritative post-edit selection, including affinity.
+    /// `None` refuses without changing text, history, composition or selection.
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement>;
 
     /// The char offset nearest `at`, and the laid-out line it is on.
     fn hit(&mut self, at: Point) -> (usize, usize);
 
-    /// The caret at `offset` on line `line` (`None`: the line the offset starts, which differs only at a soft wrap).
+    /// The caret at `offset`, on the side of a soft wrap named by `affinity`.
     /// `None` while the text has no layout yet.
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine>;
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine>;
 
     /// The selection's highlight for `range`: one quadrilateral per line piece, corners in document units, in
     /// drawing order (bidi text gives several per line).
@@ -298,10 +362,10 @@ pub trait TextEditorHost {
 
     /// The offset `lines` lines above (negative) or below `offset`, nearest the caret's position along the line
     /// (columns in vertical text).
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize;
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity);
 
     /// The start or end of the laid-out line holding `offset` (Home / End, Cmd+Backspace).
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize;
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity);
 
     /// Whether the text runs vertically: the arrow keys turn with it.
     fn vertical(&self) -> bool {
@@ -644,7 +708,8 @@ fn apply_steps(
             EditorInput::Select { anchor, focus, .. } => {
                 let lines = lines_of(&mut *edits.host, fallback);
                 edits.end_composition();
-                edits.selection = TextSelection { anchor: char_at(&lines, anchor), caret: char_at(&lines, focus) };
+                // P3(canvas-w3): cv.F28
+                edits.selection = TextSelection { anchor: char_at(&lines, anchor), caret: char_at(&lines, focus), affinity: Default::default() };
             }
             EditorInput::Edit(EditCommand::SelectAll) => edits.select_all(),
             EditorInput::Edit(EditCommand::Copy) if !masked => copied = edits.selected_text(),
@@ -865,7 +930,8 @@ impl Component for TextEditor<'_> {
             }
         }
         let caret_at = selection.caret.min(chars);
-        let caret = self.host.caret(caret_at, None);
+        // P3(canvas-w3): cv.F28
+        let caret = self.host.caret(caret_at, CaretAffinity::Downstream);
         let caret_rect = caret.map(|CaretLine { top, bottom }| Rect::from_two_pos(screen(top), screen(bottom)).expand(1.0));
         if range.is_empty()
             && (session.dragging.is_some() || cx.blink(session.blink_start))

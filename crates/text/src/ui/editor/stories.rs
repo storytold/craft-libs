@@ -1,6 +1,8 @@
 //! Stories of the text editor: a caret, a selection and marked text on a canvas. The story is the app: it lays the
 //! text out in monospace cells and paints it under the editor.
 
+use super::{CaretAffinity, TextReplacement};
+
 use std::ops::Range;
 
 use craft_behavior::kurbo::Point;
@@ -101,7 +103,7 @@ impl TextEditorHost for MonoHost {
         &self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _: EditKind) -> Option<TextReplacement> {
         let byte = |chars: usize| self.text.char_indices().nth(chars).map_or(self.text.len(), |(at, _)| at);
         let (from, to) = (byte(range.start), byte(range.end));
         let room = self.max_chars.map_or(usize::MAX, |max| max.saturating_sub(self.text.chars().count().saturating_sub(range.len())));
@@ -111,7 +113,11 @@ impl TextEditorHost for MonoHost {
             return None;
         }
         self.text.replace_range(from..to, &kept);
-        Some(kept.chars().count())
+        // P3(canvas-w3): cv.F27
+        Some(TextReplacement::new(
+            range.start..range.start + kept.chars().count(),
+            TextSelection::caret_at(range.start + kept.chars().count()),
+        ))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -121,7 +127,9 @@ impl TextEditorHost for MonoHost {
         ((row.start + (at.x / CELL).round().max(0.0) as usize).min(row.end), line)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let _ = affinity; // P3(canvas-w3): cv.F28
+        let line: Option<usize> = None; // P3(canvas-w3): cv.F28
         let rows = self.rows();
         let line = line.unwrap_or_else(|| Self::row_of(&rows, offset)).min(rows.len() - 1);
         let x = offset.saturating_sub(rows[line].start) as f64 * CELL;
@@ -170,17 +178,17 @@ impl TextEditorHost for MonoHost {
         rows[line.min(rows.len() - 1)].clone()
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let rows = self.rows();
         let line = Self::row_of(&rows, offset);
         let target = (line as i32 + lines).clamp(0, rows.len() as i32 - 1) as usize;
-        (rows[target].start + (offset - rows[line].start)).min(rows[target].end)
+        ((rows[target].start + (offset - rows[line].start)).min(rows[target].end), affinity) // P3(canvas-w3): cv.F28
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
         let rows = self.rows();
         let row = &rows[Self::row_of(&rows, offset)];
-        if end { row.end } else { row.start }
+        (if end { row.end } else { row.start }, affinity) // P3(canvas-w3): cv.F28
     }
 }
 

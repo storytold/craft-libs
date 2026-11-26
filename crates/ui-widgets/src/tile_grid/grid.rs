@@ -404,6 +404,18 @@ struct Placed {
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
+    /// Projects full-outline reorder positions to tiles after removing moved keys; headers and tails are refused.
+    pub fn tile_reorder(&self, source: &dyn ItemSource<K>, movement: &crate::contract::ReorderMove<K>) -> Option<crate::contract::ReorderMove<K>> {
+        let _ = (source, movement);
+        todo!("pn.F26")
+    }
+
+    /// Queries the grid arrangement in the supplied room through the same style and column rule.
+    pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env) -> GridLayout {
+        let _ = (source, room, env);
+        todo!("pn.F33")
+    }
+
     /// A grid named `label`, with multiple selection and equal square cards of the card thumbnail. Space picks the lead and
     /// no key rates or zooms; Bridge's keys are `rating_keys(RatingKeys::CommandDigits)`, `space(SpaceAction::Preview)`
     /// and a `GridZoom::Bound` zoom.
@@ -1101,15 +1113,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         columns * card + (columns - 1.0) * spacing.gap + 2.0 * spacing.inset + 0.5
     }
 
-    fn item_layout_from(
+    fn item_layout_in_room(
         &self,
         previous: Option<GridLayout>,
         source: &dyn ItemSource<K>,
-        width: f32,
+        room: Vec2,
         item: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> GridLayout {
-        self.laid_out(previous, source, width, item, cx)
+        self.laid_out(previous, source, room.x, item, cx) // P3(panels-w2): pn.F33
     }
 
     /// Every tile gets the grid's caption place, detail line and actions' place, the card look, and its row's rename

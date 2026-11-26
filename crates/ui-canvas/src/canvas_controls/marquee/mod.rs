@@ -129,6 +129,18 @@ pub struct Marquee {
 }
 
 impl Marquee {
+    /// Paints the complete control in the supplied canvas space and scoped component style.
+    #[allow(dead_code)] // P3(canvas-w9): cv.F30
+    pub(crate) fn paint_in(
+        &self,
+        painter: &crate::primitives::ContentPainterCx<'_>,
+        space: &crate::canvas::CanvasSpace,
+        style: &crate::style::StyleCx<'_>,
+    ) {
+        let _ = (painter, space, style);
+        todo!("cv.F30")
+    }
+
     /// A marquee named `label` over `shape`.
     pub fn new(label: impl Into<Label>, shape: MarqueeShape) -> Self {
         Marquee { common: Common::new(), shape, look: MarqueeLook::Ants, value: None }.label(label)
