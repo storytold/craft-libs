@@ -604,6 +604,30 @@ fn drag(frames: &mut Frames, from: Pos2, to: Pos2, show: &mut impl FnMut(&mut Ui
     frames.idle(1, &mut *show);
 }
 
+/// The close button keeps clicks while passing a drag to the tab strip.
+#[trial]
+fn dragging_a_tab_from_its_close_button_reorders_without_closing() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = RefCell::new(Vec::new());
+    let tabs = [DocumentTab::new(0_usize, "One"), DocumentTab::new(1, "Two")];
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).reorderable(true).show(ui);
+        seen.borrow_mut().extend(out.events);
+    };
+    frames.idle(2, &mut show);
+    let tree = frames.tree();
+    let from = close_rect(&tree, "One").center();
+    let last = tab_rect(&tree, "Two");
+    drag(&mut frames, from, Pos2::new(last.right() - 2.0, last.center().y), &mut show);
+    assert!(
+        seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::Reordered { documents, .. } if documents == &[0])),
+        "the drag reorders the tab: {:?}",
+        seen.borrow()
+    );
+    assert!(!seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::CloseRequested(_))), "a drag does not close the tab");
+}
+
 /// A document tab that does not move keeps its place: a drag of it reorders nothing, a drag of another tab past it
 /// reorders nothing, and a drag of another tab that leaves it where it is still reorders.
 #[trial]
