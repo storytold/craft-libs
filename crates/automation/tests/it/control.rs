@@ -362,6 +362,24 @@ fn authenticated(addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>) {
     (stream, reader)
 }
 
+/// A complete request at the byte limit reaches the app and receives its reply.
+#[trial]
+fn a_request_at_the_limit_is_served() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let (mut stream, mut reader) = authenticated(server.addr);
+    let prefix = r#"{"id":2,"method":"test.ping","params":{"padding":""#;
+    let suffix = "\"}}\n";
+    let padding = "x".repeat(MAX_REQUEST_BYTES - prefix.len() - suffix.len());
+    let line = format!("{prefix}{padding}{suffix}");
+    assert_eq!(line.len(), MAX_REQUEST_BYTES);
+    stream.write_all(line.as_bytes()).expect("written");
+    let reply = read_json(&mut reader).expect("reply");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"], "pong");
+    handler.join().expect("handler");
+}
+
 /// A reply over `MAX_RESPONSE_BYTES` becomes an error reply with the request's id on its own line, and the next
 /// request on the connection is still served.
 #[trial]

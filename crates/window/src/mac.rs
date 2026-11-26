@@ -210,9 +210,20 @@ pub fn set_movable(movable: bool, applied: &mut Option<bool>) {
 /// Orders every visible or minimised app window to the front without activating the app. Returns whether it did: on
 /// macOS with `appkit`, on the main thread; `false` off the main thread and elsewhere.
 pub fn order_front_without_activating() -> bool {
-    // owed by platform-w2: pf.C4a (the pilot app batch reaches it; the owner writes the AppKit body, this answers
-    // the documented `false` everywhere until then)
-    false
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        let Some(mtm) = MainThreadMarker::new() else { return false };
+        for window in NSApplication::sharedApplication(mtm).windows().iter() {
+            if window.isVisible() || window.isMiniaturized() {
+                window.orderFrontRegardless();
+            }
+        }
+        true
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    { false }
 }
 
 /// Sets the opacity (1 is opaque) of the AppKit windows titled `title`. egui has no viewport command for it, and a

@@ -4627,10 +4627,12 @@ dependencies = [
  "craft-window",
  "eframe",
  "egui",
+ "log",
  "raw-window-handle",
  "serde",
  "serde_json",
  "web-time",
+ "winit",
 ]
 
 [[package]]
