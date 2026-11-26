@@ -36,8 +36,8 @@ use craft_theme::{Srgba, TypeRole};
 use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, Entry, ListDrag, NoValue, OpenChange, Outcome,
-    Pattern, Props as _, ReorderMove, Show as _, ShowContainer as _, Sizing, clicked,
+    Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, Entry, ListDrag, NoValue,
+    OpenChange, Outcome, Pattern, Props as _, ReorderMove, Show as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -52,6 +52,10 @@ use craft_ui::tile_grid::{TileBadge, TileStatus, TileZoom, ZoomStep};
 use egui::{Id, Pos2, Response, Ui, Vec2};
 
 use super::freebin::{FreeBinMove, FreePlacement, FreeformCard};
+
+fn key(prefix: Option<&str>, part: &str) -> Option<Arc<str>> {
+    prefix.map(|prefix| craft_ui::runtime::access::part_key(prefix, part))
+}
 
 /// The default zoom: the card thumbnail.
 const ZOOM_DEFAULT: f64 = 1.0;
@@ -85,7 +89,7 @@ pub enum BinEntry<K> {
 pub struct BinItem {
     /// Its name.
     pub name: String,
-    /// The item's kind glyph (video, audio, sequence); bins show the folder.
+    /// The item's kind glyph (video, audio, sequence); bins show it, or a folder when absent.
     pub icon: Option<IconId>,
     /// The label chip's colour (the app's).
     pub label_color: Option<Srgba>,
@@ -101,6 +105,7 @@ pub struct BinItem {
     /// The tooltip of the status mark and of the tile: the status words alone when `None`.
     pub status_tip: Option<Label>,
     /// The app's name for `label_color`: the colour-label chip's name in the List view and the tile's label name.
+    /// Hosts setting the colour also set this name for screen readers.
     pub label_name: Option<Label>,
 }
 
@@ -418,6 +423,15 @@ pub(super) struct ViewIn<'a, K: TextureKey, M: ?Sized> {
     pub stack: Option<bool>,
     /// The Freeform view's drag in progress, as its last pass reported it.
     pub moving: Option<FreeBinMove<K>>,
+    pub open_how: Option<&'a dyn Fn(craft_keymap::Mods) -> OpenHow>,
+    pub payload: Option<DragPayload>,
+    pub header_commands: &'a [CommandRef],
+    pub list_thumb_zoom: bool,
+    pub grid: Option<f32>,
+    pub placement: FreePlacement,
+    pub prefix: Option<&'a str>,
+    pub item_key: Option<&'a dyn Fn(&K) -> String>,
+    pub reveal: Option<K>,
 }
 
 /// What a view reported.
@@ -483,6 +497,17 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     snap: Option<f32>,
     zoom_range: (f64, f64),
     rename: Option<K>,
+    root_label: Option<Label>,
+    search_actions: Vec<(IconId, CommandRef)>,
+    open_how: Option<Box<dyn Fn(craft_keymap::Mods) -> OpenHow + 'a>>,
+    payload: Option<DragPayload>,
+    header_commands: Vec<CommandRef>,
+    list_thumb_zoom: bool,
+    grid: Option<f32>,
+    placement: FreePlacement,
+    prefix: Option<Arc<str>>,
+    item_key: Option<Box<dyn Fn(&K) -> String + 'a>>,
+    reveal: Option<K>,
 }
 
 impl<'a, K, M> MediaBin<'a, K, M>
@@ -506,6 +531,17 @@ where
             snap: None,
             zoom_range: (ZOOM_MIN, ZOOM_MAX),
             rename: None,
+            root_label: None,
+            search_actions: Vec::new(),
+            open_how: None,
+            payload: None,
+            header_commands: Vec::new(),
+            list_thumb_zoom: false,
+            grid: None,
+            placement: FreePlacement::View,
+            prefix: None,
+            item_key: None,
+            reveal: None,
         }
     }
 
@@ -542,6 +578,7 @@ where
     /// The host's footer buttons, placed from the end edge as `FooterBar::actions` places them, after New Bin: the
     /// first given sits next to New Bin. An action that takes drops reports
     /// `FooterDrop` with the dragged keys when it was built with `accepts_drops::<ListDrag<K>>`.
+    /// Hosts key their actions as `button.<id>`.
     pub fn footer_actions(mut self, actions: impl IntoIterator<Item = FooterAction>) -> Self {
         self.actions = actions.into_iter().collect();
         self
@@ -573,71 +610,71 @@ where
     }
 
     /// The breadcrumb's root crumb; without it the words' root.
-    pub fn root_label(self, label: impl Into<Label>) -> Self {
-        let _ = (self, label);
-        todo!("pj.P18")
+    pub fn root_label(mut self, label: impl Into<Label>) -> Self {
+        self.root_label = Some(label.into());
+        self
     }
 
     /// One icon button per action after the search field, before the count: name, enabled state and chord come from
     /// the command.
-    pub fn search_actions(self, actions: impl IntoIterator<Item = (IconId, CommandRef)>) -> Self {
-        let _ = (self, actions);
-        todo!("pj.P19")
+    pub fn search_actions(mut self, actions: impl IntoIterator<Item = (IconId, CommandRef)>) -> Self {
+        self.search_actions = actions.into_iter().collect();
+        self
     }
 
     /// How Enter or a double click on a bin opens it, from the modifiers held. Without a rule: Cmd/Ctrl a new window,
     /// Shift or Alt a new tab, else in place.
-    pub fn open_how(self, rule: impl Fn(craft_keymap::Mods) -> OpenHow + 'a) -> Self {
-        let _ = (self, rule);
-        todo!("pj.P20")
+    pub fn open_how(mut self, rule: impl Fn(craft_keymap::Mods) -> OpenHow + 'a) -> Self {
+        self.open_how = Some(Box::new(rule));
+        self
     }
 
     /// Starts a row drag with the payload `map` makes of the bin's own drag, beside the `ListDrag` the bin's drops take.
-    pub fn drag_payload<P: Send + Sync + 'static>(self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
-        let _ = (self, map);
-        todo!("pj.P21")
+    pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
+        self.payload = Some(DragPayload::new(map));
+        self
     }
 
     /// Commands the List view's header menu lists.
-    pub fn header_commands(self, commands: Vec<CommandRef>) -> Self {
-        let _ = (self, commands);
-        todo!("pj.P22")
+    pub fn header_commands(mut self, commands: Vec<CommandRef>) -> Self {
+        self.header_commands = commands;
+        self
     }
 
     /// Whether the List view's thumbnails follow the zoom, and the footer zoom slider is enabled in that view.
-    pub fn list_thumb_zoom(self, on: bool) -> Self {
-        let _ = (self, on);
-        todo!("pj.P23")
+    pub fn list_thumb_zoom(mut self, on: bool) -> Self {
+        self.list_thumb_zoom = on;
+        self
     }
 
     /// The Freeform view's grid lines every `step` points.
-    pub fn freeform_grid(self, step: Option<f32>) -> Self {
-        let _ = (self, step);
-        todo!("pj.P24")
+    pub fn freeform_grid(mut self, step: Option<f32>) -> Self {
+        self.grid = step;
+        self
     }
 
     /// The units of the Freeform view's card positions.
-    pub fn freeform_placement(self, placement: FreePlacement) -> Self {
-        let _ = (self, placement);
-        todo!("pj.P24")
+    pub fn freeform_placement(mut self, placement: FreePlacement) -> Self {
+        self.placement = placement;
+        self
     }
 
     /// The prefix of every automation key the bin and its parts carry; without one no keys.
-    pub fn automation_prefix(self, prefix: impl Into<Arc<str>>) -> Self {
-        let _ = (self, prefix);
-        todo!("pj.P27")
+    pub fn automation_prefix(mut self, prefix: impl Into<Arc<str>>) -> Self {
+        self.prefix = Some(prefix.into());
+        self
     }
 
     /// The item key an item's or bin's automation key is built from.
-    pub fn item_key(self, key: impl Fn(&K) -> String + 'a) -> Self {
-        let _ = (self, key);
-        todo!("pj.P27")
+    pub fn item_key(mut self, key: impl Fn(&K) -> String + 'a) -> Self {
+        self.item_key = Some(Box::new(key));
+        self
     }
 
     /// Scrolls the item of `key` into view once, in whichever view shows.
-    pub fn reveal(self, key: Option<K>) -> Self {
-        let _ = (self, key);
-        todo!("pj.P36")
+    pub fn reveal(mut self, key: Option<K>) -> Self {
+        self.reveal = key;
+        self
     }
 }
 
@@ -697,7 +734,32 @@ where
 {
     /// Shows the panel across the available room and reports what happened.
     pub fn show(self, ui: &mut Ui) -> BinOutput<K> {
-        let MediaBin { label, state, model, selection, thumbnails, columns, hover_scrub, header, actions, freeform, snap, zoom_range, rename } = self;
+        let MediaBin {
+            label,
+            state,
+            model,
+            selection,
+            thumbnails,
+            columns,
+            hover_scrub,
+            header,
+            actions,
+            freeform,
+            snap,
+            zoom_range,
+            rename,
+            root_label,
+            search_actions,
+            open_how,
+            payload,
+            header_commands,
+            list_thumb_zoom,
+            grid,
+            placement,
+            prefix,
+            item_key,
+            reveal,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<BinWords>();
         let collator = env.collator();
@@ -759,30 +821,38 @@ where
             } else {
                 words.selected_of.fill(&[("selected", &env.format().integer(selected as u64)), ("total", &env.format().integer(total as u64))])
             };
-            let crumbs = crumbs_of(model, local.shown.as_ref(), &words.root.clone());
+            let crumbs = crumbs_of(model, local.shown.as_ref(), root_label.as_ref().unwrap_or(&words.root));
             let shown = local.shown.clone();
             let _ = Bar::new(Label::Empty, BarKind::Tool).rows(TWO_ROWS).show(ui, |ui, _| {
                 Row::new().fill_width().show(ui, |ui, _| {
-                    let up = IconButton::new(IconId::new("chevron_up")).label(words.up.clone()).enabled(shown.is_some()).show(ui);
+                    let up = IconButton::new(IconId::new("chevron_up")).label(words.up.clone()).enabled(shown.is_some());
+                    let up = if let Some(key) = key(prefix.as_deref(), "up") { up.automation_key(key) } else { up };
+                    let up = up.show(ui);
                     if clicked(&up) {
                         let to = shown.as_ref().and_then(|key| model.parent(key));
                         local.apply(&BinEvent::Navigate(to.clone()));
                         events.push(BinEvent::Navigate(to));
                     }
-                    if let Some(target) = BreadcrumbBar::new(words.path.clone(), &crumbs).show(ui).picked {
+                    let breadcrumb = BreadcrumbBar::new(words.path.clone(), &crumbs);
+                    let breadcrumb = if let Some(key) = key(prefix.as_deref(), "breadcrumb") { breadcrumb.automation_key(key) } else { breadcrumb };
+                    if let Some(target) = breadcrumb.show(ui).picked {
                         local.apply(&BinEvent::Navigate(target.clone()));
                         events.push(BinEvent::Navigate(target));
                     }
                 });
                 Row::new().fill_width().show(ui, |ui, _| {
                     let typed = local.search.clone();
-                    TextField::search(words.search.clone(), Bind::bound(&mut local.search))
+                    let search = TextField::search(words.search.clone(), Bind::bound(&mut local.search))
                         .placeholder(words.search.clone())
                         .drives(list_id)
-                        .sizing(Sizing::FillWidth)
-                        .show(ui);
+                        .sizing(Sizing::FillWidth);
+                    let search = if let Some(key) = key(prefix.as_deref(), "search") { search.automation_key(key) } else { search };
+                    search.show(ui);
                     if local.search != typed {
                         events.push(BinEvent::Search(local.search.clone()));
+                    }
+                    for (icon, command) in &search_actions {
+                        IconButton::command(icon.clone(), command.clone()).show(ui);
                     }
                     Text::new(count_text.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
                 });
@@ -815,6 +885,15 @@ where
                         scrub: scrub.clone(),
                         stack: restack,
                         moving: moving.clone(),
+                        open_how: open_how.as_deref(),
+                        payload: payload.clone(),
+                        header_commands: &header_commands,
+                        list_thumb_zoom,
+                        grid,
+                        placement,
+                        prefix: prefix.as_deref(),
+                        item_key: item_key.as_deref(),
+                        reveal: reveal.clone(),
                     };
                     match view {
                         BinView::List => list::list_view(ui, input),
@@ -863,7 +942,7 @@ where
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut local = cx.keep::<BinMemory<K>>().local.clone();
-            let events = footer::footer(ui, &local, &columns, &actions, &words, zoom);
+            let events = footer::footer(ui, &local, &columns, &actions, &words, zoom, list_thumb_zoom, prefix.as_deref());
             for event in &events {
                 local.apply(event);
             }

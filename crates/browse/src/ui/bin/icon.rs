@@ -45,13 +45,19 @@ where
 {
     let item = item_of(facts.model, key);
     let mut tile = Tile::new(item.name.clone()).status(item.status.clone());
+    if let Some(tip) = item.status_tip.clone() {
+        tile = tile.status_tip(tip);
+    }
     if let Some(color) = item.label_color {
-        tile = tile.label_color(color);
+        tile = tile.label_color(color).label_name(item.label_name.clone().unwrap_or_default());
     }
     for badge in item.badges {
         tile = tile.badge(badge);
     }
     if facts.model.is_bin(key) {
+        if let Some(icon) = item.icon {
+            tile = tile.icon(icon);
+        }
         return tile.folder();
     }
     if let Some(duration) = item.duration {
@@ -148,7 +154,26 @@ where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
-    let ViewIn { id, model, state, selection, held, thumbnails, words, collator, rename, hover_scrub, scrub, stack, .. } = input;
+    let ViewIn {
+        id,
+        model,
+        state,
+        selection,
+        held,
+        thumbnails,
+        words,
+        collator,
+        rename,
+        hover_scrub,
+        scrub,
+        stack,
+        open_how,
+        payload,
+        prefix,
+        item_key,
+        reveal,
+        ..
+    } = input;
     let (entries, user_order) = entries_of(model, state, collator);
     let searching = !state.search.trim().is_empty();
     let cards = Cards::new(model, entries);
@@ -181,7 +206,16 @@ where
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
-    let out = grid.show_items(ui, &cards, &mut |key, _| tile_of(&facts, key));
+    let grid = if let Some(payload) = payload { grid.carry(payload) } else { grid };
+    let grid = if let Some(key) = reveal { grid.reveal(key) } else { grid };
+    let out = grid.show_items(ui, &cards, &mut |key, _| {
+        let tile = tile_of(&facts, key);
+        if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
+            tile.automation_key(super::key(Some(prefix), &format!("{}.{}", if model.is_bin(key) { "bin" } else { "item" }, item_key(key))).unwrap())
+        } else {
+            tile
+        }
+    });
 
     let mut events: Vec<BinEvent<K>> = Vec::new();
     if let Some(drag) = craft_ui::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == id) {
@@ -190,7 +224,11 @@ where
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, open_how_of(mods.cmd, mods.shift || mods.alt))), // P3(project-w3): pj.P20
+            CollectionEvent::Activate(key) => {
+                events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
+            }
+            CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
+            CollectionEvent::EmptyActivated => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Reorder(edit) => events.extend(reorder_event(model, state.shown.as_ref(), searching, user_order, edit)),

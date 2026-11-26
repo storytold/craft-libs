@@ -1,6 +1,6 @@
 //! Stories of `FreeBin`.
 
-use super::{FreeBin, FreeformCard};
+use super::{FreeBin, FreePlacement, FreeformCard};
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_ui::contract::ShowCollection as _;
 use craft_ui::list::ThumbAspect;
@@ -64,4 +64,10 @@ fn free_bin_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(FreeBin<'static, usize>, covers = [One], drive = Drive::Never)]
 fn free_bin_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     bin(ui, FreeBin::new("Footage", &[]), 1)
+}
+
+#[story(FreeBin<'static, usize>, covers = [], drive = Drive::Never)]
+fn canvas_placement_with_grid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let cards = [FreeformCard::new(0, vec2(80.0, 80.0)), FreeformCard::new(1, vec2(300.0, 160.0))];
+    bin(ui, FreeBin::new("Canvas placement with grid", &cards).placement(FreePlacement::Canvas).grid(32.0).zoom(0.75), 2)
 }

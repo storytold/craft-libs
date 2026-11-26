@@ -1,14 +1,14 @@
 //! The free bin: the flow of unplaced cards.
 
-use craft_behavior::{DisplayOrder, ItemSource};
-use craft_browse::ui::freebin::{FreeBin, FreeBinMove, FreeformCard};
-use craft_ui::contract::{Props as _, ShowCollection as _};
+use craft_behavior::{DisplayOrder, GesturePhase, ItemSource, Selection};
+use craft_browse::ui::freebin::{FreeBin, FreeBinMove, FreePlacement, FreeformCard};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _};
 use craft_ui::list::ThumbAspect;
 use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, input, pointer, trial};
 use craft_ui::tile_grid::Tile;
-use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use std::cell::{Cell, RefCell};
 
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
 const VIEW: Vec2 = offset(700.0, 400.0);
@@ -45,6 +45,10 @@ struct Scene {
     cards: RefCell<Vec<FreeformCard<usize>>>,
     moving: RefCell<Option<FreeBinMove<usize>>>,
     rects: RefCell<Vec<(usize, Rect)>>,
+    selection: RefCell<Selection<usize>>,
+    phases: RefCell<Vec<GesturePhase>>,
+    moves: RefCell<Vec<(usize, Vec2)>>,
+    placement: FreePlacement,
 }
 
 impl Scene {
@@ -64,7 +68,13 @@ fn card(key: usize) -> Tile<'static> {
 fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
     in_region(ui, region, |ui| {
         let cards = scene.cards.borrow().clone();
-        let mut bin = FreeBin::new("Clips", &cards).id_salt("bin").zoom(ZOOM).drop_into(|key| *key == 1);
+        let mut selection = scene.selection.borrow_mut();
+        let mut bin = FreeBin::new("Clips", &cards)
+            .id_salt("bin")
+            .zoom(ZOOM)
+            .placement(scene.placement)
+            .selection(Bind::bound(&mut *selection))
+            .drop_into(|key| *key == 1);
         if let Some(live) = scene.moving.borrow().clone() {
             bin = bin.moving(live);
         }
@@ -75,6 +85,14 @@ fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
             card(*key)
         });
         *scene.moving.borrow_mut() = out.moving;
+        for event in &out.response.events {
+            if let CollectionEvent::Move(edit) = event {
+                if let Some(phase) = edit.phase() {
+                    scene.phases.borrow_mut().push(phase);
+                }
+            }
+        }
+        scene.moves.borrow_mut().extend(out.moved.iter().copied());
         for (key, pos) in &out.moved {
             let mut cards = scene.cards.borrow_mut();
             match cards.iter_mut().find(|held| held.key == *key) {
@@ -83,6 +101,85 @@ fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
             }
         }
     });
+}
+
+/// Stored and reported positions use the same units as the chosen placement.
+#[trial]
+fn canvas_placement_scales_positions_with_zoom() {
+    let start = offset(180.0, 120.0);
+    let by = offset(80.0, 40.0);
+    for (placement, scale) in [(FreePlacement::View, 1.0), (FreePlacement::Canvas, ZOOM)] {
+        let scene = Scene { placement, ..Scene::with_cards(vec![FreeformCard::new(0, start)]) };
+        let mut frames = Frames::new();
+        let discard = Cell::new(false);
+        let mut show = |ui: &mut Ui| {
+            show_bin(ui, 1, &scene, bin_region());
+            if discard.get() && ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("the release frame runs twice");
+            }
+        };
+        frames.idle(4, &mut show);
+        let rect = scene.rect(0);
+        assert!((rect.min - ORIGIN - start * scale).length() < 1.0, "{placement:?}: {rect:?}");
+        let from = rect.center();
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![pointer::press(from)], &mut show);
+        for step in 1..=4 {
+            frames.frame(vec![pointer::moved(from + by * (step as f32 / 4.0))], &mut show);
+        }
+        discard.set(true);
+        let passes = frames.frame(vec![pointer::release(from + by)], &mut show);
+        discard.set(false);
+        frames.idle(1, &mut show);
+        assert_eq!(passes, 2, "the release frame reruns");
+        assert_eq!(scene.moves.borrow().len(), 1, "the release applies in its own pass only");
+        let moved = scene.cards.borrow()[0].pos - start;
+        assert!((moved * scale - by).length() < 1.0, "{placement:?}: {moved:?}");
+    }
+}
+
+/// A sweep from empty space selects cards; the same movement from a card moves it.
+#[trial]
+fn a_marquee_selects_cards_and_moves_none() {
+    let scene = Scene::with_cards(vec![FreeformCard::new(0, offset(80.0, 80.0)), FreeformCard::new(1, offset(260.0, 80.0))]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_bin(ui, 2, &scene, bin_region());
+    frames.idle(4, &mut show);
+    let from = scene.rect(0).min - offset(10.0, 10.0);
+    let to = scene.rect(1).center();
+    pointer::drag(&mut frames, from, to - from, &mut show);
+    assert!(scene.selection.borrow().items.contains(&0) && scene.selection.borrow().items.contains(&1));
+    assert!(scene.moves.borrow().is_empty(), "a marquee commits no moves");
+    let from = scene.rect(0).center();
+    pointer::drag(&mut frames, from, offset(70.0, 50.0), &mut show);
+    assert!(!scene.moves.borrow().is_empty(), "a card drag commits a move");
+}
+
+/// Cancelling a live move restores its position and leaves the next drag usable.
+#[trial]
+fn escape_mid_move_puts_the_cards_back_and_the_next_move_works() {
+    let start = offset(100.0, 100.0);
+    let scene = Scene::with_cards(vec![FreeformCard::new(0, start)]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| show_bin(ui, 1, &scene, bin_region());
+    frames.idle(4, &mut show);
+    let from = scene.rect(0).center();
+    let by = offset(90.0, 60.0);
+    frames.frame(vec![pointer::moved(from)], &mut show);
+    frames.frame(vec![pointer::press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![pointer::moved(from + by * (step as f32 / 4.0))], &mut show);
+    }
+    assert!(scene.moving.borrow().is_some(), "the move is live");
+    frames.frame(vec![input::key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.frame(vec![pointer::release(from + by)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(scene.phases.borrow().contains(&GesturePhase::Cancel));
+    assert!(scene.moving.borrow().is_none());
+    assert_eq!(scene.cards.borrow()[0].pos, start);
+    assert!(scene.moves.borrow().is_empty());
+    pointer::drag(&mut frames, scene.rect(0).center(), by, &mut show);
+    assert_ne!(scene.cards.borrow()[0].pos, start);
 }
 
 fn bin_region() -> Rect {

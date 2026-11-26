@@ -2,7 +2,7 @@
 
 use craft_behavior::{ColumnKey, IconId};
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, Entry, ListDrag, PopupKind, RowAlign, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{Bind, ColumnSort, ColumnSpec, Entry, ListDrag, PopupKind, Props as _, RowAlign, Show as _, ShowContainer as _, Trigger};
 use craft_ui::layout_components::Row;
 use craft_ui::menu::Menu;
 use craft_ui::primitives::textures::TextureKey;
@@ -37,27 +37,36 @@ pub(super) fn footer<K: TextureKey>(
     actions: &[FooterAction],
     words: &BinWords,
     zoom: TileZoom,
+    list_thumb_zoom: bool,
+    prefix: Option<&str>,
 ) -> Vec<BinEvent<K>> {
     let mut events = Vec::new();
     let mut view = state.settings.view;
     let mut zoom_value = state.settings.zoom;
-    let mut all = vec![FooterAction::new(IconId::new("new_folder"), words.new_bin.clone())];
+    let mut all = vec![FooterAction::new(IconId::new("new_folder"), words.new_bin.clone()).key("button.file.newBin")];
     all.extend_from_slice(actions);
     let sort_at = (view != BinView::List).then(|| {
-        all.push(FooterAction::new(IconId::new("more"), words.sort_icons.clone()).popup(PopupKind::Menu));
+        all.push(FooterAction::new(IconId::new("more"), words.sort_icons.clone()).key("sortIcons").popup(PopupKind::Menu));
         all.len() - 1
     });
     let host = |at: usize| at.checked_sub(NEW_BIN + 1).filter(|action| *action < actions.len());
 
     let modes = [
-        Entry::new(BinView::List, words.list_view.clone()).icon(IconId::new("list")),
-        Entry::new(BinView::Icon, words.icon_view.clone()).icon(IconId::new("grid")),
-        Entry::new(BinView::Freeform, words.freeform_view.clone()).icon(IconId::new("layout_grid")),
+        Entry::new(BinView::List, words.list_view.clone()).icon(IconId::new("list")).key("List"),
+        Entry::new(BinView::Icon, words.icon_view.clone()).icon(IconId::new("grid")).key("Icon"),
+        Entry::new(BinView::Freeform, words.freeform_view.clone()).icon(IconId::new("layout_grid")).key("Freeform"),
     ];
     let row = Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
-        Segmented::new(words.views.clone(), Bind::bound(&mut view), &modes).show(ui);
-        let edit = ThumbnailSlider::new(words.thumb_size.clone(), Bind::bound(&mut zoom_value), zoom).show(ui);
-        (edit, FooterBar::actions(all.clone()).show_footer(ui))
+        let segmented = Segmented::new(words.views.clone(), Bind::bound(&mut view), &modes);
+        let segmented = if let Some(key) = super::key(prefix, "view") { segmented.automation_key(key) } else { segmented };
+        segmented.show(ui);
+        let slider =
+            ThumbnailSlider::new(words.thumb_size.clone(), Bind::bound(&mut zoom_value), zoom).enabled(view != BinView::List || list_thumb_zoom);
+        let slider = if let Some(key) = super::key(prefix, "iconSize") { slider.automation_key(key) } else { slider };
+        let edit = slider.show(ui);
+        let bar = FooterBar::actions(all.clone());
+        let bar = if let Some(prefix) = prefix { bar.automation_key(prefix.to_owned()) } else { bar };
+        (edit, bar.show_footer(ui))
     });
     let Some((edit, bar)) = row.inner else { return events };
     if view != state.settings.view {
@@ -79,13 +88,14 @@ pub(super) fn footer<K: TextureKey>(
     }
     if let Some(response) = sort_at.and_then(|at| bar.responses.get(at)) {
         let current = state.settings.icon_sort.as_ref();
-        let mut entries = vec![Entry::new(SortPick::UserOrder, words.user_order.clone()).checked(current.is_none())];
-        entries.extend(
-            sortable(columns, words).into_iter().map(|spec| {
-                Entry::new(SortPick::By(spec.key.clone()), spec.header.clone()).checked(current.is_some_and(|sort| sort.key == spec.key))
-            }),
-        );
-        match Menu::new(words.sort_icons.clone()).values().opened_by(response, Trigger::Press).pick(ui, &entries).picked {
+        let mut entries = vec![Entry::new(SortPick::UserOrder, words.user_order.clone()).key("userOrder").checked(current.is_none())];
+        entries.extend(sortable(columns, words).into_iter().map(|spec| {
+            let key = spec.key.as_str().map(str::to_owned).unwrap_or_else(|| spec.key.position().unwrap_or_default().to_string());
+            Entry::new(SortPick::By(spec.key.clone()), spec.header.clone()).key(key).checked(current.is_some_and(|sort| sort.key == spec.key))
+        }));
+        let menu = Menu::new(words.sort_icons.clone()).values().opened_by(response, Trigger::Press);
+        let menu = menu.rows_key(super::key(prefix, "sortIcons"));
+        match menu.pick(ui, &entries).picked {
             Some(SortPick::UserOrder) => events.push(BinEvent::IconSort(None)),
             Some(SortPick::By(key)) => {
                 let descending = current.is_some_and(|sort| sort.key == key && !sort.descending);

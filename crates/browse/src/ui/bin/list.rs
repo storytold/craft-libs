@@ -95,7 +95,27 @@ where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
-    let ViewIn { id, model, state, selection, held, thumbnails, columns, words, collator, rename, stack, .. } = input;
+    let ViewIn {
+        id,
+        model,
+        state,
+        selection,
+        held,
+        thumbnails,
+        columns,
+        words,
+        collator,
+        rename,
+        stack,
+        open_how,
+        payload,
+        header_commands,
+        list_thumb_zoom,
+        prefix,
+        item_key,
+        reveal,
+        ..
+    } = input;
     let searching = !state.search.trim().is_empty();
     let sort = state.settings.sort.clone();
     let user_order = sort.is_none() && !searching;
@@ -136,6 +156,11 @@ where
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
+    let table = if let Some(payload) = payload { table.carry(payload.clone()) } else { table };
+    let table = table.header_commands(header_commands.to_vec());
+    let table = if list_thumb_zoom { table.thumb_zoom(state.settings.zoom as f32) } else { table };
+    let table = if let Some(key) = reveal { table.reveal(key) } else { table };
+    let table = if let Some(key) = super::key(prefix, "list") { table.automation_key(key) } else { table };
     let out = table.show_items(ui, &rows, &mut |key, icx| {
         let row = &rows.0[icx.at];
         let item = item_of(model, key);
@@ -145,6 +170,15 @@ where
         }
         for column in &value_columns {
             line = line.cell(column.clone(), model.cell(key, column)).cell_muted(column.clone());
+            if let Some(color) = model.cell_swatch(key, column) {
+                line = line.cell_swatch(column.clone(), color);
+            }
+        }
+        if let Some(color) = item.label_color {
+            line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
+        }
+        if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
+            line = line.automation_key(super::key(Some(prefix), &format!("{}.{}", if row.group { "bin" } else { "item" }, item_key(key))).unwrap());
         }
         match thumbnails {
             Some((thumbs, source)) if !row.group && thumb != ThumbSize::None => {
@@ -152,7 +186,7 @@ where
                 line = line.thumb_aspect(thumb, ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, thumbs, source, &key));
             }
             _ => {
-                let glyph = if row.group { Some(IconId::new("folder")) } else { item.icon.clone() };
+                let glyph = item.icon.clone().or_else(|| row.group.then(|| IconId::new("folder")));
                 if let Some(glyph) = glyph {
                     line = line.icon(IconSpec::from(glyph));
                 }
@@ -161,6 +195,7 @@ where
         // The first trailing item added is the outermost: the status ends the name cell, the badges read in order
         // after the name.
         if let Some((glyph, text)) = status_mark(&item.status, &tile_words) {
+            let text = item.status_tip.clone().unwrap_or(text);
             line = line.tone(Tone::Bad).trailing_tone(Tone::Bad).optional(text.clone()).trailing_icon(IconSpec::from(IconId::new(glyph)), text);
         }
         for badge in item.badges.iter().rev() {
@@ -180,7 +215,11 @@ where
     for event in out.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, open_how_of(mods.cmd, mods.shift || mods.alt))), // P3(project-w3): pj.P20
+            CollectionEvent::Activate(key) => {
+                events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
+            }
+            CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
+            CollectionEvent::EmptyActivated => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Open(change) if change.all => {

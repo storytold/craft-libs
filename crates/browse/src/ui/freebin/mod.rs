@@ -14,11 +14,12 @@ use std::rc::Rc;
 
 use craft_behavior::{GesturePhase, ItemSource, Metrics, Selection};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropAt, DropKind,
-    DropMark, DropPlace, DropTarget, EditResponse, ListDrag, NoValue, Outcome, PartsCx, Pointer as _, Props as _, Role, RowState, SelectMode,
-    Show as _, Sizing,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragPayload, DropAt,
+    DropKind, DropMark, DropPlace, DropTarget, EditResponse, ListDrag, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState,
+    SelectMode, Show as _, Sizing,
 };
 use craft_ui::primitives::textures::TextureKey;
+use craft_ui::primitives::{GridInk, GridLines};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::tile_grid::{Around, CaptionPlace, Tile, TilePartEvent};
@@ -41,7 +42,7 @@ pub enum FreePlacement {
 pub struct FreeformCard<K> {
     /// The item or bin.
     pub key: K,
-    /// Its top-left corner in the view, in points, counted from the reading start edge.
+    /// Its top-left corner from the reading start edge, in view points or canvas units according to the placement.
     pub pos: Vec2,
     /// The stack it belongs to: the cards of one stack move together.
     pub stack: Option<u32>,
@@ -146,11 +147,9 @@ pub struct FreeBin<'a, K: TextureKey + 'static> {
     snap: Option<f32>,
     /// The units of the stored positions.
     #[prop]
-    #[allow(dead_code)] // P3(project-w3): pj.P28
     placement: FreePlacement,
     /// Grid lines every step, `step × zoom` points under [`FreePlacement::Canvas`], behind the cards.
     #[prop(quantity = "grid step")]
-    #[allow(dead_code)] // P3(project-w3): pj.P29
     grid: Option<f32>,
     /// Every card is placed by the flow, whatever the host stores.
     #[prop]
@@ -208,10 +207,17 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
         self
     }
 
+    /// Adds a payload to a card drag.
+    pub fn carry(mut self, payload: DragPayload) -> Self {
+        self.items = self.items.carry(payload);
+        self
+    }
+
     /// The layout of this pass: every card at its stored place, else in the next cell of the flow, shifted by the drag
     /// in progress. Rects count from the screen's left, so a right-to-left view mirrors the positions.
     fn laid_out(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> craft_behavior::FreeLayout {
         let style = FreeBinStyle::build(cx);
+        let scale = self.position_scale();
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
         let cell = style.card(style.thumb * self.zoom.max(f32::EPSILON), aspect);
         let columns = (((width - style.gap) / (cell.x + style.gap)).floor() as usize).max(1);
@@ -219,7 +225,7 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
             if self.flow_all { HashMap::new() } else { self.cards.iter().map(|card| (&card.key, card)).collect() };
         let rtl = cx.direction.is_rtl();
         // A card without a place takes the next cell of the flow that no placed card covers (Finder).
-        let occupied: Vec<Rect> = stored.values().map(|card| Rect::from_min_size(pos2(card.pos.x, card.pos.y), cell)).collect();
+        let occupied: Vec<Rect> = stored.values().map(|card| Rect::from_min_size(pos2(card.pos.x * scale, card.pos.y * scale), cell)).collect();
         let flow_cell = |place: usize| {
             vec2(style.gap + (place % columns) as f32 * (cell.x + style.gap), style.gap + (place / columns) as f32 * (cell.y + style.gap))
         };
@@ -230,7 +236,7 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
             let key = source.key(at);
             let card = stored.get(&key).copied();
             let pos = match card {
-                Some(card) => card.pos,
+                Some(card) => card.pos * scale,
                 None => loop {
                     let at = flow_cell(next_cell);
                     next_cell += 1;
@@ -240,12 +246,12 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
                 },
             };
             let shown = match &self.moving {
-                Some(live) if live.keys.contains(&key) => pos + live.by,
+                Some(live) if live.keys.contains(&key) => pos + live.by * scale,
                 _ => pos,
             };
             let x = if rtl { width - shown.x - cell.x } else { shown.x };
             rects.push(Rect::from_min_size(pos2(x, shown.y), cell));
-            slots.push(Slot { key, pos, stack: card.and_then(|card| card.stack) });
+            slots.push(Slot { key, pos: pos / scale, stack: card.and_then(|card| card.stack) });
         }
         *self.slots.borrow_mut() = slots;
         craft_behavior::FreeLayout::new(rects)
@@ -262,13 +268,30 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
     /// and the rest keep their distance from it. Positions count from the reading start edge, so a right-to-left
     /// view flips the horizontal offset.
     fn displacement(&self, grabbed: Vec2, raw: Vec2, rtl: bool) -> Vec2 {
-        let by = if rtl { vec2(-raw.x, raw.y) } else { raw };
+        let by = if rtl { vec2(-raw.x, raw.y) } else { raw } / self.position_scale();
+        // A click without travel must not snap an off-grid card.
+        if by == Vec2::ZERO {
+            return by;
+        }
         match self.snap {
             Some(step) if step > 0.0 => {
                 let target = grabbed + by;
                 vec2((target.x / step).round() * step, (target.y / step).round() * step) - grabbed
             }
             _ => by,
+        }
+    }
+
+    fn position_scale(&self) -> f32 {
+        match self.placement {
+            FreePlacement::View => 1.0,
+            FreePlacement::Canvas => {
+                if self.zoom.is_finite() {
+                    self.zoom.max(f32::EPSILON)
+                } else {
+                    1.0
+                }
+            }
         }
     }
 }
@@ -329,6 +352,14 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
         FreeBinStyle::build(cx)
     }
 
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(step) = self.grid.filter(|step| step.is_finite() && *step > 0.0) {
+            let spacing = Vec2::splat(step * self.position_scale());
+            let grid = GridLines::screen(cx.rect, spacing, cx.rect, ui.content_painter(cx).painter.ctx().pixels_per_point());
+            ui.content_painter(cx).grid_lines(&grid, &GridInk::new());
+        }
+    }
+
     /// The rects of the cards that take a foreign drop.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         self.takers.clear();
@@ -383,6 +414,8 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
         FreeBinOutput { response, moving, moved, dropped_on_background: self.background }
     }
 }
+
+impl<K: TextureKey> craft_ui::contract::ContentPainter for FreeBin<'_, K> {}
 
 impl<K: TextureKey> Collection for FreeBin<'_, K> {
     type Key = K;

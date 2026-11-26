@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use craft_behavior::ColumnKey;
 use craft_behavior::keyed;
-use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView};
+use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView, OpenHow};
 use craft_browse::ui::{BinEvent, BinState, MediaBin};
 use craft_ui::contract::{Bind, ListDrag, ShowCollection as _};
 use craft_ui::list::{List, ListRow};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::tile_grid::{TileStatus, TileWords};
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
 
 /// Bin 1 holds the bin 3 and the item 10; bin 2 holds the item 20.
 struct Project;
@@ -112,6 +112,9 @@ impl BinModel<u32> for Statuses {
             2 => ("Broken.mov".to_owned(), TileStatus::Failed),
             _ => ("Fine.mov".to_owned(), TileStatus::Normal),
         };
+        if *key == 1 {
+            item.status_tip = Some("Media is unavailable".into());
+        }
     }
 
     fn cell(&self, _: &u32, _: &ColumnKey) -> String {
@@ -145,10 +148,47 @@ fn the_list_view_names_an_items_status() {
         let row = fixture.by_label(name).unwrap_or_else(|| panic!("the row {name}"));
         fixture.tree().description_of(row.node).unwrap_or_default().to_owned()
     };
-    for (name, status) in [("Gone.mov", words.offline.as_str()), ("Broken.mov", words.failed.as_str())] {
+    for (name, status) in [("Gone.mov", "Media is unavailable"), ("Broken.mov", words.failed.as_str())] {
         let text = described(name);
         assert!(text.contains(status), "{name} is described as {text:?}, without {status:?}");
     }
     let fine = described("Fine.mov");
     assert!(!fine.contains(words.offline.as_str()) && !fine.contains(words.failed.as_str()), "Fine.mov is described as {fine:?}");
+}
+
+/// Both activation paths use the host's rule, or the platform modifier rule when none is supplied.
+#[trial]
+fn a_bin_opens_as_the_host_rule_says() {
+    for (view, enter, custom, mods, expected) in [
+        (BinView::List, true, true, Modifiers::NONE, OpenHow::NewTab),
+        (BinView::Icon, false, true, Modifiers::SHIFT, OpenHow::NewWindow),
+        (BinView::Freeform, true, true, Modifiers::NONE, OpenHow::NewTab),
+        (BinView::List, true, false, Modifiers::NONE, OpenHow::InPlace),
+        (BinView::List, true, false, Modifiers::SHIFT, OpenHow::NewTab),
+        (BinView::List, true, false, Modifiers::COMMAND, OpenHow::NewWindow),
+    ] {
+        let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+        let events = seen.clone();
+        let mut state = BinState::<u32>::default();
+        state.settings.view = view;
+        let mut fixture = Fixture::new(move |ui| {
+            let bin = MediaBin::new("Project", Bind::bound(&mut state), &Project);
+            let bin = if custom { bin.open_how(|mods| if mods.shift { OpenHow::NewWindow } else { OpenHow::NewTab }) } else { bin };
+            events.borrow_mut().extend(bin.show(ui).events);
+        });
+        fixture.room(vec2(600.0, 400.0)).settle();
+        let at = fixture.by_label("Footage").expect("the bin").center();
+        if enter {
+            fixture.click_at(at);
+            seen.borrow_mut().clear();
+            fixture.key(Key::Enter, mods);
+        } else {
+            fixture.hold(mods).click_at(at).click_at(at);
+        }
+        assert!(
+            seen.borrow().iter().any(|event| matches!(event, BinEvent::OpenBin { key: 1, how, .. } if *how == expected)),
+            "{view:?}, enter={enter}, custom={custom}, {mods:?}: {:?}",
+            seen.borrow()
+        );
+    }
 }

@@ -28,7 +28,27 @@ where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
-    let ViewIn { id, model, state, selection, thumbnails, words, collator, rename, hover_scrub, scrub, moving, .. } = input;
+    let ViewIn {
+        id,
+        model,
+        state,
+        selection,
+        thumbnails,
+        words,
+        collator,
+        rename,
+        hover_scrub,
+        scrub,
+        moving,
+        open_how,
+        payload,
+        grid,
+        placement,
+        prefix,
+        item_key,
+        reveal,
+        ..
+    } = input;
     let (entries, _) = entries_of(model, state, collator);
     let searching = !state.search.trim().is_empty();
     let shown = Cards::new(model, entries);
@@ -44,6 +64,7 @@ where
         .select(SelectMode::Multi)
         .selection(selection)
         .zoom(state.settings.zoom as f32)
+        .placement(placement)
         .aspect(ASPECT)
         .flow_all(searching)
         .drop_into(drop_into)
@@ -52,9 +73,18 @@ where
         .rows_stamp(stamp_of(state.shown.as_ref(), &state.search, state.settings.icon_sort.as_ref()))
         .empty(empty);
     let bin = if let Some(step) = snap { bin.snap(step) } else { bin };
+    let bin = if let Some(step) = grid { bin.grid(step) } else { bin };
+    let bin = if let Some(payload) = payload { bin.carry(payload) } else { bin };
+    let bin = if let Some(key) = reveal { bin.reveal(key) } else { bin };
+    let bin = if let Some(key) = super::key(prefix, "freeform") { bin.automation_key(key) } else { bin };
     let bin = if let Some(live) = moving { bin.moving(live) } else { bin };
     let out = bin.show_items(ui, &shown, &mut |key, _| {
         let tile = tile_of(&facts, key);
+        let tile = if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
+            tile.automation_key(super::key(Some(prefix), &format!("{}.{}", if model.is_bin(key) { "bin" } else { "item" }, item_key(key))).unwrap())
+        } else {
+            tile
+        };
         match stack_led_by(cards, key) {
             Some(count) => tile.stack(count),
             None => tile,
@@ -68,7 +98,11 @@ where
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, open_how_of(mods.cmd, mods.shift || mods.alt))), // P3(project-w3): pj.P20
+            CollectionEvent::Activate(key) => {
+                events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
+            }
+            CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
+            CollectionEvent::EmptyActivated => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Dropped { at, payload, .. } => {

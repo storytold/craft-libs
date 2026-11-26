@@ -52,3 +52,18 @@ fn a_keyed_entry_names_its_node_under_the_components_key() {
     assert_eq!(pdf.len(), 1, "a submenu's row is keyed under the menu it opens from");
     assert_eq!(fixture.tree().name_of(pdf[0]), Some("PDF"));
 }
+
+/// A popup may key its entries under its opener without duplicating the opener's key.
+#[trial]
+fn menu_rows_use_the_opener_key_without_keying_the_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Sort").automation_key("sort").show(ui);
+        let entries = [Entry::new(1_u8, "Name").key("name")];
+        Menu::new("Sort menu").rows_key(Some("sort".into())).opened_by(&opener, Trigger::Click).pick(ui, &entries);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Sort").expect("the opener");
+    fixture.click(&opener).settle();
+    assert_eq!(fixture.tree().find_key("sort").len(), 1);
+    assert_eq!(fixture.tree().find_key("sort.name").len(), 1);
+}

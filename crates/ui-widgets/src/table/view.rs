@@ -6,8 +6,8 @@ use super::words::TableWords;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnCommands, ColumnLayout, ColumnRequest, ColumnSpec, Common, Component,
-    ContainerProps, Cx, DropKind, EditResponse, Hosted, HostedKey, Hosting, ListDrag, OverlayUi, Overlays as _, PaintUi, Props as _, Role, RowState,
-    SelectMode, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    ContainerProps, Cx, DragPayload, DropKind, EditResponse, Hosted, HostedKey, Hosting, ListDrag, OverlayUi, Overlays as _, PaintUi, Props as _,
+    Role, RowState, SelectMode, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::Divider;
 use crate::list::{DropTest, ListRow, RowEvent, RowTest, RowText};
@@ -125,6 +125,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
     pub fn header_field<C: crate::contract::Show + 'a>(mut self, column: ColumnKey, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.header_fields.retain(|(held, _)| *held != column);
         self.header_fields.push((column, Some(Box::new(Hosting::new(field, output)))));
+        self
+    }
+
+    /// Adds a payload to a row drag.
+    pub fn carry(mut self, payload: DragPayload) -> Self {
+        self.items = self.items.carry(payload);
         self
     }
 
