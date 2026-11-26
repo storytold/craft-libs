@@ -317,7 +317,7 @@ impl<P> Target<'_, P> {
     }
 
     /// The mark the ghost layer paints for `preview`, the shapes the view draws over the panes and the bands' parts.
-    fn shown(&self, preview: &DropPreview, hover: &DropHover<'_, P>, lane_left: f32) -> (DropMark, Vec<DropShape>, Vec<Arc<str>>) {
+    fn shown(&self, preview: &DropPreview, hover: &DropHover<'_, P>, lane_left: f32) -> (DropMark, Vec<DropShape>, Vec<(Arc<str>, Rect)>) {
         // Where a preview names a track no row shows, the mark falls back to the insertion line under the pointer.
         let fallback = || {
             let [from, to] = self.line_at((self.area, lane_left), hover.at);
@@ -341,7 +341,7 @@ impl<P> Target<'_, P> {
                         text: band.tag.as_ref().map(|tag| tag.as_str().to_owned()),
                     })
                     .collect();
-                (mark, shapes, bands.iter().map(|band| Arc::clone(&band.part)).collect())
+                (mark, shapes, placed.iter().map(|(rect, band)| (Arc::clone(&band.part), *rect)).collect())
             }
             DropPreview::Outline { track, range } => {
                 let mark =

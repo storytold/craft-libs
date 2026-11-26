@@ -239,7 +239,7 @@ pub struct Overlay {
     /// The tip of the running gesture and where it stands.
     tip: RefCell<Option<(String, Pos2)>>,
     /// The hovering drop's shapes and the parts of its bands.
-    drop: RefCell<(Vec<DropShape>, Vec<Arc<str>>)>,
+    drop: RefCell<(Vec<DropShape>, Vec<(Arc<str>, Rect)>)>,
 }
 
 impl Overlay {
@@ -265,13 +265,13 @@ impl Overlay {
     }
 
     /// A hovering drop shows `shapes` over the panes; `parts` are its bands' parts, which the view reports.
-    pub(crate) fn show_drop(&self, shapes: Vec<DropShape>, parts: Vec<Arc<str>>) {
+    pub(crate) fn show_drop(&self, shapes: Vec<DropShape>, parts: Vec<(Arc<str>, Rect)>) {
         *self.drop.borrow_mut() = (shapes, parts);
     }
 
     /// The parts of the hovering drop's bands (`DropBand::part`), in the order the rule gave them; empty with no drop
     /// hovering.
-    pub fn drop_parts(&self) -> Vec<Arc<str>> {
+    pub fn drop_parts(&self) -> Vec<(Arc<str>, Rect)> {
         self.drop.borrow().1.clone()
     }
 }
@@ -854,7 +854,7 @@ pub struct TimelineViewOutput {
     pub context_menu: bool,
     /// The parts of a hovering drop's bands (`DropBand::part`), each a hover part keyed `<timeline key>.<part>` for the
     /// control probe; empty with no drop hovering.
-    pub drop_parts: Vec<Arc<str>>,
+    pub drop_parts: Vec<(Arc<str>, Rect)>,
 }
 
 impl Deref for TimelineViewOutput {

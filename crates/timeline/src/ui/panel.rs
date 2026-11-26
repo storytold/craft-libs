@@ -234,6 +234,9 @@ pub struct TimelineOutput {
     pub axis: Option<TimeAxis>,
     /// The edge zones of this pass.
     pub zones: EdgeZones,
+    /// The bands a hovering drop or a running clip gesture shows (`DropBand::part`), each with the rect it covers; the
+    /// host registers them for its control probe. Empty with none showing.
+    pub drop_parts: Vec<(Arc<str>, Rect)>,
 }
 
 impl Outcome for TimelineOutput {
@@ -1549,7 +1552,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             };
             edits.push(TimelineEdit::ContextMenu { track, target: clip.map(ContextTarget::Clip), anchor, pointer: None });
         }
-        TimelineOutput { response: output.view.response, edits, toolbar, rows: shown_rows, axis: shown_axis, zones }
+        TimelineOutput { response: output.view.response, edits, toolbar, rows: shown_rows, axis: shown_axis, zones, drop_parts: output.drop_parts }
     }
 }
 
