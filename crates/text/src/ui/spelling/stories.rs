@@ -26,3 +26,21 @@ fn check_spelling_in_context(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn check_spelling_complete(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     data.value("complete", CheckSpellingDialog::new(Vec::new())).show(ui).into()
 }
+
+/// A repeated word offers Delete instead of Change.
+#[story(CheckSpellingDialog, covers = [], drive = Drive::Never)]
+fn check_spelling_repeated_word(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("dl.F15")
+}
+
+/// A document-wide check without the layer checkbox.
+#[story(CheckSpellingDialog, covers = [], drive = Drive::Never)]
+fn check_spelling_whole_document(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("dl.F16")
+}
+
+/// The modeless spelling dialog leaves the document editable.
+#[story(CheckSpellingDialog, covers = [], drive = Drive::Never)]
+fn check_spelling_modeless(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("dl.F18")
+}

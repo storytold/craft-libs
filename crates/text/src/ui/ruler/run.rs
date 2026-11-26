@@ -115,7 +115,8 @@ impl TextRuler<'_> {
             held.anchor = None;
         }
 
-        for item in RulerItem::all(&values) {
+        // P3(canvas-w3): cv.F16
+        for item in RulerItem::all(&values, self.model) {
             self.run_item(cx, &layout.g, step, &mut held, &text, item);
         }
         self.run_strip(cx, &layout.g, step, &mut held, &text, &values);
@@ -368,7 +369,8 @@ impl TextRuler<'_> {
             return;
         }
         let values = cx.value().cloned().unwrap_or_default();
-        for item in RulerItem::all(&values) {
+        // P3(canvas-w3): cv.F16
+        for item in RulerItem::all(&values, self.model) {
             if let Some(to) = cx.intents().take_set_value_at(item.part()) {
                 let (value, now) = moved(&values, item, to as f32, g.width);
                 cx.set(value);

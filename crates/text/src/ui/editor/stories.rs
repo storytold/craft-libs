@@ -370,3 +370,9 @@ fn editor_field_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn editor_masked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     as_field(ui, data, "hunter22", TextSelection::caret_at(8), Field { masked: true, ..Field::mode(EditorMode::FieldLine) })
 }
+
+/// Successive clicks select the caret, word, paragraph and all text.
+#[story(TextEditor<'static>, covers = [], drive = Drive::Never)]
+fn paragraph_click_runs(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("cv.F17")
+}

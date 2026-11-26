@@ -366,6 +366,8 @@ pub enum HyperlinkParts {
     All,
     /// Without the ScreenTip row.
     NoScreenTip,
+    /// The three targets, display text and ScreenTip, without Subject or Remove Link.
+    Basic,
 }
 
 impl HyperlinkDialog {
@@ -597,6 +599,17 @@ impl HyperlinkDialog {
 
 impl StackDialog for HyperlinkDialog {
     type Result = HyperlinkAnswer;
+
+    /// The dialog's visible fields for automation.
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        todo!("dl.F12")
+    }
+
+    /// Sets a visible field, refusing hidden fields and place indices outside the document.
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let _ = (field, value);
+        todo!("dl.F12")
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("hyperlink")

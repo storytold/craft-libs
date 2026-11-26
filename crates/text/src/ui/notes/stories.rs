@@ -52,3 +52,15 @@ fn read_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let notes = data.value("notes", speaker_notes());
     NotesEditor::new("Notes", notes).read_only(true).show(ui).response.into()
 }
+
+/// Flagged notes painted with the shared flag mark.
+#[story(NotesEditor<'static>, covers = [], drive = Drive::Never)]
+fn notes_flagged(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("pn.F11")
+}
+
+/// Empty read-only notes show the empty message.
+#[story(NotesEditor<'static>, covers = [], drive = Drive::Never)]
+fn notes_read_only_empty(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("ss.F9")
+}

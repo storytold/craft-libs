@@ -20,3 +20,9 @@ fn with_stops(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let _ = dialog.show(ui, &DialogStack::default());
     StoryOutput::default()
 }
+
+/// Text-box tab alignments without the Leader column.
+#[story(TabStopsDialog, covers = [], drive = Drive::Never)]
+fn tab_stops_basic(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("dl.F13")
+}

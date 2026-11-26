@@ -25,3 +25,9 @@ fn hyperlink_dialog_place_in_the_document(ui: &mut Ui, data: &mut StoryData) -> 
 fn hyperlink_dialog_no_screen_tip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     hosted(ui, data, (), || HyperlinkDialog::new(CurrentLink::None, Some("word".to_owned())).parts(HyperlinkParts::NoScreenTip))
 }
+
+/// The basic hyperlink parts retain the ScreenTip without Subject or Remove Link.
+#[story(HyperlinkDialog, covers = [], drive = Drive::Never)]
+fn hyperlink_basic(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("dl.F11")
+}

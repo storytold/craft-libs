@@ -85,6 +85,17 @@ pub const MAX_STOPS: usize = 64;
 /// The interval Set steps by when the document's is not a positive number: Word's 0.5 in.
 const FALLBACK_INTERVAL: f32 = 36.0;
 
+/// Which parts of the Tabs dialog show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TabStopsParts {
+    /// All alignments and the Leader column.
+    #[default]
+    All,
+    /// Text-box alignments without the Leader column, preserving existing stops.
+    Basic,
+}
+
 /// The Tabs dialog.
 ///
 /// - The stops are a `Table` (columns Position, Alignment, Leader; one Tab stop with the list keys and single
@@ -116,6 +127,13 @@ pub struct TabStopsDialog {
 }
 
 impl TabStopsDialog {
+    /// Chooses the dialog's parts; Basic uses the text-box ruler's alignments without leaders.
+    #[must_use]
+    pub fn parts(self, parts: TabStopsParts) -> Self {
+        let _ = parts;
+        todo!("dl.F13")
+    }
+
     /// The dialog over a paragraph's `stops` and the document's default interval (points).
     pub fn new(mut stops: Vec<TabStop>, default_interval: f32) -> Self {
         stops.retain(|stop| stop.position.is_finite());
@@ -306,6 +324,17 @@ impl TabStopsDialog {
 
 impl StackDialog for TabStopsDialog {
     type Result = TabStopsResult;
+
+    /// The stops, default interval and selected index for automation.
+    fn json_fields(&self) -> Option<serde_json::Value> {
+        todo!("dl.F14")
+    }
+
+    /// Sets a field; setting stops normalizes them, marks them edited and clears a refusal.
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        let _ = (field, value);
+        todo!("dl.F14")
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("tab-stops")
