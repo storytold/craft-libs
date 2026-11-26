@@ -104,11 +104,11 @@ pub struct OutlineStyle {
     gap: f32,
     /// The line colour of a faint outline.
     faint: StyleColor,
-    /// The line colour of a selection outline given a tone: the tone's ink. Wins over the host's colour.
+    /// The line colour of a selection outline given a tone: the tone's ink.
     tone: Option<StyleColor>,
 }
 
-fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
+fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
     let stroke = &cx.tokens.stroke;
     OutlineStyle {
         metrics: Metrics::new(),
@@ -120,7 +120,7 @@ fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
         dash: stroke.dash,
         gap: stroke.dash_gap,
         faint: cx.color(cx.tokens.color.overlay.grid),
-        tone: None,
+        tone: tone.map(|t| cx.tone(t)),
     }
 }
 
@@ -273,7 +273,7 @@ impl Component for HoverOutline {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: HoverOutlineStyleKey) -> OutlineStyle {
-        outline_style(cx)
+        outline_style(cx, None)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
@@ -397,15 +397,19 @@ impl SelectionOutline<'_> {
         self
     }
 
+    fn line_color(&self, style: &OutlineStyle) -> Option<DataColor> {
+        self.color.or(style.tone.map(|color| DataColor::new(color.egui())))
+    }
+
     /// The shapes of the paths, then of the key path, under `view`.
     fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for path in self.paths {
             for (mut points, closed) in path_runs(view, path) {
                 match self.look {
-                    SelectionOutlineLook::Solid => shapes.extend(run_shapes(style, points, closed, self.color, style.thin)),
+                    SelectionOutlineLook::Solid => shapes.extend(run_shapes(style, points, closed, self.line_color(style), style.thin)),
                     SelectionOutlineLook::Faint => {
-                        let color = self.color.map_or(style.line.egui(), |color| color.0);
+                        let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
                         let stroke = egui::Stroke::new(style.thin, color);
                         shapes.push(if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) });
                     }
@@ -413,7 +417,7 @@ impl SelectionOutline<'_> {
                         if closed {
                             points.extend(points.first().copied());
                         }
-                        let color = self.color.map_or(style.line.egui(), |color| color.0);
+                        let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
                         shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color));
                     }
                 }
@@ -421,7 +425,7 @@ impl SelectionOutline<'_> {
         }
         if let Some(key) = self.key {
             for (points, closed) in path_runs(view, key) {
-                shapes.extend(run_shapes(style, points, closed, self.color, style.medium));
+                shapes.extend(run_shapes(style, points, closed, self.line_color(style), style.medium));
             }
         }
         shapes
@@ -438,8 +442,8 @@ impl Component for SelectionOutline<'_> {
     type Style = OutlineStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: SelectionOutlineStyleKey) -> OutlineStyle {
-        outline_style(cx)
+    fn style(cx: &StyleCx<'_>, key: SelectionOutlineStyleKey) -> OutlineStyle {
+        outline_style(cx, key.tone)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
@@ -456,7 +460,7 @@ impl Component for SelectionOutline<'_> {
         let key = OutlineKey {
             revision,
             view,
-            color: self.color.map_or(style.line.egui(), |color| color.0),
+            color: self.line_color(&style).map_or(style.line.egui(), |color| color.0),
             look: self.look,
             has_key: self.key.is_some(),
             style,

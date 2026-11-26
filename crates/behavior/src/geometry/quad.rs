@@ -572,7 +572,8 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
             BoxState { quad, pivot: carry_pivot(q0, quad, c) }
         }
         BoxPart::Corner(_) | BoxPart::Edge(_) => {
-            scale_drag(g, p, mods, rules.min_side, rules.scale == ScaleRule::LargerAxis).unwrap_or(BoxState { quad: q0, pivot: c })
+            let about_pivot = (rules.scale_origin == ScaleOrigin::Reference) != mods.alt;
+            scale_drag(g, p, mods, about_pivot, rules.min_side, rules.scale == ScaleRule::LargerAxis).unwrap_or(BoxState { quad: q0, pivot: c })
         }
     }
 }
@@ -581,8 +582,9 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 /// homography), so rotated and skewed boxes scale along their axes. A proportional corner follows
 /// the pointer's projection on the diagonal, or the larger relative axis change when selected. Past the anchor
 /// the factor turns negative and the box flips. Each scaled side keeps at least `min_side`
-/// ([`scale_floor`]). `None` for a collapsed box.
-fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: bool) -> Option<BoxState> {
+/// ([`scale_floor`]). `about_pivot` selects the reference point as anchor. A click without a drag leaves the box
+/// unchanged. `None` for a collapsed box.
+fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f64, larger_axis: bool) -> Option<BoxState> {
     let p = match g.part {
         BoxPart::Corner(i) => g.quad0[usize::from(i) % 4] + (p - g.start),
         _ => p,
@@ -602,14 +604,14 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: boo
         BoxPart::Edge(2) => ((false, false), (false, true)),
         _ => ((true, false), (false, false)),
     };
-    // Each axis scales by `k` about an anchor: the opposite side, or with ⌥ the reference point.
+    // Each axis scales by `k` about the opposite side or the reference point.
     // The dragged side follows the pointer.
     let axis = |moving: (bool, bool), at: f64, pivot: f64| -> (f64, f64) {
         if !moving.0 && !moving.1 {
             return (0.5, 1.0);
         }
         let handle = if moving.0 { 0.0 } else { 1.0 };
-        let anchor = if mods.alt { pivot } else { 1.0 - handle };
+        let anchor = if about_pivot { pivot } else { 1.0 - handle };
         let d = handle - anchor;
         // A reference point on the dragged side leaves nothing to scale against.
         let k = if d.abs() > 1e-9 { (at - anchor) / d } else { 1.0 };
@@ -647,19 +649,19 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, min_side: f64, larger_axis: boo
         (ku, kv) = (k, k);
     } else if moves_u {
         // An edge sets its own axis' scale and the other axis follows by the same factor about
-        // the middle of the box (⌥: the reference point). Past the opposite edge only the dragged
+        // the middle of the box or the reference point. Past the opposite edge only the dragged
         // axis flips. The follower takes the factor too, so both floors bound it.
         ku = ku.max(lo_u.max(lo_v));
-        (av, kv) = (if mods.alt { pv } else { 0.5 }, ku.abs());
+        (av, kv) = (if about_pivot { pv } else { 0.5 }, ku.abs());
     } else {
         kv = kv.max(lo_u.max(lo_v));
-        (au, ku) = (if mods.alt { pu } else { 0.5 }, kv.abs());
+        (au, ku) = (if about_pivot { pu } else { 0.5 }, kv.abs());
     }
     let r = [au - au * ku, av - av * kv, au + (1.0 - au) * ku, av + (1.0 - av) * kv];
     let at = |a: f64, b: f64| h.apply(Point::new(a, b));
     let quad = [at(r[0], r[1]), at(r[2], r[1]), at(r[2], r[3]), at(r[0], r[3])];
-    // ⌥ scales about the reference point, so it stays put; otherwise it rides along.
-    let pivot = if mods.alt { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
+    // The reference point stays put when it is the anchor; otherwise it rides along.
+    let pivot = if about_pivot { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
     Some(BoxState { quad, pivot })
 }
 

@@ -377,6 +377,14 @@ fn the_input_methods_byte_counts_delete_the_characters_around_the_caret() {
     editor.fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes: 2, after_bytes: 3 })]).settle();
     assert_eq!(editor.text(), "xy", "two bytes before cover \"é\", three after cover \"€\"");
     assert_eq!(*editor.selection.borrow(), TextSelection::caret_at(1), "the caret stays between the neighbours");
+
+    let mut editor = session("aé😀z", None);
+    editor.focus();
+    *editor.selection.borrow_mut() = TextSelection::new(2, 1);
+    editor.fixture.settle();
+    editor.fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes: 1, after_bytes: 4 })]).settle();
+    assert_eq!(editor.text(), "éz", "surrounding deletion preserves the selected text");
+    assert_eq!(*editor.selection.borrow(), TextSelection::new(1, 0), "the caret stays before the anchor");
 }
 
 /// Cmd+. cancels a session with edits, though Esc commits (the default); while a composition is open it does nothing,

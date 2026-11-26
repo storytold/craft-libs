@@ -1,6 +1,7 @@
 //! The rules of the panels family: an inspector keys its controls by the target and shows the empty notice for no
 //! target.
 
+pub(crate) mod events;
 pub(crate) mod history;
 pub(crate) mod palette;
 pub(crate) mod tour;

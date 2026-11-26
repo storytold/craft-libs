@@ -122,7 +122,6 @@ impl<'a> Inspector<'a> {
     /// Shows the panel across the room offered and fills its body with `body`, or the empty notice.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> PanelOutput {
         let Inspector { label, target, icon, name, kind, empty, empty_action, strength, actions, menu } = self;
-        let _ = empty_action; // P3(graphics-w1): gr.C5
         let shown = target.is_some();
         let title = if shown { name.unwrap_or(label) } else { label };
         let mut panel = Panel::new(title).titled().strength(strength).actions(actions).labels(LabelScheme::Inspector).pad(Pad::None);
@@ -146,7 +145,11 @@ impl<'a> Inspector<'a> {
                 if shown {
                     body(ui, cx);
                 } else {
-                    Notice::new(Tone::Info, message.clone()).layout(NoticeLayout::Centred).show(ui);
+                    let mut notice = Notice::new(Tone::Info, message.clone()).layout(NoticeLayout::Centred);
+                    if let Some(action) = &empty_action {
+                        notice = notice.action(action.clone());
+                    }
+                    notice.show(ui);
                 }
             })
             .output

@@ -2,6 +2,7 @@
 
 use super::Inspector;
 use crate::contract::{Bind, Props as _, QuietHeader, Show as _, ShowContainer as _};
+use crate::notices::NoticeAction;
 use crate::primitives::IconSpec;
 use crate::runtime::env::with_env;
 use crate::sections::{HeaderStrength, Section, SectionStack};
@@ -91,4 +92,9 @@ fn inspector_quiet_title_heads(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Inspector<'static>, covers = [], drive = Drive::Never)]
 fn inspector_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Inspector::new("Properties").show(ui, |_, _| {}).into()
+}
+
+#[story(Inspector<'static>, covers = [], drive = Drive::Never)]
+fn inspector_empty_with_action(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Inspector::new("Properties").empty_action(NoticeAction::new("Create new graphic")).show(ui, |_, _| {}).into()
 }
