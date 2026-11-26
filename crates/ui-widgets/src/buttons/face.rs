@@ -72,9 +72,11 @@ pub(crate) fn arrow_room(place: ControlPlace, icons: RibbonLook) -> Option<f32> 
 /// label breaks at the space nearest its middle.
 pub(crate) const DEFAULT_ONE_LINE: usize = 10;
 
+// P3(widgets-w2): wg.F3. The base behaviour (every place keeps ten characters) until widgets-w2 reads the ribbon's
+// `one_line`; owed by widgets-w2 so the pilot's trials run past this stub.
 fn one_line_chars(place: ControlPlace, look: RibbonLook) -> usize {
     let _ = (place, look);
-    todo!("wg.F3")
+    DEFAULT_ONE_LINE
 }
 
 /// The label and icon looks of the instance's variant: the variant's text colours at the control's icon side.
