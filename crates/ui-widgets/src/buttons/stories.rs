@@ -17,9 +17,35 @@ use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{ColumnWidth, IconId, Mixed, Proposal};
 use craft_theme::{ControlSize, Variant};
+use craft_theme::variant::{Emphasis, Tone};
 use egui::{Color32, Key, Modifiers, Ui};
 
 const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", ControlSize::Md)];
+
+/// Accent ink on a ghost face, with and without an icon.
+#[story(Button<'static>, covers = [], drive = Drive::Never)]
+fn button_ghost_accent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    for enabled in [true, false] {
+        for icon in [false, true] {
+            let mut button = Button::new("Hear this voice").variant(Variant::look(Emphasis::Ghost, Tone::Accent)).enabled(enabled).id_salt((enabled, icon));
+            if icon {
+                button = button.icon(IconId::new("play"));
+            }
+            button.show(ui);
+        }
+    }
+    StoryOutput::default()
+}
+
+/// Drag-only source controls, including an unavailable source.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never)]
+fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    for (icon, label, enabled) in [("film", "Drag video", true), ("audio", "Drag audio", true), ("copy", "Drag both", false)] {
+        IconButton::new(IconId::new(icon)).label(label).tooltip(label).enabled(enabled)
+            .drag_source(label, crate::contract::DragPreview::None).show(ui);
+    }
+    StoryOutput::default()
+}
 
 /// Every variant at each size (rows, each under its name) at rest, disabled and loading (columns). Where the full grid
 /// is wider than the room, the loading column is left out.

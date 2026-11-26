@@ -2,13 +2,13 @@
 
 use super::button::ButtonOutput;
 use super::face::{self, tinted};
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PopupKind, Props, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::DisclosureGlyph;
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook};
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
     Variant,
@@ -131,6 +131,7 @@ pub struct IconButton<'a> {
     /// The row the menu it opens has picked, for a button that picks one of its menu's rows.
     #[prop(into)]
     choice: Option<Label>,
+    drag_source: Option<Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>>,
 }
 
 impl<'a> IconButton<'a> {
@@ -145,15 +146,16 @@ impl<'a> IconButton<'a> {
             popup_mark: PopupMark::None,
             expanded: None,
             choice: None,
+            drag_source: None,
         }
     }
 
     /// Makes the button a drag source: a primary drag past the slop starts one session carrying `payload`, shown as
     /// `preview`, at most once per press. The button senses drags, not clicks, so a press never activates it.
     #[must_use]
-    pub fn drag_source<P: Clone + Send + Sync + 'static>(self, payload: P, preview: crate::contract::DragPreview) -> Self {
-        let _ = (payload, preview);
-        todo!("mn.M5")
+    pub fn drag_source<P: Clone + Send + Sync + 'static>(mut self, payload: P, preview: crate::contract::DragPreview) -> Self {
+        self.drag_source = Some(Box::new(move |cx| cx.start_drag(payload.clone(), preview.clone())));
+        self
     }
 
     /// An icon button bound to `command`: its label, enabled state and activation follow the command.
@@ -199,12 +201,22 @@ impl Component for IconButton<'_> {
     }
 
     fn sense(&self) -> Sense {
-        let sense = if self.focusable { Sense::CLICK | Sense::FOCUS } else { Sense::CLICK };
+        let sense = if self.drag_source.is_some() { Sense::DRAG } else { Sense::CLICK };
+        let sense = if self.focusable { sense | Sense::FOCUS } else { sense };
         if self.press_focus == PressFocus::Keep { sense | Sense::KEEP_FOCUS } else { sense }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        if matches!(cx.press().phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
+            && let Some(start) = &self.drag_source
+        {
+            start(cx);
+        }
+    }
+
+    fn activated(&self, cx: &Cx<'_, Self>) -> bool {
+        self.drag_source.is_none() && cx.activation().is_some()
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

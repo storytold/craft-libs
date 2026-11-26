@@ -932,6 +932,41 @@ fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool
 }
 
 #[trial]
+fn a_drag_source_button_starts_one_session_per_drag_and_a_click_starts_none() {
+    let rect = Cell::new(Rect::NOTHING);
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = IconButton::new(IconId::new("copy")).label("Drag source")
+            .drag_source(17_u32, craft_ui::contract::DragPreview::None).show(ui);
+        rect.set(out.rect);
+        seen.borrow_mut().push((out.clicks, out.drag_started(), craft_ui::runtime::drag::active::<u32>(ui.ctx()).map(|v| *v)));
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise a second pass");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let at = rect.get().center();
+    let far = at + vec2(60.0, 0.0);
+    seen.borrow_mut().clear();
+    for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![key_press(Key::Enter, Modifiers::NONE)], vec![key_press(Key::Space, Modifiers::NONE)],
+        vec![craft_ui::testing::pointer::secondary(at, true)], vec![moved(far)], vec![craft_ui::testing::pointer::secondary(far, false)]] {
+        frames.frame(events, &mut show);
+    }
+    assert!(seen.borrow().iter().all(|(clicks, started, payload)| *clicks == 0 && !started && payload.is_none()));
+    for _ in 0..2 {
+        seen.borrow_mut().clear();
+        for events in [vec![moved(at)], vec![press(at)], vec![moved(far)]] {
+            frames.frame(events, &mut show);
+        }
+        assert!(seen.borrow().iter().any(|(_, started, payload)| *started && *payload == Some(17)));
+        assert_eq!(seen.borrow().iter().filter(|(_, started, _)| *started).count(), 1);
+        frames.frame(vec![release(far)], &mut show);
+        frames.frame(vec![], &mut show);
+    }
+}
+
+#[trial]
 fn a_held_button_reports_its_press_until_the_release_or_a_cancel() {
     assert_eq!(held_per_frame(|at, _| vec![vec![], vec![moved(at)]]), [false, false], "an idle button is not held");
     assert_eq!(held_per_frame(|at, _| vec![vec![moved(at)], vec![press(at)]]), [false, true], "a press holds it");

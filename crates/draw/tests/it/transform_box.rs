@@ -7,7 +7,7 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, S
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
+    HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
     TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
@@ -20,6 +20,7 @@ use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
+use craft_ui::testing::input::key_press;
 use egui::{Key, Modifiers, Pos2, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -71,6 +72,7 @@ struct Config {
     reach: TransformReach,
     /// Whether Enter and Escape from the canvas session are the box's.
     session_commit: bool,
+    placement: HandlePlacement,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -91,6 +93,7 @@ struct Host {
     snapped: usize,
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
+    turns: Vec<Option<f64>>,
 }
 
 struct Harness {
@@ -125,6 +128,7 @@ fn defaults() -> Config {
         twice: false,
         reach: TransformReach::Box,
         session_commit: true,
+        placement: HandlePlacement::Document,
     }
 }
 
@@ -154,6 +158,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         guide_events: 0,
         snapped: 0,
         line_ends: Vec::new(),
+        turns: Vec::new(),
     }));
     let shown_host = Rc::clone(&host);
     let mut guides = vec![Guide::new(GuideKey::new(1), craft_behavior::Axis::Y, 300.0)];
@@ -218,7 +223,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
             if let Some(line) = config.line {
                 control = control.line(line);
             }
-            control = control.reach(config.reach).session_commit(config.session_commit);
+            control = control.reach(config.reach).session_commit(config.session_commit).handle_placement(config.placement);
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -242,6 +247,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
 /// Takes what a pass reported into the host: the snap lines, a free line end's drag, the apply and discard counts, the
 /// part the keys act on and the part under the pointer, and each edit event into the box the host keeps.
 fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
+    host.turns.push(output.turn);
     host.snapped = output.snapped.len();
     if let Some(drag) = output.line_end {
         host.line_ends.push(drag);
@@ -386,6 +392,92 @@ fn drag(h: &mut Harness, from: Point, to: Point) {
     frame(h, vec![pointer::moved(end)]);
     frame(h, vec![pointer::release(end)]);
     frame(h, Vec::new());
+}
+
+#[trial]
+fn a_secondary_or_middle_drag_leaves_the_box() {
+    for button in [pointer::middle as fn(Pos2, bool) -> egui::Event, pointer::secondary] {
+        for point in [Point::new(150.0, 120.0), Point::new(RECT.x1, RECT.y1)] {
+            let mut h = upright();
+            let before = h.state();
+            let at = h.screen(point);
+            let end = at + by(35.0, 25.0);
+            for events in [vec![pointer::moved(at)], vec![button(at, true)], vec![pointer::moved(end)], vec![button(end, false)]] {
+                frame(&mut h, events);
+            }
+            assert_eq!(h.state(), before);
+            assert_eq!(h.host.borrow().applied, 0);
+        }
+    }
+    let mut h = upright();
+    let before = h.state();
+    drag(&mut h, Point::new(150.0, 120.0), Point::new(180.0, 140.0));
+    assert_ne!(h.state(), before);
+
+    let mut tool = ToolFixture::new("Document", Presses::default());
+    let at = tool.canvas().rect.center();
+    for button in [pointer::middle as fn(Pos2, bool) -> egui::Event, pointer::secondary] {
+        let end = at + by(30.0, 20.0);
+        for events in [vec![pointer::moved(at)], vec![button(at, true)], vec![pointer::moved(end)], vec![button(end, false)]] {
+            tool.fixture().frame(events);
+        }
+    }
+    assert_eq!(tool.tool().count, 0, "neither button starts the tool");
+}
+
+#[trial]
+fn a_handle_past_the_view_stays_in_reach_at_its_edge() {
+    for placement in [HandlePlacement::Document, HandlePlacement::InView] {
+        let state = BoxState::from_rect(Rect::new(-80.0, -80.0, 200.0, 220.0));
+        let mut h = harness(state, |config| { config.placement = placement; config.rules = free_rules(); config.inside_moves = false; });
+        let view = h.host.borrow().view;
+        let corner = view.to_screen(state.quad[0]);
+        assert!(corner.x < view.rect.left());
+        let at = view.rect.min;
+        let end = at + by(35.0, 25.0);
+        for events in [vec![pointer::moved(at)], vec![pointer::press(at)], vec![pointer::moved(end)], vec![pointer::release(end)]] {
+            frame(&mut h, events);
+        }
+        if placement == HandlePlacement::InView {
+            assert_ne!(h.state(), state, "the visible handle takes the drag");
+            assert_eq!(h.state().quad[2], state.quad[2], "the opposite corner stays in place");
+        } else {
+            assert_eq!(h.state(), state, "the document handle stays outside the view");
+        }
+    }
+}
+
+#[trial]
+fn a_rotate_drag_past_half_a_turn_reports_the_unwrapped_turn() {
+    let mut h = harness(BoxState::from_rect(RECT), |config| { config.zone = RotateZone::Handle; config.twice = true; });
+    let reach: Vec<_> = (1..80).map(|up| Point::new(RECT.center().x, RECT.y0 - f64::from(up))).filter(|&point| {
+        hover(&mut h, point);
+        h.host.borrow().hovered == Some(BoxPart::Outside)
+    }).collect();
+    assert!(!reach.is_empty());
+    let centre = h.screen(RECT.center());
+    let at = h.screen(reach[reach.len() / 2]);
+    frame(&mut h, vec![pointer::moved(at)]);
+    frame(&mut h, vec![pointer::press(at)]);
+    let radius = (at - centre).length();
+    for step in 1..=12 {
+        let angle = -std::f32::consts::FRAC_PI_2 + step as f32 * std::f32::consts::PI / 12.0 * 1.5;
+        frame(&mut h, vec![pointer::moved(centre + Vec2::angled(angle) * radius)]);
+    }
+    assert!(h.host.borrow().turns.iter().flatten().next().is_some(), "the begin reports a turn");
+    let end = centre + Vec2::angled(std::f32::consts::PI) * radius;
+    let before_release = h.host.borrow().turns.len();
+    frame(&mut h, vec![pointer::release(end)]);
+    assert!(h.host.borrow().turns[before_release..].iter().flatten().any(|turn| turn.abs() > 180.0), "the commit reports the turn");
+    assert!(h.host.borrow().turns.iter().flatten().any(|turn| turn.abs() > 180.0));
+    assert!(h.state().angle().abs() <= 180.0);
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.zone = RotateZone::Handle);
+    let at = h.screen(reach[reach.len() / 2]);
+    frame(&mut h, vec![pointer::moved(at)]);
+    frame(&mut h, vec![pointer::press(at)]);
+    frame(&mut h, vec![pointer::moved(at + by(30.0, 0.0))]);
+    frame(&mut h, vec![key_press(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(h.host.borrow().turns.last(), Some(&None));
 }
 
 /// A handle's accessible location follows the box in the same frame as its painted preview.
@@ -1436,6 +1528,7 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         guide_events: 0,
         snapped: 0,
         line_ends: Vec::new(),
+        turns: Vec::new(),
     };
     let pad = Rc::new(RefCell::new(Pad { host, closed: None }));
     let shown = Rc::clone(&pad);

@@ -375,6 +375,7 @@ struct Report {
     held: Option<BoxPart>,
     snapped: Vec<SnapLine>,
     line_end: Option<LineEndDrag>,
+    turn: Option<f64>,
 }
 
 /// The press the box is dragging a part with, kept from the press to its release.
@@ -394,12 +395,14 @@ struct Grip {
     pressed: BoxState,
     /// The box the drag last produced.
     last: BoxState,
+    turn: f64,
+    rotating: bool,
 }
 
 impl Default for Grip {
     fn default() -> Self {
         let none = BoxState::from_rect(DocRect::ZERO);
-        Grip { part: BoxPart::Inside, start: none, from: Point::ZERO, began: false, follows: false, moves_pivot: false, pressed: none, last: none }
+        Grip { part: BoxPart::Inside, start: none, from: Point::ZERO, began: false, follows: false, moves_pivot: false, pressed: none, last: none, turn: 0.0, rotating: false }
     }
 }
 
@@ -526,7 +529,6 @@ pub struct TransformBox<'a> {
     own_context_menu: bool,
     /// Where the handles stand relative to the view; the document's by default.
     #[prop]
-    #[allow(dead_code)] // P3(monitors-w2): mn.M6
     handle_placement: HandlePlacement,
     /// Whether this pass holds a drag of the reference point, so the hidden point is drawn while it moves.
     pivot_held: bool,
@@ -568,10 +570,14 @@ impl<'a> TransformBox<'a> {
 
     /// Where the handle at document point `at` stands on screen: pulled to the view's edge under
     /// [`HandlePlacement::InView`].
-    #[allow(dead_code)] // P3(monitors-w2): mn.M6
     fn handle_on_screen(&self, space: &CanvasSpace, at: Point) -> Pos2 {
-        let _ = (space, at);
-        todo!("mn.M6")
+        let point = space.view.to_screen(at);
+        let rect = space.view.rect;
+        if self.handle_placement == HandlePlacement::InView && rect.is_finite() && rect.is_positive() {
+            Pos2::new(point.x.clamp(rect.min.x, rect.max.x), point.y.clamp(rect.min.y, rect.max.y))
+        } else {
+            point
+        }
     }
 
     /// A resize-only box for a text frame: free scaling with the aspect unlinked, sides of at least 4 units, no
@@ -873,7 +879,7 @@ impl<'a> TransformBox<'a> {
                     let moves_pivot = acting.alt && self.move_only().is_none() && away_from_handles;
                     let follows = follows_in_slop(part);
                     let (part, begin) = if moves_pivot { (BoxPart::Pivot, BoxState::new(shown.quad, from)) } else { (part, *shown) };
-                    held = Some(Grip { part, start: begin, from, began: false, follows, moves_pivot, pressed: *shown, last: *shown });
+                    held = Some(Grip { part, start: begin, from, began: false, follows, moves_pivot, pressed: *shown, last: *shown, turn: 0.0, rotating: false });
                 }
                 // Inside the slop a part that follows there moves the box from the first move; the outside starts at
                 // the drag.
@@ -922,6 +928,9 @@ impl<'a> TransformBox<'a> {
                         // A click that ended where it began moved nothing: no step.
                         cx.cancel(CancelReason::Unchanged);
                     } else if grip.began {
+                        if grip.rotating {
+                            self.report.turn = Some(grip.turn);
+                        }
                         cx.commit();
                     } else if grip.part == BoxPart::Outside && reference.key == OUTSIDE && click && start.clicks <= 1 {
                         self.report.apply = Some(ApplyBy::ClickOutside { at: space.view.to_doc(start.origin) });
@@ -942,6 +951,13 @@ impl<'a> TransformBox<'a> {
         let style = cx.style;
         let (next, lines) = self.proposal(space, snap, grip, pos, mods);
         self.report.snapped = lines;
+        grip.rotating = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap))) == Some(BoxDrag::Rotate);
+        if grip.rotating {
+            // Only this pass's pointer phase advances the sum; a second pass has no movement event.
+            let step = (next.angle() - grip.last.angle() + 180.0).rem_euclid(360.0) - 180.0;
+            grip.turn += step;
+            self.report.turn = Some(grip.turn);
+        }
         grip.last = next;
         cx.propose(next);
         let rows = self.readout_rows(cx, space, grip.part, &next, &grip.start);
@@ -1065,8 +1081,9 @@ impl TransformBox<'_> {
 
     /// A live line's controls: the segment-aligned box with a square at the middle of each side (drawn only), a
     /// handle square at each end, and the round widget at the middle of the segment.
-    fn paint_line(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, view: &CanvasView, line: &LineLook) {
+    fn paint_line(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, space: &CanvasSpace, line: &LineLook) {
         let style = cx.style;
+        let view = &space.view;
         if let Some(outline) = line.outline {
             let corners = outline.map(|corner| view.to_screen(corner));
             paint_frame(draw, style, self.ink(style.line), corners);
@@ -1076,10 +1093,10 @@ impl TransformBox<'_> {
             }
         }
         for (part, end) in line.end_parts() {
-            self.paint_handle(draw, cx, part, view.to_screen(end), false);
+            self.paint_handle(draw, cx, part, self.handle_on_screen(space, end), false);
         }
         for (end, at) in line.free_ends() {
-            self.paint_handle_shape(draw, cx, self.handle_shape(view.to_screen(at), style.handle.side), Some(LINE_END.at(end.index())));
+            self.paint_handle_shape(draw, cx, self.handle_shape(self.handle_on_screen(space, at), style.handle.side), Some(LINE_END.at(end.index())));
         }
         paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
     }
@@ -1300,7 +1317,7 @@ impl Component for TransformBox<'_> {
                     FocusShape::Circle,
                 ),
                 handle => {
-                    let at = self.part_point(&state, handle).map_or(Pos2::ZERO, |at| space.view.to_screen(at));
+                    let at = self.part_point(&state, handle).map_or(Pos2::ZERO, |at| self.handle_on_screen(&space, at));
                     (
                         HitShape::circle(at, style.handle_reach),
                         Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS,
@@ -1314,7 +1331,7 @@ impl Component for TransformBox<'_> {
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                cx.part(LINE_END.at(end.index()), HitShape::circle(space.view.to_screen(at), style.handle_reach))
+                cx.part(LINE_END.at(end.index()), HitShape::circle(self.handle_on_screen(&space, at), style.handle_reach))
                     .sense(Sense::DRAG | Sense::CLICK | context)
                     .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
                     .pointer_only(LINE_END_BY_KEY);
@@ -1425,7 +1442,7 @@ impl Component for TransformBox<'_> {
         let style = cx.style;
         let draw = ui.draw();
         match self.line.filter(|_| !self.dragging) {
-            Some(line) => self.paint_line(&draw, cx, &space.view, &line),
+            Some(line) => self.paint_line(&draw, cx, &space, &line),
             None => {
                 paint_frame(&draw, style, self.ink(style.line), screen.quad.map(pos));
                 if self.rotate_zone == RotateZone::Handle && self.rules.allows(BoxPart::Outside) {
@@ -1438,9 +1455,9 @@ impl Component for TransformBox<'_> {
                 // A handle the handle set hides is not drawn; one the mode refuses still draws, dimmed by
                 // `paint_handle`.
                 for part in (0..4u8).flat_map(|i| [BoxPart::Corner(i), BoxPart::Edge(i)]).filter(|part| self.rules.shows(*part)) {
-                    let Some(at) = handle_point(&screen, part) else { continue };
+                    let Some(at) = handle_point(state, part) else { continue };
                     let enlarged = self.overflow && part == BoxPart::Corner(2);
-                    self.paint_handle(&draw, cx, part, pos(at), enlarged);
+                    self.paint_handle(&draw, cx, part, self.handle_on_screen(&space, at), enlarged);
                 }
                 if self.has_knob() {
                     let (knob, foot) = knob_at(&screen.quad.map(pos), cx.rect, style);
@@ -1476,8 +1493,8 @@ impl Component for TransformBox<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TransformBoxOutput {
-        let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end } = self.report;
-        TransformBoxOutput { edit: cx.edit_response(), apply, discard, picked, hovered, held, snapped, clicked, line_end, turn: None } // P3(monitors-w2): mn.M6
+        let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end, turn } = self.report;
+        TransformBoxOutput { edit: cx.edit_response(), apply, discard, picked, hovered, held, snapped, clicked, line_end, turn }
     }
 }
 
