@@ -97,10 +97,13 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
         let stop = if input.press_only { stop.press_only() } else { stop };
         if input.text { stop.text() } else { stop }
     };
-    if input.focusable {
-        focus::register_stop(ctx, if let Some(group) = input.group.or(input.row) { own().in_group(group) } else { own() });
-    }
     let part_stops = input.parts_focus && input.parts.decls.iter().any(|(_, extras)| extras.focusable);
+    if input.focusable {
+        // A component whose focusable parts take Delete (a track row's value-line keys) takes none itself: with only the
+        // component focused, no intent would reach anything, and Delete would be lost to the app's command around it.
+        let stop = if part_stops && input.keys.deletes && !input.text { own().role(input.role.deletes(false)) } else { own() };
+        focus::register_stop(ctx, if let Some(group) = input.group.or(input.row) { stop.in_group(group) } else { stop });
+    }
     if let Some(key) = input.doc_key.filter(|_| input.focusable || part_stops) {
         focus::register_doc(ctx, key, input.id);
     }
