@@ -160,7 +160,8 @@ fn keeps_fixed<D: PartialEq>(tabs: &[DocumentTab<D>], moved: &[D], to: usize) ->
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DocumentTabsEvent<D> {
-    /// The tab was selected: a click, Space or Enter, or a drag of another payload resting over the tab.
+    /// The tab was selected: a click (on the tab already selected too), Space or Enter, or a drag of another payload
+    /// resting over the tab.
     Selected(D),
     /// The tab was activated: Enter, or a double click.
     Activated(D),
@@ -476,6 +477,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     events.extend(keys.last().cloned().map(DocumentTabsEvent::Selected))
                 }
+                // A click on the tab already selected selects it again, as a dock group's tab click does: the host
+                // brings its document forward.
+                CollectionEvent::Picked { key, .. } => events.push(DocumentTabsEvent::Selected(key)),
                 CollectionEvent::Activate(key) => events.push(DocumentTabsEvent::Activated(key)),
                 CollectionEvent::Reorder(edit) => {
                     if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
