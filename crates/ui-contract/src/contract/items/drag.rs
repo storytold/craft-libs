@@ -604,6 +604,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else {
             return false;
         }
+        self.events.push(CollectionEvent::DragStarted(key.clone()));
         self.drags.grabbed = Some(key);
         true
     }

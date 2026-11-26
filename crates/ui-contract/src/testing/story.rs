@@ -671,6 +671,8 @@ pub enum CollectionKind {
     Open,
     /// An item moved to another place.
     Reorder(EditKind),
+    /// A pointer began dragging an item.
+    DragStarted,
     /// The selected items of a free layout moved.
     Move(EditKind),
     /// A drop a drop kind took.
@@ -707,6 +709,7 @@ impl CollectionKind {
             CollectionEvent::Delete(_) => CollectionKind::Delete,
             CollectionEvent::Open(_) => CollectionKind::Open,
             CollectionEvent::Reorder(edit) => CollectionKind::Reorder(EditKind::of(edit)?),
+            CollectionEvent::DragStarted(_) => CollectionKind::DragStarted,
             CollectionEvent::Move(edit) => CollectionKind::Move(EditKind::of(edit)?),
             CollectionEvent::Dropped { .. } => CollectionKind::Dropped,
             CollectionEvent::Zoom { .. } => CollectionKind::Zoom,

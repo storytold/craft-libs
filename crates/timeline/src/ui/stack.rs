@@ -341,6 +341,7 @@ impl TrackEvent {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct TrackEvent {
+    pub(super) move_start: Option<super::clips::MoveStart>,
     /// A clip gesture of the lane.
     pub clip: EditEvents<ClipEdit>,
     /// A change of the clip selection.
@@ -853,6 +854,7 @@ impl Component for TrackRow<'_> {
             self.event.marquee = events.marquee;
             self.event.marquee_ended = events.marquee_ended;
             self.event.pointer = events.pointer_y.map(|y| MovePointer { y, row: self.row() });
+            self.event.move_start = events.move_start;
         }
     }
 

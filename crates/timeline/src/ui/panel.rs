@@ -6,7 +6,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::clips::{ClipContent, ClipLane, ClipLook, ContextTarget, LineOwner, TimelineTool, context_menu};
+use super::clips::{ClipContent, ClipLane, ClipLook, ContextTarget, LineOwner, MoveStart, TimelineTool, context_menu};
 use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, show_bands};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
@@ -16,7 +16,7 @@ use super::stack::{
 };
 use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
-use super::view::{Overlay, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
+use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
@@ -26,7 +26,7 @@ use crate::time::{Tick, TimeRange};
 use crate::timecode::TimeFormat;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, PartKey,
-    Proposal, ScrollPos, SelectionChange, Sense,
+    PressPhase, Proposal, ScrollPos, SelectionChange, Sense,
 };
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
@@ -616,9 +616,21 @@ struct Memory {
     pane_scrolls: [ScrollPos; 3],
 }
 
+#[derive(Clone, Debug)]
+struct MoveCapture {
+    start: MoveStart,
+    track: TrackId,
+    row: Rect,
+    sources: Vec<RowGeom>,
+    before: Mixed<ClipEdit>,
+    await_selection: bool,
+}
+
 /// What a press holds from its `Down` to its release or cancel, in the panel body's press slot.
 #[derive(Clone, Debug, Default)]
 struct Held {
+    /// The clip move transferred to the view for this press.
+    move_capture: Option<MoveCapture>,
     /// The clips a Track Select press picked: its drag moves them.
     track_select: Option<Vec<ClipId>>,
     /// Where the running marquee began, in the content's terms.
@@ -676,6 +688,7 @@ struct MarqueeReport {
 /// What the panes reported in a pass that the panel works out across all of them.
 #[derive(Default)]
 struct Reports {
+    move_start: Option<(TrackId, MoveStart)>,
     /// The row a clip move drag runs in, with the pointer over it.
     drag: Option<(TrackId, MovePointer)>,
     /// The marquee under way.
@@ -899,6 +912,9 @@ impl Mapping<'_> {
                     )));
                 }
                 CollectionEvent::Item(track, row) => {
+                    if let Some(start) = row.move_start.clone() {
+                        reports.move_start = Some((*track, start));
+                    }
                     edits.extend(row.clip.iter().cloned().map(TimelineEdit::Clip));
                     if let Some(change) = row.select.clone() {
                         edits.push(TimelineEdit::Select { change, unlinked: row.unlinked });
@@ -1172,6 +1188,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let overlay = Overlay::keyed(key.clone());
             let mut fit_on = fit;
             let area = TimelineView::new(label, Bind::given(view), format, duration)
+                .capture_clip_moves()
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)
                 .playhead_scope(playhead_scope)
@@ -1301,14 +1318,72 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         }
                     }
                 }
+                // The row supplies the original move calculation at drag start. The view takes its press before a
+                // preview can move the clip out of that row, and carries the same gesture through its release.
+                if let (Some((track, start)), Some((_, pointer)), Some(left)) = (&reports.move_start, reports.drag, lane_left)
+                    && let Some(before) = edits.iter().find_map(|edit| match edit {
+                        TimelineEdit::Clip(EditEvent::Begin { before, .. }) => Some(before.clone()),
+                        _ => None,
+                    })
+                    && let Some(clips) = edits.iter().find_map(|edit| match edit {
+                        TimelineEdit::Clip(EditEvent::Update { value: ClipEdit::Move { clips, .. }, .. }) => Some(clips),
+                        _ => None,
+                    })
+                {
+                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+                    let own = |row: &PlacedRow| tracks[row.track].id == *track;
+                    let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| clips.contains(&clip.id));
+                    let sources =
+                        placed.iter().filter(|row| own(row)).chain(placed.iter().filter(|row| !own(row) && holds(row))).map(|row| row.geom).collect();
+                    let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
+                    let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
+                    held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
+                    cx.take_part_drag(MOVE_CAPTURE, start.origin);
+                }
+                if reports.move_start.is_none()
+                    && !selection.is_empty()
+                    && let Some(capture) = held.move_capture.as_mut().filter(|capture| capture.await_selection)
+                {
+                    capture.await_selection = false;
+                    capture.start.set_moving(&selection);
+                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+                    let own = |row: &PlacedRow| tracks[row.track].id == capture.track;
+                    let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| selection.contains(&clip.id));
+                    capture.sources =
+                        placed.iter().filter(|row| own(row)).chain(placed.iter().filter(|row| !own(row) && holds(row))).map(|row| row.geom).collect();
+                }
+                if let (Some(capture), Some((id, _)), Some(axis)) = (&held.move_capture, &memory.moving, axis) {
+                    let press = cx.part_press(MOVE_CAPTURE);
+                    let pos = match press.phase {
+                        PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => Some(pos),
+                        _ => None,
+                    };
+                    if let Some(pos) = pos {
+                        let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
+                        if let Some((mut value, snapped)) = capture.start.edit(&axis, capture.row, &look, targets.as_ref(), pos.x, press.mods) {
+                            if let (Some(picked), ClipEdit::Move { clips, .. }) = (&held.track_select, &mut value) {
+                                clips.clone_from(picked);
+                            }
+                            reports.snapped = snapped;
+                            reports.drag = Some((capture.track, MovePointer { y: pos.y, row: capture.row }));
+                            let event = if matches!(press.phase, PressPhase::Release { .. }) {
+                                EditEvent::commit(*id, capture.before.clone(), value)
+                            } else {
+                                EditEvent::update(*id, value)
+                            };
+                            edits.push(TimelineEdit::Clip(event));
+                        }
+                    } else if let PressPhase::Cancel { reason, .. } = press.phase {
+                        let reason = match reason {
+                            craft_behavior::PressCancel::Escape => craft_behavior::CancelReason::Escape,
+                            craft_behavior::PressCancel::Removed => craft_behavior::CancelReason::Removed,
+                            _ => craft_behavior::CancelReason::Blur,
+                        };
+                        edits.push(TimelineEdit::Clip(EditEvent::cancel(*id, reason, Some(capture.before.clone()))));
+                    }
+                }
                 // The pointer is over a row the move may not reach: the move's updates and drop are refused.
                 let mut move_refused = false;
-                if std::thread::current().name().is_some_and(|n| n.contains("existing_video_clip_drag_above_tracks_adds_a_track")) {
-                    eprintln!(
-                        "DIAG existing_video_clip_drag_above_tracks_adds_a_track: drag={:?} edits={:?} moving={:?}",
-                        reports.drag, edits, memory.moving
-                    );
-                }
                 if let Some((dragged, pointer)) = reports.drag {
                     let bounds = pane_rects
                         .iter()
@@ -1330,24 +1405,16 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
                         let own = |row: &PlacedRow| tracks[row.track].id == dragged;
                         let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| moved.contains(&clip.id));
-                        let sources: Vec<RowGeom> = placed
-                            .iter()
-                            .filter(|row| own(row))
-                            .chain(placed.iter().filter(|row| !own(row) && holds(row)))
-                            .map(|row| row.geom)
-                            .collect();
+                        let sources: Vec<RowGeom> = held.move_capture.as_ref().map(|capture| capture.sources.clone()).unwrap_or_else(|| {
+                            placed
+                                .iter()
+                                .filter(|row| own(row))
+                                .chain(placed.iter().filter(|row| !own(row) && holds(row)))
+                                .map(|row| row.geom)
+                                .collect()
+                        });
                         let rows: Vec<RowGeom> = placed.iter().map(|row| row.geom).collect();
                         let target = resolve_move(&rows, &sources, pointer.y, bounds);
-                        if std::thread::current().name().is_some_and(|name| name.contains("existing_video_clip_drag_above_tracks_adds_a_track"))
-                            && rows.iter().filter(|row| row.kind == TrackKind::Video).filter_map(|row| row.span).all(|(top, _)| pointer.y < top)
-                        {
-                            thread_local! { static REPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-                            REPORTED.with(|reported| {
-                                if !reported.replace(true) {
-                                    eprintln!("DIAG existing_video_clip_drag_above_tracks_adds_a_track: pointer={} bounds={bounds:?} target={target:?} rows={rows:?}", pointer.y);
-                                }
-                            });
-                        }
                         for edit in &mut edits {
                             if let TimelineEdit::Clip(event) = edit {
                                 retarget(event, target);
@@ -1424,6 +1491,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         TimelineEdit::Clip(_) => memory.moving = None,
                         _ => {}
                     }
+                }
+                if ended || refused_now {
+                    held.move_capture = None;
                 }
                 let mut marquee_rect = None;
                 match (&reports.marquee, &axis, lane_left) {
@@ -1518,7 +1588,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
                 }
-                *cx.press_slot::<Held>() = (held.track_select.is_some() || held.marquee.is_some() || held.refused).then_some(held);
+                *cx.press_slot::<Held>() =
+                    (held.track_select.is_some() || held.marquee.is_some() || held.refused || held.move_capture.is_some()).then_some(held);
                 *cx.keep::<Memory>() = memory;
             };
             let shown = match at {
