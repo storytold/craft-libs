@@ -1168,7 +1168,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     });
                     // The marker strip and the ruler fill the cell over the time area.
                     Stack::new().fill_width().show(ui, |ui, _| {
-                        let strip = MarkerStrip::new(words.overview.clone(), markers);
+                        let strip = keyed(MarkerStrip::new(words.overview.clone(), markers), shared.key, "markers");
                         let strip = match shared.targets {
                             Some(targets) => strip.snap(targets),
                             None => strip,
