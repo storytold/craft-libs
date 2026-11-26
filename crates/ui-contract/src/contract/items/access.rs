@@ -1,7 +1,7 @@
 //! AccessKit nodes and requests of item rows, section rows and toggle cells.
 
 use super::{ITEM_NODE, ItemsHooks, Placement, SECTION, TOGGLE_CELL, key_hash, section_part};
-use crate::contract::collection::{ActivateOn, CollectionEvent, LeadSource, OpenChange};
+use crate::contract::collection::{ActivateOn, CollectionEvent, ContextMenuRequest, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx};
 use crate::runtime::access::{self, Role};
@@ -127,6 +127,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                             }
                         }
                     }
+                }
+                // The context menu of the row the request names, not of the lead: the row becomes the lead first.
+                AccessAction::ShowContextMenu => {
+                    if self.lead.key.as_ref() != Some(&key) {
+                        self.move_lead(at, LeadSource::Keys);
+                    }
+                    let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
+                    crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
+                    let spot = self.on_screen(rect.left_bottom());
+                    self.ask_menu(ContextMenuRequest { key, at: spot, column: None, part: None });
                 }
                 AccessAction::Expand | AccessAction::Collapse => {
                     let open = request.action == AccessAction::Expand;

@@ -887,6 +887,11 @@ fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, rou
                 }
             }
         }
+        // A focusable row of a collection reaches the collection as a request for that row too: its click picks the row it
+        // names, not the collection's lead.
+        ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == crate::contract::items::ITEM_NODE) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false)
+        }
         ActionKind::Click if node.part.is_some() && !node.focusable => push(routed, owner, Intent::Access(request.request(node.part)), false),
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
             Some(rec) => route_activate(ctx, &rec, routed, activated),
