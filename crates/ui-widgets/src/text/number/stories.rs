@@ -260,7 +260,7 @@ fn inline_fields(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(NumberField<'static>, covers = [], drive = Drive::Type("42"), title = "Inline unit")]
-fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+fn number_field_inline_typed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     inline_fields(ui, data)
 }
 

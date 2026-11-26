@@ -3,7 +3,7 @@
 
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, MeasureCx, Mount, Overlay, Pad, PaintUi, Politeness, Props as _, Role,
-    Show as _, ShowContainer as _,
+    Show as _, ShowContainer as _, Styled as _,
 };
 use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::Label;

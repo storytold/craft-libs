@@ -15,16 +15,16 @@ fn a_status_tip_shows_on_hover() {
     use std::cell::Cell;
     use std::rc::Rc;
     for (status, tip, expected) in [
-        (TileStatus::Offline(Some("Missing media".into())), Some("Reconnect the media".into()), "Reconnect the media"),
+        (TileStatus::Offline(Some("Missing media".into())), Some("Reconnect the media"), "Reconnect the media"),
         (TileStatus::Offline(Some("Missing media".into())), None, "Missing media"),
-        (TileStatus::Unreadable, Some("Permission denied".into()), "Permission denied"),
+        (TileStatus::Unreadable, Some("Permission denied"), "Permission denied"),
     ] {
         let rect = Rc::new(Cell::new(Rect::NOTHING));
         let seen = rect.clone();
         let unreadable = matches!(status, TileStatus::Unreadable);
         let mut fixture = Fixture::new(move |ui| {
             let tile = Tile::new("Asset").status(status.clone());
-            let tile = if let Some(tip) = &tip { tile.status_tip(tip.clone()) } else { tile };
+            let tile = if let Some(tip) = &tip { tile.status_tip((*tip).into()) } else { tile };
             seen.set(tile.show(ui).response.rect);
         });
         fixture.settle();
