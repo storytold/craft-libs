@@ -979,6 +979,8 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
         enabled: node.enabled,
         focusable: node.enabled && node.item_sense.contains(Sense::FOCUS),
         clickable: node.enabled && node.item_sense.contains(Sense::CLICK),
+        // The collection serves a menu request for each of its items, as it does for a run row's node.
+        context_menu: node.enabled,
         active: false,
         face: None,
         label: "",

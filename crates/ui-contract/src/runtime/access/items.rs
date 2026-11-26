@@ -41,6 +41,7 @@ pub(crate) fn report_header(ctx: &Context, owner: Id, owner_key: Option<&str>, e
                 enabled,
                 focusable: enabled,
                 clickable: enabled && cell.clickable,
+                context_menu: false,
                 active: cell.active,
                 face: None,
                 label: cell.name,

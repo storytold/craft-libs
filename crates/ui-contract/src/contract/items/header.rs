@@ -878,6 +878,7 @@ impl Header {
                     enabled,
                     focusable: enabled,
                     clickable: enabled,
+                    context_menu: false,
                     active: cx.active_part() == Some(part),
                     face: None,
                     label: &name,

@@ -702,6 +702,8 @@ pub enum AccessActionKind {
     ScrollRight,
     /// AccessKit `ScrollIntoView`.
     ScrollIntoView,
+    /// AccessKit `ShowContextMenu`.
+    ShowContextMenu,
 }
 
 impl AccessActionKind {
@@ -724,6 +726,7 @@ impl AccessActionKind {
             AccessActionKind::ScrollLeft => accesskit::Action::ScrollLeft,
             AccessActionKind::ScrollRight => accesskit::Action::ScrollRight,
             AccessActionKind::ScrollIntoView => accesskit::Action::ScrollIntoView,
+            AccessActionKind::ShowContextMenu => accesskit::Action::ShowContextMenu,
         }
     }
 

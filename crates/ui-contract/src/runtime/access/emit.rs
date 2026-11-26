@@ -75,6 +75,8 @@ pub struct SubDecl<'a> {
     pub enabled: bool,
     pub focusable: bool,
     pub clickable: bool,
+    /// The sub-node offers the context menu action: an item of a collection, whose menu requests the collection serves.
+    pub context_menu: bool,
     /// The part is the component's active part: AccessKit focus goes to it.
     pub active: bool,
     pub face: Option<FaceFacts<'a>>,
@@ -412,7 +414,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.sort = node.sort;
     spec.sortable = node.sortable;
     write_states(&mut spec, flags, None, decl.enabled, false);
-    declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric);
+    declare_actions(&mut spec, decl.focusable, decl.clickable, decl.context_menu, numeric);
     if node.steps && numeric.is_none() {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }

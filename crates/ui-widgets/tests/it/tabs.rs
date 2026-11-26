@@ -229,6 +229,26 @@ fn the_close_button_and_its_node_close_a_tab() {
     assert_eq!(closed.borrow().clone(), vec![1, 0], "an AccessKit Click on the close node closes its tab");
 }
 
+/// A tab is a member of the strip's run, reported as a sub-node of the strip's node: that node offers the context menu,
+/// and AccessKit's `ShowContextMenu` on it asks for the menu of that tab, not of the shown one.
+#[trial]
+fn a_tabs_node_offers_its_context_menu() {
+    use craft_ui::testing::access::Declared;
+    let menus = Rc::new(RefCell::new(Vec::new()));
+    let seen = menus.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = TabStrip::new("Documents").shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        seen.borrow_mut().extend(out.menu.map(|request| request.key));
+    });
+    fixture.settle();
+    let tab = fixture.by_label("Two").expect("the tab's node");
+    assert!(fixture.tree().declares_key(tab.node, Declared::ContextMenu), "the tab's node offers its context menu");
+    fixture.access(AccessActionKind::ShowContextMenu, &tab).idle(1);
+    assert_eq!(menus.borrow().clone(), vec![1], "the request is for the tab it names");
+}
+
 /// A strip of the three titles showing tab 0 that applies its selection changes, with or without `wheel_selects`;
 /// returns the fixture and the tab it shows.
 fn wheel_rig(wheel_selects: bool) -> (Fixture, Rc<Cell<usize>>) {
