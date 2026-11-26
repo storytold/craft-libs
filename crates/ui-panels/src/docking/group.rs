@@ -863,7 +863,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                                 Row::new()
                                     .fill_width()
                                     .align(RowAlign::End)
-                                    .show(ui, |ui, _| items().show(ui, |ui, _| hook.run(ui, cx)).output.rect.width())
+                                    .show(ui, |ui, _| items().fill_width().show(ui, |ui, _| hook.run(ui, cx)).output.rect.width())
                                     .inner
                             })
                             .inner

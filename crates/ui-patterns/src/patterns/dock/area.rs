@@ -422,7 +422,6 @@ impl<P: Clone + Eq + Hash> DockModel<P> {
 enum HostPart {
     Body,
     Footer,
-    Header,
     RailFooter,
     View,
 }
@@ -1286,7 +1285,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 (host.header_place(members, at), host.menu_key(&members[at]), host.panel_key(&members[at]))
             };
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
-                .extra(move |ui, body| scene.hosted(&members[at], HostPart::Header, ui, |ui| panels.borrow_mut().group_header(members, at, ui, body)))
+                .extra(move |ui, body| panels.borrow_mut().group_header(members, at, ui, body))
                 .header_place(place)
                 .menu_key(menu_key)
                 .members(members)
