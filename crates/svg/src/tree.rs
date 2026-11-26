@@ -169,6 +169,18 @@ pub fn root_unitless_size(svg: &str, limits: &Limits) -> Result<Option<(f64, f64
     Ok(Some((width, height)))
 }
 
+/// One element child of the root `<svg>`, as [`Preflight::top_level_parts`] reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TopLevelPart<'a> {
+    /// The element's `class` attribute.
+    pub class: Option<&'a str>,
+    /// The element's byte span in the source.
+    pub span: std::ops::Range<usize>,
+    /// Whether the element is shared by every part (`defs` and `style`).
+    pub shared: bool,
+}
+
 /// SVG text after shared byte, entity, attribute, XML and expansion-depth checks.
 /// Keep it opaque so consumers use the same checked tree and don't reparse XML locally.
 pub struct Preflight<'s> {
@@ -182,6 +194,12 @@ pub struct Preflight<'s> {
 }
 
 impl Preflight<'_> {
+    /// The root `<svg>`'s element children in document order (text and comments skipped): `class` attribute, byte
+    /// span, and `shared` for `defs` and `style`.
+    pub fn top_level_parts(&self) -> Vec<TopLevelPart<'_>> {
+        todo!("wg.F13")
+    }
+
     /// The deepest stack of open source elements, before references are followed; a
     /// self-closing leaf opens no level (`<svg><g><path/></g></svg>` is 2).
     pub fn depth(&self) -> usize {

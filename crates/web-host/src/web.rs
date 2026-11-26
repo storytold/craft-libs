@@ -38,8 +38,9 @@ impl FileData {
 pub enum Message {
     /// What the host supports; `handoff`: it routes files the app hands off.
     Host { version: String, handoff: bool },
-    /// Open a document as File › Open would. `name` is already cleaned ([`crate::file_name`]).
-    Open { name: String, data: FileData },
+    /// Open a document as File › Open would. `name` is already cleaned ([`crate::cleaned_name`]); `None` when the page
+    /// sent no name or one that cleans to nothing.
+    Open { name: Option<String>, data: FileData },
     /// Attach one PDF page to the current drawing without opening another document.
     /// Bytes stay a view until the app checks their length. Page numbers start at one.
     AttachPdf { name: String, bytes: js_sys::Uint8Array, page: u32, insertion: [f64; 3], width: f64, height: f64 },
@@ -217,6 +218,13 @@ impl Host {
     }
 }
 
+/// Whether `event` came from `source` at `origin`.
+#[allow(dead_code)] // P3(platform-w2): ss.F12
+pub(crate) fn same_source(event: &web_sys::MessageEvent, source: &web_sys::Window, origin: &str) -> bool {
+    let _ = (event, source, origin);
+    todo!("ss.F12")
+}
+
 /// The message a host's object describes, or `None` when a required field is missing.
 fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
     Some(match kind {
@@ -226,7 +234,7 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
         },
         Incoming::Open => {
             let name = file_name(string(data, "name").as_deref(), "document");
-            Message::Open { name, data: file_data(data)? }
+            Message::Open { name: Some(name), data: file_data(data)? } // P3(platform-w2): pf.F17
         }
         Incoming::AttachPdf => {
             let FileData::Bytes(bytes) = file_data(data)? else { return None };

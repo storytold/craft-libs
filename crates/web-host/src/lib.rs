@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
 //! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs) |
-//! | `open` | host → app | `name`, and `bytes` or `file` + `size` |
+//! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
 //! | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` |
 //! | `saved` | host → app | `id` |
@@ -36,6 +36,9 @@ use std::collections::VecDeque;
 
 #[cfg(target_arch = "wasm32")]
 pub mod files;
+pub mod link;
+#[cfg(target_arch = "wasm32")]
+pub mod popup;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -153,6 +156,12 @@ pub fn file_name(raw: Option<&str>, fallback: &str) -> String {
         return fallback.to_string();
     }
     trimmed.chars().take(MAX_NAME_CHARS).collect()
+}
+
+/// A file name from a host, cleaned as [`file_name`] cleans it, or `None` when nothing is left.
+pub fn cleaned_name(raw: Option<&str>) -> Option<String> {
+    let _ = raw;
+    todo!("pf.F18")
 }
 
 /// Remember `next` before the send. A page host can, while that send is still
