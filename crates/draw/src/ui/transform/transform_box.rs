@@ -1109,10 +1109,7 @@ impl TransformBox<'_> {
         match self.rotate_zone {
             RotateZone::Outside | RotateZone::Border { .. } if self.rules.allows(BoxPart::Outside) => {
                 for (corner, region) in outside_regions(&quad, within).into_iter().enumerate() {
-                    declare(
-                        OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region),
-                        HitPriority::new(HitLevel::Background, 0),
-                    );
+                    declare(OUTSIDE.at(corner as u64), Some(BoxPart::Outside), HitShape::Polygon(region), HitPriority::new(HitLevel::Background, 0));
                 }
             }
             RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
@@ -1586,8 +1583,11 @@ pub(crate) mod hit_trials {
                     line.end_parts().map(|(part, _)| BOX.at(part.index())).collect()
                 }
             } else {
-                (0..4u8).flat_map(|k| [BoxPart::Corner(k), BoxPart::Edge(k)])
-                    .filter(|part| rules.allows(*part)).map(|part| BOX.at(part.index())).collect()
+                (0..4u8)
+                    .flat_map(|k| [BoxPart::Corner(k), BoxPart::Edge(k)])
+                    .filter(|part| rules.allows(*part))
+                    .map(|part| BOX.at(part.index()))
+                    .collect()
             };
             if line.is_none() && rules.allows(BoxPart::Outside) {
                 references.push(match zone {

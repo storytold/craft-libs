@@ -219,10 +219,7 @@ fn builtin_app_sections_meet_every_minimum() {
                         .expect("the handle boundary has a contrast rule");
                     check(handle.fg, handle.bg, handle.minimum);
                     for backdrop in [Rgba::BLACK, Rgba::WHITE] {
-                        assert!(
-                            contrast_ratio(t.color(T::OverlayStroke), over(t.color(T::OverlayHalo), backdrop)) >= 3.0,
-                            "{name}: overlay halo"
-                        );
+                        assert!(contrast_ratio(t.color(T::OverlayStroke), over(t.color(T::OverlayHalo), backdrop)) >= 3.0, "{name}: overlay halo");
                     }
                     for pair in &steps.color.pairs {
                         assert!(pair.passes() || preserved(pair.fg, pair.bg), "{name}: {pair:?}");

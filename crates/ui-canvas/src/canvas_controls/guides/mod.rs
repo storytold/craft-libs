@@ -266,7 +266,9 @@ impl<'a> Guides<'a> {
         let words = cx.words::<CanvasControlWords>();
         let (ruler, zero) = space.rulers().across(along);
         let digits = (*ruler.kind.decimals().end()).max(1);
-        if self.readout == GuideReadout::FromCentre && let Some(bounds) = self.bounds {
+        if self.readout == GuideReadout::FromCentre
+            && let Some(bounds) = self.bounds
+        {
             let (lo, hi) = place::across_range(bounds, along);
             let offset = position - (lo + hi) / 2.0;
             let sides = match along {
@@ -589,8 +591,7 @@ impl Component for Guides<'_> {
                     .iter()
                     .find(|guide| {
                         cx.part_if_declared(guide.key.part(GUIDE)).is_some_and(|part| {
-                            part.press.phase.button_down()
-                                && part.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+                            part.press.phase.button_down() && part.press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
                         })
                     })
                     .map(|guide| GuideReading::new(guide.along, guide.position))

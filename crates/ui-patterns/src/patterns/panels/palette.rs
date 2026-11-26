@@ -346,8 +346,7 @@ impl<'a> CommandPalette<'a> {
             // The container's memory is kept by its id across a close, so each opening starts a fresh session: an
             // empty query and no active row.
             Row::new().show(ui, |ui, inner| {
-                let mut shared =
-                    bound.as_mut().map(|bind| bind.reborrow().read(inner).and_then(|value| value.same().cloned()).unwrap_or_default());
+                let mut shared = bound.as_mut().map(|bind| bind.reborrow().read(inner).and_then(|value| value.same().cloned()).unwrap_or_default());
                 let before = shared.clone();
                 if opening {
                     if bound.is_none() {

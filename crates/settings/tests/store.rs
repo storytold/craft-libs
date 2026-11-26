@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
 use crate::store::{FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
 use crate::testing::MemoryFiles;
 use crate::{Location, OpenOptions, SaveStatus, SettingsFiles, SettingsStore};
+use common::{Prefs, Theme, config_path, empty_probe, open_in, open_keyed, read_config, write_config};
 
 #[test]
 fn comments_unknown_keys_and_order_survive_a_save() {
