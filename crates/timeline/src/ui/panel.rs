@@ -759,6 +759,7 @@ impl Panes<'_, '_> {
                 Some(content) => lane.content(content.clone()),
                 None => lane,
             };
+            let lane = lane.panel_key(self.key);
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
             // V1, the last video row, stands against the divider.
             let row = if side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
@@ -1158,7 +1159,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         if let Some(tooltip) = work_area_tooltip.clone() {
                             ruler = ruler.work_area_tooltip(tooltip);
                         }
-                        let ruler = ruler.show(ui);
+                        let ruler = keyed(ruler, shared.key, "ruler").show(ui);
                         // The scrub part and the work-area bar both report a secondary click here.
                         if let Some(at) = ruler.context {
                             let response = &ruler.playhead.response;
@@ -1208,14 +1209,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     show_pane(ui, *side, indices);
                 }
                 if both {
-                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules)
-                        .divider_label(words.divider.clone())
-                        .show(ui, |ui, body| {
-                            for (side, rect) in body.group_frames::<Side>() {
-                                let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
-                                Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
-                            }
-                        });
+                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules).divider_label(words.divider.clone());
+                    let split = keyed(split, shared.key, "tracks").show(ui, |ui, body| {
+                        for (side, rect) in body.group_frames::<Side>() {
+                            let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
+                            Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
+                        }
+                    });
                     edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
