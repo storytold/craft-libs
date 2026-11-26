@@ -210,7 +210,9 @@ pub fn set_movable(movable: bool, applied: &mut Option<bool>) {
 /// Orders every visible or minimised app window to the front without activating the app. Returns whether it did: on
 /// macOS with `appkit`, on the main thread; `false` off the main thread and elsewhere.
 pub fn order_front_without_activating() -> bool {
-    todo!("pf.C4a")
+    // owed by platform-w2: pf.C4a (the pilot app batch reaches it; the owner writes the AppKit body, this answers
+    // the documented `false` everywhere until then)
+    false
 }
 
 /// Sets the opacity (1 is opaque) of the AppKit windows titled `title`. egui has no viewport command for it, and a
