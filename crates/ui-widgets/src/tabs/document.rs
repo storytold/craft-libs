@@ -455,39 +455,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         };
         let mut events = Vec::new();
         let response = shown.response.response.clone();
-        if std::thread::current().name().is_some_and(|name| name.contains("a_tab_dragged_past"))
-            && ui.ctx().input(|input| input.pointer.any_down() || input.pointer.any_released())
-        {
-            eprintln!(
-                "DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: strip={:?} pointer={:?} hovered={} dragged={} tabs={:?} events={}",
-                response.rect,
-                ui.ctx().input(|input| input.pointer.latest_pos()),
-                response.hovered(),
-                response.dragged(),
-                shown.tab_rects.iter().map(|(key, rect)| (key, rect.min.x, rect.max.x)).collect::<Vec<_>>(),
-                shown.response.events.len()
-            );
-        }
         for event in shown.response.events {
-            if std::thread::current().name().is_some_and(|name| name.contains("a_tab_dragged_past")) {
-                eprintln!(
-                    "DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: collection event {}",
-                    match &event {
-                        CollectionEvent::Selection { .. } => "selection",
-                        CollectionEvent::Activate(_) => "activate",
-                        CollectionEvent::Reorder(edit) => match edit {
-                            EditEvent::Begin { .. } => "reorder begin",
-                            EditEvent::Update { .. } => "reorder update",
-                            EditEvent::Set { .. } => "reorder set",
-                            EditEvent::Commit { .. } => "reorder commit",
-                            EditEvent::Cancel { .. } => "reorder cancel",
-                            _ => "reorder other",
-                        },
-                        CollectionEvent::Dropped { .. } => "dropped",
-                        _ => "other",
-                    }
-                );
-            }
             match event {
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     events.extend(keys.last().cloned().map(DocumentTabsEvent::Selected))

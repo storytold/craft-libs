@@ -113,8 +113,8 @@ pub enum TimelineEdit {
         /// The new height, in points.
         height: DragEvent<f32>,
     },
-    /// The name column dragged: its new width. A view setting the app keeps beside the `TimeView`, never in
-    /// undo.
+    /// The name column dragged: the headers' new width in all, the strip, the switches and the actions included. A
+    /// view setting the app keeps beside the `TimeView`, never in undo.
     HeaderWidth(EditEvent<ColumnWidth>),
     /// A click on a clip or empty track space, a marquee or a Track Select press: Premiere's picks (a click replaces,
     /// Shift+click toggles the clip, a Shift marquee adds; a click on empty space clears). `unlinked` with Cmd or Ctrl,
@@ -267,8 +267,8 @@ pub struct TimelineToolbar {
 /// [`TimelineRuler`]; then the caption tracks, the video tracks (V1 nearest the divider), the divider, the audio tracks
 /// and the Mix row when the model has a master volume; the bar of the [`TimelineView`] at the bottom. The headers are the
 /// [`HeaderColumns`] of every [`TrackStack`]: the colour strip, the name column and the switches some track has. The name
-/// column is as wide as the widest track name until the user drags it ([`TimelineEdit::HeaderWidth`], kept as
-/// `header_width`), and the headers are never narrower than the timecode and the toolbar over them. The lanes paint
+/// column is as wide as the widest track name until the user drags it (the headers' whole width,
+/// [`TimelineEdit::HeaderWidth`], kept as `header_width`), and the headers are never narrower than the timecode and the toolbar over them. The lanes paint
 /// their clips' content through [`content`](Self::content).
 ///
 /// Input: the wheel, the pinch and the keys of [`TimelineView`]; the colour strip of a header opens the label menu; the
@@ -295,7 +295,7 @@ pub struct Timeline<'a, M: TimelineModel> {
     no_modifier_trims: bool,
     follow: FollowMode,
     playing: bool,
-    /// The name column's width the user dragged to ([`TimelineEdit::HeaderWidth`]), kept by the app.
+    /// The headers' whole width the user dragged to ([`TimelineEdit::HeaderWidth`]), kept by the app.
     #[prop(into)]
     header_width: Option<ColumnWidth>,
     /// The video side's share of the room below the captions that the user dragged the divider to
@@ -893,8 +893,8 @@ impl Mapping<'_> {
                 }
                 CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) if *key == NAME => {
                     edits.push(TimelineEdit::HeaderWidth(set_event(
-                        ColumnWidth::Fixed(self.header.name),
-                        ColumnWidth::Fixed(*width),
+                        ColumnWidth::Fixed(self.header.extent()),
+                        ColumnWidth::Fixed(self.header.extent() - self.header.name + *width),
                         self.words.header_width.as_str(),
                     )));
                 }
@@ -1169,7 +1169,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let mut ruler_edits: Vec<TimelineEdit> = Vec::new();
             let mut ruler_snapped: Option<Tick> = None;
 
-            let overlay = Overlay::default();
+            let overlay = Overlay::keyed(key.clone());
             let mut fit_on = fit;
             let area = TimelineView::new(label, Bind::given(view), format, duration)
                 .header_extent(header.extent())
@@ -1332,6 +1332,16 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             .collect();
                         let rows: Vec<RowGeom> = placed.iter().map(|row| row.geom).collect();
                         let target = resolve_move(&rows, &sources, pointer.y, bounds);
+                        if std::thread::current().name().is_some_and(|name| name.contains("existing_video_clip_drag_above_tracks_adds_a_track"))
+                            && rows.iter().filter(|row| row.kind == TrackKind::Video).filter_map(|row| row.span).all(|(top, _)| pointer.y < top)
+                        {
+                            thread_local! { static REPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+                            REPORTED.with(|reported| {
+                                if !reported.replace(true) {
+                                    eprintln!("DIAG existing_video_clip_drag_above_tracks_adds_a_track: pointer={} bounds={bounds:?} target={target:?} rows={rows:?}", pointer.y);
+                                }
+                            });
+                        }
                         for edit in &mut edits {
                             if let TimelineEdit::Clip(event) = edit {
                                 retarget(event, target);

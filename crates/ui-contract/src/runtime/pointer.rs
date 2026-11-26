@@ -1019,13 +1019,7 @@ impl Under {
 pub(crate) fn press_winners(ctx: &Context, at: Pos2, targets: PressTargets, button: PointerButton) -> PressWinners {
     let viewport = pass::current_viewport(ctx);
     if button == PointerButton::Secondary {
-        let found = find_under(ctx, viewport, at, targets, true).press;
-        eprintln!(
-            "DIAG mark_selection_in_the_ruler_menu_marks_the_selected_clips: secondary press at {at:?} click={} drag={}",
-            found.click.is_some(),
-            found.drag.is_some()
-        );
-        return found;
+        return find_under(ctx, viewport, at, targets, true).press;
     }
     let found = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         [&record.hover, &record.winner]

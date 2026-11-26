@@ -184,6 +184,7 @@ pub enum TimeCommand {
 const TIME_COMMANDS: [TimeCommand; 3] = [TimeCommand::ZoomIn, TimeCommand::ZoomOut, TimeCommand::Fit];
 
 const BAR: PartKey = PartKey::new("bar");
+const DROP_BAND: PartKey = PartKey::new("drop_band");
 
 /// What the view keeps between passes: the time held under one x while a zoom eases, and the follow's state.
 #[derive(Clone, Copy, Debug, Default)]
@@ -240,9 +241,14 @@ pub struct Overlay {
     tip: RefCell<Option<(String, Pos2)>>,
     /// The hovering drop's shapes and the parts of its bands.
     drop: RefCell<(Vec<DropShape>, Vec<(Arc<str>, Rect)>)>,
+    key: Option<Arc<str>>,
 }
 
 impl Overlay {
+    pub(crate) fn keyed(key: Option<Arc<str>>) -> Self {
+        Self { key, ..Self::default() }
+    }
+
     /// The panes fill `rect`, their lanes beginning at `lane_left`.
     pub fn panes(&self, rect: Rect, lane_left: f32) {
         self.panes.set(Some((rect, lane_left)));
@@ -781,6 +787,16 @@ impl Component for TimelineView<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if let Some(overlay) = self.overlay
+            && let Some(key) = &overlay.key
+        {
+            for (index, (part, rect)) in overlay.drop.borrow().1.iter().enumerate() {
+                let node = access.node(DROP_BAND.at(index as u64), Role::GROUP);
+                node.full_key(format!("{key}.{part}"));
+                node.bounds(*rect);
+                node.name = Name::Text(part.to_string());
+            }
+        }
         if !self.shows_bar() {
             return;
         }

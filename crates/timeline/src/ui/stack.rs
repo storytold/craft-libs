@@ -180,9 +180,10 @@ pub struct HeaderColumns {
 }
 
 impl HeaderColumns {
-    /// The headers of `tracks` under `ui`. The name column is `dragged` wide once the user dragged it, else as wide as
-    /// the widest track name with its pads and indent. It widens until the headers are `least` wide: the block over
-    /// them (the timecode and the toolbar) sets their least width, as Premiere's does.
+    /// The headers of `tracks` under `ui`. Once the user dragged them, the headers are `dragged` wide in all and the name
+    /// column takes what the strip, the switches and the actions leave; else the name column is as wide as the widest
+    /// track name with its pads and indent. It widens until the headers are `least` wide: the block over them (the
+    /// timecode and the toolbar) sets their least width, as Premiere's does.
     pub fn measure(ui: &Ui, tracks: &[TrackInfo<'_>], dragged: Option<ColumnWidth>, least: f32) -> HeaderColumns {
         let env = Env::of(ui);
         let (switch, pad) = (env.tokens.size.control.md, name_pad(&env.tokens));
@@ -200,16 +201,6 @@ impl HeaderColumns {
         });
         // Each measured name and pill has its own id: under one id, layout memory would take them for one component whose
         // answer changes, and ask for a discard pass every other frame.
-        let name = dragged.unwrap_or_else(|| {
-            tracks
-                .iter()
-                .enumerate()
-                .map(|(at, track)| {
-                    let text = Text::new(track.name.to_owned()).role(NAME_ROLE).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
-                    text + 2.0 * name_inset(pad, track)
-                })
-                .fold(0.0, f32::max)
-        });
         // The pill shows its source's name whole, as wide as the face the row paints.
         let patch = tracks
             .iter()
@@ -217,7 +208,18 @@ impl HeaderColumns {
             .enumerate()
             .map(|(at, patch)| patch_face(patch.source, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x)
             .fold(switch, f32::max);
-        let mut header = HeaderColumns { switches, name, switch, patch, actions, switch_parts: Vec::new() };
+        let mut header = HeaderColumns { switches, name: 0.0, switch, patch, actions, switch_parts: Vec::new() };
+        header.name = match dragged {
+            Some(width) => (width - header.extent()).max(0.0),
+            None => tracks
+                .iter()
+                .enumerate()
+                .map(|(at, track)| {
+                    let text = Text::new(track.name.to_owned()).role(NAME_ROLE).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
+                    text + 2.0 * name_inset(pad, track)
+                })
+                .fold(0.0, f32::max),
+        };
         header.name += (least - header.extent()).max(0.0);
         header
     }
