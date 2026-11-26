@@ -16,17 +16,28 @@ pub struct ToggleColumn {
     /// A chord that flips the column on the selected rows (or the lead's row) while the collection has focus, as one
     /// gesture: the app's command for it where it has one (PhotoCraft's Hide Layers on the eye column).
     pub key: Option<Chord>,
+    /// The automation part of the column's cells: a keyed row keys each cell `<row key>.<part>`. `None` uses the
+    /// column's key.
+    pub automation_part: Option<&'static str>,
 }
 
 impl ToggleColumn {
     /// A sweepable toggle column (eye, lock, mute).
     pub const fn sweepable() -> Self {
-        ToggleColumn { sweepable: true, exclusive: false, key: None }
+        ToggleColumn { sweepable: true, exclusive: false, key: None, automation_part: None }
     }
 
     /// An exclusive toggle column: one cell is on at a time, and a drag does not sweep.
     pub const fn exclusive() -> Self {
-        ToggleColumn { sweepable: false, exclusive: true, key: None }
+        ToggleColumn { sweepable: false, exclusive: true, key: None, automation_part: None }
+    }
+
+    /// The column whose cells a keyed row keys `<row key>.<part>`, an app's own id for them, instead of by the column's
+    /// key.
+    #[must_use]
+    pub const fn automation_part(mut self, part: &'static str) -> Self {
+        self.automation_part = Some(part);
+        self
     }
 
     /// The column with `chord` as its key.
