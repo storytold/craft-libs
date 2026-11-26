@@ -43,6 +43,17 @@ pub const RESULTS: usize = 50;
 /// The box's widest share of the window; its height is capped at the same share of the window's height.
 const SHARE: ViewportShare = ViewportShare::new(0.6, 0.7);
 
+/// The query and selection shared by a palette and its host through an optional binding.
+/// Without a binding, the palette keeps its own state.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct PaletteState {
+    /// The palette's search query.
+    pub query: String,
+    /// The selected navigable displayed row, counted from zero without headings or dividers.
+    pub selected: Option<usize>,
+}
+
 /// What the palette keeps in its container's memory while it is open: the query, the active row, the number of
 /// results last announced and the stamp of the query the list was last built for.
 #[derive(Clone, Default)]
@@ -144,6 +155,8 @@ pub struct CommandPalette<'a> {
     entries: &'a [HelpEntry],
     index: &'a SearchIndex,
     open: Bind<'a, bool>,
+    /// The optional query and selection shared with the host.
+    state: Option<Bind<'a, PaletteState>>,
     /// The pick counts that rank the results, 0 for a command never picked.
     #[prop]
     uses: Option<&'a dyn Fn(&CommandRef) -> u32>,
@@ -173,6 +186,7 @@ impl<'a> CommandPalette<'a> {
             entries,
             index,
             open,
+            state: None, // P3(shell-w2): sh.F18
             uses: None,
             recents: Bind::kept(),
             face: PaletteFace::default(),
@@ -180,6 +194,13 @@ impl<'a> CommandPalette<'a> {
             suggested: None,
             fallback: None,
         }
+    }
+
+    /// Uses the bound state as the palette's query and selection authority, read and written each pass.
+    /// Without this binding, the palette keeps its own state.
+    pub fn state(self, state: Bind<'a, PaletteState>) -> Self {
+        let _ = (self.state, state);
+        todo!("sh.F18")
     }
 
     /// Puts `command` first in `recents`, once, keeping the newest `RECENT_KEPT`.
