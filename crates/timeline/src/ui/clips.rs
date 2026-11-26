@@ -1374,9 +1374,10 @@ impl Lane<'_> {
     }
 
     /// The selection change of a click on `clip` and whether the linked partners stay out: Shift and Cmd/Ctrl toggle,
-    /// Cmd/Ctrl without partners, else replace.
+    /// Cmd/Ctrl and Alt leave the partners out (as Alt does for a trim), else replace.
     fn pick(&self, clip: ClipId, mods: craft_keymap::Mods) -> (Option<SelectionChange<ClipId>>, bool) {
-        if mods.shift || mods.cmd { (Some(SelectionChange::Toggle(clip)), mods.cmd) } else { (Some(SelectionChange::Set(vec![clip])), false) }
+        let unlinked = mods.cmd || mods.alt;
+        if mods.shift || mods.cmd { (Some(SelectionChange::Toggle(clip)), unlinked) } else { (Some(SelectionChange::Set(vec![clip])), unlinked) }
     }
 
     /// The edit a drag reports before it moves: the gesture's start value.
