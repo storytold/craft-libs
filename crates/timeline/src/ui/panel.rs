@@ -416,7 +416,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
     }
 
     /// The bands a running clip gesture shows over the panes (a move past the outer row shows the track it adds), drawn
-    /// as a hovering drop's bands are: filled, with their parts reported in [`TimelineViewOutput::drop_parts`]. The
+    /// as a hovering drop's bands are: filled, with their parts reported in [`super::view::TimelineViewOutput::drop_parts`]. The
     /// pointer's row picks the side of a new track's band.
     pub fn gesture_bands(mut self, bands: Vec<DropBand>) -> Self {
         self.gesture_bands = bands;
@@ -794,7 +794,10 @@ impl Panes<'_, '_> {
                 Some(content) => lane.content(content.clone()),
                 None => lane,
             };
-            let lane = lane.panel_key(self.key).clip_word(if track.kind == TrackKind::Caption { "caption" } else { "clip" });
+            let lane = lane
+                .panel_key(self.key)
+                .clip_word(if track.kind == TrackKind::Caption { "caption" } else { "clip" })
+                .edges_inside(track.kind == TrackKind::Caption);
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
             // V1, the last video row, stands against the divider.
             let row = if side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
@@ -1404,15 +1407,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     }
                 }
                 let mut marquee_rect = None;
-                if pressed {
-                    eprintln!(
-                        "DIAG the_box_selects_captions_it_touches: pressed marquee={} axis={} lane_left={} selection={:?}",
-                        reports.marquee.is_some(),
-                        axis.is_some(),
-                        lane_left.is_some(),
-                        selection
-                    );
-                }
                 match (&reports.marquee, &axis, lane_left) {
                     (Some(report), Some(axis), Some(lane_left)) => {
                         let mut marquee = report.marquee.clone();
@@ -1434,7 +1428,6 @@ impl<M: TimelineModel> Timeline<'_, M> {
                                 })
                             });
                         let keys = marquee.selection(items);
-                        eprintln!("DIAG the_box_selects_captions_it_touches: keys={:?} rect={:?} ended={}", keys, marquee.rect(), report.ended);
                         if keys != selection {
                             let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
                             edits.push(TimelineEdit::Select { change, unlinked: report.unlinked });

@@ -542,6 +542,8 @@ pub struct ClipLane<'a> {
     panel_key: Option<&'a str>,
     /// The word a clip's key has after the panel's: `clip`, or `caption` on a caption track.
     clip_word: &'a str,
+    /// The trim edges reach only into their clip, as a caption's do: a press just outside a caption is the lane's.
+    edges_inside: bool,
 }
 
 impl<'a> ClipLane<'a> {
@@ -565,7 +567,14 @@ impl<'a> ClipLane<'a> {
             transitions: &[],
             panel_key: None,
             clip_word: "clip",
+            edges_inside: false,
         }
+    }
+
+    /// The trim edges reach only into their clip, not past it, so a press just outside the clip sweeps a box.
+    pub(super) fn edges_inside(mut self, inside: bool) -> Self {
+        self.edges_inside = inside;
+        self
     }
 
     /// The word a clip's key has after the panel's key (`<key>.<word>.<id>`); `clip` by default.
@@ -733,13 +742,14 @@ impl<'a> ClipLane<'a> {
                 }
                 // Where another clip touches the cut, each edge claims only its own clip's side of it, so the pointer's
                 // winner matches `edge_at` (inside beats outside).
-                let touched = self.clips.iter().any(|other| {
-                    other.id != clip.id
-                        && match edge {
-                            ClipEdge::In => other.range.end() == clip.range.start,
-                            ClipEdge::Out => other.range.start == clip.range.end(),
-                        }
-                });
+                let touched = self.edges_inside
+                    || self.clips.iter().any(|other| {
+                        other.id != clip.id
+                            && match edge {
+                                ClipEdge::In => other.range.end() == clip.range.start,
+                                ClipEdge::Out => other.range.start == clip.range.end(),
+                            }
+                    });
                 let (before, after) = match (edge, touched) {
                     (ClipEdge::In, true) => (0.0, zone),
                     (ClipEdge::Out, true) => (zone, 0.0),
@@ -1002,16 +1012,6 @@ impl<'a> ClipLane<'a> {
     /// and reports [`unlinked`](ClipLaneEvents::unlinked)); Esc restores the selection it started from.
     fn run_marquee<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         let press = cx.part_if_declared(BACKDROP).map(|result| result.press);
-        if let Some(phase) = press.map(|press| press.phase)
-            && matches!(phase, PressPhase::DragStart { .. })
-            && std::thread::current().name().is_some_and(|n| n.contains("the_box_selects"))
-        {
-            eprintln!(
-                "DIAG the_box_selects_captions_it_touches: lane backdrop {phase:?} sweeps={} clip_at_start={:?}",
-                self.tool.sweeps(),
-                phase.start().and_then(|start| geometry.clip_at(start.origin.x))
-            );
-        }
         match press.map(|press| press.phase) {
             Some(PressPhase::DragStart { start, pos, .. })
                 if start.button == PointerButton::Primary && self.tool.sweeps() && geometry.clip_at(start.origin.x).is_none() =>
