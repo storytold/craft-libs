@@ -1183,7 +1183,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         let mut ruler = TimelineRuler::new(words.overview.clone(), Bind::given(playhead))
                             .in_out((mark_in, mark_out))
                             .render_bar(render_bar)
-                            .split_marks(split_marks);
+                            .split_marks(split_marks)
+                            .snap(shared.targets);
                         if let Some(range) = work_area {
                             ruler = ruler.work_area(range);
                         }

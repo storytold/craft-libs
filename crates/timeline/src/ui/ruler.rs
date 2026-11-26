@@ -624,7 +624,8 @@ impl Component for TimelineRuler<'_> {
             cap_width: cx.tokens.stroke.thick,
             grab: cx.tokens.size.hit.target,
             pad: cx.tokens.space.gap.tight,
-            reach: cx.tokens.size.hit.slop,
+            // the clips' snap reach: a click's slop is a few points, too short for a scrub to find a cut
+            reach: cx.tokens.size.hit.target,
             line: cx.tokens.typography.get(LABEL_ROLE).line_height,
             bracket_height: handle,
         }
