@@ -702,7 +702,11 @@ impl Component for TimelineView<'_> {
         // times a sequence can hold (a non-finite time saturates past `Tick::MAX`) moves nothing.
         let sane = (Tick::ZERO..=Tick::MAX).contains(&self.playhead);
         let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
-        if sane && moved.is_none() && !self.playing && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != self.playhead) {
+        if sane
+            && moved.is_none()
+            && !self.playing
+            && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != self.playhead)
+        {
             moved = next.scroll_to_reveal(self.playhead, width);
         }
         if let Some(start) = moved {
