@@ -1399,7 +1399,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     }
                 }
                 if let Some(volume) = &master {
-                    edits.extend(mix_row(ui, &words, volume).into_iter().map(TimelineEdit::MasterVolume));
+                    edits.extend(mix_row(ui, &words, volume, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
                 }
                 if tracks.is_empty() {
                     Text::new(words.empty.clone()).show(ui);
@@ -1571,18 +1571,16 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
 }
 
 /// The Mix row: its name and the master volume as an inline field in dB, whose edits are the volume's gesture.
-fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume) -> EditEvents<f32> {
+fn mix_row(ui: &mut Ui, words: &TimelineWords, volume: &MasterVolume, key: Option<&str>) -> EditEvents<f32> {
     let range = f64::from(*volume.range.start())..=f64::from(*volume.range.end());
     let shown = Row::new().show(ui, |ui, _| {
         Text::new(words.mix.clone()).show(ui);
-        NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
+        let field = NumberField::new(words.mix.clone(), Bind::given(Some(f64::from(volume.db))))
             .look(FieldLook::Inline)
             .range(range.clone())
             .step(f64::from(volume.step))
-            .unit("dB")
-            .show(ui)
-            .edit
-            .events
+            .unit("dB");
+        keyed(field, key, "mix.volume").show(ui).edit.events
     });
     // An emptied field has no volume to report, so its events are dropped.
     shown.inner.map(|events| events.filter_map(|db| db.map(|db| db as f32))).unwrap_or_default()
