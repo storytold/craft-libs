@@ -65,44 +65,53 @@ impl TransitionInfo {
     /// A transition `id` over `span` across the cut at `cut`: unselected, unnamed, video, `reach` and `roll` the span,
     /// on both sides.
     pub fn new(id: u64, span: TimeRange, cut: Tick) -> Self {
-        let _ = (id, span, cut);
-        todo!("ef.C28")
+        Self {
+            id,
+            span,
+            cut,
+            selected: false,
+            name: Label::default(),
+            kind: TransitionKind::Video,
+            reach: span,
+            roll: span,
+            ends: TransitionEnds::Both,
+        }
     }
 
     /// Whether the transition is selected.
-    pub fn selected(self, selected: bool) -> Self {
-        let _ = (self, selected);
-        todo!("ef.C28")
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
     }
 
     /// The transition's name.
-    pub fn name(self, name: impl Into<Label>) -> Self {
-        let _ = (self, name);
-        todo!("ef.C28")
+    pub fn name(mut self, name: impl Into<Label>) -> Self {
+        self.name = name.into();
+        self
     }
 
     /// Video or audio.
-    pub fn kind(self, kind: TransitionKind) -> Self {
-        let _ = (self, kind);
-        todo!("ef.C28")
+    pub fn kind(mut self, kind: TransitionKind) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// The range the span's ends may move in.
-    pub fn reach(self, reach: TimeRange) -> Self {
-        let _ = (self, reach);
-        todo!("ef.C28")
+    pub fn reach(mut self, reach: TimeRange) -> Self {
+        self.reach = reach;
+        self
     }
 
     /// The range the cut may be rolled to.
-    pub fn roll(self, roll: TimeRange) -> Self {
-        let _ = (self, roll);
-        todo!("ef.C28")
+    pub fn roll(mut self, roll: TimeRange) -> Self {
+        self.roll = roll;
+        self
     }
 
     /// Which sides of the cut take part.
-    pub fn ends(self, ends: TransitionEnds) -> Self {
-        let _ = (self, ends);
-        todo!("ef.C28")
+    pub fn ends(mut self, ends: TransitionEnds) -> Self {
+        self.ends = ends;
+        self
     }
 }
 
@@ -155,32 +164,32 @@ pub struct TransitionSpans<'a> {
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        let _ = transitions;
-        todo!("ef.C30")
+        Self { transitions, snap: None }
     }
 
     /// The snap targets of the drags; `None` turns snapping off.
-    pub fn snap(self, targets: Option<&'a SnapTargets>) -> Self {
-        let _ = (self, targets);
-        todo!("ef.C30")
+    pub fn snap(mut self, targets: Option<&'a SnapTargets>) -> Self {
+        self.snap = targets;
+        self
     }
 
     /// Registers the spans' parts in `row`.
+    // owed by effects-w4: ef.C30 (the pilot app batch reaches it; effects-w4 writes the behaviour)
     pub fn parts<C: Component>(&self, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
         let _ = (row, axis, look, cx);
-        todo!("ef.C30")
     }
 
     /// Turns the pass's presses on the spans into the drag and the picks.
+    // owed by effects-w4: ef.C30 (the pilot app batch reaches it; effects-w4 writes the behaviour)
     pub fn update<C: Component>(&mut self, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
         let _ = (row, axis, look, cx);
-        todo!("ef.C30")
+        TransitionSpanEvents::default()
     }
 
     /// Paints the spans.
+    // owed by effects-w4: ef.C30 (the pilot app batch reaches it; effects-w4 writes the behaviour)
     pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let _ = (ui, row, axis, look, cx);
-        todo!("ef.C30")
     }
 }
 
