@@ -36,12 +36,16 @@ pub struct CurvePreview<'a> {
     /// The interpolation of the curve through its points.
     #[prop(func = "Fn(&[[f32; 2]]) -> Vec<f32>")]
     sampler: Option<CurveSampler<'a>>,
+    /// The curve's domain and its guide.
+    #[prop]
+    domain: CurveDomain,
 }
 
 impl<'a> CurvePreview<'a> {
     /// A preview of `curve` named `label`.
     pub fn new(label: impl Into<Label>, curve: &'a Curve) -> Self {
-        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::Neutral, sampler: None }.label(label)
+        CurvePreview { common: Common::new(), curve, levels: 255.0, color: ChannelColor::Neutral, sampler: None, domain: CurveDomain::Tone }
+            .label(label)
     }
 
     /// The greatest level of the curve.
@@ -84,8 +88,8 @@ impl Component for CurvePreview<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let outputs = outputs(self.curve, self.sampler.as_ref(), self.levels, CurveDomain::Tone); // P3(effects-w7): ef.C40
-        paint_preview(&ui.content_painter(cx), &cx.style.look, cx.rect, &outputs, self.levels, self.color);
+        let outputs = outputs(self.curve, self.sampler.as_ref(), self.levels, self.domain);
+        paint_preview(&ui.content_painter(cx), &cx.style.look, cx.rect, &outputs, self.levels, self.color, self.domain);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -96,8 +100,16 @@ impl Component for CurvePreview<'_> {
 /// A curve drawn read-only over the plot `rect` in `look`: the frame, the quarter grid, the diagonal and the curve
 /// through `outputs` (the output at each input level up to `levels`) in `color`. The preview and the contour
 /// thumbnails paint with it.
-pub(crate) fn paint_preview(painter: &ContentPainterCx<'_>, look: &PlotLook, rect: Rect, outputs: &[f32], levels: f32, color: ChannelColor) {
-    look.backdrop(painter, rect, None, CurveDomain::Tone); // P3(effects-w7): ef.C41
+pub(crate) fn paint_preview(
+    painter: &ContentPainterCx<'_>,
+    look: &PlotLook,
+    rect: Rect,
+    outputs: &[f32],
+    levels: f32,
+    color: ChannelColor,
+    domain: CurveDomain,
+) {
+    look.backdrop(painter, rect, None, domain);
     let map = Map { area: rect.shrink(look.pad()), levels };
     painter.with_draw(|draw| paint_line(draw, outputs, map, look.curve(color)));
 }

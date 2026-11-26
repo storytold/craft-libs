@@ -3,10 +3,10 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::ChannelColor;
-use craft_imaging::ui::curve::{Curve, CurveChannel, CurveEditor};
+use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::Bind;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -219,4 +219,43 @@ fn the_fields_and_the_hint_show_under_the_graph_inside_the_editor() {
     for (part, rect) in [("Input", input), ("hint", hint)] {
         assert!(shown.contains_rect(rect), "{part} {rect:?} lies inside the editor's area {shown:?}");
     }
+}
+
+/// Hue points can all be removed and the sampled curve joins at the periodic seam.
+#[trial]
+fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
+    fn graph(domain: CurveDomain) -> (Fixture, Rc<RefCell<Curve>>) {
+        let curve = Rc::new(RefCell::new(Curve::smooth(vec![[100.0, 200.0], [900.0, 800.0]])));
+        let shared = curve.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shared.borrow().clone();
+            CurveGraph::new("Curve", Bind::bound(&mut value)).levels(1000).domain(domain).show(ui);
+            *shared.borrow_mut() = value;
+        });
+        fixture.room(room());
+        fixture.settle();
+        (fixture, curve)
+    }
+
+    let (mut fixture, curve) = graph(CurveDomain::Hue);
+    let levels = 1000.0;
+    let sampled = Curve::sampled(curve.borrow().points().expect("points"), levels, CurveDomain::Hue);
+    assert!((sampled[0] - sampled[sampled.len() - 1]).abs() < 0.01, "the two sides of the seam meet");
+    let first = fixture.by_label("Point 1 of 2").expect("first point").center();
+    let last = fixture.by_label("Point 2 of 2").expect("last point").center();
+    for (pos, remaining) in [(first, 1), (last, 0)] {
+        fixture.frame(vec![moved(pos)]);
+        fixture.frame(vec![secondary(pos, true)]);
+        fixture.frame(vec![secondary(pos, false)]);
+        assert_eq!(curve.borrow().points().expect("points").len(), remaining);
+    }
+    let empty = Curve::sampled(curve.borrow().points().expect("points"), levels, CurveDomain::Hue);
+    assert!(empty.iter().all(|value| (*value - levels / 2.0).abs() < 0.01), "an empty hue curve is at the middle level");
+
+    let (mut tone, value) = graph(CurveDomain::Tone);
+    let end = tone.by_label("Point 1 of 2").expect("first point").center();
+    tone.frame(vec![moved(end)]);
+    tone.frame(vec![secondary(end, true)]);
+    tone.frame(vec![secondary(end, false)]);
+    assert_eq!(value.borrow().points().expect("points").len(), 2, "tone endpoints stay");
 }

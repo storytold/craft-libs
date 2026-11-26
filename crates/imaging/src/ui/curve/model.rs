@@ -296,8 +296,22 @@ impl Curve {
     /// cubic for `Tone`; for `Hue` one period is padded each side first; `Free` and `Hue` with no points sample the
     /// middle level.
     pub fn sampled(points: &[[f32; 2]], levels: f32, domain: CurveDomain) -> Vec<f32> {
-        let _ = (points, levels, domain);
-        todo!("ef.C40")
+        if domain == CurveDomain::Tone {
+            return Curve::monotone(points, levels);
+        }
+        let count = levels.max(1.0).round() as usize + 1;
+        let mut points: Vec<[f64; 2]> =
+            points.iter().filter(|p| p.iter().all(|v| v.is_finite())).map(|p| [f64::from(p[0]), f64::from(p[1])]).collect();
+        if points.is_empty() {
+            return vec![levels / 2.0; count];
+        }
+        if domain == CurveDomain::Free {
+            return Curve::monotone(&points.iter().map(|p| [p[0] as f32, p[1] as f32]).collect::<Vec<_>>(), levels);
+        }
+        points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let period = f64::from(levels);
+        let padded: Vec<_> = [-period, 0.0, period].into_iter().flat_map(|shift| points.iter().map(move |p| [p[0] + shift, p[1]])).collect();
+        (0..count).map(|k| monotone_at(&padded, k as f64).clamp(0.0, period) as f32).collect()
     }
 }
 
@@ -331,9 +345,12 @@ impl CurveRules {
         Some(i)
     }
 
-    /// Whether point `i` may go: the end points stay, and a curve keeps two points.
+    /// Whether point `i` may go under this domain's rules.
     pub fn can_delete(&self, points: &[[f32; 2]], i: usize) -> bool {
-        points.len() > 2 && i > 0 && i < points.len() - 1
+        match self.domain {
+            CurveDomain::Tone => points.len() > 2 && i > 0 && i < points.len() - 1,
+            CurveDomain::Free | CurveDomain::Hue => i < points.len(),
+        }
     }
 
     /// Removes point `i`; false when it may not go.

@@ -6,6 +6,7 @@ use super::words::CurveWords;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
 use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_keymap::{Chord, Key, Mods};
+use craft_theme::{Hsb, Srgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
@@ -88,10 +89,9 @@ pub(super) fn outputs(curve: &Curve, sampler: Option<&CurveSampler<'_>>, levels:
 }
 
 fn samples(points: &[[f32; 2]], corners: &[bool], sampler: Option<&CurveSampler<'_>>, levels: f32, domain: CurveDomain) -> Vec<f32> {
-    let _ = domain; // P3(effects-w7): ef.C40
     Curve::through(points, corners, |points| match sampler {
         Some(sampler) => (sampler.0)(points),
-        None => Curve::monotone(points, levels),
+        None => Curve::sampled(points, levels, domain),
     })
 }
 
@@ -182,7 +182,6 @@ impl PlotLook {
 
     /// The frame, the backdrop, the quarter grid and the diagonal of the plot `plot` (the value area is inset by the pad).
     pub(super) fn backdrop(&self, painter: &ContentPainterCx<'_>, plot: Rect, histogram: Option<&HistogramData>, domain: CurveDomain) {
-        let _ = domain; // P3(effects-w7): ef.C41
         paint_frame(painter, plot, &self.frame, true);
         let area = plot.shrink(self.pad);
         if let Some(data) = histogram {
@@ -196,7 +195,11 @@ impl PlotLook {
                 draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
                 draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
             }
-            line(draw, [area.left_bottom(), area.right_top()], self.baseline);
+            let ends = match domain {
+                CurveDomain::Tone => [area.left_bottom(), area.right_top()],
+                CurveDomain::Free | CurveDomain::Hue => [pos2(area.left(), area.center().y), pos2(area.right(), area.center().y)],
+            };
+            line(draw, ends, self.baseline);
         });
     }
 }
@@ -426,8 +429,9 @@ impl<'a> CurveGraph<'a> {
 
     /// The squares of the graph in `rect`.
     fn frame(&self, rect: Rect, style: &CurveGraphStyle) -> Frame {
-        let edge = if self.bars { style.bar + style.bar_gap } else { 0.0 };
-        let plot = Rect::from_min_size(rect.min + vec2(edge, 0.0), (rect.size() - vec2(edge, edge)).max(Vec2::ZERO));
+        let bottom = if self.bars && self.domain != CurveDomain::Free { style.bar + style.bar_gap } else { 0.0 };
+        let left = if self.domain == CurveDomain::Tone { bottom } else { 0.0 };
+        let plot = Rect::from_min_size(rect.min + vec2(left, 0.0), (rect.size() - vec2(left, bottom)).max(Vec2::ZERO));
         let area = plot.shrink(style.look.pad);
         let under =
             Rect::from_min_max(pos2(area.left(), plot.bottom() + style.bar_gap), pos2(area.right(), plot.bottom() + style.bar_gap + style.bar));
@@ -736,10 +740,17 @@ impl Component for CurveGraph<'_> {
                 }
             }
         }
-        if self.bars {
-            let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
-            ui.child("under", frame.under, ToneRamp::new(&stops));
-            ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
+        if self.bars && self.domain != CurveDomain::Free {
+            if self.domain == CurveDomain::Hue {
+                let stops: Vec<DataColor> = (0..=36)
+                    .map(|i| DataColor::new(Color32::from(Srgba::from_hsb(Hsb { h: (i * 10 % 360) as f32, s: 1.0, b: 1.0 }))))
+                    .collect();
+                ui.child("under", frame.under, ToneRamp::new(&stops));
+            } else {
+                let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
+                ui.child("under", frame.under, ToneRamp::new(&stops));
+                ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
+            }
         }
     }
 
@@ -823,7 +834,7 @@ impl CurveGraph<'_> {
         }
         let Some(at) = selected else { return selected };
         if delete {
-            // An end point stays, and so does the selection on it.
+            // A point that cannot be removed keeps its selection.
             let Some(next) = rules.deleted(curve, at) else { return selected };
             cx.set(next.clone());
             *curve = next;

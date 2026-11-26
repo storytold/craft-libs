@@ -11,7 +11,8 @@ mod words;
 
 pub use editor::{CurveEditor, CurveEditorOutput, CurveRows};
 pub(crate) use graph::PlotLook;
-pub use graph::{CurveChannel, CurveSampler};
+// PLAN: The graph must be exported for hosts and integration trials to set its domain.
+pub use graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler};
 pub use model::{Curve, CurveDomain, CurveRules};
 pub use preview::CurvePreview;
 pub(crate) use preview::paint_preview;
