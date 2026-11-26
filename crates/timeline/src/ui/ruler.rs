@@ -389,7 +389,15 @@ impl<'a> TimelineRuler<'a> {
     /// the dragged range's own times.
     fn targets(&self, shift: bool, playhead: Tick, moving: Moving) -> Option<Vec<Tick>> {
         if let Some(targets) = self.snap {
-            return Some(targets.times().collect());
+            let mut times: Vec<Tick> = targets.times().collect();
+            // The playhead is one of the app's targets for everything else; dragging it, it would snap onto its own
+            // position, so it moves only in jumps. One entry goes: a cut at the same time is listed on its own.
+            if moving == Moving::Playhead
+                && let Some(at) = times.iter().position(|t| *t == playhead)
+            {
+                times.remove(at);
+            }
+            return Some(times);
         }
         shift.then(|| {
             let mut times = Vec::new();
