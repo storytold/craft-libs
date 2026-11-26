@@ -181,7 +181,7 @@ pub struct Canvas<'a> {
     given: Option<CanvasView>,
     /// The document the view shows: its size in document units (a `Size` is enough), and the artboard and resolution
     /// some view commands need ([`ViewTarget`]). With a view and a document, the canvas fits a view
-    /// never shown, keeps the wheel's zoom inside the document's zoom range, keeps the document in view with Overscroll
+    /// never shown or while `fitted` is set, keeps the wheel's zoom inside the document's zoom range, keeps the document in view with Overscroll
     /// off, and applies the view commands routed to it ([`ViewCommands`]); without either, the view commands are
     /// disabled for it, and so is each command whose fact the target lacks.
     #[prop(into)]
@@ -364,7 +364,7 @@ impl<'a> Canvas<'a> {
     /// The canvas sets the view's rect to its own rect, inside the rulers while they show ([`with_rulers`](Self::with_rulers)),
     /// so the body and the reported view carry this pass's rect. A view whose rect has no area (`CanvasView::new(Rect::NOTHING, ..)`,
     /// a document never shown) opens fitted: Fit on Screen in the first pass the canvas has area and a document. A
-    /// canvas with no area (a minimized window) leaves the view as it is, so a restore does not refit.
+    /// canvas with `fitted` set fits on every pass before input. A canvas with no area (a minimized window) leaves the view as it is.
     ///
     /// The body reads the view as a [`CanvasSpace`] with [`canvas_space`]: the view on screen, part way through a
     /// zoom that eases. Its controls register parts in the canvas root's screen space through
@@ -462,7 +462,7 @@ impl<'a> Canvas<'a> {
         if area.width() > 0.0 && area.height() > 0.0 {
             let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
             view.rect = area;
-            if never_shown && let Some(document) = self.document {
+            if (never_shown || self.fitted) && let Some(document) = self.document {
                 ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
             }
         }

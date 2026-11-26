@@ -339,7 +339,7 @@ impl<'a> RasterDisplay<'a> {
     /// A display named `label` of a document of `size` pixels that the app paints itself with `paint`, given the view
     /// on screen (its `rect` is the canvas rect). The app draws the document's pixels only: the display draws the
     /// checkerboard under them and the edge around them, as for a source. A picture that covers another area than
-    /// 0..size says where with [`mapped`](Self::mapped).
+    /// 0..size says where with [`mapped`](Self::mapped). Its accessibility node bounds the picture clipped to the canvas.
     pub fn painted(label: impl Into<Label>, size: PixelSize, paint: AppPaint<'a, CanvasView>) -> Self {
         Self::of(label, Picture::Painted { size, paint })
     }
@@ -482,6 +482,20 @@ impl Component for RasterDisplay<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if cx.resolved.label.is_empty() {
             access.role(Role::None);
+        }
+        if let Some(space) = canvas_space(&cx.env) {
+            let size = self.picture.size();
+            let corners = match self.mapping {
+                Some(mapping) => mapping.corners(&space.view),
+                None => Some(space.view.quad(Rect64::new(0.0, 0.0, f64::from(size.width), f64::from(size.height)))),
+            };
+            if let Some(corners) = corners {
+                let bounds = corners.into_iter().fold(egui::Rect::NOTHING, |mut rect, point| {
+                    rect.extend_with(point);
+                    rect
+                });
+                access.bounds(bounds.intersect(space.view.rect));
+            }
         }
     }
 

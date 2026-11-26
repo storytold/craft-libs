@@ -14,7 +14,7 @@ const SAME: f64 = 1e-9;
 /// The highest device zoom a fitted view reaches: a small image is magnified up to 400 % to fill the canvas.
 const FIT_MAX: f64 = 4.0;
 
-/// How a full-window canvas shows its image: fitted, or a zoom and a centre the user chose.
+/// The fitted view of a canvas whose fit follows its size, or a zoom and centre the user chose.
 ///
 /// Plain data the workspace keeps beside its session, never in its undo history: Undo never moves the view. A new
 /// view is fitted. The canvas settles it on its rect each pass (so a window resize refits a fitted view) and reports
@@ -79,16 +79,13 @@ impl FullWindowView {
         self.scheme.percent(self.device_zoom())
     }
 
-    /// The view on `rect` for an image of `size` pixels at `pixels_per_point`, zooming by `scheme`: fitted while
-    /// [`is_fit`](Self::is_fit), else the zoom and centre kept. Records `size`, `scheme` and, while fitted, the zoom it
-    /// fitted to.
+    /// Records the rect, image size, pixel scale and zoom scheme. The canvas fits the view when `is_fit` is true.
     #[must_use]
     pub fn settled(mut self, rect: Rect, size: PixelSize, pixels_per_point: f32, scheme: &ZoomScheme) -> Self {
         self.size = Size::new(f64::from(size.width), f64::from(size.height));
         self.pixels_per_point = pixels_per_point;
         self.scheme = *scheme;
         self.view.rect = rect;
-        self.refit();
         self
     }
 
@@ -97,20 +94,16 @@ impl FullWindowView {
         ViewTarget::new(self.size).fit_ceiling(FIT_MAX)
     }
 
-    /// Fits the view to the rect and image size the value holds, while it is fitted.
-    fn refit(&mut self) {
-        if self.fit && self.size.width > 0.0 && self.size.height > 0.0 {
-            let target = self.target();
-            ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
-        }
-    }
-
     /// The view after the canvas reported `next` this pass (a wheel zoom, a pan, a tool); a change of the zoom or the
     /// centre ends the fit.
     #[must_use]
     pub fn took(mut self, next: CanvasView) -> Self {
-        if next.zoom != self.view.zoom || next.center != self.view.center {
-            self.fit = false;
+        if self.fit {
+            let mut fitted = next;
+            ViewCommands::FitOnScreen.apply(&mut fitted, &self.target(), None, self.pixels_per_point, &self.scheme);
+            self.fit = (next.zoom - fitted.zoom).abs() < SAME
+                && (next.center.x - fitted.center.x).abs() < SAME
+                && (next.center.y - fitted.center.y).abs() < SAME;
         }
         self.view = next;
         self
@@ -148,7 +141,8 @@ impl FullWindowView {
             ViewCommands::FitOnScreen => {
                 let before = *self;
                 self.fit = true;
-                self.refit();
+                let target = self.target();
+                ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
                 *self != before
             }
             ViewCommands::ActualPixels => {

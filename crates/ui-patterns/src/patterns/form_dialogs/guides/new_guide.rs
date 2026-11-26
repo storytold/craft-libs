@@ -7,7 +7,8 @@ use super::{FormDialog, GUIDE_LIMIT, GuideDialogWords, HostRequests, NEW_GUIDE_C
 use crate::canvas_data::{Guide, GuideColor, GuideKey};
 
 use crate::choice::Segmented;
-use crate::contract::{Bind, Entry, NoValue, Outcome, SaveKey, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, SaveKey, Show as _, ShowContainer as _};
+use crate::runtime::access::part_key;
 
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::runtime::memory::{saved_value, set_saved_value};
@@ -163,6 +164,7 @@ impl<'a> NewGuideDialog<'a> {
     /// Gives the dialog the automation key `key`: the footer takes `<key>.ok` and `<key>.cancel`, the orientation's
     /// entries `<key>.horizontal` and `<key>.vertical`, and the Position field `<key>.position`. Without a key nothing
     /// is keyed.
+    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
@@ -183,16 +185,21 @@ impl<'a> NewGuideDialog<'a> {
     pub fn show(self, ui: &mut Ui) -> NewGuideOutput {
         let memory = self.memory_key().cloned();
         let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, .. } = self;
-        let _ = (coloring, automation_key); // P3(monitors-w1): mn.M4
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();
         let title = if edit.is_some() { words.edit_title.clone() } else { words.new_guide_title.clone() };
         let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).answers(answers);
+        if let Some(key) = &automation_key {
+            dialog = dialog.automation_key(key.clone());
+        }
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-        let orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
+        let mut orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
+        if let Some(key) = &automation_key {
+            orientations = [orientations[0].clone().full_key(part_key(key, "horizontal")), orientations[1].clone().full_key(part_key(key, "vertical"))];
+        }
         let mut ok_enabled = true;
         let shown = dialog.show(ui, |ui, form, values| {
             let first = form.first();
@@ -214,8 +221,10 @@ impl<'a> NewGuideDialog<'a> {
                         values.along = picked;
                     }
                 });
-                parsed = position_row(ui, &words, &number_units, &units, values, first);
-                color_row(ui, &words, &mut values.color, NEW_GUIDE_COLOR_KEY, form.requests());
+                parsed = position_row(ui, &words, &number_units, &units, values, first, automation_key.as_deref());
+                if coloring == GuideColoring::Chosen {
+                    color_row(ui, &words, &mut values.color, NEW_GUIDE_COLOR_KEY, form.requests());
+                }
             });
             // A measuring run lays the field out without its typing run, so it never says whether the text parses.
             if !crate::runtime::measure::active(ui.ctx()) {
@@ -227,7 +236,7 @@ impl<'a> NewGuideDialog<'a> {
             if let Some(memory) = &memory {
                 store(ui.ctx(), memory, &values);
             }
-            guide_of(&values, edit.as_ref(), key)
+            guide_of(&values, edit.as_ref(), key, coloring)
         });
         NewGuideOutput { response: shown.response, closed: shown.closed, result, requests: shown.requests, ok_enabled }
     }
@@ -256,10 +265,10 @@ fn store(ctx: &egui::Context, key: &SaveKey, values: &NewGuideValues) {
 
 /// The guide the values make: the edited guide with the values applied, or a new guide with `key`. An edited guide
 /// with no colour of its own stays so while the colour is still the preference it opened with.
-fn guide_of(values: &NewGuideValues, edit: Option<&(Guide, Rgba)>, key: GuideKey) -> Guide {
+fn guide_of(values: &NewGuideValues, edit: Option<&(Guide, Rgba)>, key: GuideKey, coloring: GuideColoring) -> Guide {
     let (base, keeps_preference) = match edit {
         Some((guide, preference)) => (guide.clone(), guide.color.is_none() && values.color == GuideColor::from_rgba(*preference)),
-        None => (Guide::new(key, values.along, values.position_px), false),
+        None => (Guide::new(key, values.along, values.position_px), coloring == GuideColoring::Preference),
     };
     let color = if keeps_preference { None } else { Some(values.color.rgba()) };
     Guide { along: values.along, position: values.position_px, color, ..base }
@@ -285,7 +294,7 @@ fn set_ruler_position(units: &GuideUnits, values: &mut NewGuideValues, typed: f6
 }
 
 /// The Position row; `false` while its text does not parse.
-fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &GuideUnits, values: &mut NewGuideValues, focus_here: bool) -> bool {
+fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &GuideUnits, values: &mut NewGuideValues, focus_here: bool, key: Option<&str>) -> bool {
     let ruler = units.ruler;
     let extent = position_extent(units, values.along);
     let shown = ruler_position(units, values);
@@ -294,12 +303,15 @@ fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &
     Field::new(words.position.clone())
         .show(ui, |ui, _| {
             let codec = NumberCodec::new(units.reader(numbers, extent), places);
-            let field = NumberField::new(words.position.clone(), Bind::given(Some(shown)))
+            let mut field = NumberField::new(words.position.clone(), Bind::given(Some(shown)))
                 .codec(codec)
                 .range(-high..=high)
                 .step(ruler.step())
-                .unit(numbers.symbol(ruler))
-                .show(ui);
+                .unit(numbers.symbol(ruler));
+            if let Some(key) = key {
+                field = field.automation_key(part_key(key, "position"));
+            }
+            let field = field.show(ui);
             if focus_here {
                 focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
             }
@@ -393,14 +405,14 @@ impl StackDialog for HostedNewGuideDialog {
             return None;
         }
         self.recall(ctx);
-        let (memory, edit, key) = {
+        let (memory, edit, key, coloring) = {
             let dialog = (self.build)(Bind::bound(&mut self.values));
-            (dialog.memory_key().cloned(), dialog.edit.clone(), dialog.key)
+            (dialog.memory_key().cloned(), dialog.edit.clone(), dialog.key, dialog.coloring)
         };
         if let Some(memory) = &memory {
             store(ctx, memory, &self.values);
         }
-        Some(guide_of(&self.values, edit.as_ref(), key))
+        Some(guide_of(&self.values, edit.as_ref(), key, coloring))
     }
 
     /// `orientation` (`horizontal` or `vertical`), `position` in the ruler unit as the Position field shows it, and

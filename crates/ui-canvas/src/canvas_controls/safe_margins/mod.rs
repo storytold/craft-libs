@@ -1,8 +1,14 @@
 //! `SafeMargins`: the title-safe and action-safe zones over a document, a canvas control.
 
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
+use crate::primitives::{PaintShape, StrokeColor, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
+use craft_behavior::kurbo::Rect;
 use craft_behavior::{Input, Metrics};
 use egui::Response;
 
@@ -57,7 +63,7 @@ impl Component for SafeMargins<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: SafeMarginsStyleKey) -> SafeMarginsStyle {
-        SafeMarginsStyle { metrics: Metrics::new(), color: cx.color(cx.tokens.color.overlay.line), cross: cx.tokens.stroke.thick }
+        SafeMarginsStyle { metrics: Metrics::new(), color: cx.color(cx.tokens.color.overlay.line), cross: cx.tokens.size.handle.md }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
@@ -65,8 +71,26 @@ impl Component for SafeMargins<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let _ = (ui, cx, &self.zones, self.cross, &self.color);
-        todo!("mn.M3")
+        let Some(space) = canvas_space(&cx.env) else { return };
+        let Some(size) = space.document() else { return };
+        let color: StrokeColor = self.color.map_or_else(|| cx.style.color.into(), Into::into);
+        let draw = ui.draw();
+        for &zone in self.zones {
+            if !(zone > 0.0 && zone <= 1.0) {
+                continue;
+            }
+            let x = size.width * (1.0 - zone) / 2.0;
+            let y = size.height * (1.0 - zone) / 2.0;
+            let rect = Rect::new(x, y, size.width - x, size.height - y);
+            draw.stroke(&PaintShape::Polygon(space.view.quad(rect).to_vec()), StrokeWidth::Hairline, color);
+        }
+        if self.cross {
+            let center = space.view.to_screen(craft_behavior::kurbo::Point::new(size.width / 2.0, size.height / 2.0));
+            let arm = cx.style.cross;
+            for delta in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
+                draw.stroke(&PaintShape::Path(vec![center - delta, center + delta]), StrokeWidth::Hairline, color);
+            }
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
