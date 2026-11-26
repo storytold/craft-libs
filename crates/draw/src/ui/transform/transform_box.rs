@@ -1510,7 +1510,7 @@ impl Outcome for TransformBoxOutput {
 }
 
 #[cfg(all(test, feature = "screen-testing"))]
-mod hit_trials {
+pub(crate) mod hit_trials {
     use super::*;
     use craft_behavior::geometry::quad::BoxHandles;
     use craft_behavior::kurbo::Affine;
