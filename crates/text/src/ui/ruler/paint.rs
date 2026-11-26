@@ -37,7 +37,8 @@ impl TextRuler<'_> {
             }
         }
 
-        let items = RulerItem::all(&values);
+        // P3(canvas-w3): cv.F16
+        let items = RulerItem::all(&values, self.model);
         let column_boxes: Vec<Rect> = self.columns.iter().map(|at| shapes.column_marker(g.strip, g.x(*at))).collect();
         let keep_clear: Vec<Rect> = items.iter().map(|item| shapes.rect(&g, *item, &values)).chain(column_boxes.iter().copied()).collect();
         self.paint_ticks(ui, cx, &keep_clear);

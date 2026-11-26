@@ -329,6 +329,18 @@ pub enum CommentsHeader {
     Hosted,
 }
 
+/// The comments panel's editing controls and empty notice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommentsForm {
+    /// The full add, edit and menu controls.
+    #[default]
+    Full,
+    /// Reply, resolve or reopen, and delete buttons, without an add box or inline editing.
+    /// An empty panel shows its whole empty message alone; read-only hides editing controls.
+    Replies,
+}
+
 impl<'a> CommentsPanel<'a> {
     /// The panel named `label` over `threads`. The edits carry only the text; the app signs new
     /// comments with its own identity.
@@ -369,6 +381,12 @@ impl<'a> CommentsPanel<'a> {
 }
 
 impl<'a, H: Value> CommentsPanel<'a, H> {
+    /// Chooses the panel's form, keeping the full controls by default.
+    pub fn form(mut self, form: CommentsForm) -> Self {
+        let _ = (&mut self, form);
+        todo!("pn.F23")
+    }
+
     /// Who draws the header.
     pub fn header(mut self, header: CommentsHeader) -> Self {
         self.header = header;

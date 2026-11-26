@@ -156,3 +156,9 @@ fn table_column_borders(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (values, values_at) = data.value_at("values", RulerValues::default());
     TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN).unit(inches()).columns(&[0.0, 156.0, 312.0, COLUMN]).show(ui).into()
 }
+
+/// The text-box ruler with four tab kinds and no right-indent marker.
+#[story(TextRuler<'static>, covers = [], drive = Drive::Never)]
+fn text_box_model(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("cv.F16")
+}

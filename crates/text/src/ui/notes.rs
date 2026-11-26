@@ -11,6 +11,7 @@ pub(crate) mod stories;
 mod text;
 
 use craft_behavior::{EditCommand, EditorInput, Granularity, Insets, Metrics, NavMove, PointerButton, PressPhase, Sense, TextPos};
+use craft_theme::variant::Tone;
 use craft_ui::contract::{
     Animate as _, Commands as _, Common, Component, Cx, Focus as _, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
     Remember as _, Role, WordSetCx as _,
@@ -24,6 +25,7 @@ use craft_ui::runtime::pending::Pending;
 use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceLook, TypeRole};
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Response, Shape, Vec2};
+use std::ops::Range;
 
 use super::editor::word_boundary;
 use crate::lists::line_starts;
@@ -46,7 +48,38 @@ craft_ui::words! {
     pub struct NotesLabels {
         notes: "notes.notes" = "Notes";
         placeholder: "notes.placeholder" = "Click to add notes";
+        empty: "notes.empty" = "No notes.";
     }
+}
+
+/// A flagged character range in the notes, such as a misspelt or repeated word.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NotesFlag {
+    /// The flagged character range of the notes text.
+    pub range: Range<usize>,
+    /// The tone used to paint the flag.
+    pub tone: Tone,
+}
+
+impl NotesFlag {
+    /// A flagged character range painted in `tone`.
+    pub fn new(range: Range<usize>, tone: Tone) -> Self {
+        let _ = (range, tone);
+        todo!("pn.F10")
+    }
+}
+
+/// The context menu position, the character under it and its containing flag's index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NotesContext {
+    /// Where the context menu hangs.
+    pub at: Pos2,
+    /// The character under the context request.
+    pub char: usize,
+    /// The index of the flag containing that character.
+    pub flag: Option<usize>,
 }
 
 /// What the editor did this pass.
@@ -57,6 +90,8 @@ pub struct NotesEditorOutput {
     pub response: Response,
     /// The notes changed this pass: the app stores them (one undo step per typing run).
     pub changed: bool,
+    /// The context request received this pass, including the character and containing flag.
+    pub context: Option<NotesContext>,
 }
 
 impl Outcome for NotesEditorOutput {
@@ -141,6 +176,9 @@ pub struct NotesEditor<'a> {
     #[common]
     common: Common,
     notes: &'a mut NotesText,
+    /// Flagged character ranges painted with the environment's flag mark and each flag's tone.
+    #[prop]
+    flags: &'a [NotesFlag],
     /// The notes pane's zoom (PowerPoint's Zoom of the notes pane), a factor over the body type role's size; 1 by
     /// default.
     #[prop(quantity = "zoom factor")]
@@ -151,7 +189,8 @@ pub struct NotesEditor<'a> {
 impl<'a> NotesEditor<'a> {
     /// An editor named `label` over `notes`, shown at the body size.
     pub fn new(label: impl Into<Label>, notes: &'a mut NotesText) -> Self {
-        NotesEditor { common: Common::new(), notes, zoom: 1.0, changed: false }.label(label)
+        // P3(panels-w1): pn.F11
+        NotesEditor { common: Common::new(), notes, flags: Default::default(), zoom: 1.0, changed: false }.label(label)
     }
 }
 impl NotesEditor<'_> {
@@ -468,7 +507,8 @@ impl Component for NotesEditor<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NotesEditorOutput {
-        NotesEditorOutput { response: cx.response.clone(), changed: self.changed }
+        // P3(panels-w1): pn.F13
+        NotesEditorOutput { response: cx.response.clone(), changed: self.changed, context: Default::default() }
     }
 }
 

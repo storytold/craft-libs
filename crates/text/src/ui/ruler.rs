@@ -89,6 +89,35 @@ impl TabAlign {
     }
 }
 
+/// The paragraph model's tab kinds and indent markers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParagraphModel {
+    /// All tab kinds and the right-indent marker.
+    #[default]
+    Document,
+    /// Left, center, right and decimal tabs, without the right-indent marker.
+    TextBox,
+}
+
+impl ParagraphModel {
+    /// The tab kinds this model offers, in selector order.
+    pub fn kinds(self) -> &'static [TabAlign] {
+        todo!("cv.F16")
+    }
+
+    /// Whether the ruler shows a right-indent marker.
+    pub fn right_indent(self) -> bool {
+        todo!("cv.F16")
+    }
+
+    /// Steps within the model's tab kinds, wrapping; an unlisted kind steps to the first.
+    pub fn next(self, kind: TabAlign, back: bool) -> TabAlign {
+        let _ = (kind, back);
+        todo!("cv.F16")
+    }
+}
+
 /// What fills the space before a stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +406,9 @@ pub struct TextRuler<'a> {
     common: Common,
     value: Bind<'a, RulerValues>,
     width: f32,
+    /// The paragraph model's tab kinds and indent markers.
+    #[prop]
+    model: ParagraphModel,
     /// The caret row's table column borders, points from the column's start edge: the table's left edge first, then
     /// the right edge of each cell. Empty (the default) when the caret is not in a table.
     #[prop]
@@ -441,6 +473,8 @@ impl<'a> TextRuler<'a> {
             common: Common::new(),
             value,
             width: if width.is_finite() { width.max(0.0) } else { 0.0 },
+            // P3(canvas-w3): cv.F16
+            model: Default::default(),
             columns: &[],
             gaps: &[],
             gaps_draggable: true,
@@ -582,7 +616,8 @@ impl Component for TextRuler<'_> {
         let handle = HitPriority::new(HitLevel::Handle, MARKER_RANK);
         let below = HitPriority::new(HitLevel::Handle, GAP_RANK);
         cx.part(STRIP, layout.g.strip).sense(Sense::CLICK | Sense::DRAG).pointer_only("the Tabs dialog sets a stop by number");
-        for item in RulerItem::all(&values) {
+        // P3(canvas-w3): cv.F16
+        for item in RulerItem::all(&values, self.model) {
             let part = cx
                 .part(item.part(), layout.shapes.rect(&layout.g, item, &values))
                 .sense(Sense::DRAG | Sense::CLICK)
@@ -636,7 +671,8 @@ impl Component for TextRuler<'_> {
         let text = run::ruler_text(self.unit, &numbers);
         let step = f64::from(run::snap_step(&text, self.unit));
         let range = 0.0..=f64::from(self.width);
-        for item in RulerItem::all(&values) {
+        // P3(canvas-w3): cv.F16
+        for item in RulerItem::all(&values, self.model) {
             let at = f64::from(item.position(&values, self.width));
             let shown = text.format_value(&numbers, at, 0.0);
             let node = access.node(item.part(), Role::SLIDER);

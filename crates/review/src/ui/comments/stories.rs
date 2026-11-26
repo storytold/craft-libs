@@ -13,6 +13,12 @@ use crate::comments::{CommentAnchor, CommentMessage, CommentThread, ReviewStatus
 
 const NOW: i64 = 90_000;
 
+/// The replies form's buttons and single-line empty notice.
+#[story(CommentsPanel<'static>, covers = [], drive = Drive::Never)]
+fn comments_panel_replies_form(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("pn.F23")
+}
+
 fn message(author: &str, text: &str, created: i64) -> CommentMessage {
     CommentMessage { author: author.into(), created, modified: None, text: text.into(), reactions: Vec::new(), read: true, deletable: true }
 }

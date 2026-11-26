@@ -339,7 +339,8 @@ pub(crate) fn toggle_row<C>(ui: &mut Ui, label: Option<&Label>, toggles: &[Toggl
             let bind = Bind::given(mixed(toggle.on));
             let button = ToggleButton::new(toggle.name.clone(), bind).icon(IconId::new(toggle.icon)).icon_only();
             let out = disabled_for(button, &toggle.name, toggle.disabled.as_ref()).show(ui);
-            edits.extend(out.events.map(&toggle.change));
+            // P3(ribbon-w2): rb.F7
+            edits.extend(out.edit.events.map(&toggle.change));
         }
     });
     edits

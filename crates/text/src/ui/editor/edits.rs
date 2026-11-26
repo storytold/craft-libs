@@ -7,7 +7,7 @@ use std::ops::Range;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{Granularity, MoveMods, NavMove, SurroundingUnit};
 
-use super::{EditKind, TextEditorCommand, TextEditorHost, TextSelection};
+use super::{ClickRuns, EditKind, TextEditorCommand, TextEditorHost, TextSelection};
 use crate::quotes::{QuoteStyle, smart_quotes};
 
 /// Most clicks in a run that select more: 2 a word, 3 a line, 4 a paragraph, 5 all text.
@@ -95,7 +95,9 @@ pub fn click_selection(text: &str, at: usize, line: Option<Range<usize>>, count:
 
 /// The selection unit of a click that is the `clicks`-th press of its run: 1 a caret, then 2 a word up to 5 all
 /// text; the sixth press starts over at 1.
-pub fn click_count(clicks: u32) -> u32 {
+pub fn click_count(clicks: u32, runs: ClickRuns) -> u32 {
+    // P3(canvas-w3): cv.F17
+    let _ = runs;
     (clicks.max(1) - 1) % MAX_CLICKS + 1
 }
 
@@ -405,12 +407,14 @@ impl Edits<'_> {
 
     /// A primary press at `at` (document units), the `clicks`-th of its run, at pass time `time`: places the caret
     /// (Shift extends), selects by the click run's count and starts a drag.
-    pub fn press(&mut self, at: Point, shift: bool, clicks: u32, time: f64) {
+    // P3(canvas-w3): cv.F17
+    pub fn press(&mut self, at: Point, shift: bool, clicks: u32, runs: ClickRuns, time: f64) {
         self.end_composition();
         let (offset, line) = self.host.hit(at);
         let chars = self.chars();
         let offset = offset.min(chars);
-        let count = click_count(clicks);
+        // P3(canvas-w3): cv.F17
+        let count = click_count(clicks, runs);
         let selected = self.selection.range();
         // A Shift-click after a double press extends from the whole word: the far end of the word stays, whichever
         // side the click is on, and a click inside the word keeps just the word.

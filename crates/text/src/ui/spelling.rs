@@ -32,7 +32,7 @@ use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::SurfaceKind;
@@ -49,6 +49,8 @@ craft_ui::words! {
     pub struct CheckSpellingWords {
         title: "checkSpelling.title" = "Check Spelling";
         not_in_dictionary: "checkSpelling.notInDictionary" = "Not in Dictionary:";
+        repeated: "checkSpelling.repeated" = "Repeated Word:";
+        delete: "checkSpelling.delete" = "Delete Repeated Word";
         change_to: "checkSpelling.changeTo" = "Change To:";
         suggestions: "checkSpelling.suggestions" = "Suggestions:";
         all_layers: "checkSpelling.allLayers" = "Check All Layers";
@@ -97,8 +99,10 @@ impl Section for SpellingSettings {
 pub struct SpellingItem {
     /// The text object holding it (the layer id, for example).
     pub object: u64,
-    /// Byte range of the word in that object's text.
+    /// Range of the word in the units supplied by the app; the dialog never slices text with it.
     pub range: Range<usize>,
+    /// Range Delete removes, in the app's units; the dialog never slices text with it.
+    pub delete: Option<Range<usize>>,
     /// The misspelled word.
     pub word: String,
     /// At most [`SUGGESTION_COUNT`], best first.
@@ -113,6 +117,12 @@ pub struct SpellingItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpellingAction {
+    /// Delete a repeated word using its app-supplied deletion range.
+    #[non_exhaustive]
+    Delete {
+        /// The repeated item to delete.
+        item: SpellingItem,
+    },
     /// Replace this one occurrence with `to`.
     #[non_exhaustive]
     Change {
@@ -142,9 +152,17 @@ pub enum SpellingAction {
 }
 
 impl SpellingItem {
+    /// Marks a repeated word with the range Delete removes, in the app's units.
+    #[must_use]
+    pub fn repeated(self, delete: Range<usize>) -> Self {
+        let _ = delete;
+        todo!("dl.F15")
+    }
+
     /// The misspelling `word` at `range` of the text object `object`, with the `suggestions` best first.
     pub fn new(object: u64, range: Range<usize>, word: impl Into<String>, suggestions: Vec<String>) -> Self {
-        SpellingItem { object, range, word: word.into(), suggestions, before: String::new(), after: String::new() }
+        // P3(dialogs-w3): dl.F15
+        SpellingItem { object, range, delete: Default::default(), word: word.into(), suggestions, before: String::new(), after: String::new() }
     }
 
     /// Sets the sentence's text before and after the word.
@@ -174,6 +192,17 @@ impl Outcome for SpellingOutput {
     }
 }
 
+/// The scope of a spelling check and its Change All action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpellingScope {
+    /// Offers Check All Layers to choose the scope.
+    #[default]
+    Layers,
+    /// Checks the document without a layer checkbox; Change All includes every text object.
+    Document,
+}
+
 /// Edit › Check Spelling. Photoshop's layout: at the left, "Not in Dictionary:" with the word (read only),
 /// "Change To:" (a text field, opening with the first suggestion), "Suggestions:" (a list), Check All Layers, and
 /// "Spell check complete." once the list is empty; at the right, a column of Done and the buttons Ignore, Ignore All,
@@ -199,6 +228,37 @@ pub struct CheckSpellingDialog {
 }
 
 impl CheckSpellingDialog {
+    /// Chooses the check's scope; Document hides and refuses the allLayers field.
+    #[must_use]
+    pub fn scope(self, scope: SpellingScope) -> Self {
+        let _ = scope;
+        todo!("dl.F16")
+    }
+
+    /// Sets a muted caption at the end of the dialog body.
+    #[must_use]
+    pub fn note(self, note: impl Into<Label>) -> Self {
+        let _ = note;
+        todo!("dl.F17")
+    }
+
+    /// Sets or removes the muted caption at the end of the dialog body.
+    pub fn set_note(&mut self, note: Option<Label>) {
+        let _ = note;
+        todo!("dl.F17")
+    }
+
+    /// The item currently shown, for the app to reveal in its document.
+    pub fn current(&self) -> Option<&SpellingItem> {
+        todo!("dl.F17")
+    }
+
+    /// Keeps the document editable behind the dialog; the default is modal.
+    #[must_use]
+    pub fn modeless(self) -> Self {
+        todo!("dl.F18")
+    }
+
     /// The misspellings the dialog lists.
     pub fn items(&self) -> &[SpellingItem] {
         &self.items
@@ -372,6 +432,11 @@ impl CheckSpellingDialog {
 
 impl StackDialog for CheckSpellingDialog {
     type Result = ();
+
+    /// Whether the document stays editable behind the dialog.
+    fn modeless(&self) -> bool {
+        todo!("dl.F18")
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("check-spelling")

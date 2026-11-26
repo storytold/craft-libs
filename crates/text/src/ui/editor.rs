@@ -354,6 +354,17 @@ pub enum EditorMode {
     FieldLines,
 }
 
+/// How successive clicks select larger text units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickRuns {
+    /// Caret, word, line, paragraph, then all text.
+    #[default]
+    Lines,
+    /// Caret, word, paragraph, then all text.
+    Paragraphs,
+}
+
 impl EditorMode {
     /// Whether this mode accepts newlines.
     fn multiline(self) -> bool {
@@ -469,6 +480,9 @@ pub struct TextEditor<'a> {
     /// What the editor is: the canvas text editor, or a one-line or multi-line form field.
     #[prop]
     mode: EditorMode,
+    /// The selection units successive clicks cycle through.
+    #[prop]
+    click_runs: ClickRuns,
     /// Whether the text is a secret, for a password field: the host draws it as bullets, the input method and
     /// assistive technology treat it as a password, and Copy and Cut put nothing on the clipboard.
     #[prop(flag)]
@@ -491,6 +505,8 @@ impl<'a> TextEditor<'a> {
             esc_commits: true,
             returns_focus: true,
             mode: EditorMode::Canvas,
+            // P3(canvas-w3): cv.F17
+            click_runs: Default::default(),
             masked: false,
             changed: false,
             selection_changed: false,
@@ -734,7 +750,8 @@ impl Component for TextEditor<'_> {
         // A press is the pass's last pointer event (H0), so the pass's editor input came before it.
         match press.phase {
             PressPhase::Down { start, .. } if start.button == craft_behavior::PointerButton::Primary => {
-                edits.press(space.doc(start.origin), press.mods.shift, start.clicks, now);
+                // P3(canvas-w3): cv.F17
+                edits.press(space.doc(start.origin), press.mods.shift, start.clicks, self.click_runs, now);
             }
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => edits.drag(space.doc(pos)),
             PressPhase::Release { .. } | PressPhase::Cancel { .. } => edits.session.dragging = None,
