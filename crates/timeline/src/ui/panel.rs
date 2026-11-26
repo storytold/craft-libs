@@ -1387,7 +1387,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let mut marquee_rect = None;
                 if pressed {
                     eprintln!(
-                        "DIAG escape_cancels_the_box_and_restores_the_selection: pressed marquee={} axis={} lane_left={} selection={:?}",
+                        "DIAG the_box_selects_captions_it_touches: pressed marquee={} axis={} lane_left={} selection={:?}",
                         reports.marquee.is_some(),
                         axis.is_some(),
                         lane_left.is_some(),
@@ -1421,6 +1421,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             marquee.rect(),
                             report.ended
                         );
+                        eprintln!("DIAG the_box_selects_captions_it_touches: keys={:?} rect={:?} ended={}", keys, marquee.rect(), report.ended);
                         if keys != selection {
                             let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
                             edits.push(TimelineEdit::Select { change, unlinked: report.unlinked });
