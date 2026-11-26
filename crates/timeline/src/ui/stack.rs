@@ -753,6 +753,7 @@ impl Component for TrackRow<'_> {
         }
         let node = access.node(LABEL, Role::BUTTON);
         node.name = Name::Text(words.track_color.as_str().to_owned());
+        node.automation_key("strip");
         if self.cell(&NAME).is_some() {
             let node = access.node(HEADER, Role::BUTTON);
             node.name = Name::Text(self.track.name.to_owned());
