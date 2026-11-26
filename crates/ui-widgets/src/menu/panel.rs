@@ -22,6 +22,8 @@ pub enum GroupItem {
     CollapseToIcons,
     /// Auto-Collapse Iconic Panels.
     AutoCollapse,
+    /// Maximize Frame, or Restore Frame while the group's panel is the maximized one.
+    Maximize,
 }
 
 /// One row of a panel menu.

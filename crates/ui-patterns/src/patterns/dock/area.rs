@@ -372,6 +372,8 @@ struct Scene<'s, P> {
     focus: Option<&'s P>,
     /// The panel whose window comes to the front (`DockArea::raise`).
     raise: Option<&'s P>,
+    /// The panel whose frame is maximized (`DockArea::maximized`).
+    maximized: Option<&'s P>,
     rtl: bool,
     /// The docked places floating panels left, for Dock Panel.
     floated: &'s [(P, Location<P>)],
@@ -841,6 +843,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         continue_move,
         focus,
         raise,
+        maximized,
         rtl,
         floated: current.floated(),
         rail_footer,
@@ -1058,7 +1061,10 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         group.push(command(DockCommands::CloseOthers));
     }
     if config.maximize_item {
-        group.push(command(DockCommands::ToggleMaximize));
+        // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
+        let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
+        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
+        group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
     }
     let mut rows = panels.panel_rows(panel);
     let hosted = !rows.is_empty();
@@ -1176,6 +1182,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             GroupItem::MoveTo(at) => self.move_to(panel, at),
             GroupItem::CollapseToIcons => self.run(panel, DockCommands::CollapseToIcons, None),
             GroupItem::AutoCollapse => self.run(panel, DockCommands::AutoCollapse, None),
+            GroupItem::Maximize => self.run(panel, DockCommands::ToggleMaximize, None),
         }
     }
 
