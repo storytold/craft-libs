@@ -39,7 +39,8 @@ impl EventLevel {
         }
     }
 
-    fn tone(self) -> Tone {
+    /// The semantic tone of the level.
+    pub fn tone(self) -> Tone {
         match self {
             EventLevel::Info => Tone::Info,
             EventLevel::Warning => Tone::Warn,
@@ -47,7 +48,8 @@ impl EventLevel {
         }
     }
 
-    fn word(self, words: &EventWords) -> &str {
+    /// The localized name of the level.
+    pub fn word(self, words: &EventWords) -> &str {
         match self {
             EventLevel::Info => words.info.as_str(),
             EventLevel::Warning => words.warning.as_str(),
