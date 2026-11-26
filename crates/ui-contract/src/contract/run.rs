@@ -1976,6 +1976,20 @@ pub(super) fn measure_shape(
     };
     let ask = |t: &mut dyn Erased, proposal: Proposal| measured(t, &MeasureIn { ui, env: &env, proposal, room: None }, &*style, &resolved, extent);
     let (took, inputs) = ask(&mut *t, proposal);
+    {
+        let name = format!("{id:?}");
+        if name.contains("header.") {
+            eprintln!(
+                "DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: measure_shape {} leaf {leaf} purpose {:?} sizing {} active {} inputs {} pass {}",
+                &name[name.len().saturating_sub(40)..],
+                purpose == MeasureFor::Component,
+                ui.is_sizing_pass(),
+                crate::runtime::measure::active(ui.ctx()),
+                inputs.len(),
+                ui.ctx().cumulative_pass_nr()
+            );
+        }
+    }
     if leaf && purpose == MeasureFor::Component && (!ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx())) {
         let calls = &mut [Call { proposal, room: None, inputs, took }];
         crate::runtime::layout_memory::leaf_call(ui.ctx(), id, calls, |proposal, _| ask(&mut *t, proposal).0);
