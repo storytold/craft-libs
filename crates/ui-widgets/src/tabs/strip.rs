@@ -938,9 +938,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
     /// takes is a tear-off.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let press = *cx.press();
-        if !matches!(press.phase, PressPhase::Idle | PressPhase::Hover) {
-            eprintln!("DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: strip press {:?}", press.phase);
-        }
         let origin = match press.phase {
             PressPhase::Down { start, .. } | PressPhase::DragStart { start, .. } => Some(start.origin),
             _ => None,
