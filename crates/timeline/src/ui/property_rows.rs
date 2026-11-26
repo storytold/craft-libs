@@ -1,18 +1,45 @@
 //! [`PropertyRows`]: a scrolling collection of property rows (groups, properties, plain and detail rows) over a shared
 //! time axis, with a keyframe lane in each property row.
 
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, Selection, SelectionChange};
-use craft_ui::contract::{Bind, CollectionResponse};
-use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::Label;
-use egui::Ui;
+use craft_behavior::{
+    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressPhase, Proposal, Selection,
+    SelectionChange, Sense, SizeHint, SpanLayout,
+};
+use craft_theme::ControlSize;
+use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::contract::{
+    Access, Bind, BodyCx, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSpec, Common, Component,
+    ContainerProps, Cx, ItemKeys, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role, Scroll, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+};
+use craft_ui::controls::disclosure::Disclosure;
+use craft_ui::layout_components::Stack;
+use craft_ui::primitives::{IconSpec, Mirror, PaintShape, RectSide, RuleKind, TextRun};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
+use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2, vec2};
 
-use super::keyframes::{KeyframeId, KeyframeMark};
+use super::keyframes::{KeyGroup, KeyframeId, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeWords};
+use super::stack::set_event;
+use super::view::{Overlay, TimelineView};
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
+
+/// The list column: the twirls, names and value cells of the rows. Resizable and frozen.
+pub const LIST: ColumnKey = ColumnKey::new("list");
+/// The lane column: each property row's keyframe lane, and a detail row's lane cell.
+pub const LANE: ColumnKey = ColumnKey::new("lane");
+
+const NAME: PartKey = PartKey::new("name");
+const SEPARATOR: PartKey = PartKey::new("separator");
+/// The role the row names paint in.
+const NAME_ROLE: TypeRole = TypeRole::Label;
+/// A value cell is this many button sides wide.
+const VALUE_SIDES: f32 = 6.0;
 
 /// A row's stable key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -82,14 +109,12 @@ pub enum RowKind<'a> {
 impl<'a> RowKind<'a> {
     /// A group row.
     pub fn group(open: bool, gate: Option<bool>, icon: Option<IconSpec<'a>>, reset: bool) -> Self {
-        let _ = (open, gate, icon, reset);
-        todo!("ef.C12")
+        Self::Group { open, gate, icon, reset }
     }
 
     /// A property row.
     pub fn property(animation: Option<bool>, graphs: Option<bool>, navigator: Option<NavigatorState>, reset: bool) -> Self {
-        let _ = (animation, graphs, navigator, reset);
-        todo!("ef.C12")
+        Self::Property { animation, graphs, navigator, reset }
     }
 }
 
@@ -123,50 +148,60 @@ pub struct PropertyRowInfo<'a> {
 impl<'a> PropertyRowInfo<'a> {
     /// A row `key` of `kind` named `label`.
     pub fn new(key: RowKey, kind: RowKind<'a>, label: impl Into<Label>) -> Self {
-        let _ = (key, kind, label);
-        todo!("ef.C13")
+        Self {
+            key,
+            kind,
+            label: label.into(),
+            depth: 0,
+            enabled: true,
+            selected: false,
+            separator_above: false,
+            keys: &[],
+            bounds: None,
+            automation_key: None,
+        }
     }
 
     /// The row's depth.
-    pub fn depth(self, depth: u8) -> Self {
-        let _ = (self, depth);
-        todo!("ef.C13")
+    pub fn depth(mut self, depth: u8) -> Self {
+        self.depth = depth;
+        self
     }
 
     /// Whether the row is enabled.
-    pub fn enabled(self, enabled: bool) -> Self {
-        let _ = (self, enabled);
-        todo!("ef.C13")
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// Whether the row is selected.
-    pub fn selected(self, selected: bool) -> Self {
-        let _ = (self, selected);
-        todo!("ef.C13")
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
     }
 
     /// Whether a separator stands above the row.
-    pub fn separator_above(self, separator: bool) -> Self {
-        let _ = (self, separator);
-        todo!("ef.C13")
+    pub fn separator_above(mut self, separator: bool) -> Self {
+        self.separator_above = separator;
+        self
     }
 
     /// The row's keys.
-    pub fn keys(self, keys: &'a [KeyframeMark]) -> Self {
-        let _ = (self, keys);
-        todo!("ef.C13")
+    pub fn keys(mut self, keys: &'a [KeyframeMark]) -> Self {
+        self.keys = keys;
+        self
     }
 
     /// The range the row's keys may be dragged in.
-    pub fn bounds(self, bounds: TimeRange) -> Self {
-        let _ = (self, bounds);
-        todo!("ef.C13")
+    pub fn bounds(mut self, bounds: TimeRange) -> Self {
+        self.bounds = Some(bounds);
+        self
     }
 
     /// The row's automation key.
-    pub fn automation_key(self, key: impl Into<Arc<str>>) -> Self {
-        let _ = (self, key);
-        todo!("ef.C13")
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 }
 
@@ -189,7 +224,6 @@ pub enum Cell {
 /// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`](super::TimelineView): the `LIST`
 /// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
 /// [`KeyGroup`](super::KeyGroup) and the marquee is resolved after the rows.
-#[allow(dead_code)] // P3(effects-w2): ef.C15
 pub struct PropertyRows<'a> {
     label: Label,
     rows: &'a [PropertyRowInfo<'a>],
@@ -214,28 +248,696 @@ impl<'a> PropertyRows<'a> {
         format: TimeFormat,
         end: Tick,
     ) -> Self {
-        let _ = (label, rows, selection, key_drag, view, format, end);
-        todo!("ef.C15")
+        Self { label: label.into(), rows, selection, key_drag, view, format, end, playhead: Tick::ZERO, list_width: 260.0 }
     }
 
     /// The playhead time, for the navigators.
     #[must_use]
-    pub fn playhead(self, playhead: Tick) -> Self {
-        let _ = (self, playhead);
-        todo!("ef.C15")
+    pub fn playhead(mut self, playhead: Tick) -> Self {
+        self.playhead = playhead;
+        self
     }
 
     /// The width of the list column: the host's stored width, the one source of the list's width.
     #[must_use]
-    pub fn list_width(self, width: f32) -> Self {
-        let _ = (self, width);
-        todo!("ef.C15")
+    pub fn list_width(mut self, width: f32) -> Self {
+        self.list_width = width;
+        self
     }
 
     /// Shows the rows; `cell` fills each row's cells of the kinds the row has.
-    pub fn show(self, ui: &mut Ui, cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
-        let _ = (self, ui, cell);
-        todo!("ef.C15")
+    ///
+    /// Every pass applies only its own input: the lanes' gestures live in their press slots, the rows' parts report
+    /// from this pass's presses, and `key_drag` is written from the events of the lanes shown in the pass, so a second
+    /// pass in a frame repeats the same writes. The marquee resolves over the lanes that showed and reported
+    /// glyph places; a row scrolled out of view has no glyph, while its keys still count for the group's clamp and
+    /// snap.
+    pub fn show(self, ui: &mut Ui, mut cell: impl FnMut(&mut Ui, RowKey, Cell)) -> PropertyRowsOutput {
+        let PropertyRows { label, rows, selection, mut key_drag, view, format, end, playhead, list_width } = self;
+        let env = Env::of(ui);
+        let sizes = RowSizes::of(&env.tokens);
+        let words = env.words::<PropertyRowsWords>();
+        let key_words = env.words::<KeyframeWords>();
+        // A detail row is as tall as the taller of its two cells measures.
+        let heights: Vec<Option<f32>> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| match row.kind {
+                RowKind::Detail => {
+                    let mut measure = |part: Cell| {
+                        let mut stack = Stack::new().id_salt(("propertyRows.detail", at, part as u8));
+                        stack.measure_in(ui, Proposal::Ideal, |ui, _| cell(ui, row.key, part)).y
+                    };
+                    let list = measure(Cell::DetailList);
+                    Some(list.max(measure(Cell::DetailLane)).max(sizes.side))
+                }
+                _ => None,
+            })
+            .collect();
+
+        let dragged = key_drag.value().copied().unwrap_or(Tick::ZERO);
+        let mut group = KeyGroup::new(selection, playhead);
+        for row in rows.iter().filter(|row| row.enabled && matches!(row.kind, RowKind::Property { .. })) {
+            group.lane(row.keys, row.bounds);
+        }
+        let group = group.shown(dragged);
+
+        let overlay = Overlay::keyed(None);
+        let area = TimelineView::new(label.clone(), view, format, end).header_extent(list_width).overlay(&overlay);
+        let mut shown: Option<(CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<EditEvent<f32>>)> = None;
+        let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            let mut response = show_rows(ui, rows, &label, list_width, &heights, sizes);
+            let mut gathered = Gathered::default();
+            let mut added: Vec<(RowKey, RowEvent)> = Vec::new();
+            let clip = response.response.rect;
+            let mut lane_left = None;
+            // The controls and lanes are shown over the rows' cells, clipped to the collection.
+            ui.scope(|ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(clip));
+                for at in &response.shown {
+                    let Some(row) = rows.iter().find(|row| row.key == at.key) else { continue };
+                    let cell_of = |column: &ColumnKey| at.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect);
+                    let (Some(list), lane) = (cell_of(&LIST), cell_of(&LANE)) else { continue };
+                    lane_left = lane_left.or(lane.map(|lane| lane.left()));
+                    let places = Places::of(list, row, &sizes);
+                    show_controls(ui, row, &places, &words, &key_words, &mut |event| added.push((row.key, event)));
+                    for (part, rect) in places.host_cells(row, list, lane) {
+                        Stack::new().show_at(ui, rect, |ui, _| cell(ui, row.key, part));
+                    }
+                    if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
+                        // PLAN: the lane's key parts (`.keyframe.<ticks>`) compose from the lane's own automation key, which
+                        // effects-w1's lane owns; the lane is keyed `<row key>.lane` so it does not share the row's node key.
+                        let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection).group(&group).enabled(row.enabled);
+                        let lane_view = match &row.automation_key {
+                            Some(key) => lane_view.automation_key(format!("{key}.lane")),
+                            None => lane_view,
+                        };
+                        let out = lane_view.show_at(ui, lane);
+                        if let Some(event) = &out.delta {
+                            write_drag(&mut key_drag, event, row.label.as_str());
+                        }
+                        gathered.take(out);
+                    }
+                }
+            });
+            if let Some(marquee) = gathered.marquee.take() {
+                let resolved = group.resolve(&marquee, std::mem::take(&mut gathered.places));
+                let lane_select = gathered.keys.select.take();
+                gathered.keys.select = resolved.or(lane_select);
+                overlay.marquee((!gathered.ended).then(|| marquee.rect()));
+            } else {
+                overlay.marquee(None);
+            }
+            overlay.snapped(gathered.snapped);
+            if let Some(left) = lane_left {
+                overlay.panes(clip, left);
+            }
+            response.events.extend(added.into_iter().map(|(key, event)| CollectionEvent::Item(key, event)));
+            let resized = response.events.iter().rev().find_map(|event| match event {
+                CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) if *key == LIST => Some(*width),
+                _ => None,
+            });
+            let list = resized.map(|width| set_event(list_width, width, label.as_str()));
+            shown = Some((response, gathered.keys, list));
+        };
+        area.show(ui, body);
+        let (items, keys, list_width) = match shown {
+            Some(done) => done,
+            // The view did not run its body (nothing to show in it): the rows alone, with no lanes.
+            None => (show_rows(ui, rows, &label, list_width, &heights, sizes), KeyEvents::default(), None),
+        };
+        PropertyRowsOutput { items, keys, list_width }
+    }
+}
+
+/// The lanes' outputs of one pass, merged: the first `Some` of each field, since at most one lane holds a press.
+#[derive(Default)]
+struct Gathered {
+    keys: KeyEvents,
+    marquee: Option<MarqueeSelect<KeyframeId>>,
+    ended: bool,
+    places: Vec<(KeyframeId, Rect)>,
+    snapped: Option<Tick>,
+}
+
+impl Gathered {
+    /// Merges one lane's output.
+    fn take(&mut self, out: KeyframeLaneOutput) {
+        let KeyframeLaneOutput { delta, select, double_clicked, context, delete, clicked, marquee, marquee_ended, snapped_at, places, .. } = out;
+        self.keys.delta = self.keys.delta.take().or(delta);
+        self.keys.select = self.keys.select.take().or(select);
+        self.keys.clicked = self.keys.clicked.or(clicked);
+        self.keys.double_clicked = self.keys.double_clicked.or(double_clicked);
+        self.keys.context = self.keys.context.or(context);
+        self.keys.delete |= delete;
+        self.marquee = self.marquee.take().or(marquee);
+        self.ended |= marquee_ended;
+        self.snapped = self.snapped.or(snapped_at);
+        self.places.extend(places);
+    }
+}
+
+/// Writes the lane's drag into the host's `key_drag`: its proposals while the drag runs, zero where it ends or is
+/// cancelled. A one-step `Set` (a keyboard nudge) leaves it alone: the host applies that one.
+fn write_drag(key_drag: &mut Bind<'_, Tick>, event: &EditEvent<Tick>, label: &str) {
+    let next = match event {
+        EditEvent::Update { value, .. } => *value,
+        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => Tick::ZERO,
+        _ => return,
+    };
+    let before = key_drag.value().copied().unwrap_or(Tick::ZERO);
+    let _ = key_drag.reborrow().apply(&EditEvent::set(Mixed::Same(before), next, Arc::from(label), None));
+}
+
+/// The sizes of a row's parts, from the tokens.
+#[derive(Clone, Copy, Debug)]
+struct RowSizes {
+    /// The side of a button or twirl.
+    side: f32,
+    /// The pad at the cell's edges, and the indent of one depth level.
+    pad: f32,
+    /// The gap between neighbouring parts.
+    gap: f32,
+    /// The width of a value cell.
+    value: f32,
+}
+
+impl RowSizes {
+    fn of(tokens: &UiTokens) -> Self {
+        let side = tokens.size.control.sm;
+        let pad = tokens.space.pad.regular;
+        RowSizes { side, pad, gap: pad / 2.0, value: tokens.size.control.md * VALUE_SIDES }
+    }
+}
+
+/// Where the parts of one row sit in its list cell: the one layout the row's painting and the controls shown over it
+/// share.
+#[derive(Default)]
+struct Places {
+    twirl: Option<Rect>,
+    gate: Option<Rect>,
+    icon: Option<Rect>,
+    stopwatch: Option<Rect>,
+    name: Option<Rect>,
+    value: Option<Rect>,
+    trailing: Option<Rect>,
+    reset: Option<Rect>,
+    graphs: Option<Rect>,
+    previous: Option<Rect>,
+    add: Option<Rect>,
+    next: Option<Rect>,
+}
+
+/// Parts handed out from the two ends of a cell inward.
+struct Cursor {
+    left: f32,
+    right: f32,
+    mid: f32,
+    side: f32,
+    gap: f32,
+}
+
+impl Cursor {
+    fn lead(&mut self, width: f32) -> Rect {
+        let rect = Rect::from_min_size(pos2(self.left, self.mid - self.side / 2.0), vec2(width, self.side));
+        self.left += width + self.gap;
+        rect
+    }
+
+    fn trail(&mut self, width: f32) -> Rect {
+        let rect = Rect::from_min_size(pos2(self.right - width, self.mid - self.side / 2.0), vec2(width, self.side));
+        self.right -= width + self.gap;
+        rect
+    }
+
+    fn rest(&self) -> Rect {
+        Rect::from_min_max(pos2(self.left, self.mid - self.side / 2.0), pos2(self.right.max(self.left), self.mid + self.side / 2.0))
+    }
+}
+
+impl Places {
+    /// The parts of `row` in its list cell `list`.
+    fn of(list: Rect, row: &PropertyRowInfo<'_>, sizes: &RowSizes) -> Places {
+        let mut places = Places::default();
+        let mut cursor = Cursor {
+            left: list.left() + sizes.pad + f32::from(row.depth) * sizes.side,
+            right: list.right() - sizes.pad,
+            mid: list.center().y,
+            side: sizes.side,
+            gap: sizes.gap,
+        };
+        match &row.kind {
+            RowKind::Group { gate, icon, reset, .. } => {
+                places.twirl = Some(cursor.lead(sizes.side));
+                places.gate = gate.map(|_| cursor.lead(sizes.side));
+                places.icon = icon.as_ref().map(|_| cursor.lead(sizes.side));
+                places.reset = reset.then(|| cursor.trail(sizes.side));
+                places.trailing = Some(cursor.trail(sizes.side));
+                places.name = Some(cursor.rest());
+            }
+            RowKind::Property { animation, graphs, navigator, reset } => {
+                places.stopwatch = animation.map(|_| cursor.lead(sizes.side));
+                if navigator.is_some() {
+                    places.next = Some(cursor.trail(sizes.side));
+                    places.add = Some(cursor.trail(sizes.side));
+                    places.previous = Some(cursor.trail(sizes.side));
+                }
+                places.graphs = graphs.map(|_| cursor.trail(sizes.side));
+                places.reset = reset.then(|| cursor.trail(sizes.side));
+                places.trailing = Some(cursor.trail(sizes.side));
+                places.value = Some(cursor.trail(sizes.value));
+                places.name = Some(cursor.rest());
+            }
+            RowKind::Plain => {
+                places.value = Some(cursor.trail(sizes.value));
+                places.name = Some(cursor.rest());
+            }
+            _ => {}
+        }
+        places
+    }
+
+    /// The cells the host fills in `row`, each with its rect; a detail row's two cells are its two columns.
+    fn host_cells(&self, row: &PropertyRowInfo<'_>, list: Rect, lane: Option<Rect>) -> Vec<(Cell, Rect)> {
+        let mut cells = Vec::new();
+        match &row.kind {
+            RowKind::Group { .. } => cells.extend(self.trailing.map(|rect| (Cell::Trailing, rect))),
+            RowKind::Property { .. } => {
+                cells.extend(self.value.map(|rect| (Cell::Value, rect)));
+                cells.extend(self.trailing.map(|rect| (Cell::Trailing, rect)));
+            }
+            RowKind::Plain => cells.extend(self.value.map(|rect| (Cell::Content, rect))),
+            _ => {
+                cells.push((Cell::DetailList, list));
+                cells.extend(lane.map(|rect| (Cell::DetailLane, rect)));
+            }
+        }
+        cells
+    }
+}
+
+/// `component` keyed `<row key>.<part>` when the row has an automation key.
+fn keyed<C: Props>(component: C, row: &PropertyRowInfo<'_>, part: &str) -> C {
+    match &row.automation_key {
+        Some(key) => component.automation_key(format!("{key}.{part}")),
+        None => component,
+    }
+}
+
+/// An icon-only toggle named `name`, with its keyed part.
+fn toggle<'a>(row: &PropertyRowInfo<'_>, part: &str, name: &Label, on: bool, off_icon: &'static str, on_icon: &'static str) -> ToggleButton<'a> {
+    let button = ToggleButton::new(name.clone(), Bind::given(on))
+        .icon(IconSpec::svg(IconId::new(off_icon)))
+        .on_icon(IconSpec::svg(IconId::new(on_icon)))
+        .icon_only()
+        .size(ControlSize::Sm)
+        .enabled(row.enabled);
+    keyed(button, row, part)
+}
+
+/// An icon button named `name`, with its keyed part.
+fn step<'a>(row: &PropertyRowInfo<'_>, part: &str, name: &Label, icon: IconSpec<'a>, enabled: bool) -> IconButton<'a> {
+    keyed(IconButton::new(icon).label(name.clone()).size(ControlSize::Sm).enabled(enabled && row.enabled), row, part)
+}
+
+/// Shows the row's controls at their places and reports what they did.
+fn show_controls(
+    ui: &mut Ui,
+    row: &PropertyRowInfo<'_>,
+    places: &Places,
+    words: &PropertyRowsWords,
+    keys: &KeyframeWords,
+    report: &mut dyn FnMut(RowEvent),
+) {
+    match &row.kind {
+        RowKind::Group { open, gate, reset, icon: _ } => {
+            if let Some(rect) = places.twirl {
+                let twirl = keyed(Disclosure::new(Bind::given(*open)).label(row.label.clone()).enabled(row.enabled), row, "twirl");
+                if let Some(open) = twirl.show_at(ui, rect).value() {
+                    report(RowEvent::Open(*open));
+                }
+            }
+            if let (Some(on), Some(rect)) = (gate, places.gate) {
+                let gate = toggle(row, "gate", &words.gate, *on, "fx_off", "fx");
+                if let Some(on) = gate.show_at(ui, rect).value() {
+                    report(RowEvent::Gate(*on));
+                }
+            }
+            if let (true, Some(rect)) = (*reset, places.reset) {
+                let icon = IconSpec::svg(IconId::new("reset"));
+                if clicked(&step(row, "reset", &words.reset, icon, true).show_at(ui, rect)) {
+                    report(RowEvent::Reset);
+                }
+            }
+        }
+        RowKind::Property { animation, graphs, navigator, reset } => {
+            if let (Some(on), Some(rect)) = (animation, places.stopwatch) {
+                let watch = toggle(row, "stopwatch", &keys.toggle_animation, *on, "clock", "clock");
+                if let Some(on) = watch.show_at(ui, rect).value() {
+                    report(RowEvent::Animate(*on));
+                }
+            }
+            if let Some(state) = navigator {
+                // Without animation only the diamond shows: it turns animation on.
+                let animated = *animation != Some(false);
+                let left = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
+                let right = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
+                let diamond = IconSpec::svg(IconId::new(if state.at_key { "key_linear_filled" } else { "diamond" }));
+                if let (true, Some(rect)) = (animated, places.previous)
+                    && clicked(&step(row, "prevKeyframe", &keys.previous, left, state.has_previous).show_at(ui, rect))
+                {
+                    report(RowEvent::Previous);
+                }
+                if let Some(rect) = places.add
+                    && clicked(&step(row, "addKeyframe", &keys.add_remove, diamond, true).show_at(ui, rect))
+                {
+                    report(RowEvent::ToggleKey);
+                }
+                if let (true, Some(rect)) = (animated, places.next)
+                    && clicked(&step(row, "nextKeyframe", &keys.next, right, state.has_next).show_at(ui, rect))
+                {
+                    report(RowEvent::Next);
+                }
+            }
+            if let (Some(on), Some(rect)) = (graphs, places.graphs) {
+                let graphs = toggle(row, "graphs", &words.graphs, *on, "chart_line", "chart_line");
+                if let Some(on) = graphs.show_at(ui, rect).value() {
+                    report(RowEvent::Graphs(*on));
+                }
+            }
+            if let (true, Some(rect)) = (*reset, places.reset) {
+                let icon = IconSpec::svg(IconId::new("reset"));
+                if clicked(&step(row, "reset", &words.reset, icon, true).show_at(ui, rect)) {
+                    report(RowEvent::Reset);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Shows the rows' collection: the list and lane columns, each row a [`RowItem`].
+fn show_rows(
+    ui: &mut Ui,
+    rows: &[PropertyRowInfo<'_>],
+    label: &Label,
+    list_width: f32,
+    heights: &[Option<f32>],
+    sizes: RowSizes,
+) -> CollectionResponse<RowKey, RowEvent> {
+    let columns =
+        vec![ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen(), ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
+    let collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
+    collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
+        let row = &rows[icx.at];
+        let item = RowItem::new(row, icx.cells().to_vec(), sizes);
+        match &row.automation_key {
+            Some(key) => item.automation_key(key.clone()),
+            None => item,
+        }
+    })
+}
+
+/// The rows as a collection source: keyed by row.
+struct RowSource<'a> {
+    rows: &'a [PropertyRowInfo<'a>],
+}
+
+impl DisplayOrder<RowKey> for RowSource<'_> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn key(&self, at: usize) -> RowKey {
+        self.rows[at].key
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.rows[at].label.as_str()))
+    }
+}
+
+impl ItemSource<RowKey> for RowSource<'_> {}
+
+/// The rows' source with the heights of the rows.
+struct Heights<'s> {
+    source: &'s dyn ItemSource<RowKey>,
+    heights: Vec<f32>,
+}
+
+impl DisplayOrder<RowKey> for Heights<'_> {
+    fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    fn key(&self, at: usize) -> RowKey {
+        self.source.key(at)
+    }
+}
+
+impl ItemSource<RowKey> for Heights<'_> {
+    fn size_hint(&self, at: usize) -> SizeHint {
+        self.heights.get(at).map_or(SizeHint::Auto, |height| SizeHint::Height(*height))
+    }
+}
+
+/// The collection under [`PropertyRows`]: the rows with the list and lane columns, scrolling vertically.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(collection)]
+pub struct RowsCollection {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+    /// The height of each row that is not the control height: a detail row's.
+    heights: Vec<Option<f32>>,
+}
+
+impl RowsCollection {
+    fn new(label: Label, columns: Vec<ColumnSpec>, heights: Vec<Option<f32>>) -> Self {
+        RowsCollection {
+            common: Common::new(),
+            props: ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()),
+            items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
+            heights,
+        }
+        .label(label)
+    }
+}
+
+/// The rows' collection has no look of its own: its rows draw everything.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct RowsCollectionStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+impl Component for RowsCollection {
+    const ROLE: Role = Role::GRID;
+    const OVERLAYS: bool = false;
+    type Style = RowsCollectionStyle;
+    type Output = CollectionResponse<RowKey, RowEvent>;
+
+    fn style(_: &StyleCx<'_>, _: RowsCollectionStyleKey) -> RowsCollectionStyle {
+        RowsCollectionStyle { metrics: Metrics::new() }
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for RowsCollection {
+    type Key = RowKey;
+    type ItemLayout = SpanLayout;
+    type Selection = Selection<RowKey>;
+    type Item<'r> = RowItem<'r>;
+    type ItemEvent = RowEvent;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    /// The column widths come from the specs; a row is a control tall unless it is a detail row.
+    fn item_layout(&self, source: &dyn ItemSource<RowKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
+        let own = cx.control().height;
+        let heights = self.heights.iter().map(|height| height.unwrap_or(own)).collect();
+        SpanLayout::sized(&Heights { source, heights }, width, own)
+    }
+}
+
+/// The style of a property row: the fills and inks its painting uses.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct RowItemStyle {
+    #[style(surface)]
+    surface: SurfaceLook,
+    #[style(metrics)]
+    metrics: Metrics,
+    /// The row's name.
+    #[style(text)]
+    name: TextLook,
+    /// A group's icon.
+    icon: StyleColor,
+    /// A selected row's fill.
+    selected: StyleColor,
+    /// The rule above a row that starts a section.
+    accent: StyleColor,
+    /// The accent rule's thickness.
+    rule: f32,
+}
+
+/// One row: the name, the selection fill and the rules in its cells. Its controls and lane are shown over it by
+/// [`PropertyRows`].
+#[derive(craft_ui::contract::Component)]
+#[component(content_painter, unregistered)]
+pub struct RowItem<'r> {
+    #[common]
+    common: Common,
+    info: &'r PropertyRowInfo<'r>,
+    cells: Vec<(ColumnKey, Rect)>,
+    sizes: RowSizes,
+    event: Option<RowEvent>,
+}
+
+impl<'r> RowItem<'r> {
+    fn new(info: &'r PropertyRowInfo<'r>, cells: Vec<(ColumnKey, Rect)>, sizes: RowSizes) -> Self {
+        RowItem { common: Common::new(), info, cells, sizes, event: None }.label(info.label.clone()).enabled(info.enabled)
+    }
+
+    fn cell(&self, column: &ColumnKey) -> Option<Rect> {
+        self.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect)
+    }
+
+    fn row(&self) -> Rect {
+        self.cells.iter().fold(Rect::NOTHING, |all, (_, rect)| all.union(*rect))
+    }
+
+    fn places(&self) -> Option<Places> {
+        self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes))
+    }
+
+    /// The thin band over the row's top where its separator rule stands.
+    fn separator(&self, thickness: f32) -> Rect {
+        let row = self.row();
+        Rect::from_min_size(row.min, vec2(row.width(), thickness))
+    }
+}
+
+impl Component for RowItem<'_> {
+    const ROLE: Role = Role::ROW;
+    const OVERLAYS: bool = false;
+    type Style = RowItemStyle;
+    type Output = RowOut;
+
+    fn style(cx: &StyleCx<'_>, _: RowItemStyleKey) -> RowItemStyle {
+        let color = &cx.tokens.color;
+        RowItemStyle {
+            surface: SurfaceLook::new(Stateful::new(cx.color(color.surface.panel))),
+            metrics: Metrics::new(),
+            name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
+            icon: cx.color(color.text.muted),
+            selected: cx.color(color.accent.soft),
+            accent: cx.color(color.accent.solid),
+            rule: cx.tokens.stroke.thin,
+        }
+    }
+
+    /// A press on the row off its parts reports `Pressed`.
+    fn sense(&self) -> Sense {
+        Sense::CLICK
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        self.row().size().max(Vec2::ZERO)
+    }
+
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        if let Some(name) = self.places().and_then(|places| places.name) {
+            cx.part(NAME, name).sense(Sense::CLICK).pointer_only("the collection's Enter activates the row; the host's rename command renames it");
+        }
+        if self.info.separator_above {
+            let _ = cx.part(SEPARATOR, self.separator(cx.style.rule));
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        if let RowKind::Group { open, .. } = &self.info.kind {
+            access.expanded(*open);
+        }
+        if self.places().is_some_and(|places| places.name.is_some()) {
+            let node = access.node(NAME, Role::LABEL);
+            node.name = Name::Text(self.info.label.as_str().to_owned());
+            node.automation_key("name");
+        }
+        if self.info.separator_above {
+            let node = access.node(SEPARATOR, Role::SPLITTER);
+            node.name = Name::Text(self.info.label.as_str().to_owned());
+            node.automation_key("separator");
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let name = cx.part_if_declared(NAME).map(|result| result.press.phase);
+        let double = matches!(name, Some(PressPhase::Release { start, click: true, .. }) if start.clicks == 2);
+        let named = matches!(name, Some(PressPhase::Release { click: true, .. }));
+        let row = matches!(cx.press().phase, PressPhase::Release { click: true, .. });
+        self.event = if double {
+            Some(RowEvent::LabelDoubleClicked)
+        } else if named || row {
+            Some(RowEvent::Pressed)
+        } else {
+            None
+        };
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let draw = ui.draw();
+        let row = self.row();
+        if self.info.selected {
+            draw.fill(&PaintShape::Rect(row, CornerRadius::ZERO), style.selected);
+        }
+        if self.info.separator_above {
+            draw.fill(&PaintShape::Rect(self.separator(style.rule), CornerRadius::ZERO), style.accent);
+        }
+        draw.edge_rule(RuleKind::Divider, row, RectSide::Bottom);
+        let Some(places) = self.places() else { return };
+        if let (RowKind::Group { icon: Some(icon), .. }, Some(rect)) = (&self.info.kind, places.icon) {
+            draw.icon(rect, &icon.clone().color(style.icon));
+        }
+        if let Some(name) = places.name {
+            draw.text(name, &TextRun::new(self.info.label.as_str()).role(NAME_ROLE).elide());
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RowOut {
+        RowOut { response: cx.response.clone(), event: self.event }
+    }
+}
+
+/// What a row returns.
+#[non_exhaustive]
+pub struct RowOut {
+    /// The row's response.
+    pub response: Response,
+    /// What the row reported this pass.
+    pub event: Option<RowEvent>,
+}
+
+impl Outcome for RowOut {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+impl ItemOutput<RowEvent> for RowOut {
+    fn into_event(self) -> Option<RowEvent> {
+        self.event
     }
 }
 
@@ -307,8 +1009,11 @@ craft_ui::words! {
     /// The words of the property rows: the accessible names of the gate, graphs and reset parts.
     #[non_exhaustive]
     pub struct PropertyRowsWords {
-        gate: "propertyRows.gate" = "Gate";
-        graphs: "propertyRows.graphs" = "Graphs";
-        reset: "propertyRows.reset" = "Reset";
+        gate: "propertyRows.gate" = "Toggle effect";
+        graphs: "propertyRows.graphs" = "Show graphs";
+        reset: "propertyRows.reset" = "Reset Parameter";
     }
 }
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;

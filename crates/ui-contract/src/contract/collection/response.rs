@@ -78,8 +78,20 @@ impl<K, E> CollectionResponse<K, E> {
     /// Maps this collection's item events to another event type, dropping those `f` answers `None` for; every other
     /// field is kept.
     pub fn map_events<F>(self, f: impl FnMut(CollectionEvent<K, E>) -> Option<CollectionEvent<K, F>>) -> CollectionResponse<K, F> {
-        let _ = (self, f);
-        todo!("uc.MAP-EVENTS")
+        CollectionResponse {
+            response: self.response,
+            events: self.events.into_iter().filter_map(f).collect(),
+            visible: self.visible,
+            shown: self.shown,
+            select: self.select,
+            rename: self.rename,
+            reorder: self.reorder,
+            activation_clicks: self.activation_clicks,
+            pending_drop: self.pending_drop,
+            hovered: self.hovered,
+            menu: self.menu,
+            auto_scrolling: self.auto_scrolling,
+        }
     }
 
     /// The response of the item part `opener` names: its click this pass and its rect. A menu or popover hangs from
@@ -113,7 +125,7 @@ pub struct ShownRow<K> {
     /// The row's key.
     pub key: K,
     /// The row's resolved automation key (the item's key under the collection's, `ItemKeys::Owner`), when it has one.
-    // owed by effects-w2: tl.T62 (filled where the collection resolves item keys; until then `None`).
+    // PLAN: The collection item hooks owner must fill this where ItemKeys::Owner resolves the key.
     pub automation_key: Option<std::sync::Arc<str>>,
     /// The id of the row's access node: the item component's own id, or, for a member of the collection's run
     /// (`Collection::MEMBERS`), the sub-node of the collection it reports as. An app finds which recorded element is
