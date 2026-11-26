@@ -619,7 +619,14 @@ fn dragging_a_tab_from_its_close_button_reorders_without_closing() {
     let tree = frames.tree();
     let from = close_rect(&tree, "One").center();
     let last = tab_rect(&tree, "Two");
-    drag(&mut frames, from, Pos2::new(last.right() - 2.0, last.center().y), &mut show);
+    let to = Pos2::new(last.right() - 2.0, last.center().y);
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    frames.frame(vec![moved(from.lerp(to, 0.5))], &mut show);
+    assert!(seen.borrow().contains(&DocumentTabsEvent::DragStarted(0)), "drag start reports the grabbed document");
+    frames.frame(vec![moved(to)], &mut show);
+    frames.frame(vec![release(to)], &mut show);
+    frames.idle(1, &mut show);
     assert!(
         seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::Reordered { documents, .. } if documents == &[0])),
         "the drag reorders the tab: {:?}",
