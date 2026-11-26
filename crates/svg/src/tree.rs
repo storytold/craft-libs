@@ -179,6 +179,8 @@ pub struct TopLevelPart<'a> {
     pub span: std::ops::Range<usize>,
     /// Whether the element is shared by every part (`defs` and `style`).
     pub shared: bool,
+    /// Descendant class attributes outside shared definitions and style subtrees.
+    pub descendant_classes: Vec<&'a str>,
 }
 
 /// SVG text after shared byte, entity, attribute, XML and expansion-depth checks.

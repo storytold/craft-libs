@@ -35,6 +35,17 @@ const FIT_MARGIN: f64 = 20.0;
 /// Photoshop's default Screen Resolution (Preferences, Units & Rulers), in pixels per inch.
 const SCREEN_PPI: f64 = 72.0;
 
+/// The policy for initial fitting and Fit on Screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewFit {
+    /// Keeps the editor margin and fit ceiling.
+    #[default]
+    Editor,
+    /// Uses zero margin and may fill up to the scoped zoom ceiling.
+    EdgeToEdge,
+}
+
 /// What the view commands act on: the document's size and the facts some commands need. The app gives it to
 /// [`Canvas::document`](super::Canvas::document); a command whose fact is absent is disabled
 /// ([`ViewCommands::available`]). Fit Layers reads the layers' bounds from [`LayerBounds`] instead, which only the
@@ -57,6 +68,12 @@ pub struct ViewTarget {
 }
 
 impl ViewTarget {
+    /// Sets the single policy used by initial fitting and Fit on Screen.
+    pub fn fit(self, fit: ViewFit) -> Self {
+        let _ = (self, fit);
+        todo!("ss.F17")
+    }
+
     /// A document of `size` with no artboard and no resolution.
     pub fn new(document: Size) -> Self {
         Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0 }

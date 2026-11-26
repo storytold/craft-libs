@@ -53,6 +53,9 @@ pub struct PictureStyle {
 /// A content painter that paints into the picture's rect.
 type Paint<'a> = Box<dyn Fn(&ContentPainterCx, Rect) + 'a>;
 
+// P3(show-w2): pn.F28
+type RenderPaint<'a> = Box<dyn Fn(&egui::Context, &ContentPainterCx, Rect, bool) + 'a>;
+
 /// Where a picture's content comes from.
 enum Source<'a> {
     /// Pixels the caller makes, stored as a texture under `key`.
@@ -60,7 +63,7 @@ enum Source<'a> {
     /// A content painter that paints into the picture's rect.
     Painter(Paint<'a>),
     /// A picture rendered off the frame by a thumbnail source, shown pending until it arrives.
-    Rendered { key: u64, thumbnails: &'a Thumbnails<u64>, source: &'a dyn ThumbSource<u64> },
+    Rendered { paint: RenderPaint<'a> },
     /// An SVG asset, rasterised at the picture's drawn size.
     Svg(&'static [u8]),
 }
@@ -112,8 +115,23 @@ impl<'a> Picture<'a> {
     /// The source's picture is asked through [`Thumbnails::state`] at the picture's rect and the screen's density,
     /// so a `ThumbRender::Later` render runs on the loader's lanes and no pass waits for it; its revision is the
     /// source's, not the `revision` prop.
-    pub fn rendered(label: impl Into<Label>, key: u64, thumbnails: &'a Thumbnails<u64>, source: &'a dyn ThumbSource<u64>) -> Self {
-        Picture::from_source(label, Source::Rendered { key, thumbnails, source })
+    pub fn rendered<K: crate::primitives::TextureKey>(
+        label: impl Into<Label>,
+        key: K,
+        thumbnails: &'a Thumbnails<K>,
+        source: &'a dyn ThumbSource<K>,
+    ) -> Self {
+        // P3(show-w2): pn.F28
+        Picture::from_source(
+            label,
+            Source::Rendered {
+                paint: Box::new(move |ctx, painter, rect, checker| {
+                    let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
+                    let state = thumbnails.state(ctx, source, &key, &request, Priority::VISIBLE);
+                    thumbnails.paint(painter, rect, &state, &ThumbPaint::default().checker(checker));
+                }),
+            },
+        )
     }
 
     /// A picture of the SVG asset `svg`, rasterised through `craft-svg` at the picture's drawn size; a malformed or
@@ -206,11 +224,9 @@ impl Component for Picture<'_> {
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
             }
             Source::Painter(paint) => paint(&ui.content_painter(cx), cx.content_rect),
-            Source::Rendered { key, thumbnails, source } => {
-                let rect = cx.content_rect;
-                let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.ctx.pixels_per_point());
-                let state = thumbnails.state(&cx.ctx, *source, key, &request, Priority::VISIBLE);
-                thumbnails.paint(&ui.content_painter(cx), rect, &state, &ThumbPaint::default().checker(self.checker));
+            Source::Rendered { paint } => {
+                // P3(show-w2): pn.F28
+                paint(&cx.ctx, &ui.content_painter(cx), cx.content_rect, self.checker);
             }
             Source::Svg(svg) => {
                 let ppp = cx.ctx.pixels_per_point();

@@ -63,9 +63,12 @@ pub struct LegacyFile<T> {
     pub parse: ParseLegacy<T>,
 }
 
-/// Parses a legacy import's files: each path's bytes in order, `None` for a missing path. The value and the values
-/// reset to defaults, or why the files are unusable.
-pub type ParseLegacy<T> = fn(&[Option<&[u8]>]) -> Result<(T, Vec<SectionError>), String>;
+/// One ordered legacy path: raw bytes, absence, or a borrowed read error.
+pub type LegacyInput<'a> = Result<Option<&'a [u8]>, &'a std::io::Error>;
+
+/// Parses ordered byte, missing-path or read-error slots independently, preserving sibling successes.
+/// Returns the imported value and section diagnostics, or why no import is possible.
+pub type ParseLegacy<T> = for<'a> fn(&[LegacyInput<'a>]) -> Result<(T, Vec<SectionError>), String>;
 
 /// A legacy file that parsed: its value, the values reset to defaults, and where it was.
 pub type Imported<T> = (T, Vec<SectionError>, PathBuf);
@@ -78,10 +81,12 @@ impl<T> std::fmt::Debug for LegacyFile<T> {
 
 /// Tries each legacy file in order, read through `files` (the store's, so a browser store reads its old
 /// localStorage item), and returns the first one that parses, with the values it reset and its path.
-pub fn import_legacy<T>(files: &dyn SettingsFiles, legacy: &[LegacyFile<T>]) -> Option<Imported<T>> {
+pub fn import_legacy<T>(files: &dyn SettingsFiles, legacy: &[LegacyFile<T>], errors: &mut Vec<SectionError>) -> Option<Imported<T>> {
+    let _ = errors; // P3(shell-w1): sh.F3
     legacy.iter().find_map(|f| {
         let path = f.paths.first()?; // P3(shell-w1): sh.F3
         let text = files.read(path).ok()??; // P3(shell-w1): sh.F3
-        (f.parse)(&[Some(text.as_bytes())]).ok().map(|(v, errors)| (v, errors, path.clone())) // P3(shell-w1): sh.F3
+        // P3(shell-w1): sh.F2
+        (f.parse)(&[Ok(Some(text.as_bytes()))]).ok().map(|(v, errors)| (v, errors, path.clone())) // P3(shell-w1): sh.F3
     })
 }

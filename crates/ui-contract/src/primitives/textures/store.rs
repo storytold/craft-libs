@@ -435,6 +435,27 @@ impl<K: TextureKey> Clone for TextureStore<K> {
 }
 
 impl<K: TextureKey> TextureStore<K> {
+    /// Stores a CPU render source with its texture, sharing revision, access tracking and eviction.
+    /// Source bytes count against the same budget.
+    pub fn put_with_source<S: Send + Sync + 'static>(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        image: ColorImage,
+        source: Arc<S>,
+        source_bytes: usize,
+    ) -> CachedTexture {
+        let _ = (ctx, key, revision, image, source, source_bytes);
+        todo!("ss.F18")
+    }
+
+    /// Returns the source retained with this texture revision, until replacement, removal or eviction.
+    pub fn source<S: Send + Sync + 'static>(&self, ctx: &Context, key: &K, revision: Revision) -> Option<Arc<S>> {
+        let _ = (ctx, key, revision);
+        todo!("ss.F18")
+    }
+
     /// The store of `ctx` under `salt`, made with `options` the first time. Later calls with the same salt get the
     /// same store and ignore `options`.
     pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: TextureStoreOptions) -> Self {

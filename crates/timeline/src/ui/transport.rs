@@ -351,19 +351,23 @@ pub struct MediaControls {
     /// An error caption under the bar, in the bad tone and inside the bar's room.
     #[prop(into)]
     error: Option<Label>,
+    /// Whether empty media-bar space owns a press through drag and release; pass-through by default.
+    #[prop]
+    background_press: craft_ui::bars::BarBackgroundPress,
 }
 
 impl MediaControls {
     /// Controls named `label` at `position` of `duration` seconds.
     pub fn new(label: impl Into<Label>, position: f64, duration: f64) -> Self {
         // P3(canvas-w5): cv.F22
-        MediaControls { label: label.into(), position, duration, playing: false, trim: None, error: None }
+        MediaControls { label: label.into(), position, duration, playing: false, trim: None, error: None, background_press: Default::default() }
     }
 
     /// Shows the controls and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> MediaControlsOutput {
         // P3(canvas-w5): cv.F22
-        let MediaControls { label, position, duration, playing, trim, error } = self;
+        let MediaControls { label, position, duration, playing, trim, error, background_press } = self;
+        let _ = background_press; // P3(canvas-w5): cv.F22
         let _ = error;
         let env = Env::of(ui);
         let words = env.words::<TransportWords>();

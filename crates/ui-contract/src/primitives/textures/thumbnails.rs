@@ -88,6 +88,13 @@ pub enum ThumbRender {
 /// - Pictures are display-space sRGBA, unmultiplied (`ColorImage::from_rgba_unmultiplied`); colour management is the
 ///   app's and happens before the picture is returned.
 pub trait ThumbSource<K> {
+    /// Leases the revision while requests, results, cache entries or stand-ins reference it.
+    /// Sources without a lease return none.
+    fn revision_guard(&self, key: &K, request: &ThumbRequest) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        let _ = (key, request);
+        todo!("pn.F29")
+    }
+
     /// The version of `key`'s picture.
     fn revision(&self, key: &K, request: &ThumbRequest) -> Revision;
     /// Makes `key`'s picture, now or as a job.

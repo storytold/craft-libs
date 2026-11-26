@@ -56,7 +56,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'static> BackstageView<'a,
     }
 
     /// Shows the side menu and the supplied page, reporting at most one event this pass.
-    pub fn show(self, ui: &mut Ui, cx: &mut BodyCx<'_>, page: impl FnOnce(&mut Ui, &mut BodyCx<'_>)) -> BackstageOutput<K> {
+    pub fn show(self, ui: &mut Ui, cx: &mut BodyCx<'_>, page: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> BackstageOutput<K> {
         let _ = (ui, cx, page);
         todo!("sh.F8")
     }

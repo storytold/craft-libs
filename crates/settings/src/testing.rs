@@ -20,6 +20,12 @@ pub struct MemoryFiles {
 }
 
 impl MemoryFiles {
+    /// Supplies raw bytes, including invalid UTF-8, for legacy import trials.
+    pub fn put_bytes(&self, path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) {
+        let _ = (path, bytes);
+        todo!("sh.F17")
+    }
+
     /// No files, writes succeed.
     pub fn new() -> Self {
         Self::default()
@@ -49,6 +55,11 @@ impl MemoryFiles {
 }
 
 impl SettingsFiles for MemoryFiles {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let _ = path;
+        todo!("sh.F17")
+    }
+
     fn read(&self, path: &Path) -> io::Result<Option<String>> {
         Ok(self.files().get(path).cloned())
     }

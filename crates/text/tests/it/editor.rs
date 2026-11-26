@@ -1,5 +1,7 @@
 //! The text editor over an in-memory host: lines of four chars, one unit per char.
 
+use craft_text::ui::editor::{CaretAffinity, TextReplacement};
+
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -59,20 +61,25 @@ impl TextEditorHost for Host {
         }
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _: EditKind) -> Option<TextReplacement> {
         let byte = |chars: usize| self.text.char_indices().nth(chars).map_or(self.text.len(), |(at, _)| at);
         let (from, to) = (byte(range.start), byte(range.end));
         let room = self.max_chars.map_or(usize::MAX, |max| max.saturating_sub(self.text.chars().count().saturating_sub(range.len())));
         let kept: String = text.chars().take(room).collect();
         self.text.replace_range(from..to, &kept);
-        Some(kept.chars().count())
+        // P3(canvas-w3): cv.F27
+        Some(TextReplacement::new(
+            range.start..range.start + kept.chars().count(),
+            TextSelection::caret_at(range.start + kept.chars().count()),
+        ))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
         ((at.x.round().max(0.0) as usize).min(self.text.chars().count()), 0)
     }
 
-    fn caret(&mut self, offset: usize, _: Option<usize>) -> Option<CaretLine> {
+    // P3(canvas-w3): cv.F28
+    fn caret(&mut self, offset: usize, _: CaretAffinity) -> Option<CaretLine> {
         Some(CaretLine::new(Point::new(offset as f64, 0.0), Point::new(offset as f64, 1.0)))
     }
 
@@ -93,13 +100,13 @@ impl TextEditorHost for Host {
         0..self.text.chars().count()
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
-        (offset as i64 + i64::from(lines) * LINE as i64).clamp(0, self.text.chars().count() as i64) as usize
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        ((offset as i64 + i64::from(lines) * LINE as i64).clamp(0, self.text.chars().count() as i64) as usize, affinity) // P3(canvas-w3): cv.F28
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
         let _ = offset;
-        if end { self.text.chars().count() } else { 0 }
+        (if end { self.text.chars().count() } else { 0 }, affinity) // P3(canvas-w3): cv.F28
     }
 
     fn style_key(&mut self, key: StyleKey, _: TextSelection) -> bool {

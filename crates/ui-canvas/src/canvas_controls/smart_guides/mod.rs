@@ -137,6 +137,18 @@ pub struct SmartGuides<'a> {
 }
 
 impl<'a> SmartGuides<'a> {
+    /// Paints the complete control in the supplied canvas space and scoped component style.
+    #[allow(dead_code)] // P3(canvas-w9): cv.F30
+    pub(crate) fn paint_in(
+        &self,
+        painter: &crate::primitives::ContentPainterCx<'_>,
+        space: &crate::canvas::CanvasSpace,
+        style: &crate::style::StyleCx<'_>,
+    ) {
+        let _ = (painter, space, style);
+        todo!("cv.F30")
+    }
+
     /// Shows `lines` and `measures`; both are in document coordinates.
     pub fn new(lines: &'a [SmartLine], measures: &'a [Measure]) -> Self {
         SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None }

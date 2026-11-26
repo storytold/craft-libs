@@ -52,6 +52,28 @@ craft_ui::words! {
     }
 }
 
+/// Which flags remain visible while editing, without changing their context lookup indices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotesFlagPolicy {
+    /// Paints every flag.
+    #[default]
+    All,
+    /// Hides a flag containing the focused live caret, including its end.
+    OutsideCaret,
+}
+
+/// The notes editor's minimum content height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotesEditorForm {
+    /// Keeps the four-line minimum.
+    #[default]
+    Document,
+    /// Measures at least two body-role lines at the current zoom.
+    Pane,
+}
+
 /// A flagged character range in the notes, such as a misspelt or repeated word.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -179,6 +201,12 @@ pub struct NotesEditor<'a> {
     /// Flagged character ranges painted with the environment's flag mark and each flag's tone.
     #[prop]
     flags: &'a [NotesFlag],
+    /// Hides the caret's flag in paint only when requested.
+    #[prop]
+    flag_policy: NotesFlagPolicy,
+    /// The editor's document or pane form.
+    #[prop]
+    form: NotesEditorForm,
     /// The notes pane's zoom (PowerPoint's Zoom of the notes pane), a factor over the body type role's size; 1 by
     /// default.
     #[prop(quantity = "zoom factor")]
@@ -190,7 +218,17 @@ impl<'a> NotesEditor<'a> {
     /// An editor named `label` over `notes`, shown at the body size.
     pub fn new(label: impl Into<Label>, notes: &'a mut NotesText) -> Self {
         // P3(panels-w1): pn.F11
-        NotesEditor { common: Common::new(), notes, flags: Default::default(), zoom: 1.0, changed: false }.label(label)
+        // P3(panels-w1): pn.F32
+        NotesEditor {
+            common: Common::new(),
+            notes,
+            flags: Default::default(),
+            flag_policy: Default::default(),
+            form: Default::default(),
+            zoom: 1.0,
+            changed: false,
+        }
+        .label(label)
     }
 }
 impl NotesEditor<'_> {

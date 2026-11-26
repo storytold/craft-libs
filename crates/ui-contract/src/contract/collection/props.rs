@@ -10,6 +10,28 @@ use craft_behavior::{Axis, ColumnKey, CopyKeys, MiddleButton, ReorderKeys};
 use std::any::Any;
 use std::sync::Arc;
 
+/// Whether dragging an unselected row selects it at the initial drag start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DragSelection {
+    /// Keeps the current selection.
+    #[default]
+    Preserve,
+    /// Selects an unselected grabbed row with a normal selection event.
+    SelectUnselected,
+}
+
+/// Which rows a drag carries, without changing Delete or stacking targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DragScope {
+    /// Carries the selection.
+    #[default]
+    Selection,
+    /// Carries only the grabbed row.
+    Grabbed,
+}
+
 /// What a collection lets the user select.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
@@ -68,6 +90,12 @@ pub struct ReorderRule {
 }
 
 impl ReorderRule {
+    /// Restricts drops to gaps between complete sibling subtrees of the grabbed row.
+    pub fn siblings_only(self) -> Self {
+        let _ = self;
+        todo!("pn.F30")
+    }
+
     /// A rule that only moves.
     pub const fn new() -> Self {
         ReorderRule { copy: None, into_groups: false, keys: ReorderKeys::Stacking }
@@ -355,6 +383,18 @@ impl Default for CollectionProps {
 }
 
 impl CollectionProps {
+    /// Chooses whether an unselected grabbed row is selected on the initial drag start.
+    pub fn drag_selection(self, selection: DragSelection) -> Self {
+        let _ = (self, selection);
+        todo!("pn.F30")
+    }
+
+    /// Chooses whether a drag carries the selection or just the grabbed row.
+    pub fn drag_scope(self, scope: DragScope) -> Self {
+        let _ = (self, scope);
+        todo!("pn.F30")
+    }
+
     /// Collection props with every setting at its default.
     pub const fn new() -> Self {
         CollectionProps {

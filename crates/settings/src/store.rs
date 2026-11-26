@@ -399,7 +399,8 @@ impl<T: Settings> SettingsStore<T> {
         match self.files.read(path) {
             Ok(Some(text)) => self.load_text(path, &text, damaged, report),
             Ok(None) => {
-                if let Some((value, errors, from)) = migrate::import_legacy(&*self.files, legacy) {
+                if let Some((value, errors, from)) = migrate::import_legacy(&*self.files, legacy, &mut report.section_errors) {
+                    // P3(shell-w1): sh.F3
                     self.value = value;
                     self.dirty = true;
                     report.source = Source::Legacy(from);

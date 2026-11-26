@@ -28,6 +28,17 @@ pub enum BarLook {
     OverPicture,
 }
 
+/// Ownership of a press on empty bar space, below member interactions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BarBackgroundPress {
+    /// Lets a background gesture pass through.
+    #[default]
+    PassThrough,
+    /// Owns the initiating press through drag and release without taking keyboard focus.
+    Absorb,
+}
+
 /// The trailing group's content.
 type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
@@ -119,6 +130,12 @@ pub struct Bar<'a> {
 }
 
 impl<'a> Bar<'a> {
+    /// Chooses whether empty bar space owns background presses through drag and release.
+    pub fn background_press(self, policy: BarBackgroundPress) -> Self {
+        let _ = (self, policy);
+        todo!("cv.F32")
+    }
+
     /// Sets a chrome or over-picture surface with the same member arrangement.
     pub fn look(mut self, look: BarLook) -> Self {
         let _ = (&mut self, look);

@@ -19,6 +19,12 @@
 //! # };
 //! ```
 
+/// Formats a production autonumber scheme through the shared typed list format and punctuation engine.
+pub fn autonum(scheme: &str, n: u32) -> String {
+    let _ = (scheme, n);
+    todo!("pn.F31")
+}
+
 /// Numbers past this are written in Arabic digits by the styles that repeat characters (roman
 /// numerals, letters, symbols), so a hostile start number can't build a huge label
 /// (DesignCraft's `MAX_REPEATED_FORM`).
@@ -157,6 +163,12 @@ pub enum ListMarker {
 }
 
 impl ListMarker {
+    /// Creates the marker for a production autonumber scheme through the shared list format engine.
+    pub fn from_autonum(scheme: &str, start: u32) -> Self {
+        let _ = (scheme, start);
+        todo!("pn.F31")
+    }
+
     /// The number `n` (already counted from `start`) with its punctuation: "3.", "iv)", "(c)".
     // deckcraft: crates/ui-egui/src/panels/notes.rs:79 (`deckcraft_text::autonum(scheme, n)`).
     pub fn number_text(style: NumberStyle, punctuation: NumberPunctuation, n: u32) -> String {

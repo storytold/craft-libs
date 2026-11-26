@@ -309,6 +309,13 @@ pub trait Files: Send + Sync {
     /// The oldest pick not yet answered (the one on screen), including one waiting on the service's
     /// Replace question; `None` when none.
     fn pending_pick(&self) -> Option<PendingPick>;
+    /// Returns whether the path is a regular file and its byte length before reading.
+    /// Native metadata failures are preserved; browser file systems report unsupported.
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        let _ = path;
+        todo!("sh.F16")
+    }
+
     /// Reads the whole file at `path`.
     fn read(&self, path: &Path) -> Result<Vec<u8>, FileError>;
     /// Writes atomically where the platform allows (temp file and rename). `Ok(true)` when a host page took the bytes
@@ -619,6 +626,11 @@ impl ScriptedFiles {
 }
 
 impl Files for ScriptedFiles {
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        let _ = path;
+        todo!("sh.F16")
+    }
+
     fn pick(&self, request: PickRequest) -> PickId {
         self.ask(request, None)
     }

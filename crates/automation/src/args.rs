@@ -108,6 +108,13 @@ pub enum OptionsError {
 }
 
 impl ControlOptions {
+    /// Resolves only token and token-file environment fallbacks, with explicit flags taking precedence.
+    /// Keeps the supplied port and its source without reading the port environment variable.
+    pub fn resolve_tokens(flags: Self, names: &EnvNames) -> Result<Self, OptionsError> {
+        let _ = (flags, names);
+        todo!("pf.F23")
+    }
+
     /// The values from the environment alone: a blank variable is unset; a bad port is
     /// [`OptionsError::NotAPort`] and a non-Unicode port or token is [`OptionsError::NotUnicode`],
     /// each naming the variable. The token file's path may be any OS string.
