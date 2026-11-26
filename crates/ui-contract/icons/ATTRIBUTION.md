@@ -26,3 +26,4 @@ Every set folder's files come from the npm package of the version in the table (
 - `font-variable`, `scaling`, `slice-select`, `square-dashed-mouse-pointer`, `text-warp`, `triangle-right`, `type-mask`, `type-mask-vertical`
 - `crop-overlay-*` (the crop overlay menu's glyphs), `text-align-top`, `text-align-middle`, `text-align-bottom` (the vertical type options), `dash-align-exact`, `dash-align-corners` (the dash alignment options)
 - `eye-outline` (Phosphor's `eye` without the pupil: the Outline view), `layer-template` (a dashed layer: the Template view)
+- `razor`, `marker`, `fx-off`, `track-select-*`, `ripple-edit`, `rolling-edit`, `rate-stretch`, `remix`, `slip`, `slide`, `go-to-*`, `previous-edit`, `next-edit`, `sequence`, `nest`, `proxy`, `freeform-view`, `track-mask-*`, `automate`, `film-audio`, `sound-effect`, `ambience`, `play-in-to-out`, `sort-bars`, `save-to-preset`, `offline`: shapes from FilmCraft's code-drawn glyphs (own work)

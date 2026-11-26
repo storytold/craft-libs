@@ -30,22 +30,27 @@ kind = "fill"
 base = true
 drawing_stroke_width = 16.0
 stroke_drawings = [
-    "adjustment-layer", "bandage-sparkle", "brush-replace", "clip-below", "clip-release", "convert-point",
-    "crop-overlay-diagonal", "crop-overlay-golden-ratio", "crop-overlay-golden-spiral", "crop-overlay-grid",
-    "crop-overlay-thirds", "crop-overlay-triangle", "dash-align-corners", "dash-align-exact",
-    "direct-select", "distribute-bottom", "distribute-hcenter", "distribute-horizontal", "distribute-left",
-    "distribute-right", "distribute-top", "distribute-vcenter", "distribute-vertical", "eraser-background",
-    "eraser-magic", "extract-clip", "eye-outline", "font-similar", "fx", "gradient-angle", "gradient-diamond", "gradient-linear",
-    "gradient-radial", "gradient-reflected", "gradient-swatch", "insert-clip", "key-auto-bezier", "key-bezier", "key-continuous-bezier",
-    "key-ease-in", "key-ease-out", "key-hold", "key-linear", "key-linear-filled", "keyframe-auto-bezier",
-    "keyframe-bezier", "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold",
-    "keyframe-linear", "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lollipop", "mark-in",
-    "mark-out", "marquee-column", "marquee-row", "overwrite-clip", "painting-symmetry", "pen-add-anchor",
-    "pen-curvature", "pen-delete-anchor", "pen-freeform", "protractor", "quick-selection", "route-curved", "route-elbow",
-    "route-straight", "stroke-align-center", "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt",
-    "stroke-cap-round", "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round",
-    "symmetry-diagonal", "symmetry-dual", "symmetry-horizontal", "symmetry-vertical", "sync-lock",
-    "text-align-bottom", "text-align-middle", "text-align-top"
+    "adjustment-layer", "ambience", "automate", "bandage-sparkle", "brush-replace", "clip-below",
+    "clip-release", "convert-point", "crop-overlay-diagonal", "crop-overlay-golden-ratio",
+    "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle",
+    "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
+    "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
+    "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "eye-outline", "film-audio",
+    "font-similar", "freeform-view", "fx", "fx-off", "go-to-in", "go-to-out", "gradient-angle",
+    "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
+    "insert-clip", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
+    "key-hold", "key-linear", "key-linear-filled", "keyframe-auto-bezier", "keyframe-bezier",
+    "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
+    "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lollipop",
+    "mark-in", "mark-out", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
+    "overwrite-clip", "painting-symmetry", "pen-add-anchor", "pen-curvature", "pen-delete-anchor",
+    "pen-freeform", "previous-edit", "protractor", "proxy", "quick-selection", "rate-stretch", "razor",
+    "remix", "ripple-edit", "rolling-edit", "route-curved", "route-elbow", "route-straight",
+    "save-to-preset", "sequence", "slide", "slip", "sort-bars", "sound-effect", "stroke-align-center",
+    "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
+    "stroke-cap-square", "stroke-join-bevel", "stroke-join-miter", "stroke-join-round", "symmetry-diagonal",
+    "symmetry-dual", "symmetry-horizontal", "symmetry-vertical", "sync-lock", "text-align-bottom",
+    "text-align-middle", "text-align-top", "track-select-forward"
 ]
 
 [[set]]
@@ -68,6 +73,177 @@ lucide = "x"
 phosphor = "x"
 carbon = "close"
 tabler = "x"
+
+[[icon]]
+name = "chat"
+directional = false
+lucide = "message-square"
+phosphor = "chat"
+carbon = "chat"
+tabler = "message"
+
+[[icon]]
+name = "workspaces"
+directional = false
+lucide = "panels-top-left"
+phosphor = "layout"
+carbon = "template"
+tabler = "layout-2"
+
+[[icon]]
+name = "fx_off"
+directional = false
+phosphor = "fx-off"
+
+[[icon]]
+name = "razor"
+directional = false
+phosphor = "razor"
+
+[[icon]]
+name = "marker"
+directional = false
+phosphor = "marker"
+
+[[icon]]
+name = "track_select_forward"
+directional = true
+phosphor = "track-select-forward"
+
+[[icon]]
+name = "track_select_backward"
+directional = true
+phosphor = "track-select-backward"
+
+[[icon]]
+name = "ripple_edit"
+directional = false
+phosphor = "ripple-edit"
+
+[[icon]]
+name = "rolling_edit"
+directional = false
+phosphor = "rolling-edit"
+
+[[icon]]
+name = "rate_stretch"
+directional = false
+phosphor = "rate-stretch"
+
+[[icon]]
+name = "remix"
+directional = false
+phosphor = "remix"
+
+[[icon]]
+name = "slip"
+directional = false
+phosphor = "slip"
+
+[[icon]]
+name = "slide"
+directional = false
+phosphor = "slide"
+
+[[icon]]
+name = "go_to_in"
+directional = true
+phosphor = "go-to-in"
+
+[[icon]]
+name = "go_to_out"
+directional = true
+phosphor = "go-to-out"
+
+[[icon]]
+name = "previous_edit"
+directional = true
+phosphor = "previous-edit"
+
+[[icon]]
+name = "next_edit"
+directional = true
+phosphor = "next-edit"
+
+[[icon]]
+name = "sequence"
+directional = false
+phosphor = "sequence"
+
+[[icon]]
+name = "nest"
+directional = false
+phosphor = "nest"
+
+[[icon]]
+name = "proxy"
+directional = false
+phosphor = "proxy"
+
+[[icon]]
+name = "freeform_view"
+directional = false
+phosphor = "freeform-view"
+
+[[icon]]
+name = "track_mask_backward"
+directional = true
+phosphor = "track-mask-backward"
+
+[[icon]]
+name = "track_mask_backward_frame"
+directional = true
+phosphor = "track-mask-backward-frame"
+
+[[icon]]
+name = "track_mask_forward_frame"
+directional = true
+phosphor = "track-mask-forward-frame"
+
+[[icon]]
+name = "track_mask_forward"
+directional = true
+phosphor = "track-mask-forward"
+
+[[icon]]
+name = "automate"
+directional = false
+phosphor = "automate"
+
+[[icon]]
+name = "film_audio"
+directional = false
+phosphor = "film-audio"
+
+[[icon]]
+name = "sound_effect"
+directional = false
+phosphor = "sound-effect"
+
+[[icon]]
+name = "ambience"
+directional = false
+phosphor = "ambience"
+
+[[icon]]
+name = "play_in_to_out"
+directional = false
+phosphor = "play-in-to-out"
+
+[[icon]]
+name = "sort"
+directional = false
+phosphor = "sort-bars"
+
+[[icon]]
+name = "offline"
+directional = false
+phosphor = "offline"
+
+[[icon]]
+name = "save_to_preset"
+directional = false
+phosphor = "save-to-preset"
 
 [[icon]]
 name = "chevron_down"
