@@ -754,8 +754,16 @@ impl Component for TimelineRuler<'_> {
                 continue;
             }
             let phase = cx.part(key).press.phase;
-            if !matches!(phase, PressPhase::Idle | PressPhase::Hover) {
-                eprintln!("DIAG mark_selection_in_the_ruler_menu_marks_the_selected_clips: {key:?} phase {phase:?}");
+            {
+                static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if std::thread::current().name().is_some_and(|n| n.contains("mark_selection_in_the_ruler"))
+                    && SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 20 == 0
+                {
+                    eprintln!(
+                        "DIAG mark_selection_in_the_ruler_menu_marks_the_selected_clips: {key:?} rect={:?} phase={phase:?}",
+                        cx.part_if_declared(key).map(|result| result.rect)
+                    );
+                }
             }
             if let PressPhase::Release { start, pos, .. } = phase
                 && start.button == PointerButton::Secondary
