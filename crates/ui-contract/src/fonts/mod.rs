@@ -76,8 +76,7 @@ impl FontRef {
 /// Whether the installed stack can draw `language`'s scripts (`Stack::covers_language`); `with_system` also asks the
 /// system font provider. `false` before any install.
 pub fn covers_language(ctx: &Context, language: &str, with_system: bool) -> bool {
-    let _ = (ctx, language, with_system);
-    todo!("sh.C20")
+    stack::installed_covers(ctx, language, with_system)
 }
 
 /// Gives the UI `definitions`, as when on-demand script coverage loads the glyphs of another script. Text

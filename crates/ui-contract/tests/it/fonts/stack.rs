@@ -1,10 +1,10 @@
 //! The font stack: chain order by UI language and scripts, app edits, families, CJK row fit and what an install does
-//! to the context's providers.
+//! to the context's providers, and what the installed stack covers.
 
 use std::sync::Arc;
 
 use craft_fonts_build::EmbeddedFace;
-use craft_ui::fonts::{FaceList, FontRef, I18nScripts, RegularWeight, Stack, SystemFonts, UiFonts, set_weight};
+use craft_ui::fonts::{FaceList, FontRef, I18nScripts, RegularWeight, Stack, SystemFonts, UiFonts, covers_language, set_weight};
 use craft_ui::testing::trial;
 use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
 
@@ -203,4 +203,36 @@ fn variable_faces_draw_at_regular_weight() {
     let mut set = thin();
     set.tweak.coords.push(*b"wght", 300.0);
     assert!(!set_weight(&mut set, 400));
+}
+
+/// What a context can draw follows the stack installed in it last: nothing before an install, a language its system
+/// provider lacks stays uncovered, and installing a stack whose system provider has the script covers it.
+#[trial]
+fn covers_language_follows_the_installed_stack() {
+    let ctx = egui::Context::default();
+    assert!(!covers_language(&ctx, "ja", true), "nothing is covered before an install");
+
+    let install = |system: Arc<dyn FontProvider>| {
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+            .languages(&["en", "ja"])
+            .ui_language("en")
+            .system_provider(system)
+            .install(&ctx);
+    };
+    let without_cjk = |_: &FallbackRequest<'_>| -> Option<FontInsert> { None };
+    install(Arc::new(without_cjk));
+    assert!(covers_language(&ctx, "en", true), "the app face draws English");
+    assert!(!covers_language(&ctx, "ja", true), "a system provider without CJK leaves Japanese uncovered");
+
+    let with_cjk = |request: &FallbackRequest<'_>| -> Option<FontInsert> {
+        Some(FontInsert::new(
+            "system:CJK",
+            FontData::from_static(CJK),
+            vec![InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest }],
+        ))
+    };
+    install(Arc::new(with_cjk));
+    assert!(covers_language(&ctx, "ja", true), "a system provider with CJK covers Japanese");
+    assert!(!covers_language(&ctx, "ja", false), "the stack's own faces still have no CJK face");
 }
