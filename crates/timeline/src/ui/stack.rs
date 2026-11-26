@@ -41,15 +41,15 @@ pub const STRIP: ColumnKey = ColumnKey::new("strip");
 /// The track name.
 pub const NAME: ColumnKey = ColumnKey::new("name");
 /// The lock switch.
-pub const LOCK: ColumnKey = ColumnKey::new("lock");
+pub const LOCK: ColumnKey = ColumnKey::new("locked");
 /// The targeting switch.
 pub const TARGET: ColumnKey = ColumnKey::new("target");
 /// The sync lock switch.
 pub const SYNC_LOCK: ColumnKey = ColumnKey::new("syncLock");
 /// The output switch (the eye or the speaker).
-pub const OUTPUT: ColumnKey = ColumnKey::new("output");
+pub const OUTPUT: ColumnKey = ColumnKey::new("enabled");
 /// The mute switch.
-pub const MUTE: ColumnKey = ColumnKey::new("mute");
+pub const MUTE: ColumnKey = ColumnKey::new("muted");
 /// The solo switch.
 pub const SOLO: ColumnKey = ColumnKey::new("solo");
 /// The source patch switch: the first switch column of a header, shown when some track has a source patch. Its face is

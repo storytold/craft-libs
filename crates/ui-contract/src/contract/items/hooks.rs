@@ -13,7 +13,7 @@ use crate::contract::collection::{
 use crate::contract::cx::{BodyCx, CxCore, Pointer as _};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::steps::ShapeKind;
-use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, PartsCx, Props, Show as _, Sizing};
+use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, Meta as _, PartsCx, Props, Show as _, Sizing};
 use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, response};
@@ -645,6 +645,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     members.push(Member { at, key, item, row, clip, flags, position, renaming: state.renaming, openers, shown });
                     continue;
                 };
+                // Read before the row is shown, which takes the item: its toggle cells are keyed under it.
+                let row_key = item.common(Internal::new()).automation_key.clone();
                 let out = match tip {
                     Some(tip) => item.show_at_with_tip(&mut row_ui, leaf, tip),
                     None => item.show_at(&mut row_ui, leaf),
@@ -665,7 +667,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     }
                 }
                 // After the row is shown: its toggle cells have recorded their names by then.
-                self.report_toggle_cells(&ctx, (id, item_id), (at, &key), (shown_cells.as_slice(), cx.core.resolved.enabled), &cx.core.env);
+                self.report_toggle_cells(
+                    &ctx,
+                    (id, item_id, row_key.as_deref()),
+                    (at, &key),
+                    (shown_cells.as_slice(), cx.core.resolved.enabled),
+                    &cx.core.env,
+                );
                 let label = out.label_rect().unwrap_or(leaf);
                 self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(key_hash(&key)));

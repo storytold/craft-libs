@@ -1013,6 +1013,21 @@ fn a_secondary_click_on_an_action_with_a_menu_opens_its_entries_and_reports_the_
     );
 }
 
+/// A track's switches are keyed under its track, as its host buttons are, so a script finds a track's targeting switch
+/// by the track's key alone.
+#[trial]
+fn a_tracks_switches_are_keyed_under_its_track_as_its_host_buttons_are() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.actions = vec![(V1, MENU_ACTIONS)]);
+    let v1 = panel.row("V1");
+    let button = panel.in_row(VOICEOVER_LABEL, v1);
+    let target = panel.in_row("Toggle track targeting", v1);
+    let tree = panel.fixture.tree();
+    let button_key = tree.key_of(button.node).map(str::to_owned).expect("the button has a key");
+    let track_key = button_key.strip_suffix(".voiceover").unwrap_or_else(|| panic!("the button is keyed <track key>.voiceover: {button_key}"));
+    assert_eq!(tree.key_of(target.node), Some(format!("{track_key}.target").as_str()), "the targeting switch is keyed under the track");
+}
+
 /// Escape cancels a lane move, a trim and a marquee: the gestures report their cancel, the release after it commits
 /// nothing, and the marquee puts back the selection it began with.
 #[trial]
