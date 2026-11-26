@@ -339,6 +339,36 @@ pub(crate) struct Scale {
     kind: SliderScale,
 }
 
+/// Whether a table is usable: at least two finite pairs, ascending in both value and position.
+fn table_fits(table: &[(f64, f64)]) -> bool {
+    table.len() >= 2
+        && table.iter().all(|(v, p)| v.is_finite() && p.is_finite())
+        && table.windows(2).all(|w| matches!(w, [a, b] if b.0 > a.0 && b.1 > a.1))
+}
+
+/// Piecewise-linear lookup in a fitting table: value to position, or position to value with `inverse`. Inputs past
+/// the ends clamp to the first or last pair.
+fn table_map(table: &[(f64, f64)], x: f64, inverse: bool) -> f64 {
+    let key = |pair: &(f64, f64)| if inverse { (pair.1, pair.0) } else { *pair };
+    let (Some(first), Some(last)) = (table.first().map(key), table.last().map(key)) else { return x };
+    if !x.is_finite() || x <= first.0 {
+        return first.1;
+    }
+    if x >= last.0 {
+        return last.1;
+    }
+    for w in table.windows(2) {
+        if let [a, b] = w {
+            let (a, b) = (key(a), key(b));
+            if x <= b.0 {
+                let span = b.0 - a.0;
+                return if span > 0.0 { a.1 + (x - a.0) / span * (b.1 - a.1) } else { a.1 };
+            }
+        }
+    }
+    last.1
+}
+
 /// One Page key's change along a log track: a tenth of the track.
 const LARGE_POSITION: f64 = 0.1;
 
@@ -353,7 +383,8 @@ impl Scale {
             SliderScale::Linear => true,
             SliderScale::Power(k) => k.is_finite() && k > 0.0,
             SliderScale::Log => min > 0.0 && max > min,
-            SliderScale::Table(_) => true, // P3(audio-w1): au.C2
+            // owed by audio-w1: au.C2 (the pilot app batch reaches it; audio-w1 keeps or replaces these bodies)
+            SliderScale::Table(table) => table_fits(table),
         };
         debug_assert!(fits, "a slider's {kind:?} scale does not fit {min}..={max}");
         Scale { min, max, step: step.filter(|step| step.is_finite() && *step > 0.0), kind: if fits { kind } else { SliderScale::Linear } }
@@ -373,7 +404,7 @@ impl Scale {
             SliderScale::Linear => linear,
             SliderScale::Power(k) => linear.powf(1.0 / f64::from(k)),
             SliderScale::Log => ((value.max(self.min) / self.min).ln() / (self.max / self.min).ln()).clamp(0.0, 1.0),
-            SliderScale::Table(_) => todo!("au.C2"),
+            SliderScale::Table(table) => table_map(table, value, false),
         }
     }
 
@@ -384,7 +415,7 @@ impl Scale {
             SliderScale::Linear => self.min + t * self.span(),
             SliderScale::Power(k) => self.min + t.powf(f64::from(k)) * self.span(),
             SliderScale::Log => self.min * (self.max / self.min).powf(t),
-            SliderScale::Table(_) => todo!("au.C2"),
+            SliderScale::Table(table) => table_map(table, t, true),
         }
     }
 
