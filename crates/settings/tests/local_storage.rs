@@ -32,7 +32,7 @@ fn options(dir: &str) -> OpenOptions<Web> {
 
 /// The old item's text is the theme name.
 fn parse_legacy(files: &[craft_settings::migrate::LegacyInput<'_>]) -> Result<(Web, Vec<SectionError>), String> {
-    let bytes = files.first().and_then(|slot| slot.as_ref().ok()).copied().flatten().ok_or_else(|| "missing".to_string())?; // P3(shell-w1): sh.F2
+    let [Ok(Some(bytes))] = files else { return Err("missing or unreadable legacy item".into()) };
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     Ok((Web { dark: text == "dark", note: String::new() }, Vec::new()))
 }
@@ -64,8 +64,9 @@ fn a_store_over_local_storage_round_trips_refuses_over_the_cap_and_imports_the_l
 
     // With no settings item yet, the legacy item imports into a fresh store.
     LocalStorageFiles::new(CAP).write(Path::new("wordcraft.ui"), "dark").unwrap();
-    let legacy = LegacyFile { paths: vec![PathBuf::from("wordcraft.ui")], parse: parse_legacy }; // P3(shell-w1): sh.F1
-    let (fresh, report) = SettingsStore::<Web>::open_with(options("/fresh").legacy(vec![legacy]));
+    let legacy = LegacyFile { paths: vec![PathBuf::from("wordcraft.ui")], parse: parse_legacy };
+    let (mut fresh, report) = SettingsStore::<Web>::open_with(options("/fresh").legacy(vec![legacy]));
     assert!(fresh.get().dark, "{report:?}");
     assert!(matches!(report.source, Source::Legacy(_)), "{report:?}");
+    fresh.flush().unwrap();
 }
