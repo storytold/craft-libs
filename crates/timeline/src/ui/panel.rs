@@ -1209,7 +1209,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     show_pane(ui, *side, indices);
                 }
                 if both {
-                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules).divider_label(words.divider.clone());
+                    let split =
+                        SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules).divider_label(words.divider.clone());
                     let split = keyed(split, shared.key, "tracks").show(ui, |ui, body| {
                         for (side, rect) in body.group_frames::<Side>() {
                             let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
