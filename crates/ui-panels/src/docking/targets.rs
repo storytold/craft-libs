@@ -653,11 +653,11 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// so a floating group wins over a docked one under it.
     ///
     /// The groups are the previous pass's, as for `resolve`. Among the groups whose rect holds `at`, the one on the layer
-    /// egui finds on top there wins; where egui finds no layer there (the window's base, which docked groups paint on),
-    /// the last group shown there wins. `None` outside a pass, where no group holds `at`, and where another layer
-    /// (a popup, another dock's window) lies over the groups there.
+    /// egui finds on top there wins; where egui finds only the window's base there (no layer, or its background layer,
+    /// under which docked groups paint), the last group shown there wins. `None` outside a pass, where no group holds
+    /// `at`, and where another layer (a popup, another dock's window) lies over the groups there.
     pub fn panel_at(ctx: &Context, dock: Id, at: Pos2) -> Option<P> {
-        let top = ctx.layer_id_at(at);
+        let top = ctx.layer_id_at(at).filter(|layer| layer.order != egui::Order::Background);
         Self::with_pass(ctx, |pass| {
             let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
             let mut under = targets.groups.iter().rev().filter(|group| group.rect.contains(at));
