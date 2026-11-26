@@ -1034,7 +1034,8 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     panel: &P,
 ) -> (Vec<PanelRow>, bool) {
     let config = scene.config;
-    let command = |command: DockCommands| PanelRow::Command(CommandRef::from(command));
+    // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
+    let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
     let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
     let mut group = vec![command(DockCommands::FloatPanel)];
     if floating {
@@ -1044,7 +1045,7 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     if scene.permissions(panel).movable && !targets.is_empty() {
         let rows = targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label)));
         let name = Label::from(words.panel_move_to.as_str().to_owned());
-        group.push(PanelRow::Submenu(name, rows.collect()));
+        group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
     }
     if config.close_menu_items {
         group.extend([command(DockCommands::ClosePanel), command(DockCommands::CloseGroup)]);
@@ -1066,6 +1067,28 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
     }
     rows.extend(group);
     (rows, hosted)
+}
+
+/// The key part of the dock's panel-menu row of `command`, under the group's menu key: Float is `undock` and Maximize
+/// Frame `maximize`, the names hosts' scripts already use for those rows.
+fn dock_row_part(command: DockCommands) -> &'static str {
+    match command {
+        DockCommands::FloatPanel => "undock",
+        DockCommands::FloatGroup => "floatGroup",
+        DockCommands::DockPanel => "dock",
+        DockCommands::MovePanelTo => "movePanelTo",
+        DockCommands::MoveGroupTo => "moveGroupTo",
+        DockCommands::ClosePanel => "close",
+        DockCommands::CloseOthers => "closeOthers",
+        DockCommands::CloseGroup => "closeGroup",
+        DockCommands::StepGroupUp => "groupUp",
+        DockCommands::StepGroupDown => "groupDown",
+        DockCommands::ToggleMinimized => "minimize",
+        DockCommands::CollapseToIcons => "collapseToIcons",
+        DockCommands::ToggleMaximize => "maximize",
+        DockCommands::AutoCollapse => "autoCollapse",
+        _ => "command",
+    }
 }
 
 /// Whether `spec` is a document's: its group shows its body edge to edge. Every other docked body fills its group's

@@ -643,9 +643,15 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
         let rows = menu.rows();
+        // The rows are keyed under the panel-menu button's key (`<menu key>.<row part>`); the menu's own node takes none.
+        let rows_key = self.menu_key.clone();
         let layer = crate::menu::layer(false).anchor(anchor);
         if let Some(item) = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked).inner.flatten()
+            Menu::inline(name.clone())
+                .rows_key(rows_key.clone())
+                .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked)
+                .inner
+                .flatten()
         }) {
             self.reported.item = item.or(self.reported.item);
         }
