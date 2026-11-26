@@ -526,6 +526,7 @@ pub struct ClipLane<'a> {
     clip_line: Option<&'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>>,
     track_line: Option<ValueLineInfo<'a>>,
     transitions: &'a [TransitionInfo],
+    panel_key: Option<&'a str>,
 }
 
 impl<'a> ClipLane<'a> {
@@ -547,7 +548,14 @@ impl<'a> ClipLane<'a> {
             clip_line: None,
             track_line: None,
             transitions: &[],
+            panel_key: None,
         }
+    }
+
+    /// The panel's automation key: each clip's node is keyed `<key>.clip.<id>`, not under its track row's key.
+    pub fn panel_key(mut self, key: Option<&'a str>) -> Self {
+        self.panel_key = key;
+        self
     }
 
     /// The track the lane shows: a gap's menu and the track's value line name it. Without it the lane names no gap and
@@ -730,6 +738,9 @@ impl<'a> ClipLane<'a> {
         let geometry = self.geometry(axis, lane, look);
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
+            if let Some(key) = self.panel_key {
+                node.full_key(format!("{key}.clip.{}", clip.id.0));
+            }
             node.name = Name::Text(clip.name.to_owned());
             node.value(format!("{} {}", format_time(clip.range.start, &axis.format), format_time(clip.range.duration, &axis.format)));
         }
