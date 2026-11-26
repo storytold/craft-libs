@@ -1479,9 +1479,7 @@ impl Lane<'_> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
         let diag = std::thread::current().name().and_then(|n| {
-            ["an_edge_dragged_past_the_media_stops_at_its_end", "a_cut_rolled_past_its_limit_stops_there"]
-                .into_iter()
-                .find(|t| n.contains(t))
+            ["an_edge_dragged_past_the_media_stops_at_its_end", "a_cut_rolled_past_its_limit_stops_there"].into_iter().find(|t| n.contains(t))
         });
         if let Some(name) = diag {
             eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
