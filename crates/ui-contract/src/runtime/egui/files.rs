@@ -22,7 +22,12 @@ pub(crate) struct Seen {
 /// The dropped files of each viewport whose bytes are read after the drop: the web reads a pathless file only
 /// asynchronously. Each drop is delivered whole, once its last read ends.
 #[derive(Default)]
-struct Inbox(HashMap<ViewportId, Reads>);
+struct Inbox(HashMap<ViewportId, Reads>, bool);
+
+/// Sets the drop policy on the same service that holds pending reads.
+pub(crate) fn install(ctx: &Context, by_reference: bool) {
+    Service::<Inbox>::run(ctx, |inbox| inbox.1 = by_reference);
+}
 
 /// The reads of one viewport's drop.
 #[derive(Default)]
@@ -67,6 +72,8 @@ fn take_read(ctx: &Context, viewport: ViewportId) -> (Vec<OsFile>, bool) {
 /// second pass of the frame sees none, and the inbox is drained by the pass that finds its drop complete.
 pub(crate) fn seen(ctx: &Context) -> Seen {
     let viewport = pass::current_viewport(ctx);
+    #[cfg(target_arch = "wasm32")]
+    let by_reference = Service::<Inbox>::run(ctx, |inbox| inbox.1);
     let (hovered, dropped) = ctx.input(|input| {
         let hovered = input
             .raw
@@ -85,6 +92,12 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     let mut at_hand = Vec::new();
     let mut later = Vec::new();
     for file in dropped {
+        #[cfg(target_arch = "wasm32")]
+        if by_reference && !file.path().is_absolute() && let Some(web_file) = file.web_file() {
+            let handle = craft_platform::browser_files::keep_file(web_file.clone());
+            at_hand.push(OsFile { name: handle.name.clone(), path: None, mime: String::new(), bytes: None, handle: Some(handle) });
+            continue;
+        }
         match at_once(&file) {
             Some(os) => at_hand.push(os),
             None => later.push(file),

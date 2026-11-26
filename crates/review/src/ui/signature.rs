@@ -464,7 +464,6 @@ impl SignaturePadDialog {
         {
             self.pick = None;
             let source = match picked {
-                // P3(platform-w3): pf.C5b
                 Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) | Picked::Handles(_) => None,
                 Picked::Contents(files) => files.into_iter().next().map(|(_, bytes)| Source::Bytes(bytes)),
                 Picked::Paths(paths) => paths.into_iter().next().map(Source::Path),

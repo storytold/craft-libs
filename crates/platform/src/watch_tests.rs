@@ -24,6 +24,25 @@ fn file(dir: &TempDir, name: &str, content: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn a_file_added_to_a_watched_folder_is_reported() {
+    let dir = TempDir::new("craft-watch-folder").unwrap();
+    let mut watch = watcher();
+    watch.set([(1, dir.path().to_path_buf())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+    file(&dir, "new.txt", "content");
+    watch.tick();
+    assert!(watch.take_changes().is_empty());
+    watch.tick();
+    let changes = watch.take_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, 1);
+    assert!(changes[0].bytes.is_none());
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+}
+
 // A file rewritten by another writer is reported once it has stayed the same for SETTLE; the
 // version recorded with known_now after the app's own save is never reported.
 #[test]

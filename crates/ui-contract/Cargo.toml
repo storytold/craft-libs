@@ -95,6 +95,7 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `screen::available`: whether the browser has the EyeDropper, read at install for `Caps::SCREEN_CAPTURE`.
 craft-platform = { workspace = true, features = ["screen", "browser", "clipboard"] }
+egui = { workspace = true, features = ["web_file"] }
 # `egui/files.rs`: a pathless dropped file's bytes, which the page reads only asynchronously.
 wasm-bindgen-futures = "0.4"
 

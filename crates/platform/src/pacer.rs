@@ -6,7 +6,6 @@ pub const GAP_MS: f64 = 125.0;
 /// Books download clicks one gap apart. The first click waits 0.
 #[derive(Clone, Debug)]
 pub struct Pacer {
-    #[allow(dead_code)] // P3(platform-w3): pf.C6
     next_ms: f64,
 }
 
@@ -18,8 +17,9 @@ impl Pacer {
 
     /// The delay in milliseconds before the next click at `now_ms`; books that click's slot.
     pub fn reserve(&mut self, now_ms: f64) -> f64 {
-        let _ = now_ms;
-        todo!("pf.C6")
+        let booked = now_ms.max(self.next_ms);
+        self.next_ms = booked + GAP_MS;
+        booked - now_ms
     }
 }
 

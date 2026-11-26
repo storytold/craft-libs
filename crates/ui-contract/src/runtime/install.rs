@@ -1,6 +1,6 @@
 //! `runtime::install`: adds the runtime plugin once and sets the egui options the runtime owns.
 
-use crate::runtime::egui::{clipboard, input, plugin};
+use crate::runtime::egui::{clipboard, files, input, plugin};
 use crate::runtime::env::{self, SystemReader, system};
 use crate::runtime::pen::PenSource;
 use crate::runtime::{commands, frame, pen, windows};
@@ -101,6 +101,12 @@ impl InstallSpec {
     /// Runs the context's background work on `jobs` while no host is installed.
     pub fn jobs(mut self, jobs: Arc<dyn Jobs>) -> Self {
         self.jobs = Some(jobs);
+        self
+    }
+
+    /// Carries browser drops by reference instead of reading their contents immediately.
+    pub fn drops_by_reference(mut self) -> Self {
+        self.drops_by_reference = true;
         self
     }
 
@@ -228,6 +234,7 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     pen::install(ctx, spec.pen);
     env::install_jobs(ctx, spec.jobs);
     clipboard::install(ctx, spec.clipboard);
+    files::install(ctx, spec.drops_by_reference);
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);

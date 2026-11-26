@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -71,7 +71,7 @@ impl FileStamp {
         std::fs::metadata(path).ok().filter(Metadata::is_file).map(|m| FileStamp::of(&m))
     }
 
-    /// The file's length in bytes when stamped.
+    /// The file's length in bytes, or a folder's entry count, when stamped.
     pub fn len(&self) -> u64 {
         self.len
     }
@@ -102,6 +102,18 @@ impl FileStamp {
             false
         }
     }
+}
+
+fn folder_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let mut entries = std::fs::read_dir(path).ok()?.map(|entry| {
+        let entry = entry.ok()?;
+        Some((entry.file_name(), FileStamp::at(&entry.path())))
+    }).collect::<Option<Vec<_>>>()?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    entries.hash(&mut hasher);
+    Some(FileStamp { len: entries.len() as u64, modified: metadata.modified().ok(), extra: [hasher.finish(), 0, 0, 0] })
 }
 
 /// What the watcher reads of a changed file.
@@ -397,7 +409,8 @@ impl<K: Clone + Eq + Hash> Watcher<K> {
         let mut settling = false;
         for e in &mut self.files {
             // Missing (deleted, or being replaced) or unreadable: the document stays as it is.
-            let Some(now) = FileStamp::at(&e.path) else {
+            let folder = e.path.is_dir();
+            let Some(now) = (if folder { folder_stamp(&e.path) } else { FileStamp::at(&e.path) }) else {
                 e.pending = None;
                 continue;
             };
@@ -412,9 +425,10 @@ impl<K: Clone + Eq + Hash> Watcher<K> {
                 continue;
             }
             e.pending = None;
-            let bytes = match policy {
-                ReadPolicy::Stamp => None,
-                ReadPolicy::Whole { tail, complete } => match read_whole(&e.path, now, *tail, complete) {
+            let bytes = match (folder, policy) {
+                (true, _) => None,
+                (false, ReadPolicy::Stamp) => None,
+                (false, ReadPolicy::Whole { tail, complete }) => match read_whole(&e.path, now, *tail, complete) {
                     Version::Ready(bytes) => Some(bytes),
                     // Not a whole file in this version (a build that failed or paused): wait for
                     // the next one.

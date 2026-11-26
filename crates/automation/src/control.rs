@@ -68,7 +68,6 @@ impl ControlRequest {
     /// A request with no deadline and a fresh reply channel (tests, in-process clients).
     pub fn new(method: impl Into<String>, params: Value) -> (Self, Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        // P3(platform-w3): pf.C8b
         (Self { method: method.into(), params, reply: ReplySender::new(tx), deadline: None, dispatch: Dispatch::default() }, rx)
     }
 
@@ -82,22 +81,31 @@ impl ControlRequest {
 /// A sender of the reply with an optional wake function: `send` sends and then calls the wake function, and dropping
 /// the last clone unsent calls it too, so a waiter sees the closed channel at once.
 #[derive(Clone)]
-pub struct ReplySender {
-    sender: Sender<ControlResponse>,
-    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+pub struct ReplySender(std::sync::Arc<ReplyShared>);
+
+struct ReplyShared {
+    sender: std::sync::Mutex<Option<Sender<ControlResponse>>>,
+    wake: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    sent: std::sync::atomic::AtomicBool,
 }
 
 impl ReplySender {
     /// A reply sender over `sender`, with no wake function.
     pub fn new(sender: Sender<ControlResponse>) -> Self {
-        // owed by platform-w3: pf.C8b (the pilot app batch reaches it; platform-w3 keeps or replaces these bodies)
-        ReplySender { sender, wake: None }
+        Self(std::sync::Arc::new(ReplyShared { sender: std::sync::Mutex::new(Some(sender)), wake: std::sync::Mutex::new(None), sent: std::sync::atomic::AtomicBool::new(false) }))
     }
 
     /// Sends `response`, then calls the wake function when one is set.
     pub fn send(&self, response: ControlResponse) -> Result<(), std::sync::mpsc::SendError<ControlResponse>> {
-        let sent = self.sender.send(response);
-        if let Some(wake) = &self.wake {
+        let sender = self.0.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = match sender.as_ref() {
+            Some(sender) => sender.send(response),
+            None => Err(std::sync::mpsc::SendError(response)),
+        };
+        drop(sender);
+        self.0.sent.store(true, std::sync::atomic::Ordering::Release);
+        let wake = self.0.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(wake) = wake {
             wake();
         }
         sent
@@ -105,14 +113,18 @@ impl ReplySender {
 
     /// Sets the function called after a send and when the last clone is dropped unsent.
     pub fn on_send(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
-        self.wake = Some(wake);
+        *self.0.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
     }
 }
 
-impl Drop for ReplySender {
+impl Drop for ReplyShared {
     fn drop(&mut self) {
-        // P3(platform-w3): pf.C8b: the writer runs the wake function when the last clone goes.
-        let _ = (&self.sender, &self.wake);
+        self.sender.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if !self.sent.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(wake) = self.wake.get_mut().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            wake();
+        }
     }
 }
 

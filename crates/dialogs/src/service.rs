@@ -871,7 +871,7 @@ impl Files for FileService {
     }
 
     /// Answers the next pick with `picked` instead of showing a panel, through the settling a native answer passes.
-    /// `Picked::Contents`, `Failed` and `Downloaded` have no `Answer` form: they are `Err(FileError::Unsupported)`.
+    /// `Picked::Contents`, `Handles`, `Failed` and `Downloaded` have no `Answer` form: they are `Err(FileError::Unsupported)`.
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
         let answer = match picked {
             Picked::Paths(paths) => Answer::Paths(paths),
@@ -880,7 +880,6 @@ impl Files for FileService {
             Picked::Unavailable(why) => Answer::Unavailable(why),
             // A native service reads paths; it has no file contents to hand over, and a write's
             // outcome is its own to report.
-            // P3(platform-w3): pf.C5b
             Picked::Contents(_) | Picked::Failed(_) | Picked::Downloaded(_) | Picked::Handles(_) => return Err(FileError::Unsupported),
         };
         lock(&self.inner).forced.push_back(answer);

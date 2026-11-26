@@ -1,7 +1,7 @@
 //! The autosave timer and its interval choices.
 
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use web_time::{Duration, Instant};
 
 /// PhotoCraft's default interval, `fileHandling.autosaveMinutes = 10` (minimum 1).
@@ -81,6 +81,7 @@ pub struct Autosave {
     next: Option<Instant>,
     saved: HashMap<u64, u64>,
     in_flight: HashMap<u64, u64>,
+    retry_discard: BTreeSet<u64>,
     due_now: bool,
     /// A document has changes no autosave holds or is writing: a dirty revision neither autosaved
     /// nor in flight, or one whose autosave failed.
@@ -90,7 +91,7 @@ pub struct Autosave {
 impl Autosave {
     /// `None` turns autosave off (PhotoCraft's `fileHandling.autosave = false`).
     pub fn new(interval: Option<Duration>) -> Self {
-        Self { interval, next: None, saved: HashMap::new(), in_flight: HashMap::new(), due_now: false, pending: false }
+        Self { interval, next: None, saved: HashMap::new(), in_flight: HashMap::new(), retry_discard: BTreeSet::new(), due_now: false, pending: false }
     }
 
     /// A changed preference; the next deadline moves to now plus the new interval.
@@ -126,6 +127,7 @@ impl Autosave {
         let docs: Vec<AutosaveDoc> = docs.into_iter().collect();
         // A document that is clean (or gone) has no pending copy to track.
         let dirty = |id: &u64| docs.iter().any(|d| d.id == *id && d.dirty);
+        self.retry_discard.retain(|id| !dirty(id));
         let mut discard: Vec<u64> = self.saved.keys().chain(self.in_flight.keys()).copied().filter(|id| !dirty(id)).collect();
         discard.sort_unstable();
         discard.dedup();
@@ -149,6 +151,9 @@ impl Autosave {
             _ => {}
         }
         self.next = Some(now + interval);
+        due.discard.extend(std::mem::take(&mut self.retry_discard));
+        due.discard.sort_unstable();
+        due.discard.dedup();
         for d in docs {
             if self.needs_save(&d) {
                 self.in_flight.insert(d.id, d.revision);
@@ -195,8 +200,11 @@ impl Autosave {
     /// Reports that discarding the recovery copy of document `id` ended with `result`. A failed discard comes back at
     /// the next interval unless the document is dirty by then.
     pub fn discarded(&mut self, id: u64, result: Result<(), String>) {
-        let _ = (id, result);
-        todo!("pf.C7")
+        if result.is_err() {
+            self.retry_discard.insert(id);
+        } else {
+            self.retry_discard.remove(&id);
+        }
     }
 
     /// When the next interval ends, for `request_repaint_after`; `None` while nothing is left to
@@ -204,6 +212,6 @@ impl Autosave {
     /// an idle window can sleep. The clock keeps running: an edit wakes the window, and its `due`
     /// call brings the deadline back.
     pub fn deadline(&self) -> Option<Instant> {
-        self.next.filter(|_| self.pending)
+        self.next.filter(|_| self.pending || !self.retry_discard.is_empty())
     }
 }

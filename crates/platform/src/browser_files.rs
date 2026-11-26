@@ -1,5 +1,7 @@
 //! The browser's file service: picks and saves through the page.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -27,17 +29,26 @@ impl PickLimits {
 /// How long a fallback download's object URL lives; the download keeps its own reference.
 const REVOKE_AFTER_MS: i32 = 60_000;
 
+thread_local! {
+    static FILES: RefCell<(u64, HashMap<u64, web_sys::File>)> = RefCell::new((0, HashMap::new()));
+}
+
 /// Registers a browser `File` in the page's table of by-reference files and gives its handle: the name, the size and a
 /// fresh key.
 pub fn keep_file(file: web_sys::File) -> craft_host::FileHandle {
-    let _ = file;
-    todo!("pf.C5d")
+    FILES.with(|files| {
+        let mut files = files.borrow_mut();
+        files.0 = files.0.wrapping_add(1);
+        let key = files.0;
+        let handle = craft_host::FileHandle { name: file.name(), size: file.size() as u64, key };
+        files.1.insert(key, file);
+        handle
+    })
 }
 
 /// The browser `File` the page table holds under `handle`; each file is taken once. `None` when it is gone.
 pub fn take_file(handle: &craft_host::FileHandle) -> Option<web_sys::File> {
-    let _ = handle;
-    todo!("pf.C5d")
+    FILES.with(|files| files.borrow_mut().1.remove(&handle.key))
 }
 
 /// Browser picks and saves. [`Files::can_pick`] answers false and [`Files::browser_saves`] true. The save picker
@@ -302,10 +313,17 @@ impl Files for BrowserFiles {
         for filter in &request.filters {
             dialog = dialog.add_filter(filter.name.as_str(), &filter.extensions);
         }
+        let by_reference = request.by_reference;
         let id = self.start(request);
         let (state, wake, limits) = (Arc::clone(&self.state), self.wake.clone(), self.limits);
         spawn_local(async move {
             let handles = if many { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
+            if by_reference {
+                let files: Vec<_> = handles.into_iter().take(limits.files).map(|handle| keep_file(handle.inner().clone())).collect();
+                let picked = if files.is_empty() { Picked::Cancelled } else { Picked::Handles(files) };
+                finish(&state, &wake, id, picked);
+                return;
+            }
             let mut files = Vec::new();
             let mut this_pick = 0usize;
             for handle in handles.into_iter().take(limits.files) {
