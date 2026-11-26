@@ -744,7 +744,11 @@ impl Component for TimelineRuler<'_> {
             if cx.part_if_declared(key).is_none() {
                 continue;
             }
-            if let PressPhase::Release { start, pos, .. } = cx.part(key).press.phase
+            let phase = cx.part(key).press.phase;
+            if !matches!(phase, PressPhase::Idle | PressPhase::Hover) {
+                eprintln!("DIAG mark_selection_in_the_ruler_menu_marks_the_selected_clips: {key:?} phase {phase:?}");
+            }
+            if let PressPhase::Release { start, pos, .. } = phase
                 && start.button == PointerButton::Secondary
             {
                 self.context = Some(time_at(&axis, pos.x, left));

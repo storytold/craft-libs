@@ -274,6 +274,13 @@ pub trait TimelineModel {
     /// The playhead position.
     fn playhead(&self) -> Tick;
 
+    /// Which playhead [`playhead`](Self::playhead) is: a host that shows several sequences, each with its own playhead,
+    /// returns the shown sequence's key. A change of key is a different playhead, not a jump of one, so it does not
+    /// scroll the view to reveal it. Hosts with one playhead keep the default.
+    fn playhead_scope(&self) -> u64 {
+        0
+    }
+
     /// The view (zoom and scroll) the panel shows and changes directly: view changes are not
     /// document edits and never undo steps.
     fn view(&mut self) -> &mut TimeView;

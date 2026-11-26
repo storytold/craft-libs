@@ -158,8 +158,9 @@ const KEY_ZOOM: f64 = 1.6;
 const PINCH_EPSILON: f64 = 1e-4;
 /// A zoom within this share of its target has arrived.
 const ZOOM_SETTLE: f64 = 0.0005;
-/// The room the fit leaves at the sequence's end, as a share of the width (the legacy `fit_margin`).
-const FIT_MARGIN_SHARE: f32 = 0.02;
+/// The room the fit leaves at the sequence's end, as a share of the width: the fit fills 94% of the room, as
+/// FilmCraft's does (`crates/ui-egui/src/panels/timeline.rs` `* 0.94`), so empty time shows past the last clip.
+const FIT_MARGIN_SHARE: f32 = 0.06;
 /// How many edge reaches (`size.hit.target`) a second the time area auto-scrolls by while a gesture runs at its edge.
 const AUTO_SCROLL_REACHES_PER_SECOND: f32 = 10.0;
 
@@ -189,7 +190,8 @@ const BAR: PartKey = PartKey::new("bar");
 struct Anim {
     anchor: Option<(Tick, f32)>,
     follow: Follow,
-    seen: Option<Tick>,
+    /// The playhead last seen, with the scope it belonged to.
+    seen: Option<(u64, Tick)>,
 }
 
 /// The style of the view: its scroll bar.
@@ -297,6 +299,8 @@ pub struct TimelineView<'a> {
     follow: FollowMode,
     playing: bool,
     playhead: Tick,
+    /// Which playhead `playhead` is (the model's `playhead_scope`).
+    playhead_scope: u64,
     /// The edit points Up and Down move the playhead to, in time order.
     #[prop]
     edit_points: &'a [Tick],
@@ -359,6 +363,7 @@ impl<'a> TimelineView<'a> {
             follow: FollowMode::Page,
             playing: false,
             playhead: Tick::ZERO,
+            playhead_scope: 0,
             edit_points: &[],
             playhead_edit: None,
             context_menu: false,
@@ -456,6 +461,13 @@ impl<'a> TimelineView<'a> {
     #[must_use]
     pub fn follow(mut self, mode: FollowMode, playing: bool, playhead: Tick) -> Self {
         (self.follow, self.playing, self.playhead) = (mode, playing, playhead);
+        self
+    }
+
+    /// Which playhead the one given to [`follow`](Self::follow) is: another scope is not a jump to reveal.
+    #[must_use]
+    pub fn playhead_scope(mut self, scope: u64) -> Self {
+        self.playhead_scope = scope;
         self
     }
 
@@ -690,14 +702,14 @@ impl Component for TimelineView<'_> {
         // times a sequence can hold (a non-finite time saturates past `Tick::MAX`) moves nothing.
         let sane = (Tick::ZERO..=Tick::MAX).contains(&self.playhead);
         let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
-        if sane && moved.is_none() && !self.playing && self.anim.seen.is_some_and(|seen| seen != self.playhead) {
+        if sane && moved.is_none() && !self.playing && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != self.playhead) {
             moved = next.scroll_to_reveal(self.playhead, width);
         }
         if let Some(start) = moved {
             next.start = start;
             self.anim.anchor = None;
         }
-        self.anim.seen = Some(self.playhead);
+        self.anim.seen = Some((self.playhead_scope, self.playhead));
         next.start = next.start.clamp(Tick::ZERO, next.max_start(self.end, width));
         if next != target {
             cx.set(next);

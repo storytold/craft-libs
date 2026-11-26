@@ -1081,6 +1081,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let tracks = model.tracks();
             let format = model.format();
             let playhead = model.playhead();
+            let playhead_scope = model.playhead_scope();
             let selection = model.selection().to_vec();
             let points = model.edit_points();
             let picked_points = model.edit_point_selection();
@@ -1151,6 +1152,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let area = TimelineView::new(label, Bind::given(view), format, duration)
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)
+                .playhead_scope(playhead_scope)
                 .edit_points(&points)
                 .wheel_scroll(wheel_scroll)
                 .overlay(&overlay);
