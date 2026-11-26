@@ -3,11 +3,23 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use craft_behavior::Metrics;
 use craft_behavior::kurbo::Point;
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use craft_ui::canvas::canvas_space;
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
+use craft_ui::primitives::{Handle, HandleShape};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::StyleCx;
+use craft_ui::style::{ComponentStyle, HandleLook, StateSet, Stateful, StyleCx};
 use egui::{Response, Vec2};
+
+/// The shared handle look with the adjustment points' data colour.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct AdjustHandlesStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    handle: HandleLook,
+}
 
 /// Paint-only circle handles at document points, using the shared handle painter and yellow data colour.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -15,14 +27,13 @@ use egui::{Response, Vec2};
 pub struct AdjustHandles<'a> {
     #[common]
     common: Common,
-    _at: &'a [Point],
+    at: &'a [Point],
 }
 
 impl<'a> AdjustHandles<'a> {
     /// Paints handles named by the label at the supplied document points.
     pub fn new(label: impl Into<Label>, at: &'a [Point]) -> Self {
-        let _ = (label, at);
-        todo!("cv.F14")
+        AdjustHandles { common: Common::new(), at }.label(label)
     }
 }
 
@@ -33,22 +44,28 @@ impl Component for AdjustHandles<'_> {
     const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
     const SHOWS_LABEL: bool = false;
     const OVERLAYS: bool = false;
-    type Style = super::add_beside::AddBesideStyle;
+    type Style = AdjustHandlesStyle;
     type Output = Response;
 
-    fn style(_: &StyleCx<'_>, _: AdjustHandlesStyleKey) -> Self::Style {
-        todo!("cv.F14")
+    fn style(cx: &StyleCx<'_>, _: AdjustHandlesStyleKey) -> AdjustHandlesStyle {
+        let mut handle = cx.handle();
+        handle.fill = Stateful::new(cx.color(cx.tokens.color.data.yellow));
+        AdjustHandlesStyle { metrics: Metrics::new(), handle }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-        todo!("cv.F14")
+        Vec2::ZERO
     }
 
-    fn paint(&mut self, _: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
-        todo!("cv.F14")
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let Some(space) = canvas_space(&cx.env) else { return };
+        let painter = ui.content_painter(cx);
+        for &point in self.at {
+            painter.painter.extend(Handle::shapes(&cx.style.handle, HandleShape::Circle, space.view.to_screen(point), &StateSet::default()));
+        }
     }
 
-    fn finish(self, _: Cx<'_, Self>) -> Response {
-        todo!("cv.F14")
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
