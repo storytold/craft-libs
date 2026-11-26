@@ -410,17 +410,6 @@ impl Component for Leaders {
             if leader.edge != leader.card {
                 draw.stroke(&PaintShape::Path(vec![leader.edge, leader.card]), StrokeWidth::Thin, cx.style.to_card);
             }
-            // A small square around the anchor makes it clear which run of text the balloon belongs to.
-            let half = 3.5;
-            let a = leader.anchor;
-            let square = [
-                Pos2::new(a.x - half, a.y - half),
-                Pos2::new(a.x + half, a.y - half),
-                Pos2::new(a.x + half, a.y + half),
-                Pos2::new(a.x - half, a.y + half),
-                Pos2::new(a.x - half, a.y - half),
-            ];
-            draw.stroke(&PaintShape::Path(square.to_vec()), StrokeWidth::Thin, red);
         }
     }
 
