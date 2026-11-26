@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_automation::access::NO_TREE;
-use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
+use craft_automation::synthetic::{At, Click, Focus, KeyPress, MAX_CLICKS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
 use craft_ui::runtime::windows::WindowHost;
@@ -156,6 +156,17 @@ fn a_held_key_stays_down_until_its_release() {
     assert!(!rig.now().space_down);
     rig.send("ui.key", json!({"key": "Space"}));
     assert!(!rig.now().space_down, "a key without hold is released");
+}
+
+/// `ui.key` reads chord text as the apps' scripts write it: `Cmd+D` is D with the command flag, and a chord's
+/// modifiers add to the modifier fields; a chord with no key is refused.
+#[trial]
+fn a_key_written_as_a_chord_presses_with_its_modifiers() {
+    let press = |params: Value| KeyPress::from_params(&params);
+    assert_eq!(press(json!({"key": "Cmd+D"})), press(json!({"key": "D", "command": true})), "the chord's modifier is the flag's");
+    let both = press(json!({"key": "Shift+D", "command": true})).expect("a chord with a flag");
+    assert!(both.mods.shift && both.mods.cmd, "the chord's and the field's modifiers are both held: {both:?}");
+    assert!(press(json!({"key": "Cmd+"})).is_err(), "a chord with no key is refused");
 }
 
 /// A wheel turn reaches the pass at its point with its delta and modifiers.
