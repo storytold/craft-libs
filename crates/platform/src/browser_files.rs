@@ -179,6 +179,13 @@ fn write_name(path: &Path) -> String {
     if base.is_empty() { "document".to_owned() } else { base.to_owned() }
 }
 
+/// The pick answer when the embedding page took a save, `None` when no page did.
+#[allow(dead_code)] // P3(platform-w2): pf.F12
+pub(crate) fn page_saved(page: Option<&PageSaveFn>, name: &str, bytes: &[u8], save_as: bool) -> Option<Picked> {
+    let _ = (page, name, bytes, save_as);
+    todo!("pf.F12")
+}
+
 /// A write's route: the embedding page when `page` answers (`Ok(true)`), else `download` (`Ok(false)`).
 pub(crate) fn page_or_download(
     page: Option<&PageSaveFn>,
@@ -384,5 +391,9 @@ impl Files for BrowserFiles {
 
     fn browser_saves(&self) -> bool {
         true
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.page_save.is_some()
     }
 }

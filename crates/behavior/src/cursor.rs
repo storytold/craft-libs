@@ -33,6 +33,8 @@ pub enum CursorIcon {
     ResizeNwSe,
     ResizeVertical,
     ResizeColumn,
+    /// The row-resize cursor, the twin of [`ResizeColumn`](CursorIcon::ResizeColumn).
+    ResizeRow,
     ResizeEast,
     ResizeSouthEast,
     ResizeSouth,

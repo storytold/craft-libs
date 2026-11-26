@@ -174,12 +174,13 @@ fn a_loaded_change_is_not_saved_over_another_instances_edit() {
 /// Options for a `Prefs` store in `dir`, importing `legacy.txt` (its text is the language) when there is no
 /// `config.toml`.
 fn read_options(dir: &Path) -> OpenOptions<Prefs> {
-    fn parse(bytes: &[u8]) -> Result<(Prefs, Vec<craft_settings::SectionError>), String> {
+    fn parse(files: &[Option<&[u8]>]) -> Result<(Prefs, Vec<craft_settings::SectionError>), String> {
+        let bytes = files.first().copied().flatten().ok_or_else(|| "missing".to_string())?; // P3(shell-w1): sh.F2
         let mut prefs = Prefs::default();
         prefs.general.language = String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?;
         Ok((prefs, Vec::new()))
     }
-    let legacy = craft_settings::LegacyFile { path: dir.join("legacy.txt"), parse };
+    let legacy = craft_settings::LegacyFile { paths: vec![dir.join("legacy.txt")], parse }; // P3(shell-w1): sh.F1
     OpenOptions::new(Location::Dir(dir.to_path_buf())).probe(empty_probe()).legacy(vec![legacy])
 }
 

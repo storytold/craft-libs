@@ -53,8 +53,8 @@ pub fn upgrade<T: Settings>(doc: &mut DocumentMut) -> Result<Upgrade, MigrateErr
 /// The application parses it with its own code, so this crate needs no JSON or RON support.
 /// The file is read, never renamed or removed, so an older build keeps working after a rollback.
 pub struct LegacyFile<T> {
-    /// Where the old file lives on this platform.
-    pub path: PathBuf,
+    /// Where the old files live on this platform; the import applies when one of them reads.
+    pub paths: Vec<PathBuf>,
     /// Parses the file's bytes into the current settings type. The list names the values the
     /// parse replaced with defaults (`section` holds the key path, e.g. `interface.uiScale`); the
     /// store reports them in [`LoadReport::section_errors`](crate::LoadReport::section_errors), the
@@ -63,15 +63,16 @@ pub struct LegacyFile<T> {
     pub parse: ParseLegacy<T>,
 }
 
-/// Parses a legacy file's bytes: the value and the values reset to defaults, or why the file is unusable.
-pub type ParseLegacy<T> = fn(&[u8]) -> Result<(T, Vec<SectionError>), String>;
+/// Parses a legacy import's files: each path's bytes in order, `None` for a missing path. The value and the values
+/// reset to defaults, or why the files are unusable.
+pub type ParseLegacy<T> = fn(&[Option<&[u8]>]) -> Result<(T, Vec<SectionError>), String>;
 
 /// A legacy file that parsed: its value, the values reset to defaults, and where it was.
 pub type Imported<T> = (T, Vec<SectionError>, PathBuf);
 
 impl<T> std::fmt::Debug for LegacyFile<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LegacyFile").field("path", &self.path).finish_non_exhaustive()
+        f.debug_struct("LegacyFile").field("paths", &self.paths).finish_non_exhaustive()
     }
 }
 
@@ -79,7 +80,8 @@ impl<T> std::fmt::Debug for LegacyFile<T> {
 /// localStorage item), and returns the first one that parses, with the values it reset and its path.
 pub fn import_legacy<T>(files: &dyn SettingsFiles, legacy: &[LegacyFile<T>]) -> Option<Imported<T>> {
     legacy.iter().find_map(|f| {
-        let text = files.read(&f.path).ok()??;
-        (f.parse)(text.as_bytes()).ok().map(|(v, errors)| (v, errors, f.path.clone()))
+        let path = f.paths.first()?; // P3(shell-w1): sh.F3
+        let text = files.read(path).ok()??; // P3(shell-w1): sh.F3
+        (f.parse)(&[Some(text.as_bytes())]).ok().map(|(v, errors)| (v, errors, path.clone())) // P3(shell-w1): sh.F3
     })
 }

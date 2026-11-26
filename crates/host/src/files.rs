@@ -331,6 +331,11 @@ pub trait Files: Send + Sync {
     fn can_pick(&self) -> bool;
     /// Whether [`save`](Files::save) hands the bytes to the browser instead of writing a path.
     fn browser_saves(&self) -> bool;
+    /// Whether [`save`](Files::save) and [`write`](Files::write) hand the bytes to a page that hosts the app and keeps
+    /// its file. [`browser_saves`](Files::browser_saves) keeps its own meaning: the browser takes the save, not a page.
+    fn saves_to_page(&self) -> bool {
+        false
+    }
     /// Answers the next pick, or the oldest pick still open, with `picked` instead of showing a
     /// picker; the answer arrives through [`take_answer`](Files::take_answer) on a later pass.
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
@@ -460,6 +465,8 @@ struct ScriptState {
     saves: HashMap<PickId, Vec<u8>>,
     /// Stands in for a browser host.
     browser: bool,
+    /// Stands in for a page that hosts the app ([`ScriptedFiles::hosted`]).
+    hosted: bool,
 }
 
 impl ScriptState {
@@ -515,6 +522,13 @@ impl ScriptedFiles {
     pub fn in_browser(self) -> Self {
         self.state().browser = true;
         self
+    }
+
+    /// A service that stands in for a page that hosts the app and keeps its file: [`Files::saves_to_page`] answers true.
+    /// Combines with [`in_browser`](ScriptedFiles::in_browser) and [`saving_suggested`](ScriptedFiles::saving_suggested).
+    pub fn hosted(self) -> Self {
+        let _ = self;
+        todo!("pf.F16")
     }
 
     /// Puts a file in memory, for [`Files::read`].
@@ -674,6 +688,10 @@ impl Files for ScriptedFiles {
 
     fn browser_saves(&self) -> bool {
         self.state().browser
+    }
+
+    fn saves_to_page(&self) -> bool {
+        self.state().hosted
     }
 }
 
