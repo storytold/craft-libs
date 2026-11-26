@@ -219,7 +219,7 @@ pub struct Histogram<'a> {
     #[prop]
     axis: HistogramAxis,
     /// A multiplier of the bar ink before its cap.
-    #[prop]
+    #[prop(quantity = "gain")]
     gain: f32,
     shaped: Vec<Caption>,
     stale_text: Option<Label>,
@@ -350,25 +350,23 @@ impl Component for Histogram<'_> {
         let bins = self.bins();
         let selectable = self.selectable();
         let (geometry, role) = (Geometry::of(cx.style), cx.style.caption.role);
-        if bins > 0 && self.axis == HistogramAxis::LevelsAcross {
-            if selectable {
-                cx.part(PLOT, rect)
-                    .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
-                    .cursor(CursorIcon::Crosshair)
-                    .value_part()
-                    .pointer_only("the arrow keys move the selection edges");
-            } else {
-                cx.part(PLOT, rect);
-            }
-            // The edges are parts whenever the plot is selectable: with no selection shown they stand over the plot,
-            // and their nodes offer the step that makes one.
-            if selectable {
-                let current = cx.value().copied().flatten();
-                let band = current.and_then(|range| selection_band(rect, bins, range));
-                let [start, end] = band.map_or([rect, rect], |band| selection_edges(band, geometry.marker_width));
-                cx.part(START, start);
-                cx.part(END, end);
-            }
+        if selectable && bins > 0 && self.axis == HistogramAxis::LevelsAcross {
+            cx.part(PLOT, rect)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
+                .cursor(CursorIcon::Crosshair)
+                .value_part()
+                .pointer_only("the arrow keys move the selection edges");
+        } else {
+            cx.part(PLOT, rect);
+        }
+        // The edges are parts whenever the plot is selectable: with no selection shown they stand over the plot,
+        // and their nodes offer the step that makes one.
+        if selectable && bins > 0 && self.axis == HistogramAxis::LevelsAcross {
+            let current = cx.value().copied().flatten();
+            let band = current.and_then(|range| selection_band(rect, bins, range));
+            let [start, end] = band.map_or([rect, rect], |band| selection_edges(band, geometry.marker_width));
+            cx.part(START, start);
+            cx.part(END, end);
         }
         let markers = self.markers;
         self.shaped = markers

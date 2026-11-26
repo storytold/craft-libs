@@ -68,6 +68,7 @@ fn free_bin_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(FreeBin<'static, usize>, covers = [], drive = Drive::Never)]
 fn canvas_placement_with_grid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let cards = [FreeformCard::new(0, vec2(80.0, 80.0)), FreeformCard::new(1, vec2(300.0, 160.0))];
+    let room = ui.max_rect().size();
+    let cards = [FreeformCard::new(0, room * 0.15), FreeformCard::new(1, room * 0.55)];
     bin(ui, FreeBin::new("Canvas placement with grid", &cards).placement(FreePlacement::Canvas).grid(32.0).zoom(0.75), 2)
 }

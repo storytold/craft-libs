@@ -132,6 +132,8 @@ pub struct VideoScopes<'a> {
     label: Label,
     shown: &'a [VideoScope],
     frame: &'a VideoScopeFrame<'a>,
+    /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
+    #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
 }
 
@@ -139,13 +141,6 @@ impl<'a> VideoScopes<'a> {
     /// The scopes `shown`, named `label`, drawn from `frame`.
     pub fn new(label: impl Into<Label>, shown: &'a [VideoScope], frame: &'a VideoScopeFrame<'a>) -> Self {
         Self { label: label.into(), shown, frame, automation_key: None }
-    }
-
-    /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
-    #[must_use]
-    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
     }
 
     /// Shows the scopes.

@@ -191,7 +191,7 @@ pub struct VectorscopePlot<'a> {
     #[prop]
     skin_tone: bool,
     /// A multiplier of the counts' ink; 1 by default.
-    #[prop]
+    #[prop(quantity = "gain")]
     gain: f32,
 }
 

@@ -119,12 +119,13 @@ pub fn paint_edge(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame)
     painter.painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(width, frame.edge), StrokeKind::Inside);
 }
 
-/// Draws `data` in `look` into `rect`: no frame, no layout, no interaction, nothing in the AccessKit tree. `data` that
-/// doesn't fit the look (RGB data in the tone look) and a degenerate `rect` draw nothing. The bins are data.
 /// The bin axis and ink multiplier.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct PlotOrientation {
+    /// Direction in which bin levels increase.
     pub axis: HistogramAxis,
+    /// Multiplier applied to the bin ink.
     pub gain: f32,
 }
 impl Default for PlotOrientation {
@@ -133,6 +134,7 @@ impl Default for PlotOrientation {
     }
 }
 
+/// Draws the bins without a frame, layout, interaction, or accessibility nodes.
 pub fn paint_bins(
     painter: &ContentPainterCx<'_>,
     rect: Rect,
@@ -379,8 +381,6 @@ pub fn rgb_heights(channels: &[Vec<f32>], scale: HistogramScale) -> Vec<Vec<f32>
         .collect()
 }
 
-/// The top edge of a plot: flat from the left to the first bin's centre, straight between centres, flat from the last
-/// to the right.
 fn point(rect: Rect, level: f32, height: f32, axis: HistogramAxis) -> Pos2 {
     match axis {
         HistogramAxis::LevelsAcross => pos2(rect.left() + level * rect.width(), rect.bottom() - height * rect.height()),
@@ -388,6 +388,7 @@ fn point(rect: Rect, level: f32, height: f32, axis: HistogramAxis) -> Pos2 {
     }
 }
 
+/// The top edge of a plot, flat at its ends and straight between bin centres.
 pub fn outline(rect: Rect, heights: &[f32], axis: HistogramAxis) -> Vec<Pos2> {
     let n = heights.len();
     let mut points = Vec::with_capacity(n + 2);

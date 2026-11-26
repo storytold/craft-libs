@@ -113,7 +113,7 @@ pub struct LevelPlot<'a> {
     frame: LevelFrame<'a>,
     scale: LevelScale,
     /// Multiplier of the counts' intensity, defaulting to one.
-    #[prop]
+    #[prop(quantity = "gain")]
     gain: f32,
 }
 

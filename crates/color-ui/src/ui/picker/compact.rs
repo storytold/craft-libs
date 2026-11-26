@@ -70,7 +70,7 @@ impl<'a> Body<'a> {
         if let Some(key) = &self.key {
             button = button.automation_key(format!("{key}.native"));
         }
-        got.choose = button.show(ui).clicked();
+        got.choose = button.show(ui).clicks > 0;
     }
 
     /// The area at plot proportions and the strip, which set the width, over rows across it: the channel rows of one
