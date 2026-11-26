@@ -325,6 +325,8 @@ pub struct Timeline<'a, M: TimelineModel> {
     drops: Vec<DropRule<'a>>,
     /// The panel's automation key, under which its toolbar buttons and timecode are keyed.
     key: Option<Arc<str>>,
+    /// The view fits the whole sequence this pass (a sequence shown for the first time).
+    fit: bool,
 }
 
 /// Lead members the host puts in the toolbar before Snap.
@@ -375,7 +377,14 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             drag_tip: None,
             drops: Vec::new(),
             key: None,
+            fit: false,
         }
+    }
+
+    /// While `on` the view fits the whole sequence to the room: the host asks it for a sequence it has no saved view of.
+    pub fn fit(mut self, on: bool) -> Self {
+        self.fit = on;
+        self
     }
 
     /// How the view follows the playhead while `playing`.
@@ -759,7 +768,7 @@ impl Panes<'_, '_> {
                 Some(content) => lane.content(content.clone()),
                 None => lane,
             };
-            let lane = lane.panel_key(self.key);
+            let lane = lane.panel_key(self.key).clip_word(if track.kind == TrackKind::Caption { "caption" } else { "clip" });
             let row = TrackRow::new(track, icx.cells().to_vec(), lane, side == Side::Upper, side == Side::Upper && at == 0);
             // V1, the last video row, stands against the divider.
             let row = if side == Side::Upper && at + 1 == pane.len() { row.beside_divider() } else { row };
@@ -1037,6 +1046,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             drag_tip,
             drops,
             key,
+            fit,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<TimelineWords>();
@@ -1124,12 +1134,14 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let mut ruler_snapped: Option<Tick> = None;
 
             let overlay = Overlay::default();
+            let mut fit_on = fit;
             let area = TimelineView::new(label, Bind::given(view), format, duration)
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)
                 .edit_points(&points)
                 .wheel_scroll(wheel_scroll)
                 .overlay(&overlay);
+            let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
@@ -1155,6 +1167,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             .split_marks(split_marks);
                         if let Some(range) = work_area {
                             ruler = ruler.work_area(range);
+                        }
+                        if let Some(key) = shared.key {
+                            ruler = ruler.work_area_key(part_key(key, "workArea"));
                         }
                         if let Some(tooltip) = work_area_tooltip.clone() {
                             ruler = ruler.work_area_tooltip(tooltip);

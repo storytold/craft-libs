@@ -417,7 +417,7 @@ impl<'a> TimelineView<'a> {
     /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view.
     fn fit_all(&mut self, next: &mut TimeView, width: f32) {
         let margin = width * FIT_MARGIN_SHARE;
-        *next = TimeView::fit(TimeRange::new(Tick::ZERO, self.end), width, margin);
+        *next = TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, margin);
         self.anim.anchor = None;
     }
 

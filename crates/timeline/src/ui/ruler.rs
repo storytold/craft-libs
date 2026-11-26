@@ -354,6 +354,9 @@ pub struct TimelineRuler<'a> {
     /// The tooltip of the work-area parts.
     #[prop(into)]
     work_area_tooltip: Option<Label>,
+    /// The key of the work-area bar's node, as a whole (a host's `<panel>.workArea`); the bar's parts are keyed under the
+    /// ruler's own key otherwise.
+    work_area_key: Option<std::sync::Arc<str>>,
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
@@ -375,6 +378,7 @@ impl<'a> TimelineRuler<'a> {
             split_marks: SplitMarks::default(),
             snap: None,
             work_area_tooltip: None,
+            work_area_key: None,
             look: RulerLook::Timeline,
             work: None,
             in_out_drag: None,
@@ -498,6 +502,12 @@ impl<'a> TimelineRuler<'a> {
 }
 
 impl TimelineRuler<'_> {
+    /// The work-area bar's node is keyed `key` as a whole, not under the ruler's own key.
+    pub fn work_area_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.work_area_key = Some(key.into());
+        self
+    }
+
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
     /// and the ticks along the bottom edge without labels.
     fn paint_monitor(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis) {
@@ -912,6 +922,11 @@ impl Component for TimelineRuler<'_> {
             ];
             for (part, name, value, highest, text) in parts {
                 let node = access.node(part, Role::SLIDER);
+                if part == WORK_BAR
+                    && let Some(key) = &self.work_area_key
+                {
+                    node.full_key(key.clone());
+                }
                 node.name = Name::Text(name.as_str().to_owned());
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }
