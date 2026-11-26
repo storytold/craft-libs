@@ -717,3 +717,9 @@ impl<C: Component> Cx<'_, C> {
         outcome
     }
 }
+
+/// Whether every live text draft in the dialog `scope` parses (dl.F7).
+// P3(dialogs-w1): dl.F7
+pub(crate) fn drafts_parse(_ctx: &egui::Context, _scope: egui::Id) -> bool {
+    todo!("owed by dialogs-w1: dl.F7 drafts_parse")
+}
