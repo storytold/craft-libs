@@ -11,11 +11,12 @@ use egui::{Context, Id, Rect};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The access sub-node of each toggle cell of row `(at, key)`, named by its cell, else by its column's header, and carrying its state,
-    /// below the row's node `item`; an AccessKit click on it reaches `toggle_by_access`.
+    /// below the row's node `item`; an AccessKit click on it reaches `toggle_by_access`. A row keyed `row_key` keys each
+    /// cell `<row key>.<column key>`.
     pub(super) fn report_toggle_cells(
         &self,
         ctx: &Context,
-        (id, item): (Id, Id),
+        (id, item, row_key): (Id, Id, Option<&str>),
         (at, key): (usize, &C::Key),
         (cells, enabled): (&[(ColumnKey, Rect)], bool),
         env: &crate::runtime::env::EnvView<'_>,
@@ -28,6 +29,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             node.name = access::Name::Text(name);
             node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
             node.flags.set(crate::style::Flags::MIXED, mixed);
+            if let Some(key) = row_key.zip(column.as_str()).map(|(row, column)| access::part_key(row, column)) {
+                node.full_key(key);
+            }
             if let Some(chord) = toggle.key {
                 node.shortcut(chord.display(crate::runtime::windows::os_of(ctx)));
             }
