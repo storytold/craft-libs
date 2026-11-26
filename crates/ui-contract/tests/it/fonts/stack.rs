@@ -27,6 +27,7 @@ const CRAFT: &[EmbeddedFace] = &[
     face("Noto Sans CJK HK", "Regular", &["Hant-HK", "Latn"]),
     face("Noto Sans CJK KR", "Regular", &["Kore", "Latn"]),
     face("Noto Sans Arabic", "Regular", &["Arab"]),
+    face("Noto Sans Hebrew", "Regular", &["Hebr"]),
     face("Noto Sans Thai", "Regular", &["Thai"]),
     face("Noto Sans Georgian", "Regular", &["Geor"]),
 ];
@@ -78,41 +79,33 @@ fn ui_language_face_leads_when_the_app_face_lacks_its_script() {
 fn every_shipped_script_has_a_face_in_the_interface_chain() {
     let family = FontRef::proportional();
     let defaults = craft_ui::fonts::deflated_default_definitions();
-    // Hebrew uses the real default tail, not metadata on the empty-byte craft stubs.
+    // Hebrew comes from craft-fonts like the other non-Latin scripts; the framework's default tail carries none.
     for language in OFFERED.iter().copied().chain(["he"]) {
         let stack = fonts(language).stack();
         let chain = head(&stack, &family, stack.chain(&family).len());
         let app = chain.iter().position(|name| name == "ui").expect("the app face stays in the chain");
-        for script in ["Kore", "Hans", "Jpan"] {
+        for script in ["Kore", "Hans", "Jpan", "Hebr"] {
             let positions: Vec<_> = CRAFT
                 .iter()
                 .filter(|face| face.style == "Regular" && face.scripts.contains(&script))
                 .filter_map(|face| chain.iter().position(|name| name == &format!("{} {}", face.family, face.style)))
                 .collect();
             assert!(!positions.is_empty(), "{language}: no embedded face for {script}");
-            assert!(positions.iter().all(|&position| app < position), "{language}: CJK fallbacks preserve the app's Latin row face");
+            // The CJK faces also carry Latin, so they must not take the app's Latin rows.
+            if script != "Hebr" {
+                assert!(positions.iter().all(|&position| app < position), "{language}: CJK fallbacks preserve the app's Latin row face");
+            }
         }
 
         let flat = stack.flat_definitions();
         let flat_chain = flat.families.get(&family.family()).expect("the proportional family");
         let app = flat_chain.iter().position(|name| name == "ui").expect("the app face precedes the default tail");
-        let mut tail = FaceList::default();
-        let mut names = Vec::new();
         for (position, name) in flat_chain.iter().enumerate() {
             if defaults.font_data.contains_key(name) {
                 assert!(position > app, "{language}: default faces follow the configured app face");
                 let data = flat.font_data.get(name).expect("the default face's shipped bytes");
                 assert!(data.bytes() == defaults.font_data[name].bytes(), "{language}: the fallback holds the shipped default bytes");
-                tail.insert(name, (**data).clone());
-                names.push(name.clone());
             }
-        }
-        tail.set_chain(family.clone(), names);
-        for character in "עברית".chars() {
-            assert!(
-                tail.font_for(&FallbackRequest { cluster: &character.to_string(), family: &family.family() }).is_some(),
-                "{language}: the shipped default tail lacks Hebrew {character}"
-            );
         }
     }
 }
