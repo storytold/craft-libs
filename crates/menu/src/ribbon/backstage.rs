@@ -164,9 +164,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'static> BackstageView<'a,
                     });
                 });
             });
-            // Commands run after the page's fields have had their claims, and measurement drains nothing.
-            if self.back && frame.take_command::<BackstageCommands>().is_some() {
-                event = Some(BackstageEvent::Back);
+            // Plain Escape is a routed Cancel, not a command chord. Page fields take it first;
+            // a layer above the page keeps its keys, and measurement drains nothing.
+            if self.back {
+                let cancel = !measure::active(&ctx)
+                    && commands::focus_within(&ctx, cx.resolved.id)
+                    && keys::with_window_intents(&ctx, frame.env.direction().is_rtl(), |intents| intents.take(keys::Intent::Cancel));
+                if cancel || frame.take_command::<BackstageCommands>().is_some() {
+                    event = Some(BackstageEvent::Back);
+                }
             }
         });
         BackstageOutput { response: shown.output, event }
