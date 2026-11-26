@@ -66,7 +66,7 @@ fn an_own_stop_arrival_is_consumed_once_without_consuming_held_focus_facts() {
     let mut show = |ui: &mut Ui| {
         passes.set(passes.get() + 1);
         rect.set(widget(ui, stop));
-        crate::testing::focus::press_shape(ui, rect.get(), Sense::CLICK, stop);
+        crate::testing::focus::press_shape(ui, rect.get(), Sense::CLICK | Sense::TAKE_FOCUS, stop);
         register_stop(ui.ctx(), Stop::new(stop, KeyUse::of(Input::Pointer)));
         crate::runtime::measure::run(ui.ctx(), || {
             if crate::runtime::focus::take_own_arrival(ui.ctx(), stop) {
