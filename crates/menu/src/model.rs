@@ -401,9 +401,9 @@ impl Item {
     }
 
     /// Give the row an automation key in the in-window bar.
-    pub fn key(self, key: impl Into<String>) -> Item {
-        let _ = (self, key);
-        todo!("tl.T50")
+    pub fn key(mut self, key: impl Into<String>) -> Item {
+        self.key = Some(key.into());
+        self
     }
 
     /// Set the command that runs instead while the alternate's modifiers are held as the item is chosen.
@@ -491,9 +491,13 @@ impl Node {
     }
 
     /// Give an item or a submenu an automation key in the in-window bar.
-    pub fn keyed(self, key: impl Into<String>) -> Node {
-        let _ = (self, key);
-        todo!("tl.T50")
+    pub fn keyed(mut self, key: impl Into<String>) -> Node {
+        match &mut self {
+            Node::Item(it) => it.key = Some(key.into()),
+            Node::Submenu { key: k, .. } => *k = Some(key.into()),
+            Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
     }
 
     /// Set the English name of an item's label or a submenu's title.
