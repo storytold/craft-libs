@@ -15,23 +15,22 @@ const WORDS: [&str; 9] = ["The", "quick", "brown", "fox", "jumps", "over", "the"
 /// while `discard` is on each frame runs twice.
 struct Run {
     fixture: Fixture,
-    picked: Rc<RefCell<Option<usize>>>,
+    picked: Rc<RefCell<Option<WordRange<usize>>>>,
     picks: Rc<Cell<usize>>,
     discard: Rc<Cell<bool>>,
 }
 
 fn run(start: Option<usize>) -> Run {
-    let picked = Rc::new(RefCell::new(start));
+    let picked = Rc::new(RefCell::new(start.map(WordRange::one)));
     let picks = Rc::new(Cell::new(0));
     let discard = Rc::new(Cell::new(false));
     let (bound, counted, asks) = (picked.clone(), picks.clone(), discard.clone());
     let mut fixture = Fixture::new(move |ui| {
         let words: Vec<RunWord<usize>> =
             WORDS.iter().enumerate().map(|(at, text)| RunWord { key: at, text: (*text).to_owned(), state: WordState::Normal }).collect();
-        // P3(panels-w2): pn.K9: the run binds a range; the trial keeps the key of its end.
-        let mut value = bound.borrow().map(|key| WordRange { anchor: key, end: key });
+        let mut value = bound.borrow().clone();
         let out = WordRun::new("Recognised text", &words, Bind::bound(&mut value)).show(ui);
-        *bound.borrow_mut() = value.map(|range| range.end);
+        *bound.borrow_mut() = value;
         if out.picked.is_some() {
             counted.set(counted.get() + 1);
         }
@@ -65,24 +64,24 @@ fn keys_move_the_lead_and_pick_one_word() {
         fixture.key(Key::ArrowRight, Modifiers::NONE);
         assert_eq!(lead(&fixture), Some(to), "each arrow moves focus to the next word, across a line break too");
     }
-    assert_eq!((*picked.borrow(), picks.get()), (None, 0), "moving focus picks nothing");
+    assert_eq!((picked.borrow().clone(), picks.get()), (None, 0), "moving focus picks nothing");
 
     fixture.key(Key::Home, Modifiers::NONE);
     assert_eq!(lead(&fixture), Some(0), "Home goes to the first word");
     fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE);
     fixture.key(Key::Space, Modifiers::NONE);
-    assert_eq!(*picked.borrow(), lead(&fixture).map(|at| at as usize), "Space picks the focused word");
+    assert_eq!(*picked.borrow(), lead(&fixture).map(|at| WordRange::one(at as usize)), "Space picks the focused word");
     assert_eq!(picks.get(), 1, "one press is one pick");
 
     fixture.key(Key::End, Modifiers::NONE);
     assert_eq!(lead(&fixture), Some(WORDS.len() as u64 - 1), "End goes to the last word");
     fixture.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(*picked.borrow(), lead(&fixture).map(|at| at as usize), "Enter picks the focused word");
+    assert_eq!(*picked.borrow(), lead(&fixture).map(|at| WordRange::one(at as usize)), "Enter picks the focused word");
     assert_eq!(picks.get(), 2);
 
     let lazy = fixture.by_label("lazy").expect("a word on a later line");
     fixture.click(&lazy);
-    assert_eq!(*picked.borrow(), Some(7), "a click picks the word under it");
+    assert_eq!(*picked.borrow(), Some(WordRange::one(7)), "a click picks the word under it");
     assert_eq!(picks.get(), 3);
 
     fixture.key(Key::ArrowLeft, Modifiers::NONE);
@@ -93,9 +92,33 @@ fn keys_move_the_lead_and_pick_one_word() {
     assert_eq!(fixture.passes(), 2, "the trial's frame ran twice");
     fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]);
     assert_eq!(picks.get(), before + 1, "a press in a frame of two passes picks once");
-    assert_eq!(*picked.borrow(), lead(&fixture).map(|at| at as usize), "and picks the focused word");
+    assert_eq!(*picked.borrow(), lead(&fixture).map(|at| WordRange::one(at as usize)), "and picks the focused word");
 
     let Run { fixture: mut entered, .. } = run(Some(5));
     entered.key(Key::Tab, Modifiers::NONE);
     assert_eq!(lead(&entered), Some(5), "Tab enters a run that has a picked word on that word");
+}
+
+#[trial]
+fn shift_extends_one_range_across_runs_that_share_it() {
+    let value = Rc::new(RefCell::new(None::<WordRange<usize>>));
+    let bound = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let words: Vec<_> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].iter().enumerate()
+            .map(|(key, text)| RunWord { key, text: (*text).to_owned(), state: WordState::Normal }).collect();
+        let mut range = bound.borrow().clone();
+        WordRun::new("First", &words[..3], Bind::bound(&mut range)).show(ui);
+        WordRun::new("Second", &words[3..], Bind::bound(&mut range)).show(ui);
+        *bound.borrow_mut() = range;
+    });
+    fixture.settle();
+    let bravo = fixture.by_label("Bravo").expect("first run word");
+    let delta = fixture.by_label("Delta").expect("second run word");
+    fixture.click(&bravo);
+    fixture.hold(Modifiers::SHIFT).click(&delta).hold(Modifiers::NONE);
+    assert_eq!(*value.borrow(), Some(WordRange { anchor: 1, end: 3 }));
+    fixture.key(Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(*value.borrow(), Some(WordRange { anchor: 1, end: 4 }));
+    fixture.click(&bravo);
+    assert_eq!(*value.borrow(), Some(WordRange::one(1)));
 }

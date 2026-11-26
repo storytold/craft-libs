@@ -43,7 +43,7 @@ fn word_run_states(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(WordRun<'static, usize>, covers = [], drive = Drive::Never)]
 fn word_run_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let line = words(LINE, |at| if at == 3 { WordState::Underlined } else { WordState::Normal });
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", Some(WordRange { anchor: 3, end: 3 })))).show(ui).into()
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("picked", Some(WordRange::one(3))))).show(ui).into()
 }
 
 /// The words wrap over several lines, and a word wider than a line is cut to it with its whole text as its tooltip.
@@ -57,11 +57,32 @@ fn word_run_long_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(WordRun<'static, usize>, covers = [Invalid], drive = Drive::Never)]
 fn word_run_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let line = words(LINE, |_| WordState::Normal);
-    // P3(panels-w2): pn.K9: the picked value is a range; this story refuses the one that ends on the dog.
     let refuse_dog = |picked: &Option<WordRange<usize>>| {
         if picked.as_ref().is_some_and(|range| range.end == 8) { Validity::Refuse(Message::new("Pick a recognised word")) } else { Validity::Ok }
     };
-    WordRun::new("Recognised text", &line, Bind::bound(data.value("refused", Some(WordRange { anchor: 8, end: 8 }))).check(refuse_dog))
-        .show(ui)
-        .into()
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("refused", Some(WordRange::one(8)))).check(refuse_dog)).show(ui).into()
+}
+
+#[story(WordRun<'static, usize>, covers = [], drive = Drive::Never)]
+fn word_run_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let first = words("The quick brown", |_| WordState::Normal);
+    let mut second = words("fox jumps", |_| WordState::Normal);
+    for word in &mut second {
+        word.key += first.len();
+    }
+    let range = data.value("range", Some(WordRange { anchor: 1, end: 3 }));
+    WordRun::new("First line", &first, Bind::bound(&mut *range)).show(ui);
+    WordRun::new("Second line", &second, Bind::bound(range)).show(ui).into()
+}
+
+#[story(WordRun<'static, usize>, covers = [], drive = Drive::Never)]
+fn word_run_current(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let line = words(LINE, |_| WordState::Normal);
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("current range", None::<WordRange<usize>>))).current(Some(3)).show(ui).into()
+}
+
+#[story(WordRun<'static, usize>, covers = [], drive = Drive::Never)]
+fn word_run_matches(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let line = words(LINE, |at| if at == 2 || at == 5 { WordState::Match } else { WordState::Normal });
+    WordRun::new("Recognised text", &line, Bind::bound(data.value("matches range", Some(WordRange { anchor: 1, end: 3 })))).show(ui).into()
 }

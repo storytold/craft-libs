@@ -156,6 +156,7 @@ impl Roving {
     /// `keeps_lead_moves`.
     pub const fn takes(&self, mv: NavMove, mods: MoveMods) -> bool {
         match mv {
+            _ if self.keeps_extend_moves && mods.extend => false,
             _ if self.keeps_lead_moves && lead_step(mv, mods).is_some() => false,
             NavMove::PageUp | NavMove::PageDown => self.page.is_some() && !mods.lead,
             NavMove::Start | NavMove::End => self.home_end,

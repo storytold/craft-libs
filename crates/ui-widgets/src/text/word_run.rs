@@ -4,13 +4,15 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Role, SetPosition, Styled as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, SetPosition, Styled as _,
 };
 use crate::primitives::{PaintShape, Span, TextRun};
 use crate::runtime::env::Label;
+use crate::runtime::focus::KeyUse;
 use crate::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
-use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
+use craft_behavior::nav::step;
+use craft_behavior::{Flow, Metrics, NavMove, NavOutline, NavShape, NavState, NavStep, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
@@ -18,7 +20,7 @@ use std::ops::Deref;
 /// A word of the run: its text on its fill.
 const WORD: PartKey = PartKey::new("word");
 
-/// A picked span of words by key across every run of one text.
+/// A picked span of words by key across every run of one text. Keys must be unique and increase in reading order.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WordRange<K> {
     /// The word the pick started at.
@@ -30,24 +32,22 @@ pub struct WordRange<K> {
 impl<K: Ord + Clone> WordRange<K> {
     /// A range of the one word `key`.
     pub fn one(key: K) -> Self {
-        let _ = key;
-        todo!("pn.K8")
+        Self { anchor: key.clone(), end: key }
     }
 
     /// The first word of the range in key order.
     pub fn first(&self) -> &K {
-        todo!("pn.K8")
+        std::cmp::min(&self.anchor, &self.end)
     }
 
     /// The last word of the range in key order.
     pub fn last(&self) -> &K {
-        todo!("pn.K8")
+        std::cmp::max(&self.anchor, &self.end)
     }
 
     /// Whether `key` is in the range.
     pub fn contains(&self, key: &K) -> bool {
-        let _ = key;
-        todo!("pn.K8")
+        self.first() <= key && key <= self.last()
     }
 }
 
@@ -93,8 +93,13 @@ pub struct WordRunStyle {
     /// A struck word's text and its line.
     #[style(text)]
     faint: TextLook,
+    /// The current word's text.
+    #[style(text)]
+    accent: TextLook,
     /// The fill under a word.
     fill: Stateful<StyleColor>,
+    /// The fill beneath a search match.
+    match_fill: StyleColor,
     /// The corners of a word's fill.
     radius: CornerRadius,
     /// The room on each side of a word's text, inside its fill.
@@ -116,8 +121,6 @@ pub struct WordRun<'a, K: Value + 'static> {
     /// The key of the word picked this pass; set by `update`.
     picked: Option<K>,
     /// The current word, in the accent ink.
-    #[prop]
-    #[allow(dead_code)] // P3(panels-w2): pn.K10
     current: Option<K>,
 }
 
@@ -125,6 +128,12 @@ impl<'a, K: Value + 'static> WordRun<'a, K> {
     /// A run named `label` of `words`; the picked span of words is `range`.
     pub fn new(label: impl Into<Label>, words: &'a [RunWord<K>], range: Bind<'a, Option<WordRange<K>>>) -> Self {
         WordRun { common: Common::new(), words, range, picked: None, current: None }.label(label)
+    }
+
+    /// Sets the current word, whose text uses the accent ink.
+    pub fn current(mut self, key: Option<K>) -> Self {
+        self.current = key;
+        self
     }
 
     fn part(at: usize) -> PartRef {
@@ -167,9 +176,7 @@ fn word_text<K>(word: &RunWord<K>, role: TypeRole) -> TextRun<'_> {
     let span = Span::new(word.text.as_str());
     let span = match word.state {
         WordState::Underlined => span.underline(),
-        // PLAN: assumed Span::strikethrough(self) -> Self (pdf-chrome-w3)
         WordState::Struck => span.strikethrough(),
-        // P3(panels-w2): pn.K11: a match paints its fill in `paint`, not in the text.
         WordState::Match => span,
         _ => span,
     };
@@ -178,7 +185,6 @@ fn word_text<K>(word: &RunWord<K>, role: TypeRole) -> TextRun<'_> {
 
 /// The position of the picked word, when `selected` names one of `words`.
 fn picked_at<K: PartialEq>(words: &[RunWord<K>], selected: Option<&Option<WordRange<K>>>) -> Option<usize> {
-    // P3(panels-w2): pn.K9: the range's end stands for the picked word until the range rules are written.
     let key = &selected?.as_ref()?.end;
     words.iter().position(|word| word.key == *key)
 }
@@ -196,6 +202,29 @@ struct Placement {
     lines: usize,
     /// The extent of the longest line.
     extent: f32,
+}
+
+struct WordOutline(usize);
+
+impl NavOutline for WordOutline {
+    fn len(&self) -> usize {
+        self.0
+    }
+    fn depth(&self, _: usize) -> usize {
+        0
+    }
+    fn has_children(&self, _: usize) -> bool {
+        false
+    }
+    fn open(&self, _: usize) -> bool {
+        false
+    }
+    fn is_section(&self, _: usize) -> bool {
+        false
+    }
+    fn enabled(&self, _: usize) -> bool {
+        true
+    }
 }
 
 /// Flows words `wants` wide into lines `room` wide, `gap` apart: a word that does not fit what is left of a line
@@ -245,7 +274,7 @@ impl Arranged {
 
 /// Measures `words` in the run's role and flows them into `room`. At the least proposal the room is the widest word,
 /// so each word keeps its whole text.
-fn arrange<K: Value>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
+fn arrange<K: Value + Ord>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
     let role = cx.style.text.role;
     let sizes: Vec<Vec2> = words.iter().map(|word| cx.layout_at(&word_text(word, role), f32::INFINITY).size()).collect();
     let pad_total = cx.style.pad_total;
@@ -255,10 +284,11 @@ fn arrange<K: Value>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], r
     Arranged { placement: place(&wants, room, cx.gap()), wants, line }
 }
 
-impl<K: Value + 'static> Component for WordRun<'_, K> {
+impl<K: Value + Ord + 'static> Component for WordRun<'_, K> {
     const ROLE: Role = Role::LIST_BOX;
     const OVERLAYS: bool = false;
     const SINGLE_VALUE: bool = true;
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_moves();
     type Style = WordRunStyle;
     type Output = WordRunOutput<K>;
 
@@ -279,7 +309,17 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
             faint: TextLook::new(TypeRole::Body, Stateful::new(faint).off(States::new(faint, faint, faint, off))),
+            accent: TextLook::new(
+                TypeRole::Body,
+                Stateful::new(cx.color(cx.tokens.color.accent.text)).off(States::new(
+                    cx.color(cx.tokens.color.accent.text),
+                    cx.color(cx.tokens.color.accent.text),
+                    cx.color(cx.tokens.color.accent.text),
+                    off,
+                )),
+            ),
             fill,
+            match_fill: cx.color(state.r#match),
             radius: UiTokens::corner(cx.tokens.shape.radius.sm),
             pad,
             pad_total: 2.0 * pad,
@@ -301,14 +341,14 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
         let content = cx.content_rect;
         let arranged = arrange(cx, self.words, content.width());
         let rtl = cx.flow.is_rtl();
-        let picked = picked_at(self.words, cx.value());
+        let range = cx.value().and_then(Option::as_ref).cloned();
         let lead = lead(self.words, cx.value());
         for (at, word) in self.words.iter().enumerate() {
             let mut part = cx.part(Self::part(at), arranged.rect(at, content, rtl)).sense(Sense::CLICK | Sense::FOCUS).focusable();
             if arranged.placement.widths[at] < arranged.wants[at] {
                 part = part.tooltip(Label::from(word.text.clone()));
             }
-            if picked == Some(at) {
+            if range.as_ref().is_some_and(|range| range.contains(&word.key)) {
                 part = part.flags(Flags::SELECTED);
             }
             if lead == Some(at) {
@@ -316,7 +356,7 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
             }
         }
         if !self.words.is_empty() {
-            cx.roving(Roving::new(NavShape::Flat));
+            cx.roving(Roving::new(NavShape::Flat).keeps_extend_moves());
         }
     }
 
@@ -328,12 +368,44 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
     /// when it names another word. The activation is the pass's own input, which egui gives only to a frame's first
     /// pass, so a second pass of the frame picks nothing again.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(at) = (0..self.words.len()).find(|&at| cx.part_activated(Self::part(at)).is_some()) else { return };
-        let key = self.words[at].key.clone();
-        self.picked = Some(key.clone());
-        // P3(panels-w2): pn.K9: a pick is a range of the one word; shift-extension is written with the range rules.
-        if cx.value().and_then(Option::as_ref).map(|range| &range.end) != Some(&key) {
-            cx.set(Some(WordRange { anchor: key.clone(), end: key }));
+        if let Some((at, source)) = (0..self.words.len()).find_map(|at| cx.part_activated(Self::part(at)).map(|source| (at, source))) {
+            let key = self.words[at].key.clone();
+            let extend = matches!(source, crate::runtime::commands::FireSource::Pointer) && cx.part(Self::part(at)).press.mods.shift;
+            let range = if extend {
+                cx.value()
+                    .and_then(Option::as_ref)
+                    .map(|old| WordRange { anchor: old.anchor.clone(), end: key.clone() })
+                    .unwrap_or_else(|| WordRange::one(key.clone()))
+            } else {
+                WordRange::one(key.clone())
+            };
+            self.picked = Some(key);
+            if cx.value() != Some(&Some(range.clone())) {
+                cx.set(Some(range));
+            }
+        }
+        while let Some((mut mv, mods)) = cx.intents().take_move_where(|_, mods| mods.extend) {
+            let Some(from) = picked_at(self.words, cx.value()).or_else(|| cx.active_part().and_then(|part| part.index).map(|at| at as usize)) else {
+                continue;
+            };
+            if cx.flow.is_rtl() {
+                mv = match mv {
+                    NavMove::Back => NavMove::Forward,
+                    NavMove::Forward => NavMove::Back,
+                    other => other,
+                };
+            }
+            let mut state = NavState::at(from);
+            if let NavStep::Moved(target) = step(NavShape::Flat, &WordOutline(self.words.len()), &mut state, mv, mods) {
+                let key = self.words[target].key.clone();
+                let anchor = cx.value().and_then(Option::as_ref).map(|range| range.anchor.clone()).unwrap_or_else(|| self.words[from].key.clone());
+                let range = WordRange { anchor, end: key.clone() };
+                self.picked = Some(key);
+                if cx.value() != Some(&Some(range.clone())) {
+                    cx.set(Some(range));
+                }
+                cx.focus_part(Self::part(target));
+            }
         }
     }
 
@@ -356,9 +428,18 @@ impl<K: Value + 'static> Component for WordRun<'_, K> {
             let part = Self::part(at);
             // `None` means `parts` declared no rect for this word, so there is nothing to paint.
             let Some(rect) = cx.part_if_declared(part).map(|result| result.rect) else { continue };
+            if word.state == WordState::Match {
+                draw.fill(&PaintShape::Rect(rect, style.radius), style.match_fill);
+            }
             draw.fill(&PaintShape::Rect(rect, style.radius), cx.resolve_part(part, &style.fill));
             let struck = word.state == WordState::Struck;
-            let look = if struck { &style.faint } else { &style.text };
+            let look = if self.current.as_ref() == Some(&word.key) {
+                &style.accent
+            } else if struck {
+                &style.faint
+            } else {
+                &style.text
+            };
             let color = cx.resolve_part(part, &look.color);
             let run = word_text(word, look.role).color(color).elide();
             let text = rect.shrink2(vec2(style.pad, 0.0));

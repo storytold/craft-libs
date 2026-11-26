@@ -123,3 +123,11 @@ fn text_contents(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         })
         .into()
 }
+
+#[story(Text, covers = [], drive = Drive::Never)]
+fn text_grow_to(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let text = || Text::styled(vec![Span::new("01:24:36").tabular()]).numeric(5076.0).grow_to(TypeRole::Display);
+    let start = ui.cursor().min;
+    text().id_salt("small").show_at(ui, egui::Rect::from_min_size(start, egui::vec2(120.0, 30.0)));
+    text().id_salt("large").show_at(ui, egui::Rect::from_min_size(start + egui::vec2(0.0, 40.0), egui::vec2(360.0, 100.0))).into()
+}
