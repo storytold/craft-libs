@@ -90,20 +90,22 @@ pub struct ReplySender {
 impl ReplySender {
     /// A reply sender over `sender`, with no wake function.
     pub fn new(sender: Sender<ControlResponse>) -> Self {
-        let _ = sender;
-        todo!("pf.C8b")
+        // owed by platform-w3: pf.C8b (the pilot app batch reaches it; platform-w3 keeps or replaces these bodies)
+        ReplySender { sender, wake: None }
     }
 
     /// Sends `response`, then calls the wake function when one is set.
     pub fn send(&self, response: ControlResponse) -> Result<(), std::sync::mpsc::SendError<ControlResponse>> {
-        let _ = response;
-        todo!("pf.C8b")
+        let sent = self.sender.send(response);
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+        sent
     }
 
     /// Sets the function called after a send and when the last clone is dropped unsent.
     pub fn on_send(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
-        let _ = wake;
-        todo!("pf.C8b")
+        self.wake = Some(wake);
     }
 }
 
