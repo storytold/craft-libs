@@ -8,13 +8,14 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Outcome as _, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogResult, HeldAnswer, HeldOk, dialog_id};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormButtons, FormDialog, HostedParamDialog, PagerStep, PanePager, Param, ParamDialog, ParamKind, ParamLayout,
-    ParamResult, PreviewState,
+    DialogFields, FieldValue, FormButtons, FormDialog, HostedParamDialog, HostedReport, PagerStep, PanePager, Param, ParamDialog, ParamKind,
+    ParamLayout, ParamResult, ParamTab, PreviewState,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::{Lifetime, saved_value};
 use craft_ui::runtime::overlay::CloseReason;
+use craft_ui::runtime::requests::PathKind;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, trial};
@@ -26,6 +27,152 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 const SPEC: &str = r#"{"radius":0..100=10,"smooth":bool}"#;
+
+// PLAN: access_method belongs to craft-automation, which this crate's test binary cannot depend on without changing its Cargo.toml.
+// Resolve the same reported key and send a pointer click through the fixture's input path.
+fn click_script_key(fixture: &mut Fixture, key: &str) {
+    let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some(key)).expect("script key is reported");
+    let target = fixture.target(node).expect("script target has bounds");
+    fixture.click(&target).idle(2);
+}
+
+fn keyed_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    let options = || vec![("first".into(), "First".into()), ("second".into(), "Second".into())];
+    let custom = Param::custom("custom", "Custom", |ui, _, cx| {
+        let mut button = Button::new("Run custom");
+        if let Some(key) = cx.part_key("customAction") {
+            button = button.automation_key(key);
+        }
+        let shown = button.show(ui);
+        if clicked(&shown) {
+            cx.request_action("customAction");
+        }
+        shown.response().clone()
+    });
+    let rows = vec![
+        Param::new("enabled", "Enabled", ParamKind::bool(false)),
+        Param::new("radio", "Radio", ParamKind::radio(options(), Some("first".into()))),
+        Param::new("choice", "Choice", ParamKind::choice(options(), Some("first".into()))),
+        Param::new("path", "Path", ParamKind::text("")).browse(PathKind::Folder),
+        custom,
+    ];
+    ParamDialog::new("keyed", "Keyed", rows)
+        .tabs(vec![ParamTab::new("General", Vec::new()).key("general"), ParamTab::new("Other", Vec::new())])
+        .extra_buttons(vec![("extra".into(), FooterButton::new("Extra", DialogRole::Other))])
+        .values(Bind::bound(fields))
+}
+
+#[trial]
+fn a_hosted_forms_rows_options_and_buttons_answer_to_their_script_names() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "keyed", DialogFields::new(), keyed_form).held_ok());
+    fixture.idle(4);
+    click_script_key(&mut fixture, "keyed.enabled");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().bool("enabled")), Some(Some(true)));
+    click_script_key(&mut fixture, "keyed.radio.second");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().text("radio").map(str::to_owned)).flatten().as_deref(), Some("second"));
+    click_script_key(&mut fixture, "keyed.choice");
+    click_script_key(&mut fixture, "keyed.choice.second");
+    assert_eq!(on_dialog(&host, |dialog| dialog.fields().text("choice").map(str::to_owned)).flatten().as_deref(), Some("second"));
+    click_script_key(&mut fixture, "keyed.customAction");
+    assert_eq!(on_dialog(&host, HostedParamDialog::take_action).flatten().as_deref(), Some("customAction"));
+    click_script_key(&mut fixture, "keyed.path.browse");
+    assert!(on_dialog(&host, HostedParamDialog::pick_path).flatten().is_some());
+    click_script_key(&mut fixture, "keyed.tab.1");
+    assert_eq!(on_dialog(&host, |dialog| dialog.shown_tab()), Some(1));
+    click_script_key(&mut fixture, "keyed.tab.general");
+    assert_eq!(on_dialog(&host, |dialog| dialog.shown_tab()), Some(0));
+    click_script_key(&mut fixture, "keyed.extra");
+    assert_eq!(on_dialog(&host, HostedParamDialog::take_action).flatten().as_deref(), Some("extra"));
+    click_script_key(&mut fixture, "keyed.ok");
+    assert!(on_dialog(&host, HostedParamDialog::take_ok).flatten().is_some());
+    on_dialog(&host, HostedParamDialog::withdraw_ok);
+    fixture.idle(2);
+    click_script_key(&mut fixture, "keyed.cancel");
+    assert!(!host.borrow().is_open::<HostedParamDialog>());
+
+    host.borrow_mut().open(HostedReport::new("Report", "Checked", vec!["Details".into()]).automation_key("report"));
+    fixture.idle(4);
+    click_script_key(&mut fixture, "report.copy");
+    assert!(host.borrow_mut().get_mut::<HostedReport>().and_then(HostedReport::take_copied).is_some());
+    click_script_key(&mut fixture, "report.ok");
+    assert!(!host.borrow().is_open::<HostedReport>());
+}
+
+#[trial]
+fn escape_during_a_value_drag_in_a_form_dialog_restores_the_value_and_keeps_the_dialog() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let open = Rc::new(Cell::new(true));
+    let (shown, state) = (values.clone(), open.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut is_open = state.get();
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC))
+            .values(Bind::bound(&mut *shown.borrow_mut()))
+            .opened(Bind::bound(&mut is_open))
+            .show(ui);
+        state.set(is_open);
+    });
+    fixture.settle();
+    let before = values.borrow().number("radius");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("radius slider");
+    fixture.drag_hold_at(slider.rect.center(), vec2(60.0, 0.0));
+    assert_ne!(values.borrow().number("radius"), before);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert_eq!(values.borrow().number("radius"), before);
+    assert!(open.get());
+    fixture.release_at(slider.rect.center() + vec2(60.0, 0.0)).idle(2);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(!open.get());
+}
+
+#[trial]
+fn a_withdrawn_ok_keeps_the_form_open_with_its_values_and_enables_ok_again() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur).held_ok());
+    fixture.idle(4);
+    let smooth = fixture.by_label("Smooth").expect("the checkbox");
+    fixture.click(&smooth).idle(2);
+    let ok = fixture.by_label("OK").expect("OK");
+    fixture.click(&ok).idle(2);
+    let first = on_dialog(&host, HostedParamDialog::take_ok).flatten().expect("first answer");
+    on_dialog(&host, HostedParamDialog::withdraw_ok);
+    fixture.idle(2);
+    assert!(host.borrow().is_open::<HostedParamDialog>());
+    let ok = fixture.by_label("OK").expect("OK remains");
+    assert!(!fixture.tree().is_disabled_key(ok.node));
+    fixture.click(&ok).idle(2);
+    let second = on_dialog(&host, HostedParamDialog::take_ok).flatten().expect("second answer");
+    assert_eq!(first.fields, second.fields);
+}
+
+#[trial]
+fn an_extra_button_the_host_hides_is_not_shown_and_has_no_key() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), |fields| {
+        blur(fields).extra_buttons(vec![("discard".to_owned(), FooterButton::new("Discard", DialogRole::Other))])
+    }));
+    fixture.idle(4);
+    let discard = fixture.by_label("Discard").expect("Discard is shown").node;
+    assert!(fixture.tree().keys().into_iter().any(|node| fixture.tree().key_of(node) == Some("blur.discard")));
+    on_dialog(&host, |dialog| dialog.set_action_shown("discard", false));
+    fixture.idle(2);
+    assert!(fixture.by_label("Discard").is_none());
+    assert!(!fixture.tree().keys().into_iter().any(|node| fixture.tree().key_of(node) == Some("blur.discard")));
+    let mut reached_another_stop = false;
+    for _ in 0..16 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        let focused = craft_ui::testing::access::focused_key(fixture.tree());
+        assert_ne!(focused, discard, "the hidden action is not a Tab stop");
+        reached_another_stop |= fixture.focused().is_some();
+    }
+    assert!(reached_another_stop, "Tab still reaches the visible controls");
+    on_dialog(&host, |dialog| dialog.set_action_shown("discard", true));
+    fixture.idle(2);
+    assert!(fixture.by_label("Discard").is_some());
+}
 
 // A slider drag is one step and a check box click another: Undo takes them back one by one, Redo brings the drag
 // back.

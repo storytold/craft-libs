@@ -179,10 +179,12 @@ impl<'a> ReportDialog<'a> {
         let common = env.words::<CommonWords>();
         let text = self.as_text(&env);
         let ReportDialog { title, summary, notes, lines, groups, open, automation_key } = self;
-        let _ = automation_key; // P3(dialogs-w1): dg.F15
-        let accept = FooterButton::new(common.ok.clone(), DialogRole::Accept);
-        let copy = FooterButton::new(words.copy.clone(), DialogRole::Other).stays_open(true);
+        let accept = FooterButton::new(common.ok.clone(), DialogRole::Accept).key("ok");
+        let copy = FooterButton::new(words.copy.clone(), DialogRole::Other).key("copy").stays_open(true);
         let mut dialog = Dialog::new(title).buttons([accept, copy]);
+        if let Some(key) = automation_key {
+            dialog = dialog.automation_key(key);
+        }
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }

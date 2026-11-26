@@ -412,6 +412,7 @@ impl PartialEq for CustomRow {
 #[non_exhaustive]
 pub struct CustomContext {
     title: Label,
+    prefix: Option<Arc<str>>,
     request: Option<ColorRequest>,
     canvas: Option<egui::Id>,
     eyedropper: Option<EyedropperRequest>,
@@ -439,14 +440,14 @@ pub(crate) struct Lifted {
 impl CustomContext {
     /// The automation key `<prefix>.<field>` for a custom row's own control `field`; `None` when the dialog has no prefix.
     pub fn part_key(&self, field: &str) -> Option<Arc<str>> {
-        let _ = field;
-        todo!("dg.F9")
+        self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, field))
     }
 
     /// The context of a row labelled `title`; `sampling_ended` says an Escape ended sampling in the previous pass.
-    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool) -> Self {
+    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool, prefix: Option<Arc<str>>) -> Self {
         CustomContext {
             title,
+            prefix,
             request: None,
             canvas,
             eyedropper: None,

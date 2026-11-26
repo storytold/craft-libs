@@ -15,7 +15,7 @@ use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewStat
 use super::rows::{ParamRows, ParamRowsOutput};
 
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CollectionEvent, NoValue, Outcome, Remember as _, Sampler as _, SaveKey, Show as _, ShowCollection as _,
+    Bind, BodyCx, CanvasGesture, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _, ShowCollection as _,
     ShowContainer as _,
 };
 
@@ -675,12 +675,13 @@ impl<'a> ParamDialog<'a> {
         let tabbed = !tabs.is_empty();
         let every = every_param(Cow::Borrowed(&*params), &tabs);
         let read_only_ok =
-            read_only.then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept));
+            read_only.then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key("ok"));
 
         let mut form = match bound {
             Some(bind) => FormDialog::new(title.clone(), bind),
             None => FormDialog::own(title.clone()),
         };
+        form = form.automation_key(key.clone());
         form = form
             .ok_enabled(ok_enabled)
             .alt_resets(alt_resets)
@@ -729,7 +730,7 @@ impl<'a> ParamDialog<'a> {
             let label = param.footer_on().filter(|_| on).unwrap_or_else(|| param.label.clone());
             FooterButton::new(label, DialogRole::Other).stays_open(true)
         });
-        let buttons: Vec<FooterButton> = extra_buttons.iter().map(|(_, button)| button.clone()).chain(footer_buttons).collect();
+        let buttons: Vec<FooterButton> = extra_buttons.iter().map(|(id, button)| button.clone().key(id.clone())).chain(footer_buttons).collect();
         if !buttons.is_empty() {
             form = form.extra_buttons(buttons);
         }
@@ -762,6 +763,7 @@ impl<'a> ParamDialog<'a> {
         let mut shown_preview = ShownPreview::default();
         let body = DialogRows {
             title: &title,
+            key: &key,
             shared: &params,
             tabs: &tabs,
             place: shared_rows,
@@ -1087,7 +1089,7 @@ impl ResetFooter {
         let second = if self.resetting {
             FooterButton::new(self.reset.clone(), DialogRole::Other).stays_open(true).enabled(changed)
         } else {
-            FooterButton::new(self.cancel.clone(), DialogRole::Cancel)
+            FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel")
         };
         [accept, second]
     }
@@ -1147,6 +1149,7 @@ impl ResetFooter {
 struct DialogRows<'p> {
     /// The dialog's title, which names its own rows and its tab strip.
     title: &'p Label,
+    key: &'p str,
     /// The dialog's own rows: the shared rows of a tabbed dialog.
     shared: &'p [Param],
     tabs: &'p [ParamTab],
@@ -1167,6 +1170,7 @@ impl DialogRows<'_> {
     /// The rows `params` over `values`, their group named `label`; `read_only` for the rows of a read-only tab.
     fn group(&self, ui: &mut Ui, label: &Label, params: &[Param], read_only: bool, values: &mut DialogFields) -> ParamRowsOutput {
         let mut rows = ParamRows::new(label.clone(), params, Bind::bound(values))
+            .automation_prefix(self.key)
             .preview_colors(self.preview_colors)
             .sliders(self.sliders)
             .read_only(self.read_only || read_only);
@@ -1207,7 +1211,12 @@ impl DialogRows<'_> {
             let strip = TabStrip::new(title.clone())
                 .kind(TabKind::Text)
                 .shown(*shown)
-                .show_items(ui, &Titles(tabs), &mut |key, _| Tab::new(tabs.get(*key).map_or_else(Label::default, |tab| tab.title.clone())));
+                .show_items(ui, &Titles(tabs), &mut |key, _| {
+                    let tab = tabs.get(*key);
+                    let part = tab.and_then(|tab| tab.key.clone()).unwrap_or_else(|| key.to_string());
+                    Tab::new(tab.map_or_else(Label::default, |tab| tab.title.clone()))
+                        .automation_key(crate::runtime::access::part_key(self.key, &format!("tab.{part}")))
+                });
             for event in strip.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(key) = keys.into_iter().last()
@@ -1430,6 +1439,7 @@ struct ShownState {
 struct HostRows {
     labels: Vec<(String, Label)>,
     shown: Vec<(String, bool)>,
+    actions: Vec<(String, bool)>,
 }
 
 impl HostRows {
@@ -1601,14 +1611,13 @@ impl HostedParamDialog {
     /// Sets whether the extra footer button `id` shows from the next pass on, as [`set_param_shown`](Self::set_param_shown)
     /// does for a row: a hidden button takes no key and no Tab stop.
     pub fn set_action_shown(&mut self, id: impl Into<String>, shown: bool) {
-        let _ = (id.into(), shown);
-        todo!("au.C30f")
+        HostRows::put(&mut self.rows.actions, id.into(), shown);
     }
 
     /// Withdraws the held answer: nothing is held, OK is enabled again, the values are kept and the dialog stays open.
     /// With [`set_notes`](Self::set_notes) the notes show a neutral result line.
     pub fn withdraw_ok(&mut self) {
-        todo!("dg.F13")
+        self.held.withdraw();
     }
 
     /// Sets whether the host lets OK be pressed from the next pass on: `Err` disables OK, Enter and `confirm`, with
@@ -1931,6 +1940,7 @@ impl StackDialog for HostedParamDialog {
         let centre = if measuring { self.centre } else { self.centre.take() };
         let mut dialog = (self.build)(&mut self.fields);
         self.rows.apply(&mut dialog);
+        dialog.extra_buttons.retain(|(id, _)| self.rows.actions.iter().find(|(key, _)| key == id).is_none_or(|(_, shown)| *shown));
         self.previews = dialog.previews;
         dialog = dialog
             .preview_on(Bind::bound(&mut self.preview_on))

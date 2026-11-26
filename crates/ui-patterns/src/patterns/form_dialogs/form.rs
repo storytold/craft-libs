@@ -466,7 +466,6 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             held: hold,
             automation_key,
         } = self;
-        let _ = automation_key; // P3(dialogs-w1): dg.F10
         // A measuring run files and closes nothing: the real run that follows does.
         let measuring_run = crate::runtime::measure::active(ui.ctx());
         // The app accepted the held OK: this pass finishes it. A second pass of the frame finds the answer already taken.
@@ -491,10 +490,11 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         let enter_extra = extra_buttons.iter().any(|button| button.role() == DialogRole::Accept && button.is_enabled());
         let close = no_ok.then(|| {
             let label = cancel_label.clone().unwrap_or_else(|| env.words::<FormDialogWords>().close.clone());
-            std::iter::once(FooterButton::new(label, DialogRole::Cancel)).chain(extra_buttons.iter().cloned()).collect::<Vec<_>>()
+            std::iter::once(FooterButton::new(label, DialogRole::Cancel).key("cancel")).chain(extra_buttons.iter().cloned()).collect::<Vec<_>>()
         });
         let reset = ResetFooter::new(ui, cancel_label, alt_resets).extra(extra_buttons);
         let mut accept = FooterButton::new(ok_label.unwrap_or_else(|| common.ok.clone()), DialogRole::Accept)
+            .key("ok")
             .enabled(ok_enabled)
             .stays_open(accept_stays_open_button);
         if let (false, Some(reason)) = (ok_enabled, &ok_reason) {
@@ -524,6 +524,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             .close_on_enter(enter_confirms && if no_ok { enter_extra } else { ok_enabled })
             .outer_gesture(outer_gesture)
             .button_place(button_place);
+        if let Some(key) = automation_key {
+            dialog = dialog.automation_key(key);
+        }
         dialog = match close {
             Some(close) => dialog.buttons(close),
             None => reset.install(dialog, accept, restore),

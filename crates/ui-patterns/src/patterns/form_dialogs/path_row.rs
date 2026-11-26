@@ -98,7 +98,7 @@ impl<'a> PathRow<'a> {
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
         let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key } = self;
-        let _ = (automation_key, browse_key); // P3(dialogs-w1): dg.F16
+        let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
@@ -113,11 +113,17 @@ impl<'a> PathRow<'a> {
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
             let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path");
+            if let Some(key) = &automation_key {
+                field = field.automation_key(key.clone());
+            }
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
             edit = field.show(ui).events;
             let mut browse_button = Button::new(button.clone()).id_salt("browse");
+            if let Some(key) = &browse_key {
+                browse_button = browse_button.automation_key(key.clone());
+            }
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer.
             if let Some(reason) = &browse_reason {
                 browse_button = browse_button.tooltip(TooltipSpec::new(button.clone()).disabled_text(reason.clone())).enabled(false);
