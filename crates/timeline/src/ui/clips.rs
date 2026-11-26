@@ -1152,17 +1152,6 @@ impl<'a> ClipLane<'a> {
                 let Some(body) = geometry.body(clip) else { continue };
                 let name_color = cx.resolve_part(CLIP.at(clip.id.0), &look.name);
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()));
-                {
-                    // what a clip's name is given and how much room it has (each change printed once)
-                    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-                    let line = format!("clip {} name={:?} room={:.0}", clip.id.0, clip.name, room.width());
-                    if let Ok(mut last) = LAST.lock()
-                        && *last != line
-                    {
-                        eprintln!("DIAG the_name_toggles_hide_the_clip_names_of_video_or_audio_tracks: {line}");
-                        *last = line;
-                    }
-                }
                 if room.width() > 0.0 {
                     draw.text(room, &TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide());
                 }
