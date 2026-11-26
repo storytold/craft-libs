@@ -169,6 +169,8 @@ pub enum DocumentTabsEvent<D> {
     CloseRequested(D),
     /// The tab was picked in the overflow menu: the host shows it.
     Picked(D),
+    /// A pointer began dragging this document's tab.
+    DragStarted(D),
     /// The tabs moved within the strip: now before `before`, or last when `None`.
     #[non_exhaustive]
     Reordered {
@@ -464,6 +466,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 // brings its document forward.
                 CollectionEvent::Picked { key, .. } => events.push(DocumentTabsEvent::Selected(key)),
                 CollectionEvent::Activate(key) => events.push(DocumentTabsEvent::Activated(key)),
+                CollectionEvent::DragStarted(key) => events.push(DocumentTabsEvent::DragStarted(key)),
                 CollectionEvent::Reorder(edit) => {
                     if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
                         let remaining: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.keys.contains(id)).collect();

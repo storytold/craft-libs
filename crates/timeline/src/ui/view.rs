@@ -27,6 +27,8 @@ use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
 
+pub(super) const MOVE_CAPTURE: PartKey = PartKey::new("clipMoveCapture");
+
 craft_ui::words! {
     /// The panel's names and tooltips, English by default (FilmCraft's).
     #[non_exhaustive]
@@ -384,6 +386,12 @@ impl<'a> TimelineView<'a> {
         .label(label)
     }
 
+    /// The full panel owns clip-move captures even when embedded in another arena.
+    pub(super) fn capture_clip_moves(mut self) -> Self {
+        self.props.arena = true;
+        self
+    }
+
     /// A view around one strip, a ruler or a lane on its own: as wide as its room and as tall as its content, with no
     /// sunken time area and no bar (unless [`bar`](Self::bar)). The axis, the wheel and the keys are those of any view.
     #[must_use]
@@ -647,6 +655,9 @@ impl Component for TimelineView<'_> {
 
     /// The bar in its own row under the panes (`footer_parts`), from the end of the headers to the end edge.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.props.arena {
+            cx.part(MOVE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("clip moves are controlled by the timeline");
+        }
         let Some(row) = cx.footer_band() else { return };
         let Some(view) = cx.value().copied() else { return };
         let width = self.width(rect);

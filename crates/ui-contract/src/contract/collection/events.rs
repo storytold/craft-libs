@@ -286,6 +286,8 @@ pub enum CollectionEvent<K, E> {
     Open(OpenChange<K>),
     /// An item moved to another place.
     Reorder(EditEvent<ReorderMove<K>>),
+    /// A pointer began dragging this item.
+    DragStarted(K),
     /// The selected items of a free layout moved by an offset.
     Move(EditEvent<Vec2>),
     /// A drop a drop kind took (`Collection::drops`): a payload from a drag that did not start in the collection.
