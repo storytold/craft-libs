@@ -24,6 +24,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 
 use super::DragEvent;
+use super::clips::context_menu;
 use super::keyframes::{KeyframeId, KeyframeInterpolation};
 use super::ruler::{ruler_ladder, ruler_ticks};
 use super::view::{TimeAxis, time_axis};
@@ -505,6 +506,7 @@ pub struct GraphEditor<'a> {
     shown: Selection<KeyframeId>,
     frozen: Option<(f64, f64)>,
     sweep: Option<Rect>,
+    context: Option<KeyframeId>,
 }
 
 impl<'a> GraphEditor<'a> {
@@ -527,13 +529,17 @@ impl<'a> GraphEditor<'a> {
             shown: Selection::default(),
             frozen: None,
             sweep: None,
+            context: None,
         }
         .label(label)
         .ltr_axis()
     }
 
     /// The plot and the bar inside `rect`.
-    fn split(rect: Rect, style: &GraphEditorStyle) -> (Rect, Rect) {
+    fn split(&self, rect: Rect, style: &GraphEditorStyle) -> (Rect, Rect) {
+        if self.layout == GraphLayout::Inline {
+            return (rect, Rect::NOTHING);
+        }
         let bar = Rect::from_min_max(Pos2::new(rect.left(), (rect.bottom() - style.button).max(rect.top())), rect.max);
         (Rect::from_min_max(rect.min, Pos2::new(rect.right(), bar.top())), bar)
     }
@@ -566,6 +572,9 @@ impl<'a> GraphEditor<'a> {
     fn press_keys(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
         let keys: Vec<(usize, KeyframeId)> = self.keys_in_order().map(|(n, key)| (n, key.id)).collect();
         for (n, id) in keys {
+            if context_menu(cx, KEY.at(n as u64)).is_some() {
+                self.context = Some(id);
+            }
             let Some(result) = cx.part_if_declared(KEY.at(n as u64)) else { continue };
             let press = result.press;
             if !primary(&press) {
@@ -581,7 +590,11 @@ impl<'a> GraphEditor<'a> {
                     self.keys = Some(DragEvent::Begin(GraphKeyMove::default()));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
-                    let (time_ok, value_ok) = axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y);
+                    let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
+                        (false, true)
+                    } else {
+                        axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y)
+                    };
                     let delta_time = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let delta_value = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
                     let moved = GraphKeyMove { delta_time, delta_value };
@@ -600,13 +613,17 @@ impl<'a> GraphEditor<'a> {
 
     /// The handles: a drag moves one, or with Alt breaks the pair.
     fn press_handles(&mut self, cx: &mut Cx<'_, Self>, hold: &Hold, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
-        let handles: Vec<(usize, u64, KeyframeId, (Tick, f64))> = self
-            .keys_in_order()
-            .flat_map(|(n, key)| {
-                [(0, key.in_handle), (1, key.out_handle)].into_iter().filter_map(move |(side, handle)| handle.map(|handle| (n, side, key.id, handle)))
+        let handles: Vec<_> = self
+            .keys_of_curves()
+            .flat_map(|(n, curve, key)| {
+                let previous = curve.keys.iter().filter(|other| other.time < key.time).max_by_key(|other| other.time);
+                let next = curve.keys.iter().filter(|other| other.time > key.time).min_by_key(|other| other.time);
+                [(0, key.in_handle, previous), (1, key.out_handle, next)]
+                    .into_iter()
+                    .filter_map(move |(side, handle, neighbour)| handle.map(|handle| (n, side, key.id, key.time, neighbour.map(|k| k.time), handle)))
             })
             .collect();
-        for (n, side, id, (time, value)) in handles {
+        for (n, side, id, key_time, neighbour, (time, value)) in handles {
             let Some(result) = cx.part_if_declared(HANDLE.at(handle_index(n, side))) else { continue };
             let press = result.press;
             if !primary(&press) {
@@ -616,18 +633,45 @@ impl<'a> GraphEditor<'a> {
                 Hold::Handle { time, value, broken, .. } => (*time, *value, *broken),
                 _ => (time, value, press.mods.alt),
             };
-            // P3(effects-w3): ef.C26
-            let at =
-                |dt: Tick, dv: f64| HandleMove { key: id, side: side_of(side), time: grab_time + dt, value: grab_value + dv, broken, influence: 1.0 };
+            let at = |dt: Tick, dv: f64| {
+                let proposed = grab_time + dt;
+                let (time, influence) = if let Some(neighbour) = neighbour {
+                    let segment = (neighbour - key_time).seconds().abs();
+                    if segment > 0.0 {
+                        let direction = if side == 0 { -1.0 } else { 1.0 };
+                        let share = ((proposed - key_time).seconds() * direction / segment).clamp(0.01, 1.0);
+                        let time = if self.layout == GraphLayout::Inline {
+                            key_time + Tick::from_seconds_f64(direction * share * segment)
+                        } else {
+                            proposed
+                        };
+                        (time, share)
+                    } else {
+                        (proposed, 1.0)
+                    }
+                } else {
+                    (proposed, 1.0)
+                };
+                HandleMove {
+                    key: id,
+                    side: side_of(side),
+                    time,
+                    value: if self.layout == GraphLayout::Inline { grab_value } else { grab_value + dv },
+                    broken,
+                    influence,
+                }
+            };
             match press.phase {
                 PressPhase::DragStart { .. } => {
                     *cx.press_slot::<Hold>() = Some(Hold::Handle { time, value, broken: press.mods.alt, range: shown_range });
-                    // P3(effects-w3): ef.C26
-                    self.handle =
-                        Some(DragEvent::Begin(HandleMove { key: id, side: side_of(side), time, value, broken: press.mods.alt, influence: 1.0 }));
+                    self.handle = Some(DragEvent::Begin(at(Tick::ZERO, 0.0)));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
-                    let (time_ok, value_ok) = axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y);
+                    let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
+                        (true, false)
+                    } else {
+                        axes(press.mods.shift, pos.x - start.origin.x, pos.y - start.origin.y)
+                    };
                     let dt = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let dv = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
                     self.handle = Some(if matches!(press.phase, PressPhase::Release { .. }) {
@@ -642,11 +686,25 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
+    fn inline_range(&self, range: &GraphRange) -> GraphRange {
+        let auto = auto_range(self.curves, range.mode);
+        GraphRange { low: range.low.min(auto.0), high: range.high.max(auto.1), ..*range }
+    }
+
     /// The value range the plot shows: the frozen one while a drag runs, else the fitted one with auto-zoom, else the
     /// range's own.
     fn shown_range(&self, range: Option<&GraphRange>) -> (f64, f64) {
         let range = range.copied().unwrap_or_default();
-        self.frozen.unwrap_or_else(|| if range.auto_zoom { auto_range(self.curves, range.mode) } else { (range.low, range.high) })
+        self.frozen.unwrap_or_else(|| {
+            if self.layout == GraphLayout::Inline {
+                let next = self.inline_range(&range);
+                (next.low, next.high)
+            } else if range.auto_zoom {
+                auto_range(self.curves, range.mode)
+            } else {
+                (range.low, range.high)
+            }
+        })
     }
 
     /// The curves' keys in drawing order.
@@ -772,11 +830,11 @@ impl Component for GraphEditor<'_> {
 
     /// As wide as its room, a plot high over the bottom bar.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.plot + cx.style.button)
+        Vec2::new(0.0, cx.style.plot + if self.layout == GraphLayout::Full { cx.style.button } else { 0.0 })
     }
 
     fn sense(&self) -> Sense {
-        Sense::FOCUS | Sense::WHEEL_ZOOM
+        if self.layout == GraphLayout::Inline { Sense::FOCUS } else { Sense::FOCUS | Sense::WHEEL_ZOOM }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, GraphRange>> {
@@ -786,7 +844,7 @@ impl Component for GraphEditor<'_> {
     /// The plot, the keys and handles above it, and the bottom bar's buttons as one roving group.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let (plot, bar) = Self::split(rect, cx.style);
+        let (plot, bar) = self.split(rect, cx.style);
         let frame = Frame::new(plot, self.shown_range(cx.value()));
         let hit = cx.style.hit;
         let selection = self.selection;
@@ -797,7 +855,7 @@ impl Component for GraphEditor<'_> {
                 continue;
             }
             cx.part(KEY.at(n as u64), Rect::from_center_size(centre, Vec2::splat(hit)))
-                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(CursorIcon::Grab)
                 .pointer_only("the arrow keys move the selected keys");
@@ -813,19 +871,21 @@ impl Component for GraphEditor<'_> {
                 }
             }
         }
-        let names: Vec<String> = {
-            let words = cx.words::<GraphEditorWords>();
-            Button::ALL.iter().map(|button| button.name(&words).to_owned()).collect()
-        };
-        for (at, _, cell) in Self::bar_cells(bar, cx.style) {
-            cx.part(BAR.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().deletes().tooltip(Label::from(names[at].clone()));
+        if self.layout == GraphLayout::Full {
+            let names: Vec<String> = {
+                let words = cx.words::<GraphEditorWords>();
+                Button::ALL.iter().map(|button| button.name(&words).to_owned()).collect()
+            };
+            for (at, _, cell) in Self::bar_cells(bar, cx.style) {
+                cx.part(BAR.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().deletes().tooltip(Label::from(names[at].clone()));
+            }
+            cx.roving(Roving::new(NavShape::Flat));
         }
-        cx.roving(Roving::new(NavShape::Flat));
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let (plot, _) = Self::split(cx.rect, cx.style);
+        let (plot, _) = self.split(cx.rect, cx.style);
         let range_now = cx.value().copied().unwrap_or_default();
         let hold = cx.press_slot::<Hold>().clone().unwrap_or_default();
         self.frozen = match &hold {
@@ -833,6 +893,12 @@ impl Component for GraphEditor<'_> {
             _ => None,
         };
         let shown_range = self.shown_range(Some(&range_now));
+        if self.layout == GraphLayout::Inline {
+            let next = self.inline_range(&range_now);
+            if next != range_now {
+                cx.set(next);
+            }
+        }
         let frame = Frame::new(plot, shown_range);
         let left = plot.left();
         let step = nice_step((shown_range.1 - shown_range.0) / GRID_LINES);
@@ -883,7 +949,8 @@ impl Component for GraphEditor<'_> {
         }
 
         // Ctrl/Cmd+wheel (and a pinch) zooms the value range about its middle and ends auto-zoom.
-        if let Some(wheel) = cx.take_wheel()
+        if self.layout == GraphLayout::Full
+            && let Some(wheel) = cx.take_wheel()
             && wheel.zoom != 1.0
             && wheel.zoom.is_finite()
             && wheel.zoom > 0.0
@@ -897,16 +964,18 @@ impl Component for GraphEditor<'_> {
         }
 
         // The bottom bar.
-        for (at, button) in Button::ALL.into_iter().enumerate() {
-            if cx.part_activated(BAR.at(at as u64)).is_none() {
-                continue;
-            }
-            let next = button.pressed(&range_now, self.curves, &self.shown);
-            if next != range_now {
-                cx.set(next);
-            }
-            if let Some(action) = button.action() {
-                self.actions.push(action);
+        if self.layout == GraphLayout::Full {
+            for (at, button) in Button::ALL.into_iter().enumerate() {
+                if cx.part_activated(BAR.at(at as u64)).is_none() {
+                    continue;
+                }
+                let next = button.pressed(&range_now, self.curves, &self.shown);
+                if next != range_now {
+                    cx.set(next);
+                }
+                if let Some(action) = button.action() {
+                    self.actions.push(action);
+                }
             }
         }
 
@@ -933,7 +1002,7 @@ impl Component for GraphEditor<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let (plot, bar) = Self::split(cx.rect, style);
+        let (plot, bar) = self.split(cx.rect, style);
         let draw = ui.draw();
         draw.fill(&PaintShape::Rect(plot, CornerRadius::ZERO), style.well);
         let Some(axis) = time_axis(&cx.env) else { return };
@@ -1026,19 +1095,21 @@ impl Component for GraphEditor<'_> {
         draw.stroke(&PaintShape::Path(vec![Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())]), StrokeWidth::Thin, style.playhead);
 
         // The bottom bar, over whatever the curves drew past the plot.
-        draw.fill(&PaintShape::Rect(bar, CornerRadius::ZERO), style.bar_fill);
-        draw.edge_rule(RuleKind::Divider, bar, RectSide::Top);
-        let cells = Self::bar_cells(bar, style);
-        for x in Self::bar_rules(&cells) {
-            draw.rule(RuleKind::Divider, Pos2::new(x, bar.top() + style.gap), Pos2::new(x, bar.bottom() - style.gap));
-        }
-        let words = cx.words::<GraphEditorWords>();
-        for (at, button, _) in cells {
-            let icon = IconSpec::svg(IconId::new(button.icon()));
-            let name = Label::from(button.name(&words).to_owned());
-            match button.on(&range) {
-                Some(on) => ui.face(BAR.at(at as u64), ToggleButton::new(name, Bind::given(on)).icon(icon).icon_only()),
-                None => ui.face(BAR.at(at as u64), IconButton::new(icon).label(name)),
+        if self.layout == GraphLayout::Full {
+            draw.fill(&PaintShape::Rect(bar, CornerRadius::ZERO), style.bar_fill);
+            draw.edge_rule(RuleKind::Divider, bar, RectSide::Top);
+            let cells = Self::bar_cells(bar, style);
+            for x in Self::bar_rules(&cells) {
+                draw.rule(RuleKind::Divider, Pos2::new(x, bar.top() + style.gap), Pos2::new(x, bar.bottom() - style.gap));
+            }
+            let words = cx.words::<GraphEditorWords>();
+            for (at, button, _) in cells {
+                let icon = IconSpec::svg(IconId::new(button.icon()));
+                let name = Label::from(button.name(&words).to_owned());
+                match button.on(&range) {
+                    Some(on) => ui.face(BAR.at(at as u64), ToggleButton::new(name, Bind::given(on)).icon(icon).icon_only()),
+                    None => ui.face(BAR.at(at as u64), IconButton::new(icon).label(name)),
+                }
             }
         }
     }
@@ -1046,9 +1117,11 @@ impl Component for GraphEditor<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         access.value(self.shown.items.len().to_string());
         let words = cx.words::<GraphEditorWords>();
-        for (at, button) in Button::ALL.into_iter().enumerate() {
-            if cx.part_if_declared(BAR.at(at as u64)).is_some() {
-                access.node(BAR.at(at as u64), Role::BUTTON).name = Name::Text(button.name(&words).to_owned());
+        if self.layout == GraphLayout::Full {
+            for (at, button) in Button::ALL.into_iter().enumerate() {
+                if cx.part_if_declared(BAR.at(at as u64)).is_some() {
+                    access.node(BAR.at(at as u64), Role::BUTTON).name = Name::Text(button.name(&words).to_owned());
+                }
             }
         }
         let Some(axis) = time_axis(&cx.env) else { return };
@@ -1073,7 +1146,7 @@ impl Component for GraphEditor<'_> {
             keys_moved: self.keys,
             handle_moved: self.handle,
             actions: self.actions,
-            context: None, // P3(effects-w3): ef.C25
+            context: self.context,
         }
     }
 }

@@ -1,0 +1,151 @@
+//! Interaction and range retention in inline graphs.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_behavior::Selection;
+use craft_timeline::ui::{
+    GraphCurve, GraphEditor, GraphKey, GraphKeyMove, GraphLayout, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation, TimelineView,
+};
+use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::pointer::{moved, secondary};
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Modifiers, Rect, vec2};
+
+fn secs(value: f64) -> Tick {
+    Tick::from_seconds_f64(value)
+}
+fn format() -> TimeFormat {
+    TimeFormat::timecode(FrameRate::FPS_24)
+}
+
+#[derive(Default)]
+struct Seen {
+    keys: Vec<GraphKeyMove>,
+    handles: Vec<HandleMove>,
+    contexts: Vec<KeyframeId>,
+    range_events: usize,
+}
+
+struct Model {
+    range: GraphRange,
+    curves: Vec<GraphCurve>,
+    view: TimeView,
+    twice: bool,
+}
+
+fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
+    let first = GraphKey::new(KeyframeId::new(1), secs(2.0), 30.0, KeyframeInterpolation::Bezier).handles((secs(1.0), 30.0), (secs(3.0), 30.0));
+    let second = GraphKey::new(KeyframeId::new(2), secs(6.0), 70.0, KeyframeInterpolation::Linear);
+    let model = Rc::new(RefCell::new(Model {
+        range: GraphRange::default(),
+        curves: vec![GraphCurve::new(1, "Curve", vec![(secs(2.0), 30.0), (secs(6.0), 70.0)], vec![first, second])],
+        view: TimeView::new(Tick::ZERO, 50.0),
+        twice: false,
+    }));
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let (shown, captured) = (model.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut model = shown.borrow_mut();
+        if model.twice && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise the second pass");
+        }
+        let Model { range, curves, view, .. } = &mut *model;
+        let selection = Selection::single(KeyframeId::new(1));
+        let area = Rect::from_min_size(ui.max_rect().min, vec2(600.0, 180.0));
+        let out = TimelineView::new("Timeline", Bind::bound(view), format(), secs(10.0))
+            .show(ui, |ui, _| GraphEditor::new("Graph", Bind::bound(range), curves, &selection).layout(layout).show_at(ui, area))
+            .inner;
+        if let Some(out) = out {
+            let mut seen = captured.borrow_mut();
+            seen.range_events += out.range.events.len();
+            if let Some(value) = out.keys_moved.as_ref().and_then(|event| event.value()) {
+                seen.keys.push(*value);
+            }
+            if let Some(value) = out.handle_moved.as_ref().and_then(|event| event.value()) {
+                seen.handles.push(*value);
+            }
+            if let Some(key) = out.context {
+                seen.contexts.push(key);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0));
+    fixture.settle();
+    (fixture, model, seen)
+}
+
+fn target(fixture: &Fixture, suffix: &str) -> Target {
+    let name = format!("Curve {}{}", format_time(secs(2.0), &format()), suffix);
+    fixture.by_label(&name).unwrap_or_else(|| panic!("missing {name}"))
+}
+
+#[trial]
+fn an_inline_key_drag_keeps_its_time_and_a_handle_drag_keeps_its_value() {
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+        model.borrow_mut().twice = true;
+        fixture.hold(modifiers);
+        let key = target(&fixture, "");
+        fixture.drag(&key, vec2(80.0, -20.0));
+        let value = *seen.borrow().keys.last().expect("key drag");
+        assert_eq!(value.delta_time, Tick::ZERO);
+        assert_ne!(value.delta_value, 0.0);
+    }
+    let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+    let (grab_value, neighbour_time) = {
+        let model = model.borrow();
+        (model.curves[0].keys[0].out_handle.unwrap().1, model.curves[0].keys[1].time)
+    };
+    let handle = target(&fixture, " outgoing handle");
+    fixture.drag(&handle, vec2(400.0, -40.0));
+    let value = *seen.borrow().handles.last().expect("handle drag");
+    assert_eq!(value.value, grab_value);
+    assert_eq!(value.time, neighbour_time);
+    assert_eq!(value.influence, 1.0);
+    let (mut fixture, _, seen) = graph(GraphLayout::Inline);
+    let handle = target(&fixture, " outgoing handle");
+    fixture.drag(&handle, vec2(-100.0, 0.0));
+    let value = *seen.borrow().handles.last().expect("handle drag");
+    assert!(value.time > secs(2.0));
+    assert!(value.time < secs(3.0));
+    assert!((value.influence - 0.01).abs() < 1e-9);
+    for layout in [GraphLayout::Full, GraphLayout::Inline] {
+        let (mut fixture, model, seen) = graph(layout);
+        model.borrow_mut().twice = true;
+        let pos = target(&fixture, "").center();
+        fixture.frame(vec![moved(pos)]);
+        fixture.frame(vec![secondary(pos, true)]);
+        fixture.frame(vec![secondary(pos, false)]);
+        assert_eq!(seen.borrow().contexts.as_slice(), &[KeyframeId::new(1)]);
+    }
+}
+
+#[trial]
+fn an_inline_range_widens_and_holds_while_shown() {
+    let (mut fixture, model, seen) = graph(GraphLayout::Inline);
+    {
+        let mut model = model.borrow_mut();
+        model.twice = true;
+        model.curves[0].samples.push((secs(4.0), 250.0));
+    }
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 2);
+    let widened = model.borrow().range;
+    assert!(widened.high > 250.0);
+    let events = seen.borrow().range_events;
+    assert!(events > 0);
+    let key = target(&fixture, "");
+    let changing = model.clone();
+    fixture.drag_at_pausing(key.center(), vec2(20.0, -20.0), |fixture| {
+        let before = target(fixture, "").center();
+        changing.borrow_mut().curves[0].samples.pop();
+        fixture.frame(Vec::new());
+        assert_eq!(target(fixture, "").center(), before, "the plot does not move under a drag");
+    });
+    fixture.frame(Vec::new());
+    assert_eq!(fixture.passes(), 2);
+    assert_eq!(model.borrow().range, widened);
+    assert_eq!(seen.borrow().range_events, events);
+}
