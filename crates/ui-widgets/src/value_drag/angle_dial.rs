@@ -4,7 +4,7 @@
 
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Role, Styled as _,
+    Remember as _, Role, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::UnitKind;
@@ -12,7 +12,9 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceLook};
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
-use craft_behavior::{HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, Wheel, decimals_for_step, wheel_step, wrap_value};
+use craft_behavior::{
+    Axis, HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel, decimals_for_step, wheel_step, wrap_value,
+};
 use craft_theme::{Stateful, States};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -88,6 +90,7 @@ pub struct AngleDialStyle {
     hub: f32,
     /// The radius round the centre within which the pointer changes nothing.
     dead_zone: f32,
+    travel: f32,
 }
 
 /// An angle in degrees: a dial whose needle points where the pointer is.
@@ -116,15 +119,13 @@ pub struct AngleDial<'a> {
     /// What a drag does: `Point` points the needle at the pointer; `Relative` leaves the value on a press and moves it
     /// by the drag's travel.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w2): au.C11
     drag: DialDrag,
-    /// The range drawn as an arc of this sweep, in degrees.
+    /// The range drawn as an arc of this sweep, in degrees, clockwise from 12 o’clock.
+    /// The sweep uses clockwise orientation; pointing still follows `orientation`.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w2): au.C11
     sweep: Option<f64>,
     /// The value in the caller's words for assistive technology; without it the dial speaks degrees.
     #[prop(into)]
-    #[allow(dead_code)] // P3(audio-w2): au.C11
     value_text: Option<crate::runtime::env::Label>,
 }
 
@@ -293,6 +294,7 @@ impl Component for AngleDial<'_> {
             needle_inset: control.gap,
             hub: cx.tokens.size.handle.sm / 2.0,
             dead_zone: standard * DEAD_ZONE_IN_CONTROLS,
+            travel: cx.tokens.size.length.track,
         }
     }
 
@@ -326,32 +328,55 @@ impl Component for AngleDial<'_> {
         let press = cx.part(FACE).press;
         let shown = cx.value().copied();
         let at = |pos: Pos2| pointing.at(pos, shown, press.mods.shift).map(|value| self.snap(value, self.step_size()));
-        match press.phase {
-            PressPhase::DragStart { pos, .. } => {
-                cx.begin();
-                if let Some(next) = at(pos) {
-                    cx.propose(next);
+        if self.drag == DialDrag::Relative {
+            match press.phase {
+                PressPhase::DragStart { .. } => {
+                    *cx.memory::<f64>() = shown.unwrap_or(self.bounds().0);
+                    cx.begin();
                 }
+                _ => {}
             }
-            PressPhase::Drag { pos, .. } => {
-                if let Some(next) = at(pos) {
-                    cx.propose(next);
+            // Each pass applies only its own press phase; a click has no drag gesture.
+            if matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { .. }) && cx.gesture().is_some() {
+                let start = *cx.memory::<f64>();
+                let (min, max) = self.bounds();
+                let rate = (max - min) / f64::from(cx.style.travel.max(1.0));
+                let drag = ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY).coarse(LARGE_STEPS);
+                if let (Some(x), Some(y)) = (drag.value(start, &press, false), drag.axis(Axis::Y).value(start, &press, false)) {
+                    cx.propose(self.snap(x + y - start, self.step_size()));
                 }
-            }
-            PressPhase::Release { pos, click, .. } => {
-                let running = cx.gesture().is_some();
-                if let Some(next) = at(pos) {
-                    if running {
-                        cx.propose(next);
-                    } else if click {
-                        cx.set(next);
-                    }
-                }
-                if running {
+                if matches!(press.phase, PressPhase::Release { .. }) {
                     cx.commit();
                 }
             }
-            _ => {}
+        } else {
+            match press.phase {
+                PressPhase::DragStart { pos, .. } => {
+                    cx.begin();
+                    if let Some(next) = at(pos) {
+                        cx.propose(next);
+                    }
+                }
+                PressPhase::Drag { pos, .. } => {
+                    if let Some(next) = at(pos) {
+                        cx.propose(next);
+                    }
+                }
+                PressPhase::Release { pos, click, .. } => {
+                    let running = cx.gesture().is_some();
+                    if let Some(next) = at(pos) {
+                        if running {
+                            cx.propose(next);
+                        } else if click {
+                            cx.set(next);
+                        }
+                    }
+                    if running {
+                        cx.commit();
+                    }
+                }
+                _ => {}
+            }
         }
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
         let mut now = cx.value().copied();
@@ -374,10 +399,14 @@ impl Component for AngleDial<'_> {
     }
 
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        cx.value().and_then(|value| self.word_value(value, cx))
+        let value = cx.value()?;
+        self.word_value(value, cx)
     }
 
     fn word_value(&self, value: &f64, cx: &Cx<'_, Self>) -> Option<String> {
+        if let Some(text) = &self.value_text {
+            return Some(cx.env.resolve(text).as_str().to_owned());
+        }
         let decimals = decimals_for_step(self.step_size());
         Some(cx.env.units().text(UnitKind::Degrees, *value, decimals..=decimals))
     }
@@ -395,8 +424,25 @@ impl Component for AngleDial<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let (center, radius) = (cx.rect.center(), cx.rect.width().min(cx.rect.height()) / 2.0);
+        let needle_radius = (radius - style.needle_inset).max(0.0);
+        if let Some(sweep) = self.sweep {
+            let points = (0..=48)
+                .map(|i| {
+                    let angle = -sweep + 2.0 * sweep * f64::from(i) / 48.0;
+                    center + AngleOrientation::Clockwise.direction(angle) * needle_radius
+                })
+                .collect();
+            draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.resolve(&style.hub_fill));
+        }
         if let Some(value) = cx.value() {
-            let tip = center + self.orientation.direction(*value) * (radius - style.needle_inset).max(0.0);
+            let direction = if let Some(sweep) = self.sweep {
+                let (min, max) = self.bounds();
+                let share = if max > min { ((*value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.5 };
+                AngleOrientation::Clockwise.direction((2.0 * share - 1.0) * sweep)
+            } else {
+                self.orientation.direction(*value)
+            };
+            let tip = center + direction * needle_radius;
             draw.stroke(&PaintShape::Path(vec![center, tip]), StrokeWidth::Thick, cx.resolve(&style.needle));
         }
         draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));

@@ -5,7 +5,7 @@
 
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
-    Pointer as _, Props as _, Role, WordSetCx as _,
+    Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
 use crate::primitives::{ContentPainterCx, Marker, PaintShape};
 use crate::runtime::access::Name;
@@ -13,8 +13,8 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, MarkerLook, StyleCx};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_until_changed, step_value};
 use craft_behavior::{
-    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, ValueDrag, Wheel, decimals_for_step,
-    wheel_step,
+    AccessAction, Axis, CursorIcon, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel,
+    decimals_for_step, wheel_step,
 };
 use egui::{Pos2, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
@@ -135,7 +135,6 @@ pub struct PointPicker<'a> {
     /// What a drag does: `Jump` moves the point to the pointer; `Relative` leaves it on a press and moves it by the
     /// pointer's travel.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w2): au.C12
     drag: PointDrag,
 }
 
@@ -388,13 +387,12 @@ impl Component for PointPicker<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let placed = self.placed(cx.value().unwrap_or(&ALL_MIXED));
         let thumb = Rect::from_center_size(self.position(placed, self.plot(rect)), Vec2::splat(cx.style.hit));
-        cx.part(Self::WELL, rect)
-            .sense(Sense::CLICK | Sense::DRAG | Sense::SETS_ON_PRESS | Sense::TAKE_FOCUS)
-            .value_part()
-            .cursor(CursorIcon::Crosshair)
-            .pointer_only("the arrow keys move the point");
+        let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
+        let sense = if self.drag == PointDrag::Jump { sense | Sense::SETS_ON_PRESS } else { sense };
+        cx.part(Self::WELL, rect).sense(sense).value_part().cursor(CursorIcon::Crosshair).pointer_only("the arrow keys move the point");
+        let thumb_sense = if self.drag == PointDrag::Jump { Sense::DRAG | Sense::SETS_ON_PRESS | Sense::TAKE_FOCUS } else { sense };
         cx.part(THUMB, thumb)
-            .sense(Sense::DRAG | Sense::SETS_ON_PRESS | Sense::TAKE_FOCUS)
+            .sense(thumb_sense)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .value_part()
             .pointer_only("the arrow keys move the point");
@@ -407,7 +405,34 @@ impl Component for PointPicker<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let rect = cx.rect;
         for key in [THUMB, Self::WELL] {
-            cx.follow_press(key, |pos| self.value_at(rect, pos).map(Mixed::each));
+            if self.drag == PointDrag::Jump {
+                cx.follow_press(key, |pos| self.value_at(rect, pos).map(Mixed::each));
+                continue;
+            }
+            let press = cx.part(key).press;
+            if matches!(press.phase, PressPhase::DragStart { .. }) {
+                let start = self.placed(cx.value().unwrap_or(&ALL_MIXED));
+                *cx.memory::<[f64; 2]>() = start;
+                cx.begin();
+            }
+            // A second pass sees no press event, so it cannot repeat this proposal.
+            if matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { .. }) && cx.gesture().is_some() {
+                let start = *cx.memory::<[f64; 2]>();
+                let plot = self.plot(rect);
+                let extents = [plot.width(), plot.height()];
+                let next = std::array::from_fn(|axis| {
+                    let range = self.ranges()[axis];
+                    let sign = if self.flipped[axis] { -1.0 } else { 1.0 };
+                    let sign = if axis == 1 { -sign } else { sign };
+                    let rate = sign * (range.end() - range.start()) / f64::from(extents[axis].max(1.0));
+                    let drag = ValueDrag::relative(rate, range.clone()).coarse(LARGE_STEPS).axis(if axis == 0 { Axis::X } else { Axis::Y });
+                    Mixed::Same(drag.value(start[axis], &press, false).unwrap_or(start[axis]))
+                });
+                cx.propose(next);
+                if matches!(press.phase, PressPhase::Release { .. }) {
+                    cx.commit();
+                }
+            }
         }
         let running = cx.gesture().is_some();
         let mut now = cx.value().cloned().unwrap_or(ALL_MIXED);

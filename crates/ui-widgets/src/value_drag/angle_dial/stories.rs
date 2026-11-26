@@ -1,6 +1,6 @@
 //! Stories of `AngleDial`.
 
-use super::{AngleDial, AngleOrientation, FACE};
+use super::{AngleDial, AngleOrientation, DialDrag, FACE};
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::runtime::env::Message;
 use crate::testing::{Drive, Grip, StoryData, StoryOutput, story};
@@ -35,6 +35,11 @@ fn angle_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)))]
 fn angle_dial_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AngleDial::new(data.bind("angle", ANGLE)).label("Angle").show(ui).into()
+}
+
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)))]
+fn angle_dial_relative_sweep(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui).into()
 }
 
 #[story(AngleDial<'static>, covers = [Mixed], drive = Drive::Never)]

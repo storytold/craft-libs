@@ -3,14 +3,21 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::Mixed;
-use craft_ui::contract::{Bind, EditResponse, Pattern, Props};
+use craft_ui::contract::{Bind, EditResponse, Pattern, Props, Show as _, ShowContainer as _};
+use craft_ui::display::Text;
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::primitives::{ContentPainterCx, PaintShape};
 use craft_ui::runtime::env::Label;
-use egui::Ui;
+use craft_ui::text::{FieldLook, NumberField};
+use craft_ui::value_drag::{PointDrag, PointMark, PointPicker};
+use egui::{CornerRadius, Rect, Ui, Vec2, pos2};
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// A square relative `PointPicker` with five speakers painted (reset `[0, 100]`), and beside it the Center and LFE inline
 /// fields. Left, right and centre are physical sides, so the panner does not mirror in RTL.
 #[must_use = "show the panner with `show`"]
-#[allow(dead_code)] // P3(audio-w2): au.C15
 #[derive(Pattern, Props)]
 pub struct SurroundPanner<'a> {
     label: Label,
@@ -29,14 +36,80 @@ pub struct SurroundPanner<'a> {
 impl<'a> SurroundPanner<'a> {
     /// A panner named `label` editing `point`.
     pub fn new(label: impl Into<Label>, point: Bind<'a, [Mixed<f64>; 2]>) -> Self {
-        let _ = (label.into(), point);
-        todo!("au.C15")
+        Self { label: label.into(), point, center: None, lfe: None, lfe_range: -96.0..=15.0 }
     }
 
     /// Draws the panner.
     pub fn show(self, ui: &mut Ui) -> SurroundPannerOutput {
-        let _ = ui;
-        todo!("au.C15")
+        let mut point = self.point;
+        let center = self.center;
+        let lfe = self.lfe;
+        let row = Row::new().ltr_axis().show(ui, |ui, _| {
+            let point = PointPicker::new(point.reborrowed().reset(Mixed::each([0.0, 100.0])), -100.0..=100.0, 100.0..=-100.0)
+                .label(self.label.clone())
+                .ltr_axis()
+                .aspect(1.0)
+                .drag(PointDrag::Relative)
+                .mark(PointMark::Ring)
+                .backdrop(|painter: &ContentPainterCx<'_>, plot: Rect| {
+                    let style = painter.style_cx();
+                    let inner = plot.shrink(style.tokens.space.pad.control);
+                    let side = style.tokens.size.handle.sm;
+                    for (x, y) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                        let at = pos2(egui::lerp(inner.x_range(), x), egui::lerp(inner.y_range(), y));
+                        painter.with_draw(|draw| {
+                            draw.fill(
+                                &PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO),
+                                style.color(painter.ink().into()),
+                            )
+                        });
+                    }
+                })
+                .show(ui);
+            let fields = Stack::new().show(ui, |ui, _| {
+                let center = center.as_ref().and_then(|bind| {
+                    Text::new("Center").show(ui);
+                    NumberField::new("Center", Bind::given(bind.value().copied()))
+                        .range(0.0..=100.0)
+                        .unit("%")
+                        .look(FieldLook::Inline)
+                        .step(1.0)
+                        .commit_decimals(0)
+                        .max_decimals(0)
+                        .show(ui)
+                        .edit
+                        .events
+                        .committed()
+                        .copied()
+                        .flatten()
+                });
+                let lfe = lfe.as_ref().and_then(|bind| {
+                    Text::new("LFE").show(ui);
+                    // PLAN: NumberField has no floor-text prop for displaying the LFE range start as −∞.
+                    NumberField::new("LFE", Bind::given(bind.value().copied()))
+                        .range(self.lfe_range.clone())
+                        .unit("dB")
+                        .look(FieldLook::Inline)
+                        .step(1.0)
+                        .commit_decimals(0)
+                        .max_decimals(0)
+                        .show(ui)
+                        .edit
+                        .events
+                        .committed()
+                        .copied()
+                        .flatten()
+                });
+                (center, lfe)
+            });
+            let (center, lfe) = fields.inner.unwrap_or_default();
+            SurroundPannerOutput { point, center, lfe }
+        });
+        row.inner.unwrap_or_else(|| SurroundPannerOutput {
+            point: EditResponse::lifted(row.output, Default::default(), None),
+            center: None,
+            lfe: None,
+        })
     }
 }
 

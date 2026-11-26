@@ -1,6 +1,6 @@
 //! Stories of `PointPicker`.
 
-use super::PointPicker;
+use super::{PointDrag, PointMark, PointPicker};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, Validity};
 use crate::form::Field;
 use crate::layout_components::{Row, Stack};
@@ -39,6 +39,13 @@ fn point_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PointPicker<'static>, covers = [], drive = Drive::Drag(Grip::new(PointPicker::WELL)))]
 fn point_picker_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PointPicker::new(data.bind("point", Mixed::each(CENTER)), RANGE, RANGE).label("Blur center").show(ui).into()
+}
+
+#[story(PointPicker<'static>, covers = [], drive = Drive::Drag(Grip::new(PointPicker::WELL)))]
+fn point_picker_relative(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let reset = Mixed::each([0.0, 100.0]);
+    PointPicker::new(data.bind("point", reset).reset(reset), -100.0..=100.0, 100.0..=-100.0)
+        .label("Surround").drag(PointDrag::Relative).mark(PointMark::Ring).show(ui).into()
 }
 
 #[story(PointPicker<'static>, covers = [Mixed], drive = Drive::Never)]

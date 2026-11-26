@@ -5,7 +5,7 @@
 use craft_behavior::Mixed;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, PointPicker};
+use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointPicker};
 use egui::{Key, Modifiers, Ui, Vec2};
 
 fn at_turn_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -102,4 +102,104 @@ fn page_keys_move_the_point_a_tenth_up_and_down_and_home_and_end_reach_the_side_
     assert_eq!(at(&fixture), [Mixed::Same(100.0), start[1]]);
     key(&mut fixture, Key::Home, Modifiers::NONE);
     assert_eq!(at(&fixture), [Mixed::Same(0.0), start[1]]);
+}
+
+fn relative_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let output = AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(-100.0..=100.0).drag(DialDrag::Relative).show(ui);
+    if *data.value("twice", false) && ui.ctx().current_pass_index() == 0 {
+        ui.ctx().request_discard("the trial runs the frame twice");
+    }
+    output.into()
+}
+
+fn relative_dial_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(-100.0..=100.0).drag(DialDrag::Relative).value_text("Center").show(ui).into()
+}
+
+#[trial]
+fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
+    let mut fixture = shown(relative_dial);
+    let at = fixture.by_label("Angle").expect("the dial").rect.center();
+    edits(&mut fixture);
+    fixture.drag_hold_at(at, Vec2::ZERO);
+    assert!(edits(&mut fixture).is_empty());
+    assert_eq!(angle(&fixture), 0.0);
+    fixture.release_at(at);
+    fixture.idle(30);
+    *fixture.data().value("twice", false) = true;
+    fixture.drag_hold_at(at, Vec2::new(20.0, -10.0));
+    assert!(fixture.passes() > 1);
+    let held = edits(&mut fixture);
+    assert_eq!(held.iter().filter(|kind| **kind == EditKind::Begin).count(), 1);
+    assert!(held.contains(&EditKind::Update));
+    assert!(angle(&fixture) > 0.0);
+    let next = at + Vec2::new(24.0, -10.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(next)]);
+    assert!(fixture.passes() > 1);
+    assert_eq!(edits(&mut fixture).iter().filter(|kind| **kind == EditKind::Update).count(), 1);
+    fixture.release_at(next);
+    assert!(edits(&mut fixture).contains(&EditKind::Commit));
+    *fixture.data().value("twice", false) = false;
+
+    let before = angle(&fixture);
+    fixture.idle(30);
+    fixture.drag_hold_at(at, Vec2::new(-15.0, 10.0));
+    assert!(angle(&fixture) < before);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.release_at(at + Vec2::new(-15.0, 10.0));
+    assert_eq!(angle(&fixture), before);
+
+    let travel = |mods: Modifiers| {
+        let mut trial = shown(relative_dial);
+        let at = trial.by_label("Angle").expect("the dial").rect.center();
+        trial.hold(mods).drag_at(at, Vec2::new(8.0, 0.0));
+        angle(&trial)
+    };
+    let ordinary = travel(Modifiers::NONE);
+    assert!(travel(Modifiers::SHIFT) > ordinary);
+    assert!(travel(Modifiers::ALT) < ordinary);
+
+    let labelled = shown(relative_dial_text);
+    let node = labelled.by_label("Angle").expect("the dial").node;
+    assert_eq!(labelled.tree().value_of(node), Some("Center"));
+    let degrees = shown(relative_dial);
+    let node = degrees.by_label("Angle").expect("the dial").node;
+    assert!(degrees.tree().value_of(node).is_some_and(|value| value.contains('°')));
+}
+
+fn relative_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let output = PointPicker::new(data.bind("point", Mixed::each([0.0, 0.0])), -100.0..=100.0, 100.0..=-100.0)
+        .label("Point").drag(PointDrag::Relative).show(ui);
+    if *data.value("twice", false) && ui.ctx().current_pass_index() == 0 {
+        ui.ctx().request_discard("the trial runs the frame twice");
+    }
+    output.into()
+}
+
+#[trial]
+fn a_relative_picker_moves_by_the_drag_and_not_to_the_press() {
+    let mut fixture = shown(relative_point);
+    let well = fixture.by_label("Point").expect("the picker").rect;
+    let at = well.min + well.size() * 0.25;
+    let start = *fixture.data().value("point", [Mixed::<f64>::Mixed; 2]);
+    edits(&mut fixture);
+    fixture.drag_hold_at(at, Vec2::ZERO);
+    assert!(edits(&mut fixture).is_empty());
+    assert_eq!(*fixture.data().value("point", [Mixed::Mixed; 2]), start);
+    fixture.release_at(at);
+    fixture.idle(30);
+    *fixture.data().value("twice", false) = true;
+    fixture.drag_hold_at(at, Vec2::new(20.0, -10.0));
+    assert!(fixture.passes() > 1);
+    let moved = *fixture.data().value("point", [Mixed::Mixed; 2]);
+    assert!(moved[0].same() > start[0].same() && moved[1].same() > start[1].same());
+    let held = edits(&mut fixture);
+    assert_eq!(held.iter().filter(|kind| **kind == EditKind::Begin).count(), 1);
+    assert!(held.contains(&EditKind::Update));
+    let next = at + Vec2::new(24.0, -10.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(next)]);
+    assert!(fixture.passes() > 1);
+    assert_eq!(edits(&mut fixture).iter().filter(|kind| **kind == EditKind::Update).count(), 1);
+    fixture.release_at(next);
+    assert!(edits(&mut fixture).contains(&EditKind::Commit));
 }
