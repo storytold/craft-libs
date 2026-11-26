@@ -81,9 +81,10 @@ impl NoticeAction {
     /// Names the action's part: its automation key is `<notice key>.<name>`, `<notice key>.action.<index>` without a
     /// name.
     #[must_use]
-    pub fn part(self, name: &'static str) -> Self {
-        let _ = name;
-        todo!("pn.K18")
+    pub fn part(mut self, name: &'static str) -> Self {
+        // owed by panels-w4: pn.K18 (the pilot app batch calls it; the owning set keeps or replaces this body and keys the button)
+        self.part = Some(name);
+        self
     }
 
     /// Makes this the notice's default action: a layer with `Initial::Default` focuses it when it opens, so Enter
