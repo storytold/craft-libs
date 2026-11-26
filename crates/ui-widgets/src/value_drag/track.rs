@@ -317,14 +317,13 @@ impl SliderScale {
     /// Where `value` lies along a track over `range`, 0 at the start edge and 1 at the end edge: the track mapping for
     /// code that draws a value on its own axis.
     pub fn position(self, range: &RangeInclusive<f64>, value: f64) -> f64 {
-        let _ = (range, value);
-        todo!("au.C3")
+        // owed by audio-w1: au.C3 (the pilot app batch calls it; the owning set keeps or replaces this body)
+        Scale::new(range, None, self).position(value)
     }
 
     /// The value at `position` (0 to 1) along a track over `range`: the inverse of [`SliderScale::position`].
     pub fn value_at(self, range: &RangeInclusive<f64>, position: f64) -> f64 {
-        let _ = (range, position);
-        todo!("au.C3")
+        Scale::new(range, None, self).at_position(position)
     }
 }
 
