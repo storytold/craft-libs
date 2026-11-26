@@ -196,7 +196,7 @@ impl Strip<'_> {
                     consumed.swap_remove(at);
                     return false;
                 }
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at, place: batch.place });
+                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at, place: batch.place, egui_press: None });
                 true
             }
             KeyEvent::Text(text) => {
@@ -251,7 +251,7 @@ impl Strip<'_> {
                     // A component that reads every chord gets the event as the chord's press, the way the key made it.
                     self.press(batch, key, &input, false, at);
                 } else if !sent {
-                    batch.shortcuts.push(Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place: batch.place });
+                    batch.shortcuts.push(Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place: batch.place, egui_press: None });
                 }
                 // The event stands for the chord, so the shortcut path is its only reader: egui does not copy or paste
                 // on top of the command.
@@ -315,7 +315,7 @@ impl Strip<'_> {
             press.text = Some(batch.texts.len());
             // The tap has no release event: it ends where it began.
             if !press.canvas {
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at: arrival.at, place: batch.place });
+                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at: arrival.at, place: batch.place, egui_press: None });
             }
         }
         batch.claimed.len() > claims || batch.menu.len() > menu_keys
@@ -442,6 +442,7 @@ impl Strip<'_> {
                         canvas: true,
                         at,
                         place: batch.place,
+                        egui_press: None,
                     });
                 }
                 false
@@ -506,6 +507,7 @@ impl Strip<'_> {
                         canvas: false,
                         at,
                         place: batch.place,
+                        egui_press: None,
                     });
                 }
                 true
@@ -956,7 +958,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
             None if gate && fires(&press.input) => {
                 if !press.repeat {
                     let TabPress { input, at, place, .. } = press;
-                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place };
+                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place, egui_press: None };
                     current(ctx, |stage| stage.batch.shortcuts.push(shortcut));
                 }
             }
