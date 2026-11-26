@@ -23,14 +23,15 @@ pub enum OpenRequest {
 
 /// Appends the request to the frame output (`FrameOutput::opened`); the host gets it once, at the next `take_output`.
 /// A measuring pass queues nothing.
+// owed by platform-w6: pf.C11b (the pilot app batch reaches it; platform-w6 writes the behaviour)
 pub fn request_open(ctx: &Context, request: OpenRequest) {
     let _ = (ctx, request);
-    todo!("pf.C11b")
 }
 
 /// The one runner: opens the request through the platform. A late failure of a `Reveal` is pushed into
 /// `FrameOutput::open_failures`; an immediate failure is the returned `Err`.
+// owed by platform-w6: pf.C11c (the pilot app batch reaches it; platform-w6 writes the behaviour)
 pub fn run(ctx: &Context, request: &OpenRequest) -> Result<(), String> {
     let _ = (ctx, request);
-    todo!("pf.C11c")
+    Err("opening is not available yet".to_owned())
 }
