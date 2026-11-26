@@ -220,6 +220,10 @@ pub struct Canvas<'a> {
     /// arrows that turn its pages.
     #[prop]
     body_nudges: NudgeMods,
+    /// Chords the canvas claims in addition to its own key policy while focused, through `KeyUse::with_claims`.
+    /// An empty list leaves the existing policy unchanged.
+    #[prop]
+    key_claims: &'a [craft_keymap::Chord],
     /// The canvas registers one editor part of this purpose: the part's widget is the component's focus holder and the
     /// input-method owner, and keys arrive as editor input ([`ToolPass::editor_input`]); [`keys_to_body`](Self::keys_to_body)
     /// does not apply. The body reports its editor state through [`ToolPass::editor`].
@@ -331,6 +335,7 @@ impl<'a> Canvas<'a> {
             ruler_output: None,
             keys_to_body: false,
             body_nudges: NudgeMods::NONE,
+            key_claims: Default::default(),
             editor: None,
             inactive_edits: EditSet::NONE,
             editor_command_keys: false,
