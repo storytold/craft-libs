@@ -174,9 +174,9 @@ impl PickRequest {
     }
 
     /// Asks the browser for handles ([`Picked::Handles`]) instead of file contents; native services ignore it.
-    pub fn by_reference(self) -> Self {
-        let _ = self;
-        todo!("pf.C5b")
+    pub fn by_reference(mut self) -> Self {
+        self.by_reference = true;
+        self
     }
 }
 
