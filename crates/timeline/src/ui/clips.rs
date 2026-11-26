@@ -40,6 +40,8 @@ const BACKDROP: PartKey = PartKey::new("laneBackdrop");
 /// A clip's body wins over the backdrop behind it, and the backdrop wins over the row's own root shape.
 const CLIP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 2);
 const BACKDROP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 1);
+/// The node of the selected gap.
+const GAP: PartKey = PartKey::new("gap");
 /// The clip's body.
 pub const CLIP: PartKey = PartKey::new("clip");
 /// The start edge of the clip.
@@ -527,6 +529,8 @@ pub struct ClipLane<'a> {
     track_line: Option<ValueLineInfo<'a>>,
     transitions: &'a [TransitionInfo],
     panel_key: Option<&'a str>,
+    /// The word a clip's key has after the panel's: `clip`, or `caption` on a caption track.
+    clip_word: &'a str,
 }
 
 impl<'a> ClipLane<'a> {
@@ -549,7 +553,14 @@ impl<'a> ClipLane<'a> {
             track_line: None,
             transitions: &[],
             panel_key: None,
+            clip_word: "clip",
         }
+    }
+
+    /// The word a clip's key has after the panel's key (`<key>.<word>.<id>`); `clip` by default.
+    pub fn clip_word(mut self, word: &'a str) -> Self {
+        self.clip_word = word;
+        self
     }
 
     /// The panel's automation key: each clip's node is keyed `<key>.clip.<id>`, not under its track row's key.
@@ -739,10 +750,19 @@ impl<'a> ClipLane<'a> {
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
             if let Some(key) = self.panel_key {
-                node.full_key(format!("{key}.clip.{}", clip.id.0));
+                node.full_key(format!("{key}.{}.{}", self.clip_word, clip.id.0));
             }
             node.name = Name::Text(clip.name.to_owned());
             node.value(format!("{} {}", format_time(clip.range.start, &axis.format), format_time(clip.range.duration, &axis.format)));
+        }
+        // The selected gap, drawn filled, is a node as well.
+        if let (Some(key), Some(range)) = (self.panel_key, self.gap)
+            && let Some(rect) = geometry.span(range)
+        {
+            let node = access.node(GAP, craft_ui::contract::Role::GROUP);
+            node.full_key(format!("{key}.gap"));
+            node.bounds(rect);
+            node.name = Name::Text(String::from("Gap"));
         }
         if !self.locked && self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {

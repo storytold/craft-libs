@@ -275,6 +275,9 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
+    if let Some(key) = &item.key {
+        row = row.automation_key(key.as_str());
+    }
     row = match item.kind {
         ItemKind::Plain => row,
         ItemKind::Check(on) => row.check(checked(ui, &item.command).unwrap_or(on)),
