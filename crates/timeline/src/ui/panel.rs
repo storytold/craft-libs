@@ -1353,6 +1353,15 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     }
                 }
                 let mut marquee_rect = None;
+                if pressed {
+                    eprintln!(
+                        "DIAG escape_cancels_the_box_and_restores_the_selection: pressed marquee={} axis={} lane_left={} selection={:?}",
+                        reports.marquee.is_some(),
+                        axis.is_some(),
+                        lane_left.is_some(),
+                        selection
+                    );
+                }
                 match (&reports.marquee, &axis, lane_left) {
                     (Some(report), Some(axis), Some(lane_left)) => {
                         let mut marquee = report.marquee.clone();
@@ -1374,6 +1383,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                                 })
                             });
                         let keys = marquee.selection(items);
+                        eprintln!("DIAG escape_cancels_the_box_and_restores_the_selection: keys={:?} rect={:?} ended={}", keys, marquee.rect(), report.ended);
                         if keys != selection {
                             let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
                             edits.push(TimelineEdit::Select { change, unlinked: report.unlinked });

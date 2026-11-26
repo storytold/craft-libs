@@ -981,6 +981,11 @@ impl<'a> ClipLane<'a> {
     /// and reports [`unlinked`](ClipLaneEvents::unlinked)); Esc restores the selection it started from.
     fn run_marquee<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         let press = cx.part_if_declared(BACKDROP).map(|result| result.press);
+        if let Some(p) = &press
+            && !matches!(p.phase, PressPhase::Idle | PressPhase::Hover)
+        {
+            eprintln!("DIAG escape_cancels_the_box_and_restores_the_selection: lane phase={:?} sweeps={}", p.phase, self.tool.sweeps());
+        }
         match press.map(|press| press.phase) {
             Some(PressPhase::DragStart { start, pos, .. })
                 if start.button == PointerButton::Primary && self.tool.sweeps() && geometry.clip_at(start.origin.x).is_none() =>
