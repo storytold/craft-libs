@@ -893,9 +893,6 @@ impl<'a> ClipLane<'a> {
         C::Output: Outcome<Value = ClipEdit>,
     {
         let (phase, mods) = (press.phase, press.mods);
-        if std::thread::current().name().is_some_and(|n| n.contains("an_edge_dragged_past_the_media_stops_at_its_end")) {
-            eprintln!("DIAG an_edge_dragged_past_the_media_stops_at_its_end: run_press clip {clip:?} phase {phase:?} locked {}", self.locked);
-        }
         let Some(start) = phase.start() else { return };
         let track_select = self.tool.track_select();
         // Only a primary press of an unlocked lane's clip, or a Track Select press anywhere, starts a clip gesture.
@@ -1487,11 +1484,6 @@ impl Lane<'_> {
     fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods) -> Option<(ClipEdit, Option<Tick>)> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
-        let diag =
-            std::thread::current().name().and_then(|n| ["an_edge_dragged_past_the_media_stops_at_its_end"].into_iter().find(|t| n.contains(t)));
-        if let Some(name) = diag {
-            eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
-        }
         let frame = self.axis.frame();
         // A clip as it stood at the press: the edit's deltas are from there, whatever the preview shows now.
         let held = |id: ClipId| {
@@ -1576,12 +1568,6 @@ impl Lane<'_> {
                     }
                 }
                 let delta = (target - base).clamp(lowest, highest);
-                if let Some(name) = diag {
-                    eprintln!(
-                        "DIAG {name}: trim base {base:?} target {target:?} lowest {lowest:?} highest {highest:?} delta {delta:?} source {:?}",
-                        info.source
-                    );
-                }
                 let hit = hit.filter(|_| delta == target - base);
                 Some((ClipEdit::Trim { clip, edge, kind, delta, linked: pressed.linked }, hit))
             }

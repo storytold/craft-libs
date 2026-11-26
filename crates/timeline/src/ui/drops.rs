@@ -185,6 +185,29 @@ pub(crate) fn register<P: Clone + Send + Sync + 'static>(
     cx.drop_target::<P, _>(&target).map(|landing| landing.drop)
 }
 
+/// Shows `bands` over the panes as a hovering drop's bands are, each filled; `pointer` picks the side of a new track's
+/// band. Used for a running clip gesture, which no drop target carries.
+pub(crate) fn show_bands(
+    bands: &[DropBand],
+    pointer: Pos2,
+    area: Rect,
+    rows: &[TimelineRow],
+    axis: &TimeAxis,
+    targets: &SnapTargets,
+    overlay: &Overlay,
+) {
+    let rule = |_: &DropHover<'_, ()>| None;
+    let target =
+        Target { rule: &rule, area, rows, axis, targets, overlay, mods: Mods::NONE, drop_mods: Mods::NONE, reach: 0.0, payload: PhantomData };
+    let lane_left = target.lane_left();
+    let hover = DropHover { payload: &(), track: None, new_track: None, at: Tick::ZERO, op: DropOperation::Move, pointer, mods: Mods::NONE };
+    let (_, mut shapes, parts) = target.shown(&DropPreview::Bands(bands.to_vec()), &hover, lane_left);
+    for shape in &mut shapes {
+        shape.fill = true;
+    }
+    overlay.show_drop(shapes, parts);
+}
+
 /// The registered target of one pass.
 struct Target<'r, P> {
     rule: &'r dyn Fn(&DropHover<'_, P>) -> Option<DropPreview>,

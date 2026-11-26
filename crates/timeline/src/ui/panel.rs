@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::clips::{ClipContent, ClipLane, ClipLook, ContextTarget, LineOwner, TimelineTool, context_menu};
-use super::drops::{DropHover, DropPreview, TimelineDrop, register};
+use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, show_bands};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
@@ -323,6 +323,8 @@ pub struct Timeline<'a, M: TimelineModel> {
     drag_tip: Option<String>,
     /// One registration per [`drops`](Self::drops) call.
     drops: Vec<DropRule<'a>>,
+    /// The bands a running clip gesture shows, drawn as a hovering drop's bands are, at the pointer.
+    gesture_bands: Vec<DropBand>,
     /// The panel's automation key, under which its toolbar buttons and timecode are keyed.
     key: Option<Arc<str>>,
     /// The view fits the whole sequence this pass (a sequence shown for the first time).
@@ -378,6 +380,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             work_area_tooltip: None,
             drag_tip: None,
             drops: Vec::new(),
+            gesture_bands: Vec::new(),
             key: None,
             fit: false,
             switch_parts: Vec::new(),
@@ -409,6 +412,14 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
     /// and `.toggle.settings`, the large timecode `<key>.timecode`. Without a key they have none.
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    /// The bands a running clip gesture shows over the panes (a move past the outer row shows the track it adds), drawn
+    /// as a hovering drop's bands are: filled, with their parts reported in [`TimelineViewOutput::drop_parts`]. The
+    /// pointer's row picks the side of a new track's band.
+    pub fn gesture_bands(mut self, bands: Vec<DropBand>) -> Self {
+        self.gesture_bands = bands;
         self
     }
 
@@ -1060,6 +1071,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             work_area_tooltip,
             drag_tip,
             drops,
+            gesture_bands,
             key,
             fit,
             switch_parts,
@@ -1465,6 +1477,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let targets = shared.targets.unwrap_or(&no_targets);
                     let args = DropArgs { area, rows: &shown_rows, axis, targets, overlay: &overlay };
                     edits.extend(DropLayer::new(&drops, args).show_at(ui, area).edits);
+                }
+                if let (false, Some(area), Some(axis), Some(pointer)) =
+                    (gesture_bands.is_empty(), panes_rect, axis, pointer_state::frame(ui.ctx()).pos)
+                {
+                    let targets = shared.targets.unwrap_or(&no_targets);
+                    show_bands(&gesture_bands, pointer, area, &shown_rows, &axis, targets, &overlay);
                 }
                 shown_axis = axis;
                 zoom = reports.zoom;
