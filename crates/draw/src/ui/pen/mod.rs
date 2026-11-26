@@ -1,4 +1,4 @@
-//! [`PenTool`]: the path being drawn with the Pen and the Curvature Pen, as PhotoCraft's tools draw it;
+//! [`PenTool`] and [`PenShape`]: the path being drawn with the Pen and the Curvature Pen;
 //! [`AnchorTool`]: the canvas tool of the anchor tools and Direct Selection;
 //! [`PathMode`]: which path overlay a tool and the held keys run; the pen's Path Options
 //! ([`PathOptionsSettings`], [`PathOptionsPopover`]).

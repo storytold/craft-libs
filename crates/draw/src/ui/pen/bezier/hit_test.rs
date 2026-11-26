@@ -124,7 +124,6 @@ pub(super) fn hit_in(
     pointer: Pos2,
     reach: f32,
 ) -> Option<BezierHit> {
-    let _ = fill; // P3(effects-w5): ef.C35
     let nearest = |best: &mut Option<(BezierHit, f32)>, hit: BezierHit, d: f32| {
         if d <= reach && best.is_none_or(|(_, bd)| d <= bd) {
             *best = Some((hit, d));
@@ -155,5 +154,32 @@ pub(super) fn hit_in(
             }
         }
     }
-    best.map(|(hit, _)| hit)
+    if let Some((hit, _)) = best {
+        return Some(hit);
+    }
+    if fill {
+        for path in paths.iter().rev() {
+            let mut winding = 0i32;
+            for sub in path.subpaths.iter().filter(|sub| sub.closed) {
+                for (points, closed) in craft_ui::canvas_controls::path_runs(view, &sub.bez_path()) {
+                    if !closed || points.len() < 2 {
+                        continue;
+                    }
+                    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)).take(points.len()) {
+                        let cross = (b.x - a.x) * (pointer.y - a.y) - (pointer.x - a.x) * (b.y - a.y);
+                        if a.y <= pointer.y && b.y > pointer.y && cross > 0.0 {
+                            winding += 1;
+                        }
+                        if a.y > pointer.y && b.y <= pointer.y && cross < 0.0 {
+                            winding -= 1;
+                        }
+                    }
+                }
+            }
+            if winding != 0 {
+                return Some(BezierHit::Fill { path: path.key });
+            }
+        }
+    }
+    None
 }

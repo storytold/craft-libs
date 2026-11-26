@@ -180,6 +180,8 @@ struct State {
     handles: HandlesShown,
     anchors: AnchorsShown,
     segment_mark: SegmentMark,
+    body_drag: bool,
+    pressed_empty: bool,
     rotation: f64,
     flip: bool,
     /// The canvas shows a document and keeps the view it reports, so page keys move it.
@@ -250,6 +252,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         handles: HandlesShown::Selected,
         anchors: AnchorsShown::All,
         segment_mark: SegmentMark::HandlesOnly,
+        body_drag: false,
+        pressed_empty: false,
         rotation: 0.0,
         flip: false,
         pans,
@@ -296,6 +300,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
+                .body_drag(st.body_drag)
                 .show_at(ui, body.rect);
             if let (Some(tool), Some(pass)) = (st.canvas_tool, tool_pass(&body.env)) {
                 reply = Some(ToolHost::new().run(ui, &pass, &mut AnchorTool::new(tool)));
@@ -315,6 +320,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         st.id = output.edit.response.id;
         st.seen.extend(output.edit.events.iter().map(kind));
         st.hover = output.hover;
+        st.pressed_empty |= output.pressed_empty;
         st.changes.extend(output.change);
         if let Some(select) = output.select {
             st.lone_selects += usize::from(output.edit.events.is_empty());
@@ -391,6 +397,57 @@ fn sel(path: u64, anchors: &[(usize, usize)]) -> PathSelection {
 
 /// A distance past any click slop.
 const FAR: f32 = 20.0;
+
+#[trial]
+fn a_press_in_the_fill_moves_the_whole_path_only_when_body_drag_is_on() {
+    let mut click = two_paths();
+    click.update(|st| st.body_drag = true);
+    let at = click.screen(p(100.0, 230.0));
+    click.press_at(at);
+    click.release_at(at);
+    assert!(click.state.borrow().changes.is_empty());
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(100.0, 230.0));
+    h.drag(at, vec2(30.0, 10.0));
+    let st = h.state.borrow();
+    assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { path: 2, anchors, .. }) if anchors.len() == 6));
+    assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)));
+    assert!(!st.pressed_empty);
+    drop(st);
+    let mut h = two_paths();
+    let at = h.screen(p(100.0, 230.0));
+    h.drag(at, vec2(30.0, 10.0));
+    assert!(h.state.borrow().pressed_empty);
+    assert!(h.state.borrow().changes.is_empty());
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(100.0, 230.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.drag(at, vec2(30.0, 5.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { by, .. }) if by.y == 0.0));
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(100.0, 230.0));
+    h.press_at(at);
+    h.move_to(at + vec2(20.0, 0.0));
+    h.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    h.release_at(at + vec2(20.0, 0.0));
+    assert!(h.state.borrow().seen.contains(&Seen::Cancel));
+    assert!(!h.state.borrow().seen.contains(&Seen::Commit));
+    for point in [p(60.0, 200.0), p(100.0, 200.0)] {
+        let mut h = two_paths();
+        h.update(|st| st.body_drag = true);
+        let at = h.screen(point);
+        h.drag(at, vec2(0.0, 20.0));
+        assert!(!matches!(h.last_change(), Some(PathEdit::MoveAnchors { anchors, .. }) if anchors.len() == 6));
+    }
+    let mut h = harness(vec![path_a()]);
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(200.0, 100.0));
+    h.drag(at, vec2(20.0, 0.0));
+    assert!(h.state.borrow().pressed_empty);
+}
 
 // `hit_test` answers what a press takes, without a pass: handles, then anchors, then segments, in a rotated and
 // flipped view, as the overlay's own press does.

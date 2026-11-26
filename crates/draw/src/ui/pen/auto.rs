@@ -47,13 +47,9 @@ impl PenTool {
     }
 
     /// Whether a press at the screen point `pointer` would close `draft`: the draft open, within `reach` of the first
-    /// anchor, with 2 or more anchors in Pen mode and 3 or more in Curvature mode.
+    /// anchor, with enough anchors for the shape and mode.
     pub(super) fn closes_at(&self, draft: &EditSubpath, pointer: Pos2, view: &CanvasView, reach: f32) -> bool {
-        let needed = match self.mode {
-            PenMode::Pen => 2,
-            PenMode::Curvature => 3,
-            PenMode::Corners => todo!("gr.C2"),
-        };
+        let needed = self.close_count();
         draft.knots.len() >= needed && !draft.closed && view.to_screen(draft.knots[0].anchor).distance(pointer) <= reach
     }
 
