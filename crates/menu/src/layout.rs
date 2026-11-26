@@ -143,6 +143,8 @@ pub struct Layout {
     pub bar: MenuBar,
     /// App shortcuts that collide with system ones.
     pub clashes: Vec<Clash>,
+    /// Platform text-editing items used while a system panel has the keys.
+    pub text_items: Vec<Node>,
 }
 
 /// Lay an app's menus out for `target`: [`mac_layout`], [`desktop_layout`] or [`web_layout`].
@@ -282,7 +284,9 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
 
     // The Help menu stays even when empty: it has the search field.
     finish(&mut bar, |m| m.role == MenuRole::Help);
-    Layout { bar, clashes }
+    let text_items = [Standard::Undo, Standard::Redo, Standard::Cut, Standard::Copy, Standard::Paste, Standard::Delete, Standard::SelectAll]
+        .into_iter().map(|kind| options.standard(kind)).collect();
+    Layout { bar, clashes, text_items }
 }
 
 /// Lay an app's menus out the Windows or Linux way:
@@ -297,7 +301,7 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
 /// the app's shortcuts. AppKit's items ([`Node::Standard`]) are dropped.
 pub fn desktop_layout(bar: &MenuBar, target: Target, options: &LayoutOptions) -> Layout {
     let quit = if target == Target::Windows { "Exit" } else { "Quit" };
-    Layout { bar: desktop_bar(bar, target, Some(quit), options), clashes: Vec::new() }
+    Layout { bar: desktop_bar(bar, target, Some(quit), options), clashes: Vec::new(), text_items: Vec::new() }
 }
 
 /// Lay an app's menus out for a browser: [`desktop_layout`] without a Quit item. Shortcuts the
@@ -314,7 +318,7 @@ pub fn web_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
             it.shortcut = None;
         }
     });
-    Layout { bar, clashes }
+    Layout { bar, clashes, text_items: Vec::new() }
 }
 
 // Browsers run these themselves and never pass them to the page. craft_keymap::reserved lists

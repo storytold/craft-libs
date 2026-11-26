@@ -34,6 +34,10 @@ impl Installed {
         match self.0 {}
     }
 
+    pub(super) fn system_panel_has_keys(&self) -> bool {
+        false
+    }
+
     pub(super) fn take_began(&self) -> bool {
         match self.0 {}
     }

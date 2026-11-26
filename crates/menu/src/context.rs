@@ -207,8 +207,10 @@ impl<'a> Rows<'a> {
                 Node::Separator => {
                     Divider::horizontal().show(ui);
                 }
-                Node::Submenu { children, enabled, .. } => {
-                    if !enabled || is_dead(children) {
+                Node::Submenu { children, enabled, key, .. } => {
+                    if let Some(key) = key {
+                        Menu::submenu_row_keyed(ui, label.label, key.as_str(), *enabled && !is_dead(children), |ui, _| self.show(ui, children, &text.children));
+                    } else if !enabled || is_dead(children) {
                         let mut row = MenuItem::submenu(label.label).enabled(false);
                         if let Some(letter) = label.hidden {
                             row = row.mnemonic(letter);
@@ -253,6 +255,12 @@ impl<'a> Rows<'a> {
 /// A local row for a built-in command: the bar runs it itself.
 fn local(ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) -> craft_ui::menu::MenuItemOutput {
     let mut row = MenuItem::new(label.label).enabled(item.enabled);
+    if let Some(key) = &item.key {
+        row = row.automation_key(key.as_str());
+    }
+    if let Some(swatch) = item.swatch {
+        row = row.swatch(swatch);
+    }
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
@@ -288,6 +296,9 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     }
     if let Some(tint) = item.tint {
         row = row.tint(tint);
+    }
+    if let Some(swatch) = item.swatch {
+        row = row.swatch(swatch);
     }
     if let Some(tooltip) = &item.tooltip {
         row = row.tooltip(tooltip.clone());

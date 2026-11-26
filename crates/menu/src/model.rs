@@ -395,7 +395,6 @@ impl Item {
 
     /// Mark the row with `color` in the in-window bar's mark column.
     pub fn swatch(mut self, color: impl Into<Srgba>) -> Item {
-        // owed by platform-w4: sh.C13b (the pilot app batch calls it; platform-w4 keeps or replaces this body)
         self.swatch = Some(color.into());
         self
     }
@@ -712,7 +711,6 @@ impl Row {
 
     /// Mark the row with `color` in the in-window bar's mark column.
     pub fn swatch(mut self, color: impl Into<Srgba>) -> Row {
-        // owed by platform-w4: sh.C13b (the pilot app batch calls it; platform-w4 keeps or replaces this body)
         self.swatch = Some(color.into());
         self
     }

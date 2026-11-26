@@ -143,6 +143,7 @@ application's menu bar, `NativeBar::apply` keeps it in step (a changed `structur
 `install_app_menu` installs a minimal app menu whose Quit reports to a handler. Off macOS (and without the
 feature) every call does nothing, so callers need no platform check. craft-menu lowers its menu model to
 this description.
+The platform items include Undo, Redo, Cut, Copy, Paste, Delete and Select All. `NativeBar::system_panel_has_keys` reports whether a macOS system panel is the key window.
 
 ## Window restore
 

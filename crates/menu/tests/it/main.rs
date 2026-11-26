@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 mod appkit;
 pub(crate) mod bar;
+mod driver;
 pub(crate) mod from_items;
 pub(crate) mod heading;
 pub(crate) mod keytips;

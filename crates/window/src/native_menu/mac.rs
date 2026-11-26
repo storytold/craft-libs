@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2::{ClassType, MainThreadMarker, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSPanel};
 use objc2_foundation::{NSBundle, NSLocale, NSObjectProtocol, NSString};
 
 use super::{Bar, Chosen, Handler, Held, Item, Menu, MenuKind, Node, Options, Platform, Shortcut, Wake};
@@ -364,6 +364,12 @@ impl Installed {
 
     pub(super) fn tracking(&self) -> bool {
         menu_tracking()
+    }
+
+    pub(super) fn system_panel_has_keys(&self) -> bool {
+        MainThreadMarker::new()
+            .and_then(|mtm| NSApplication::sharedApplication(mtm).keyWindow())
+            .is_some_and(|window| window.isKindOfClass(NSPanel::class()))
     }
 
     pub(super) fn take_began(&self) -> bool {

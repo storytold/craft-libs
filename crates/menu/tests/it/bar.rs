@@ -33,3 +33,22 @@ fn a_disabled_submenu_is_greyed_and_does_not_open() {
     fixture.click(&export).settle();
     assert!(fixture.by_label("PDF").is_some(), "the enabled one opens");
 }
+
+#[trial]
+fn hovering_another_title_switches_the_open_menu() {
+    let bar = Tracked::new(MenuBar::new(vec![
+        Menu::new("File", vec![Item::new("file.open", "Open file").into()]),
+        Menu::new("Edit", vec![Item::new("edit.copy", "Copy item").into()]),
+    ]));
+    let mut fixture = Fixture::new(move |ui| { MenuBarUi::new(&bar).show(ui); });
+    fixture.os(Os::Linux).settle();
+    let edit = fixture.by_label("Edit").expect("Edit title");
+    fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
+    assert!(fixture.by_label("Copy item").is_none());
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    assert!(fixture.by_label("Open file").is_some());
+    fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
+    assert!(fixture.by_label("Open file").is_none());
+    assert!(fixture.by_label("Copy item").is_some());
+}

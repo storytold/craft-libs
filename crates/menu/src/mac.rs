@@ -22,7 +22,8 @@
 //! - Hide ([`crate::Builtin::Hide`]) and Hide Others ([`crate::Builtin::HideOthers`]) are custom items
 //!   calling `NSApplication hide:` and `hideOtherApplications:`, because the predefined ones always
 //!   take ⌘H and ⌥⌘H.
-//! - Standard items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window) and the
+//! - Standard items (Services, Show All, Minimize, Zoom, Bring All to Front, Close Window, Undo, Redo,
+//!   Cut, Copy, Paste, Delete and Select All) and the
 //!   Hide Others and Minimize built-ins use the system's localized titles when the app supplies no
 //!   translation, that is when the label is still the English name.
 //! - While a menu is open, changes wait until it closes.
@@ -276,6 +277,10 @@ impl Backend for Native {
 
     fn tracking(&self) -> bool {
         self.bar.tracking()
+    }
+
+    fn system_panel_has_keys(&self) -> bool {
+        self.bar.system_panel_has_keys()
     }
 
     fn attach(&mut self, dispatch: Dispatch) {

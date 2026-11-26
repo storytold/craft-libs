@@ -19,6 +19,7 @@
 //!   menu the platform is tracking can leave it stranded on screen.
 //! - Only items with a [`Shortcut`] become key equivalents; the caller decides which shortcuts
 //!   those are.
+//! - The platform supplies text-editing items, and [`NativeBar::system_panel_has_keys`] detects a key system panel.
 
 use std::sync::Arc;
 
@@ -320,6 +321,6 @@ impl NativeBar {
     /// Whether the key window is a system panel (an `NSPanel`, such as the colour panel). `false` off the main
     /// thread and on platforms without such panels.
     pub fn system_panel_has_keys(&self) -> bool {
-        todo!("pf.C9b")
+        self.0.system_panel_has_keys()
     }
 }
