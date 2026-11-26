@@ -1,12 +1,19 @@
 //! `StatusCard`: a popup-surface card with centred text, the card the drop veil shows, public for hosts that show a
 //! short status over a body.
 
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::contract::{
+    Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, MeasureCx, Mount, Overlay, Pad, PaintUi, Politeness, Props as _, Role,
+    Show as _, ShowContainer as _,
+};
+use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx, SurfaceLook, TypeRole};
-use craft_behavior::{Metrics, Sense};
+use crate::style::{ComponentStyle, Corners, Insets, Stateful, States, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
+use craft_behavior::{Metrics, Proposal, Sense};
 use craft_theme::variant::Tone;
 use egui::{Align2, Rect, Response, Ui, Vec2};
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// The style of a status card: a popup surface with roomy padding around its text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -16,37 +23,45 @@ pub struct StatusCardStyle {
     surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    #[style(text)]
+    text: TextLook,
 }
 
 /// A card with a popup surface, roomy padding and centred text; with a `tone` a thick edge in its colour. It is a
-/// polite live status text, and its automation key sits on its own node, which keeps the card's label role.
-#[derive(crate::contract::Component, crate::contract::Props)]
+/// polite live status when hosted, and its automation key sits on its own label node.
+#[derive(Clone, crate::contract::Component, crate::contract::Props)]
+#[component(sample = StatusCard::sample)]
 pub struct StatusCard {
     #[common]
     common: Common,
+    hosted: Option<Overlay>,
     /// The tone of a thick edge round the card; none leaves the plain popup edge.
     #[style_key]
     #[prop]
-    #[allow(dead_code)] // P3(audio-w6): au.C28f
     tone: Option<Tone>,
     /// The type role of the text.
     #[style_key]
     #[prop]
-    #[allow(dead_code)] // P3(audio-w6): au.C28f
     role: TypeRole,
 }
 
 impl StatusCard {
     /// A card saying `text`, in the `Title` role.
     pub fn new(text: impl Into<Label>) -> Self {
-        let _ = text;
-        todo!("au.C28f")
+        StatusCard { common: Common::new(), hosted: None, tone: None, role: TypeRole::Title }.label(text)
+    }
+
+    fn sample() -> Self {
+        Self::new("Drop files here")
     }
 
     /// Shows the card centred over `body`, at `edge` when the body's edge is meant.
-    pub fn show_over(self, ui: &mut Ui, body: Rect, edge: Align2) {
-        let _ = (ui, body, edge);
-        todo!("au.C28f")
+    pub fn show_over(mut self, ui: &mut Ui, body: Rect, edge: Align2) {
+        self.hosted = Some(Overlay::status(body, edge));
+        // The veil measures and paints the card as a leaf, so the layer needs a host.
+        StatusHost::new(self.hosted.as_ref().expect("hosted overlay").clone()).show(ui, |ui, _| {
+            self.clone().show(ui);
+        });
     }
 }
 
@@ -60,30 +75,97 @@ impl Component for StatusCard {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: StatusCardStyleKey) -> StatusCardStyle {
-        let _ = (cx, key);
-        todo!("au.C28f")
+        let radius = UiTokens::corner(cx.tokens.shape.radius.surface);
+        let mut surface =
+            SurfaceLook::new(Stateful::new(cx.color(cx.tokens.color.surface.panel))).kind(SurfaceKind::Popup).radius(radius).corners(Corners::All);
+        if let Some(tone) = key.tone {
+            surface = surface.border(Stateful::new(cx.tone(tone)), cx.tokens.stroke.thick).border_replaces_edge();
+        }
+        let color = cx.color(cx.tokens.color.text.normal);
+        let off = States::new(color, color, color, cx.color(cx.tokens.color.text.disabled));
+        StatusCardStyle {
+            surface,
+            metrics: Metrics::new().padding(Insets::uniform(cx.tokens.space.pad.roomy)),
+            text: TextLook::new(key.role, Stateful::new(color).off(off)),
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let _ = cx;
-        todo!("au.C28f")
+        let width = match cx.proposal {
+            Proposal::Width(width) => {
+                let padding = cx.style.metrics.padding;
+                (width - padding.start - padding.end).max(0.0)
+            }
+            _ => cx.column_room().unwrap_or(f32::INFINITY),
+        };
+        cx.layout_at(&TextRun::new(cx.resolved.label).role(self.role).wrap(Wrap::Wrap).align(HAlign::Center), width).size()
     }
 
     fn sense(&self) -> Sense {
         Sense::empty()
     }
 
-    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        let _ = (access, cx);
-        todo!("au.C28f")
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        if self.hosted.is_some() {
+            access.live(Politeness::Polite);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let _ = (ui, cx);
-        todo!("au.C28f")
+        ui.draw().text(
+            cx.content_rect,
+            &TextRun::new(cx.resolved.label).role(self.role).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Wrap).align(HAlign::Center),
+        );
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct StatusHostStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+#[derive(crate::contract::Component)]
+#[component(container)]
+struct StatusHost {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    open: Bind<'static, bool>,
+}
+
+impl StatusHost {
+    fn new(overlay: Overlay) -> Self {
+        Self { common: Common::new(), props: ContainerProps::new().pad(Pad::None).mount(Mount::Layer(overlay)), open: Bind::given(true) }
+    }
+}
+
+impl Component for StatusHost {
+    const ROLE: Role = Role::None;
+    const OVERLAYS: bool = false;
+    type Style = StatusHostStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: StatusHostStyleKey) -> StatusHostStyle {
+        StatusHostStyle { metrics: Metrics::new() }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for StatusHost {
+    fn open(&mut self) -> Option<BindMut<'_, bool>> {
+        Some(self.open.reborrow())
     }
 }

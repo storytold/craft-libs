@@ -334,8 +334,22 @@ impl Overlay {
 
     /// A passive card at `edge` of `body`, placed as a toast is but with no focus: every pointer event passes through it.
     pub fn status(body: Rect, edge: Align2) -> Overlay {
-        let _ = (body, edge);
-        todo!("au.C27f")
+        let (side, align) = match (edge.x(), edge.y()) {
+            (egui::Align::Min, egui::Align::Center) => (Side::End, Align::Center),
+            (egui::Align::Max, egui::Align::Center) => (Side::Start, Align::Center),
+            (x, y) => {
+                let align = match x {
+                    egui::Align::Min => Align::Start,
+                    egui::Align::Center => Align::Center,
+                    egui::Align::Max => Align::End,
+                };
+                (if y == egui::Align::Min { Side::Below } else { Side::Above }, align)
+            }
+        };
+        let place = Place::anchored(Anchor::Corner(body, edge), side, align);
+        let mut overlay = Overlay::base(Rank::Toast, place, OverlayFit::ContentCapped(NOTE_SHARE), OwnerClass::PassivePopup, FocusPolicy::NONE);
+        overlay.dismiss = Dismiss::new().outside(Outside::Keep);
+        overlay
     }
 
     /// A floating panel or document window: a window-rank layer that is a pane of the app. F6 reaches it and Escape

@@ -1,4 +1,4 @@
-//! Display and status components: `Badge`, `Kbd`, `Progress`, `Spinner`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
+//! Display and status components: `Badge`, `Kbd`, `Progress`, `Spinner`, `StatusCard`, `TargetMark`, `Text`, `Icon`, `Picture` and `Divider`.
 //!
 //! None of them takes input or a Tab stop. A tooltip, or a label no text paints, gives the root a hover sense so the
 //! tooltip can show.
