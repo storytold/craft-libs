@@ -43,17 +43,14 @@ fn icon_links_leave_room_for_their_visible_labels() {
 
 #[trial]
 fn a_click_on_a_name_in_the_grab_bag_reports_its_profile() {
-    let links = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let shown = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
-        seen.borrow_mut().extend(shown.link);
+        let _ = AboutDialog::new(&INFO, &CREDITS).tab(Bind::given(AboutTab::Contributors)).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(fixture.by_role(Role::TABLE).is_empty(), "the tab opens on the grab bag");
     let bob = fixture.by_label("@bob").expect("the grab bag lists bob");
     fixture.click(&bob).idle(4);
-    assert_eq!(links.borrow().as_slice(), ["https://github.com/bob".to_owned()], "one click reports bob's profile");
+    assert!(matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://github.com/bob"), "one click opens bob's profile");
     let table = fixture.by_label("Table").expect("the View control offers Table");
     fixture.click(&table).idle(10);
     assert!(!fixture.by_role(Role::TABLE).is_empty(), "Table shows the contributors as a table");
@@ -67,11 +64,8 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
         .community(AboutLink::new("Chat", "https://chat.example"))
         .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
         .built_with("MIT");
-    let links = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&links);
     let mut fixture = Fixture::new(move |ui| {
-        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
-        seen.borrow_mut().extend(shown.link);
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Listed).show(ui);
     });
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(fixture.by_label("OK").is_none(), "no OK button");
@@ -85,7 +79,7 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert!(source.bottom() <= painted("MIT").top(), "the built-with line comes last");
     let website = fixture.by_label("Website").expect("the website link");
     fixture.click(&website).idle(4);
-    assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
+    assert!(matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://example.org"));
 }
 
 // The listed layout sets its three blocks apart, as WordCraft's About: the gap from the blurb to the first link and

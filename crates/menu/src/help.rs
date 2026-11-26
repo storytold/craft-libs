@@ -93,7 +93,7 @@ impl HelpLink {
 /// bar.menus.push(help.menu(&HelpLabels::default()));
 /// // When a click reports a command:
 /// # let command: craft_menu::CommandRef = "help.discord".into();
-/// if let Some(url) = help.url(&command) { /* ctx.open_url(egui::OpenUrl::new_tab(url)) */ }
+/// if let Some(url) = help.url(&command) { /* request_open(ctx, OpenRequest::Url { url: url.to_owned(), new_tab: true }) */ }
 /// ```
 ///
 /// Order: Help Center, Keyboard Shortcuts…, the app's links in the order given, Report an Issue…,

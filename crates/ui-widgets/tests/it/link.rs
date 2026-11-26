@@ -22,7 +22,6 @@ fn a_modified_click_opens_the_link_in_a_new_tab() {
     pointer::click(&mut frames, at, &mut show);
     frames.hold(Modifiers::COMMAND);
     pointer::click(&mut frames, at, &mut show);
-    // P3(platform-w6): pf.C11i: `opened` holds `OpenRequest`s; the trial reads the new-tab flag of the URL ones.
     let tabs: Vec<bool> = frames
         .opened()
         .iter()

@@ -8,6 +8,8 @@ use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput,
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::FrameInput;
 use craft_ui::runtime::keys;
+use craft_ui::runtime::open::{self, OpenRequest};
+use craft_ui::runtime::{frame as runtime_frame, measure};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::shell::DocumentWindow;
 use craft_ui::shell::embed::{self, CloseDecision};
@@ -73,6 +75,53 @@ fn an_app_with_its_own_frame_loop_hosts_a_dialog_and_reads_the_escape_no_compone
     assert_eq!(app.window_escapes, 0, "the dialog took its Escape");
     escape(&mut frames, &mut app);
     assert_eq!(app.window_escapes, 1, "the app reads the Escape no component took");
+}
+
+/// Requests from both passes survive together, while measuring records the skipped effect.
+#[trial]
+fn open_requests_from_two_passes_reach_the_output_once_in_order_and_a_measuring_pass_queues_none() {
+    let mut frames = Frames::uninstalled();
+    embed::install(&frames.ctx, install_spec(), &UiFonts::new(&I18nScripts)).expect("a fresh context takes the runtime");
+    embed::before_input(&frames.ctx, |_| FrameInput::new(RootEnv::default()));
+    let mut requests = Vec::new();
+    let mut effects = Vec::new();
+    frames.frame_without_input(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        let pass = ctx.current_pass_index();
+        open::request_open(ctx, OpenRequest::Url { url: pass.to_string(), new_tab: true });
+        if pass == 0 {
+            ctx.request_discard("exercise both passes");
+        } else {
+            measure::run(ctx, || open::request_open(ctx, OpenRequest::Url { url: "measured".into(), new_tab: true }));
+            effects = measure::take_effects(ctx);
+            requests = runtime_frame::take_output(ctx).opened;
+            assert!(runtime_frame::take_output(ctx).opened.is_empty());
+        }
+    });
+    assert_eq!(requests, [OpenRequest::Url { url: "0".into(), new_tab: true }, OpenRequest::Url { url: "1".into(), new_tab: true }]);
+    assert!(effects.contains(&"open_url"));
+}
+
+/// A missing path fails before reveal attempts D-Bus or starts an opener; the worker wakes the host.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn a_reveal_of_a_missing_path_comes_back_in_open_failures() {
+    let mut frames = Frames::uninstalled();
+    embed::install(&frames.ctx, install_spec(), &UiFonts::new(&I18nScripts)).expect("a fresh context takes the runtime");
+    let path = std::env::temp_dir().join(format!("craft-missing-reveal-{}", std::process::id())).join("missing");
+    let request = OpenRequest::Reveal(path);
+    let (wake, repaint) = std::sync::mpsc::channel();
+    frames.ctx.set_request_repaint_callback(move |_| {
+        let _ = wake.send(());
+    });
+    open::run(&frames.ctx, &request).expect("the worker starts");
+    repaint.recv_timeout(std::time::Duration::from_secs(5)).expect("the reveal worker requests a repaint");
+    let mut failures = Vec::new();
+    embed::before_input(&frames.ctx, |output| {
+        failures.extend(output.open_failures);
+        FrameInput::new(RootEnv::default())
+    });
+    assert!(matches!(failures.as_slice(), [(failed, error)] if failed == &request && !error.is_empty()));
 }
 
 /// A `FrameInput` installed via `embed::before_input` survives `Windows::frame` and reaches a child viewport pass.

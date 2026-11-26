@@ -538,6 +538,18 @@ pub fn refuse(ctx: &Context) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.refused = true);
 }
 
+pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.opened.push(request));
+}
+
+pub(crate) fn push_open_failure(ctx: &Context, request: crate::runtime::open::OpenRequest, error: String) {
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.open_failures.push((request, error)));
+}
+
+pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenRequest> {
+    pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output.opened))
+}
+
 /// Everything accumulated since the last call, across passes and discarded passes.
 pub fn take_output(ctx: &Context) -> FrameOutput {
     let mut output = pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output));

@@ -23,15 +23,59 @@ pub enum OpenRequest {
 
 /// Appends the request to the frame output (`FrameOutput::opened`); the host gets it once, at the next `take_output`.
 /// A measuring pass queues nothing.
-// owed by platform-w6: pf.C11b (the pilot app batch reaches it; platform-w6 writes the behaviour)
 pub fn request_open(ctx: &Context, request: OpenRequest) {
-    let _ = (ctx, request);
+    if crate::runtime::measure::effect(ctx, "open_url") {
+        crate::runtime::frame::push_opened(ctx, request);
+    }
 }
 
 /// The one runner: opens the request through the platform. A late failure of a `Reveal` is pushed into
 /// `FrameOutput::open_failures`; an immediate failure is the returned `Err`.
-// owed by platform-w6: pf.C11c (the pilot app batch reaches it; platform-w6 writes the behaviour)
 pub fn run(ctx: &Context, request: &OpenRequest) -> Result<(), String> {
-    let _ = (ctx, request);
-    Err("opening is not available yet".to_owned())
+    match request {
+        OpenRequest::Url { url, new_tab } => {
+            #[cfg(target_arch = "wasm32")]
+            if !new_tab {
+                ctx.open_url(egui::OpenUrl::same_tab(url));
+                return Ok(());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = (ctx, new_tab);
+            craft_platform::open::open_external(url)
+        }
+        OpenRequest::File(path) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                craft_platform::open::open_file(path)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = path;
+                Err("Opening files is unavailable on this platform".to_owned())
+            }
+        }
+        OpenRequest::Reveal(path) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let ctx = ctx.clone();
+                let request = request.clone();
+                let path = path.clone();
+                std::thread::Builder::new()
+                    .name("reveal".to_owned())
+                    .spawn(move || {
+                        if let Err(error) = craft_platform::open::reveal(&path) {
+                            crate::runtime::frame::push_open_failure(&ctx, request, error);
+                            ctx.request_repaint();
+                        }
+                    })
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = path;
+                Err("Revealing files is unavailable on this platform".to_owned())
+            }
+        }
+    }
 }

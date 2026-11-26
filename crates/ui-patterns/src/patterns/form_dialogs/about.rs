@@ -214,9 +214,6 @@ pub struct AboutOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
-    /// The URL of the link, the community button or the contributor activated in this pass. The dialog never opens
-    /// it: the app does.
-    pub link: Option<String>,
 }
 
 impl Outcome for AboutOutput {
@@ -233,17 +230,16 @@ impl Outcome for AboutOutput {
 ///   centred, then "Part of" with the suite's logo when it has one, the built-with line faint; or, with
 ///   [`AboutLayout::Listed`], the name, version, blurb and links one to a line, and Close for OK.
 /// - **Contributors.** Show (Username, Display name, Real name), Sort (the list, with a button to reverse) and View
-///   (Grab bag or Table). The grab bag flows the names as links: a click reports the contributor's profile URL as the
-///   link (nothing for one without a profile), and the link's tooltip is the summary. The table has every figure; a
-///   header press sorts by its column, activating a row (Enter or a double click) reports the profile URL, and the
+///   (Grab bag or Table). The grab bag flows the names as links to contributor profiles, when available, and the
+///   link's tooltip is the summary. The table has every figure; a
+///   header press sorts by its column, activating a row (Enter or a double click) opens the profile URL, and the
 ///   row's tooltip is the summary.
 /// - **Models.** A table of the credited models with their commits, share of all commits and lines.
 /// - **App tabs.** The app's own [`AboutAppTab`]s ([`app_tabs`](AboutDialog::app_tabs)) follow Models, each body in a
 ///   vertically scrolling stack.
 ///
 /// The name mode, the sort order and the view are kept in the dialog's container while it is open, and so is the tab
-/// unless [`tab`](AboutDialog::tab) binds it. Links are reported
-/// in [`AboutOutput::link`] and never opened from here. Enter and Escape close the dialog.
+/// unless [`tab`](AboutDialog::tab) binds it. The dialog opens its links. Enter and Escape close the dialog.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct AboutDialog<'a> {
@@ -284,7 +280,6 @@ impl<'a> AboutDialog<'a> {
 
         let mut tab = tab;
         let view = RefCell::new(View::default());
-        let link = RefCell::new(None);
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
             AboutLayout::Listed => words.close.clone(),
@@ -314,13 +309,13 @@ impl<'a> AboutDialog<'a> {
                     _ => None,
                 };
                 match (tab, app) {
-                    (AboutTab::Contributors, _) => shown.contributors(ui, &view, &link),
+                    (AboutTab::Contributors, _) => shown.contributors(ui, &view),
                     (AboutTab::Models, _) => shown.models(ui),
                     (AboutTab::App(_), Some(app)) => {
                         Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| (app.body)(ui));
                     }
                     // An app tab past the given ones shows About.
-                    _ => shown.about(ui, &link),
+                    _ => shown.about(ui),
                 }
             });
             let picked = view.borrow().tab;
@@ -333,7 +328,7 @@ impl<'a> AboutDialog<'a> {
             *cx.memory::<View>() = view.borrow().clone();
         });
         let DialogOutput { response, closed, .. } = shown_dialog.output;
-        AboutOutput { response, closed, link: link.into_inner() }
+        AboutOutput { response, closed }
     }
 }
 
@@ -344,6 +339,10 @@ struct Shown<'s> {
     info: &'s AboutInfo,
     credits: &'s Credits,
     layout: AboutLayout,
+}
+
+fn open_link(ui: &Ui, url: &str) {
+    craft_ui::runtime::open::request_open(ui.ctx(), craft_ui::runtime::open::OpenRequest::Url { url: url.to_owned(), new_tab: true });
 }
 
 impl Shown<'_> {
@@ -379,7 +378,7 @@ impl Shown<'_> {
     }
 
     /// The About tab, laid out as [`AboutLayout`] says.
-    fn about(&self, ui: &mut Ui, link: &RefCell<Option<String>>) {
+    fn about(&self, ui: &mut Ui) {
         let (words, info) = (self.words, self.info);
         if self.layout == AboutLayout::Listed {
             // Three blocks set apart by the item gap, as WordCraft's About spaced them: the name, version and blurb; the
@@ -393,7 +392,7 @@ impl Shown<'_> {
                 Stack::new().show(ui, |ui, _| {
                     for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
                         if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
-                            *link.borrow_mut() = Some(item.url.clone());
+                            open_link(ui, &item.url);
                         }
                     }
                 });
@@ -418,7 +417,7 @@ impl Shown<'_> {
             if let Some(community) = &info.community {
                 Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
                     if clicked(&Button::new(community.label.clone()).variant(Variant::PRIMARY).id_salt("community").show(ui)) {
-                        *link.borrow_mut() = Some(community.url.clone());
+                        open_link(ui, &community.url);
                     }
                 });
             }
@@ -435,7 +434,7 @@ impl Shown<'_> {
                             clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui))
                         };
                         if activated {
-                            *link.borrow_mut() = Some(item.url.clone());
+                            open_link(ui, &item.url);
                         }
                     }
                 });
@@ -451,7 +450,7 @@ impl Shown<'_> {
     }
 
     /// The Contributors tab: the controls, the counts line and the table.
-    fn contributors(&self, ui: &mut Ui, view: &RefCell<View>, link: &RefCell<Option<String>>) {
+    fn contributors(&self, ui: &mut Ui, view: &RefCell<View>) {
         let (words, writer) = (self.words, self.writer);
         let list: &[Contributor] = &self.credits.contributors;
         let mut work = view.borrow().clone();
@@ -497,8 +496,8 @@ impl Shown<'_> {
                             let contributor = &list[at];
                             let name =
                                 Link::new(contributor.name(mode).into_owned()).tooltip(writer.summary(contributor)).id_salt(("name", at)).show(ui);
-                            if clicked(&name) {
-                                *link.borrow_mut() = contributor.profile.as_deref().map(str::to_owned);
+                            if clicked(&name) && let Some(url) = contributor.profile.as_deref() {
+                                open_link(ui, url);
                             }
                         }
                     });
@@ -546,7 +545,9 @@ impl Shown<'_> {
                         }
                     }
                     CollectionEvent::Activate(at) => {
-                        *link.borrow_mut() = list.get(at).and_then(|contributor| contributor.profile.as_deref()).map(str::to_owned);
+                        if let Some(url) = list.get(at).and_then(|contributor| contributor.profile.as_deref()) {
+                            open_link(ui, url);
+                        }
                     }
                     _ => {}
                 }
@@ -589,20 +590,17 @@ impl Shown<'_> {
     }
 }
 
-/// An [`AboutDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, with the app's info and credits. A link the
-/// user activates waits in [`take_link`](HostedAbout::take_link) until the app opens it; the dialog answers `Ok(())`
-/// when it closes.
+/// An [`AboutDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, with the app's info and credits. The dialog
+/// answers `Ok(())` when it closes.
 ///
 /// ```ignore
 /// host.open(HostedAbout::new(info, credits));
-/// // each pass: if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) { open_url(url) }
 /// ```
 pub struct HostedAbout {
     id: DialogId,
     info: AboutInfo,
     credits: Credits,
     tab: AboutTab,
-    link: Option<String>,
     open: bool,
     app_tabs: Vec<AboutAppTab>,
     layout: AboutLayout,
@@ -618,7 +616,6 @@ impl HostedAbout {
             info,
             credits,
             tab: AboutTab::default(),
-            link: None,
             open: true,
             app_tabs: Vec::new(),
             layout: AboutLayout::default(),
@@ -646,11 +643,6 @@ impl HostedAbout {
     pub fn layout(mut self, layout: AboutLayout) -> Self {
         self.layout = layout;
         self
-    }
-
-    /// The URL of the link the user activated since the last call, once. The app opens it.
-    pub fn take_link(&mut self) -> Option<String> {
-        self.link.take()
     }
 }
 
@@ -720,9 +712,6 @@ impl StackDialog for HostedAbout {
         #[cfg(feature = "testing")]
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);
-        }
-        if let Some(link) = shown.link {
-            self.link = Some(link);
         }
         shown.closed.map(|_| DialogResult::Ok(()))
     }

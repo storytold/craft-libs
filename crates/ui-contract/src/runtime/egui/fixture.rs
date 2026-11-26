@@ -333,19 +333,7 @@ pub(crate) fn run_frame(
         .iter()
         .filter_map(|command| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None })
         .collect();
-    let opened = output
-        .platform_output
-        .commands
-        .iter()
-        // P3(platform-w6): pf.C11i
-        .filter_map(|command| {
-            if let egui::OutputCommand::OpenUrl(open) = command {
-                Some(crate::runtime::open::OpenRequest::Url { url: open.url.clone(), new_tab: open.new_tab })
-            } else {
-                None
-            }
-        })
-        .collect();
+    let opened = crate::runtime::frame::take_opened(ctx);
     FrameResult {
         closed,
         copied,
