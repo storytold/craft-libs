@@ -967,6 +967,16 @@ impl<'a> ClipLane<'a> {
     /// and reports [`unlinked`](ClipLaneEvents::unlinked)); Esc restores the selection it started from.
     fn run_marquee<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         let press = cx.part_if_declared(BACKDROP).map(|result| result.press);
+        if let Some(phase) = press.map(|press| press.phase)
+            && matches!(phase, PressPhase::DragStart { .. })
+            && std::thread::current().name().is_some_and(|n| n.contains("the_box_selects"))
+        {
+            eprintln!(
+                "DIAG the_box_selects_captions_it_touches: lane backdrop {phase:?} sweeps={} clip_at_start={:?}",
+                self.tool.sweeps(),
+                phase.start().and_then(|start| geometry.clip_at(start.origin.x))
+            );
+        }
         match press.map(|press| press.phase) {
             Some(PressPhase::DragStart { start, pos, .. })
                 if start.button == PointerButton::Primary && self.tool.sweeps() && geometry.clip_at(start.origin.x).is_none() =>
@@ -1123,17 +1133,6 @@ impl<'a> ClipLane<'a> {
                 let Some(body) = geometry.body(clip) else { continue };
                 let name_color = cx.resolve_part(CLIP.at(clip.id.0), &look.name);
                 let room = Rect::from_min_max(pos2(body.left() + look.pad, body.top() + look.pad), pos2(body.right() - look.pad, body.bottom()));
-                {
-                    // what a clip's name is given and how much room it has (each change printed once)
-                    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-                    let line = format!("clip {} name={:?} room={:.0}", clip.id.0, clip.name, room.width());
-                    if let Ok(mut last) = LAST.lock()
-                        && *last != line
-                    {
-                        eprintln!("DIAG the_name_toggles_hide_the_clip_names_of_video_or_audio_tracks: {line}");
-                        *last = line;
-                    }
-                }
                 if room.width() > 0.0 {
                     draw.text(room, &TextRun::new(clip.name).role(TypeRole::Caption).color(name_color).elide());
                 }
