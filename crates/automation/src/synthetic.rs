@@ -30,7 +30,7 @@
 use std::path::PathBuf;
 
 use craft_behavior::PointerButton;
-use craft_keymap::{Key, Mods};
+use craft_keymap::{Chord, Key, Mods};
 use craft_ui::runtime::windows::{Released, WindowHost};
 use egui::{Pos2, Vec2, ViewportId, pos2, vec2};
 use serde_json::Value;
@@ -346,7 +346,7 @@ impl Wheel {
     }
 }
 
-/// A validated `ui.key`: a key name (`Enter`, `A`, `F5`) with modifiers.
+/// A validated `ui.key`: a key name (`Enter`, `A`, `F5`) or chord text (`Cmd+K`, `Shift+Tab`) with modifiers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KeyPress {
@@ -359,13 +359,22 @@ pub struct KeyPress {
 }
 
 impl KeyPress {
-    /// `{key, hold?, modifiers?, shift?, alt?, command?, ctrl?}`, no other fields. A missing key is
-    /// ``"missing `key`"``.
+    /// `{key, hold?, modifiers?, shift?, alt?, command?, ctrl?}`, no other fields. `key` is chord text as
+    /// `Chord::parse` reads it (a bare key name is a chord with no modifiers); its modifiers add to the modifier
+    /// fields. A missing key is ``"missing `key`"``, text that is no chord is the parse error.
     pub fn from_params(params: &Value) -> Result<Self, String> {
         let p = Params(params).only(None, &["key", "hold", "modifiers", "shift", "alt", "command", "ctrl"])?;
         let p = Params(&p);
-        let Some(key) = key(&p)? else { return Err("missing `key`".into()) };
-        Ok(Self { key, mods: p.modifiers(&KEY_MODIFIERS)?, hold: p.bool_field("hold")?.unwrap_or(false) })
+        let Some(text) = p.choice("key", "key", &[])? else { return Err("missing `key`".into()) };
+        let chord = Chord::parse(text).map_err(|e| e.to_string())?;
+        let fields = p.modifiers(&KEY_MODIFIERS)?;
+        let mods = Mods {
+            cmd: chord.mods.cmd || fields.cmd,
+            ctrl: chord.mods.ctrl || fields.ctrl,
+            alt: chord.mods.alt || fields.alt,
+            shift: chord.mods.shift || fields.shift,
+        };
+        Ok(Self { key: chord.key, mods, hold: p.bool_field("hold")?.unwrap_or(false) })
     }
 
     /// Queues the key pressed with its modifiers held, and released unless held, in `viewport`.
