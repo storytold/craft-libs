@@ -1248,9 +1248,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let panels = &panels;
             let words = &words;
             let GroupParts { titles, hosted, states } = parts_of();
-            let (place, menu_key) = {
+            let (place, menu_key, panel_key) = {
                 let host = panels.borrow();
-                (host.header_place(members, at), host.menu_key(&members[at]))
+                (host.header_place(members, at), host.menu_key(&members[at]), host.panel_key(&members[at]))
             };
             let mut group = DockGroup::new(anchor.clone(), titles.clone(), PanelKey::of(&members[at]))
                 .extra(move |ui, body| scene.hosted(&members[at], HostPart::Header, ui, |ui| panels.borrow_mut().group_header(members, at, ui, body)))
@@ -1268,6 +1268,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .command_states(states.clone());
             if look.in_window {
                 group = group.in_window();
+            }
+            if let Some(key) = panel_key {
+                group = group.automation_key(key);
             }
             let spec = scene.spec(&members[at]);
             if minimized {

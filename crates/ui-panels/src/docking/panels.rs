@@ -121,6 +121,12 @@ pub trait DockPanels<P> {
         None
     }
 
+    /// The script name the host gives the access node of the group whose shown panel is `panel` (a docked group or
+    /// a floating window's), so a script finds the panel while it is in front; the default has none.
+    fn panel_key(&self, _panel: &P) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
     /// Where the host's `group_header` items sit in the header of the group holding `panels`, whose tab `active` is
     /// selected: `Start` (the default) before the tab strip, `End` after it.
     fn header_place(&self, _panels: &[P], _active: usize) -> HeaderPlace {
