@@ -10,7 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
@@ -330,11 +330,12 @@ impl Component for Button<'_> {
             let pad = &cx.tokens.space.pad;
             style.text.role = TypeRole::BodyLarge;
             style.metrics.padding = Insets::new(pad.roomy, pad.roomy, pad.segment, pad.segment);
-            // A side menu stands on the brand surface: its names and icons read in the ink of strong fills, a disabled
-            // page's dimmed, and its bands are that ink laid thinly over the brand colour (hover lighter than the page
-            // shown), not the panel's state fills, which painted a light band with dark text over the rail. The row of
-            // the page shown (`selected`) keeps its band, so the menu marks where the page is.
-            let ink = cx.tokens.color.text.on_strong;
+            // Translucent ink bands keep the rail's surface visible in every state.
+            let ink = match cx.surface_ink {
+                Ink::OnDark => cx.tokens.color.text.on_strong,
+                Ink::Accent => cx.tokens.color.accent.text,
+                _ => cx.tokens.color.text.normal,
+            };
             let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
             let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
             style.text.color = text.clone();

@@ -1,6 +1,7 @@
 //! Stories of `AppShell` and `ShellRegion`.
 
-use super::{AppShell, ShellRegion};
+use super::{AppShell, PageKind, ShellRegion};
+use crate::buttons::Button;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::Dialog;
@@ -221,12 +222,37 @@ fn app_shell_options_floating(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 
 /// A button opens a page below the title.
 #[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
-fn app_shell_page_below_title(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("sh.F14")
+fn app_shell_page_below_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    page_kind_story(ui, data, PageKind::BelowTitle)
 }
 
 /// A shown presentation page holds the window in full screen until hidden.
 #[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
-fn app_shell_presentation_page(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("ss.F1")
+fn app_shell_presentation_page(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    page_kind_story(ui, data, PageKind::Presentation)
+}
+
+fn page_kind_story(ui: &mut Ui, data: &mut StoryData, kind: PageKind) -> StoryOutput {
+    let room = stage(ui);
+    let mut open = *data.value("page-open", false);
+    let shown = open;
+    let out = AppShell::embedded(WindowKey::new(format!("{kind:?}")))
+        .title_bar(|ui, _, _| {
+            Text::new("Title").show(ui);
+        })
+        .body(|ui, _, open: &mut bool| {
+            if crate::contract::clicked(&Button::new("Open page").show(ui).response) {
+                *open = true;
+            }
+        })
+        .page(shown, CommandScope::APP, |ui, _, open| {
+            Text::new("Page").show(ui);
+            if crate::contract::clicked(&Button::new("Back").show(ui).response) {
+                *open = false;
+            }
+        })
+        .page_kind(kind)
+        .show_at(ui, room, &mut open);
+    *data.value("page-open", false) = open;
+    out.into()
 }

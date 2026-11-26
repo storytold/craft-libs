@@ -186,7 +186,7 @@ impl<'a> CommandPalette<'a> {
             entries,
             index,
             open,
-            state: None, // P3(shell-w2): sh.F18
+            state: None,
             uses: None,
             recents: Bind::kept(),
             face: PaletteFace::default(),
@@ -198,9 +198,9 @@ impl<'a> CommandPalette<'a> {
 
     /// Uses the bound state as the palette's query and selection authority, read and written each pass.
     /// Without this binding, the palette keeps its own state.
-    pub fn state(self, state: Bind<'a, PaletteState>) -> Self {
-        let _ = (self.state, state);
-        todo!("sh.F18")
+    pub fn state(mut self, state: Bind<'a, PaletteState>) -> Self {
+        self.state = Some(state);
+        self
     }
 
     /// Puts `command` first in `recents`, once, keeping the newest `RECENT_KEPT`.
@@ -219,7 +219,9 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_dialog(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, open, uses, mut recents, placeholder, suggested, fallback, .. } = self;
+        let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, .. } = self;
+        let bound = RefCell::new(state);
+        let shared = RefCell::new(None::<PaletteState>);
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -246,10 +248,18 @@ impl<'a> CommandPalette<'a> {
                 // its id across a close, so each opening starts a fresh session in the header, the first region.
                 Stack::new()
                     .header(|ui, stack| {
+                        let incoming = bound
+                            .borrow_mut()
+                            .as_mut()
+                            .map(|bind| bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default());
                         let state = stack.memory::<Session>();
-                        if opening {
+                        if opening && bound.borrow().is_none() {
                             *state = Session::default();
                         }
+                        if let Some(incoming) = &incoming {
+                            state.query.clone_from(&incoming.query);
+                        }
+                        *shared.borrow_mut() = incoming;
                         TextField::search(words.palette_search.clone(), Bind::bound(&mut state.query))
                             .placeholder(hint.clone())
                             .drives(list_id)
@@ -286,9 +296,13 @@ impl<'a> CommandPalette<'a> {
                             fill: true,
                             callout: Some(palette_rect),
                         };
-                        let (picks, said) = show_rows(ui, &input, state, &cx.env);
+                        let before = shared.borrow().clone();
+                        let (picks, said) = show_rows(ui, &input, state, &cx.env, shared.borrow_mut().as_mut());
                         chosen = picks;
                         *status.borrow_mut() = said;
+                        if let (Some(bind), Some(before), Some(after)) = (bound.borrow_mut().as_mut(), before, shared.borrow().clone()) {
+                            write_state(bind, stack, &label, before, after);
+                        }
                     });
                 conclude(cx, &ctx, &chosen, &label, recent, &mut recents);
             });
@@ -297,7 +311,7 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, mut open, uses, mut recents, placeholder, suggested, fallback, .. } = self;
+        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, placeholder, suggested, fallback, .. } = self;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -332,11 +346,19 @@ impl<'a> CommandPalette<'a> {
             // The container's memory is kept by its id across a close, so each opening starts a fresh session: an
             // empty query and no active row.
             Row::new().show(ui, |ui, inner| {
+                let mut shared =
+                    bound.as_mut().map(|bind| bind.reborrow().read(inner).and_then(|value| value.same().cloned()).unwrap_or_default());
+                let before = shared.clone();
                 if opening {
-                    *inner.memory::<Session>() = Session::default();
+                    if bound.is_none() {
+                        *inner.memory::<Session>() = Session::default();
+                    }
                     focus::request(&ctx, FocusTarget::Id(field_id));
                 }
                 let session = inner.memory::<Session>();
+                if let Some(shared) = &shared {
+                    session.query.clone_from(&shared.query);
+                }
                 let field =
                     TextField::search(label.clone(), Bind::bound(&mut session.query)).placeholder(face_hint.clone()).id(field_id).show(ui).response;
                 let popup = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id).show(ui, |ui, popup| {
@@ -354,10 +376,18 @@ impl<'a> CommandPalette<'a> {
                         fill: false,
                         callout: None,
                     };
-                    chosen = show_rows(ui, &input, session, &popup.env).0;
+                    chosen = show_rows(ui, &input, session, &popup.env, shared.as_mut()).0;
                     conclude(popup, &ctx, &chosen, &label, recent, &mut recents);
                 });
                 closed = popup.output.closed;
+                // Escape can clear and close the field before the popup body runs.
+                if let Some(shared) = shared.as_mut().filter(|shared| shared.query != session.query) {
+                    shared.query.clone_from(&session.query);
+                    shared.selected = None;
+                }
+                if let (Some(bind), Some(before), Some(after)) = (bound.as_mut(), before, shared) {
+                    write_state(bind, inner, &label, before, after);
+                }
             });
         });
         PaletteOutput { response: shown.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
@@ -399,12 +429,24 @@ fn recent_of(recents: &mut Bind<'_, Vec<CommandRef>>, cx: &mut BodyCx<'_>) -> Ve
     recents.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default()
 }
 
+fn write_state(bind: &mut Bind<'_, PaletteState>, cx: &mut BodyCx<'_>, label: &Label, before: PaletteState, after: PaletteState) {
+    if before != after {
+        let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None));
+    }
+}
+
 /// Shows the list of `state`'s query and reports what the user picked in it, and what the dialog's footer says.
-fn show_rows(ui: &mut Ui, input: &RowsInput<'_>, state: &mut Session, env: &crate::runtime::env::EnvView<'_>) -> (Chosen, Status) {
+fn show_rows(
+    ui: &mut Ui,
+    input: &RowsInput<'_>,
+    state: &mut Session,
+    env: &crate::runtime::env::EnvView<'_>,
+    bound: Option<&mut PaletteState>,
+) -> (Chosen, Status) {
     let found = state.query.trim().to_owned();
     let stamp = stamp_of(&state.query);
     // A new query lists from the top; under the same one the active result keeps its row.
-    let active_before = match state.selection.lead {
+    let active_before = match state.selection.lead.filter(|_| bound.is_none()) {
         Some(Line::Entry(at)) if state.stamp == stamp => Some(at),
         _ => None,
     };
@@ -416,6 +458,12 @@ fn show_rows(ui: &mut Ui, input: &RowsInput<'_>, state: &mut Session, env: &crat
     // says why, rather than Enter running the next match.
     if fresh {
         state.selection.lead = listed.keys.iter().copied().find(|key| matches!(key, Line::Entry(_)));
+    }
+    // For [Heading, Entry(A), Entry(B), Separator, Fallback], host indices 0, 1, 2
+    // name A, B, Fallback. Disabled commands stay navigable so their refusal can be explained.
+    if let Some(bound) = bound.as_ref().filter(|bound| bound.query == state.query) {
+        state.selection = Selection::default();
+        state.selection.lead = bound.selected.and_then(|at| listed.navigable().nth(at));
     }
     let heading = input.suggested.map(|(label, _)| env.resolve(label).as_str().to_owned()).unwrap_or_default();
     let fallback_text = input.fallback.map(|template| template.fill(&[("text", found.as_str())])).unwrap_or_default();
@@ -448,6 +496,10 @@ fn show_rows(ui: &mut Ui, input: &RowsInput<'_>, state: &mut Session, env: &crat
         announce(input.ctx, input.words.palette_results.text(n, &env.format().integer(n)), Politeness::Polite);
     }
     state.announced = Some(results);
+    if let Some(bound) = bound {
+        bound.query.clone_from(&state.query);
+        bound.selected = state.selection.lead.and_then(|lead| listed.navigable().position(|key| key == lead));
+    }
     (chosen, status)
 }
 
@@ -516,6 +568,9 @@ struct Listing {
 }
 
 impl Listing {
+    fn navigable(&self) -> impl Iterator<Item = Line> + '_ {
+        self.keys.iter().copied().filter(|key| matches!(key, Line::Entry(_) | Line::Fallback))
+    }
     /// The commands listed: every row but the heading and the fallback.
     fn results(&self) -> usize {
         self.keys.iter().filter(|key| matches!(key, Line::Entry(_))).count()

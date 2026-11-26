@@ -32,9 +32,29 @@ pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusReq
 
 /// Consumes one keyboard, request or opening arrival at the focused own stop.
 /// Measurement and held, pointer or removal focus do not consume an arrival.
+/// Each pass starts with no event; navigation and requests emit only in the pass that receives them.
 pub fn take_own_arrival(ctx: &Context, id: Id) -> bool {
-    let _ = (ctx, id);
-    todo!("sh.F15")
+    if !crate::runtime::measure::effect(ctx, "focus::take_own_arrival") || !crate::runtime::frame::in_pass(ctx) {
+        return false;
+    }
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    if focused_stop(ctx) != Some((id, None)) {
+        return false;
+    }
+    with(ctx, |state| {
+        if state.own_arrival == Some((id, None)) {
+            state.own_arrival = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// Whether every live draft in the dialog scope parses.
+pub fn drafts_parse(ctx: &Context, scope: Id) -> bool {
+    // PLAN: assumed crate::contract::text::drafts_parse(ctx: &Context, scope: Id) -> bool (dialogs-w1)
+    crate::contract::text::drafts_parse(ctx, scope)
 }
 
 /// The shape the focus ring takes around a part.
@@ -201,6 +221,8 @@ pub(crate) struct State {
     /// The stop focus last moved onto, the frame whose passes see the move, and what moved it there. It stays until focus
     /// moves again: while the stop keeps the focus, it is how the stop got it (`origin`).
     pub(super) arrived: Option<(u64, StopKey, FocusOrigin)>,
+    /// The unconsumed arrival event of this pass, separate from the held origin and frame facts.
+    pub(super) own_arrival: Option<StopKey>,
     /// How many of egui's focus candidates of the running pass (`Memory::focus_candidates`) `take_app_widgets` has
     /// read.
     pub(super) candidates_seen: usize,
@@ -1118,6 +1140,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
+        state.own_arrival = None;
         state.awaited = None;
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);

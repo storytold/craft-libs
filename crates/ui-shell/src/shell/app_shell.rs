@@ -385,6 +385,7 @@ impl Outcome for AppShellOutput {
 /// - **Screen mode.** The `screen_mode` binding holds the window's mode. The window's `screenMode.*` commands
 ///   (F and Shift+F cycle) change it, and a change to or from full screen is carried out through `WindowHost::act`.
 ///   In `FullScreen` no slot shows but those built with [`Slot::reveal`], during a reveal.
+///   A presentation page holds full screen without writing the binding.
 /// - **Reveal.** In body-only mode Tab (or the `window.toggle_panels` command) shows the revealing slots until the next
 ///   Tab; the pointer at the top, start or end edge shows that edge's slots, unless a button is held or a popup is
 ///   open or `edge_reveal` is off. Revealed slots cover the body and leave its rect as it is. A screen-mode change ends
@@ -461,6 +462,7 @@ pub struct AppShell<'a, S> {
     body: Option<SlotBody<'a, S>>,
     /// The full-window page and its command scope, set while it shows.
     page: Option<(CommandScope, SlotBody<'a, S>)>,
+    page_kind: PageKind,
 }
 
 impl<'a, S> AppShell<'a, S> {
@@ -486,6 +488,7 @@ impl<'a, S> AppShell<'a, S> {
             place: Bind::kept(),
             body: None,
             page: None,
+            page_kind: PageKind::default(),
         }
     }
 
@@ -574,9 +577,9 @@ impl<'a, S> AppShell<'a, S> {
     }
 
     /// Sets the shown page's kind; a page below the title keeps its title slot and skips the page band.
-    pub fn page_kind(self, kind: PageKind) -> Self {
-        let _ = kind;
-        todo!("sh.F6")
+    pub fn page_kind(mut self, kind: PageKind) -> Self {
+        self.page_kind = kind;
+        self
     }
 
     /// A slot at the reading end, inside the ones added before it.
@@ -623,6 +626,7 @@ impl<'a, S> AppShell<'a, S> {
             slots,
             mut body,
             mut page,
+            page_kind,
         } = self;
         let embedded = embedded || content_room.is_some();
         if let Some(title) = window_title
@@ -660,7 +664,8 @@ impl<'a, S> AppShell<'a, S> {
             let mut kept = cx.keep::<ShellState>().clone();
 
             let name: Arc<str> = words.screen_mode.as_str().into();
-            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), !embedded, mode_set, None); // P3(shell-w2): ss.F2
+            let held_mode = page.as_ref().filter(|_| page_kind == PageKind::Presentation).map(|_| ScreenMode::FullScreen);
+            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), !embedded, mode_set, held_mode);
             if changed {
                 kept.reveal.clear();
             }
@@ -674,6 +679,7 @@ impl<'a, S> AppShell<'a, S> {
             }
             // A page takes no part in the reveal: the toggles are taken, so they are not replayed once it closes.
             let paged = page.is_some();
+            let covers_title = paged && page_kind != PageKind::BelowTitle;
             let toggles = take_chrome_toggles(&ctx, viewport, &window);
             if !paged {
                 kept.reveal.apply(&toggles, host_only, allow_reveal);
@@ -691,7 +697,12 @@ impl<'a, S> AppShell<'a, S> {
             let plan = |is_dropped: bool| {
                 let visible: Vec<bool> = slots
                     .iter()
-                    .map(|placed| !bare && !paged && kept.reveal.shows(&placed.slot, placed.edge, only, allow_reveal, mode, is_dropped))
+                    .map(|placed| {
+                        !bare
+                            && !covers_title
+                            && (!paged || placed.title)
+                            && kept.reveal.shows(&placed.slot, placed.edge, only, allow_reveal, mode, is_dropped)
+                    })
                     .collect();
                 let claims: Vec<Claim> = slots
                     .iter()
@@ -702,7 +713,7 @@ impl<'a, S> AppShell<'a, S> {
                         key: placed.slot.key(),
                         edge: placed.edge,
                         extent: placed.extent(&tokens, &kept.measured),
-                        overlay: covers(&placed.slot, only),
+                        overlay: !paged && covers(&placed.slot, only),
                     })
                     .collect();
                 let regions = layout(cx.rect, &claims, rtl);
@@ -732,7 +743,7 @@ impl<'a, S> AppShell<'a, S> {
 
             // A pass with no title bar has no move band: the OS moves the window from nowhere in it. A page's band is
             // the move band of its pass, and a modal over the page keeps it through the window's caption regions.
-            if !embedded && !paged && !slots.iter().zip(&visible).any(|(placed, shown)| placed.title && *shown) {
+            if !embedded && !covers_title && !slots.iter().zip(&visible).any(|(placed, shown)| placed.title && *shown) {
                 super::title_bar::set_window_movable(&ctx, false);
             }
 
@@ -758,7 +769,7 @@ impl<'a, S> AppShell<'a, S> {
             for edge in [RevealEdge::Top, RevealEdge::Start, RevealEdge::End] {
                 shell = shell.with_edge_reveal(edge, kept.reveal.edge(edge));
             }
-            if paged {
+            if covers_title {
                 shell = shell.with_page_band(super::title_bar::page_band_room(cx, &tokens, cx.rect, !embedded));
             }
             // Popups stay above every bottom slot the pass shows, the covering ones included: they are painted there.
@@ -795,27 +806,11 @@ impl<'a, S> AppShell<'a, S> {
                 if unseen && !ui.is_sizing_pass() {
                     return;
                 }
-                if let Some((scope, SlotBody(page))) = page.as_mut() {
-                    let pane = ShellPane::new("page");
-                    let pane = if content_room.is_some() { pane.at_content_extent(regions.body) } else { pane.at(regions.body) };
-                    let mut region = ShellRegion::pane(pane).label(body_label.clone());
-                    region.props = region.props.command_scope(*scope);
-                    let shown = region.show(ui, |ui, bcx| page(ui, bcx, app));
-                    // With nothing focused the page takes keys beside the window's, as a modal's root does; the window's
-                    // shell record stays.
-                    // PLAN: assumed `commands::note_page_root(ctx: &Context, viewport: ViewportId, id: Id)` (chrome-w6)
-                    crate::runtime::commands::note_page_root(&ctx, viewport, shown.output.response.id);
-                    PageBand::new().show_over_page(ui);
-                    if let Some(dialogs) = WindowDialogs::existing(ui.ctx(), &window) {
-                        dialogs.run(ui);
-                    }
-                    return;
-                }
                 let mut show_slots = |ui: &mut Ui, covering: bool, app: &mut S| {
                     for (placed, shown) in slots.iter_mut().zip(&visible) {
                         let floats = floating && placed.options;
                         // A floating bar is a layer over the body: it shows with the covering slots in every mode.
-                        if !*shown || if floats { !covering } else { covers(&placed.slot, only) != covering } {
+                        if !*shown || if floats { !covering } else { (!paged && covers(&placed.slot, only)) != covering } {
                             continue;
                         }
                         let mirrored = placed.title && mirror_title;
@@ -871,6 +866,22 @@ impl<'a, S> AppShell<'a, S> {
                     }
                 };
                 show_slots(ui, false, app);
+                if let Some((scope, SlotBody(page))) = page.as_mut() {
+                    let pane = ShellPane::new("page");
+                    let pane = if content_room.is_some() { pane.at_content_extent(regions.body) } else { pane.at(regions.body) };
+                    let mut region = ShellRegion::pane(pane).label(body_label.clone());
+                    region.props = region.props.command_scope(*scope);
+                    let shown = region.show(ui, |ui, bcx| page(ui, bcx, app));
+                    // With nothing focused the page takes keys beside the window's.
+                    crate::runtime::commands::note_page_root(&ctx, viewport, shown.output.response.id);
+                    if covers_title {
+                        PageBand::new().show_over_page(ui);
+                    }
+                    if let Some(dialogs) = WindowDialogs::existing(ui.ctx(), &window) {
+                        dialogs.run(ui);
+                    }
+                    return;
+                }
                 // Behind its body a shell paints the scrim where the user hid the chrome of a mode that shows it, else the
                 // mode's surround (Focus's black). Otherwise the body paints what it shows, and the gaps between its parts
                 // (the dock's gutters) show the window's background; Immersive's body fills the room with its own canvas.
