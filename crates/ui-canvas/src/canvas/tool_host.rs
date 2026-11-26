@@ -880,7 +880,20 @@ fn is_tool_step(request: &AccessRequest) -> bool {
 
 /// A sub-node of the canvas that is read only: not focusable, not clickable, never the active part.
 fn sub_decl(owner: Id, node: &SubNode, rect: Rect, parent: Id) -> SubDecl<'_> {
-    SubDecl { owner, component: "", node, rect, enabled: true, focusable: false, clickable: false, context_menu: false, active: false, face: None, label: "", parent }
+    SubDecl {
+        owner,
+        component: "",
+        node,
+        rect,
+        enabled: true,
+        focusable: false,
+        clickable: false,
+        context_menu: false,
+        active: false,
+        face: None,
+        label: "",
+        parent,
+    }
 }
 
 /// Paints the tool over the canvas, under the clip of the body it runs in: the canvas's view.
