@@ -4,11 +4,11 @@
 
 use super::{BOX, EDGE, LINE_END, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput, TransformReach};
 use craft_behavior::GesturePhase;
-use craft_behavior::geometry::quad::{BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleRule, TransformMode};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::DataColor;
@@ -16,9 +16,11 @@ use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, Stor
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Color32, Ui, vec2};
 
-#[story(TransformBox<'static>, covers = [], drive = Drive::Never)]
-fn locked(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("cv.F13")
+#[story(TransformBox<'static>, covers = [Default], drive = Drive::Never)]
+fn locked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    on_canvas(ui, data, |state| {
+        free_box(state).enabled(false).rotate_zone(RotateZone::Knob).rules(BoxRules::default().with_allow(BoxAllow::new(false, false, false)))
+    })
 }
 
 /// The picture before any transform, in document units.

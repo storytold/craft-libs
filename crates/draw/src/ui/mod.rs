@@ -7,6 +7,7 @@
 //! - [`pen`]: the `PenDraft` of the Pen tool and the [`BezierOverlay`] that edits paths, with the
 //!   path model they share ([`EditPath`]), the anchor tools' [`AnchorTool`], and the [`PathOptionsPopover`].
 //! - [`stroke`]: the [`StrokeEditor`], the [`StrokeButton`] that opens it and the [`StrokePreview`].
+//! - [`adjust_handles`]: the paint-only [`AdjustHandles`] at document points.
 //! - [`corner`]: the [`CornerWidgets`] for corner radii.
 //! - [`crop`]: the [`PerspectiveCropQuad`], the [`CropTool`] with its [`CropSession`], and the [`CropBar`].
 //! - [`transform`]: the [`TransformBox`] of Free Transform, the options bar's [`TransformFields`],
