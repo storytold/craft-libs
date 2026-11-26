@@ -1,0 +1,71 @@
+//! A trim drag reports whole frames and cancellation only once per input pass.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_timeline::clips::TrimKind;
+use craft_timeline::ui::{DragEvent, TrimMonitor, TrimPicture, TrimSide};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, vec2};
+
+#[trial]
+fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let again = Rc::new(Cell::new(false));
+    let (seen, rerun) = (events.clone(), again.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if rerun.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise a second pass");
+        }
+        let out = TrimMonitor::new("Trim", TrimPicture::new(None, "Left"), TrimPicture::new(None, "Right"), TrimSide::Both, TrimKind::Roll)
+            .automation_key("trimMonitor").show(ui);
+        if let Some(event) = out.shift { seen.borrow_mut().push(event); }
+    });
+    fixture.room(vec2(800.0, 400.0));
+    fixture.settle();
+    let at = fixture.by_label("Outgoing").expect("outgoing drag part").rect.center();
+    events.borrow_mut().clear();
+    again.set(true);
+    fixture.frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::release(at)]);
+    assert!(events.borrow().is_empty(), "a click without a drag changes nothing");
+    fixture.idle(60);
+    fixture.frame(vec![pointer::press(at)]);
+    let mut first = None;
+    let mut second = None;
+    for distance in 1..100 {
+        fixture.frame(vec![pointer::moved(at + vec2(distance as f32, 0.0))]);
+        let last = events.borrow().last().cloned();
+        if let Some((TrimSide::Outgoing, event)) = last {
+            if event.value() == Some(&1) && first.is_none() { first = Some(distance); }
+            if event.value() == Some(&2) { second = Some(distance); break; }
+        }
+    }
+    let first = first.expect("drag reached one frame");
+    let step = second.expect("drag reached two frames") - first;
+    fixture.frame(vec![pointer::moved(at)]);
+    assert!(events.borrow().last().is_some_and(|(_, e)| matches!(e, DragEvent::Update(0))));
+    let count = events.borrow().len();
+    fixture.frame(vec![pointer::moved(at + vec2(step as f32 * 0.1, 0.0))]);
+    assert_eq!(events.borrow().len(), count, "a sub-step move keeps zero");
+    let target = at + vec2((first + step * 3) as f32, 0.0);
+    fixture.frame(vec![pointer::moved(target)]);
+    let count = events.borrow().len();
+    fixture.frame(vec![pointer::moved(target)]);
+    assert_eq!(events.borrow().len(), count, "an unchanged frame count emits no update");
+    fixture.frame(vec![pointer::release(target)]);
+    let got = events.borrow();
+    assert!(got.iter().any(|(_, e)| matches!(e, DragEvent::Begin(_))));
+    assert!(got.iter().any(|(_, e)| matches!(e, DragEvent::Commit(4))));
+    assert_eq!(got.iter().filter(|(_, e)| matches!(e, DragEvent::Commit(_))).count(), 1);
+    drop(got);
+    events.borrow_mut().clear();
+    fixture.idle(60);
+    fixture.frame(vec![pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(target)]);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.frame(vec![pointer::release(target)]);
+    let got = events.borrow();
+    assert!(got.iter().any(|(_, e)| matches!(e, DragEvent::Cancel)));
+    assert!(!got.iter().any(|(_, e)| matches!(e, DragEvent::Commit(_))));
+}

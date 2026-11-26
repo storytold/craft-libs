@@ -1,6 +1,7 @@
 //! Stories of the frame preview.
 
 use super::{FrameFit, FramePreview};
+use craft_theme::variant::Tone;
 use craft_ui::contract::Show as _;
 use craft_ui::primitives::TextureCache;
 use craft_ui::testing::pictures::{TEST_CARD_SIZE, test_card};
@@ -40,4 +41,10 @@ fn frame_preview_cropped(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(FramePreview, covers = [Empty], drive = Drive::Never)]
 fn frame_preview_offline(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     staged(ui, FramePreview::new("Program frame", None).status("Offline"))
+}
+
+#[story(FramePreview, covers = [], drive = Drive::Never)]
+fn frame_preview_outlined(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let frame = Some(card(ui));
+    staged(ui, FramePreview::new("Program frame", frame).outline(Tone::Warn))
 }

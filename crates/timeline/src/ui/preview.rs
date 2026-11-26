@@ -7,9 +7,9 @@ use craft_behavior::{Axis, Metrics, Sense};
 use craft_theme::Stateful;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Access, Common, Component, Cx, DisabledLook, Input, MeasureCx, Name, PaintUi, Props, Role, Styled as _};
-use craft_ui::primitives::{PaintShape, TextRun};
+use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{Color32, CornerRadius, Rect, Response, TextureId, Vec2, pos2};
 
 /// How a frame fills its box.
@@ -58,6 +58,7 @@ pub struct PreviewStyle {
     /// The status line under the frame.
     #[style(text)]
     status: TextLook,
+    outline: Option<StyleColor>,
 }
 
 /// A preview panel: the frame fitted on black and, under it, a status line in the caption role ("Movie.mov \u{b7}
@@ -76,8 +77,8 @@ pub struct FramePreview {
     #[prop(into)]
     status: Option<Label>,
     /// Strokes the fitted frame rect outside the frame in this tone's ink.
+    #[style_key]
     #[prop]
-    #[allow(dead_code)] // P3(monitors-w7): mn.M14
     outline: Option<Tone>,
 }
 
@@ -102,8 +103,12 @@ impl Component for FramePreview {
     type Style = PreviewStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: FramePreviewStyleKey) -> PreviewStyle {
-        PreviewStyle { metrics: Metrics::new(), status: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))) }
+    fn style(cx: &StyleCx<'_>, key: FramePreviewStyleKey) -> PreviewStyle {
+        PreviewStyle {
+            metrics: Metrics::new(),
+            status: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
+            outline: key.outline.map(|tone| cx.tone(tone)),
+        }
     }
 
     fn fills(&self) -> Option<Axis> {
@@ -129,15 +134,22 @@ impl Component for FramePreview {
                 fill_letterbox(ui, area);
                 let (target, uv) = frame_rect(area, size, self.fit);
                 ui.content_painter(cx).picture(texture, target, uv, 0.0);
+                if let Some(color) = cx.style.outline {
+                    ui.draw().stroke_placed(&PaintShape::Rect(target, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, color);
+                }
                 if let (Some(run), Some(line)) = (run, line) {
                     let at = Rect::from_min_size(pos2(rect.center().x - line.x / 2.0, rect.max.y - line.y), line);
                     ui.draw().text(at, &run);
                 }
             }
-            (None, Some(run), Some(line)) => {
-                ui.draw().text(Rect::from_center_size(rect.center(), line), &run);
+            (None, run, line) => {
+                if let Some(color) = cx.style.outline {
+                    ui.draw().stroke_placed(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, color);
+                }
+                if let (Some(run), Some(line)) = (run, line) {
+                    ui.draw().text(Rect::from_center_size(rect.center(), line), &run);
+                }
             }
-            (None, _, _) => {}
         }
     }
 

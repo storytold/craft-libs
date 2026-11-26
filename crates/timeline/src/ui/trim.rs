@@ -1,13 +1,27 @@
 //! [`TrimMonitor`]: the two pictures of a trim, with the moving side outlined, the counters and the buttons.
 
-use craft_behavior::Metrics;
-use craft_ui::contract::{Common, Component, Cx, Outcome, Pattern, Props, Role};
-use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{Response, TextureId, Ui, Vec2};
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+use craft_behavior::{IconId, Metrics, PartKey, PointerButton, PressPhase, Sense};
+use craft_theme::variant::Tone;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{
+    Access, Common, Component, Cx, Name, Outcome, PaintUi, PartsCx, Pattern, Pointer as _, Props, Role, Show as _, ShowContainer as _,
+    WordSetCx as _, clicked,
+};
+use craft_ui::display::{Shade, Text};
+use craft_ui::layout::RowAlign;
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::primitives::TextRun;
+use craft_ui::runtime::access::part_key;
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use egui::{Rect, Response, TextureId, Ui, Vec2, pos2};
 use std::sync::Arc;
 
 use super::DragEvent;
+use super::preview::FramePreview;
 use crate::clips::TrimKind;
 
 /// The side of the cut a trim drag grabbed.
@@ -37,15 +51,14 @@ pub struct TrimPicture {
 impl TrimPicture {
     /// A picture under `header`, with no placeholder.
     pub fn new(frame: Option<(TextureId, Vec2)>, header: impl Into<Label>) -> Self {
-        let _ = (frame, header);
-        todo!("mn.M12")
+        Self { frame, header: header.into(), placeholder: None }
     }
 
     /// The text shown with no frame.
     #[must_use]
-    pub fn placeholder(self, placeholder: impl Into<Label>) -> Self {
-        let _ = (self, placeholder);
-        todo!("mn.M12")
+    pub fn placeholder(mut self, placeholder: impl Into<Label>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
     }
 }
 
@@ -73,6 +86,13 @@ craft_ui::words! {
         incoming: "trim.incoming" = "Incoming";
         roll: "trim.roll" = "Roll";
         exit: "trim.exit" = "Exit Trim Mode";
+        play: "trim.play" = "Play Around Edit";
+        pause: "trim.pause" = "Pause Play Around Edit";
+        backward: "trim.backward" = "Trim Backward";
+        backward_many: "trim.backwardMany" = "Trim Backward Many";
+        forward: "trim.forward" = "Trim Forward";
+        forward_many: "trim.forwardMany" = "Trim Forward Many";
+        transition: "trim.transition" = "Apply Default Transitions";
     }
 }
 
@@ -84,6 +104,8 @@ pub struct TrimMonitorStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    step: f32,
+    ink: StyleColor,
 }
 
 /// What [`TrimMonitor`] returns.
@@ -109,7 +131,6 @@ impl Outcome for TrimMonitorOutput {
 /// Two pictures with headers, the moving side outlined in the tone of the trim (bad for ripple, warn for every other
 /// kind), the counters and the buttons. A horizontal drag reports whole frames with the part it began on.
 #[must_use = "show the monitor with `show`"]
-#[allow(dead_code)] // P3(monitors-w7): mn.M12
 #[derive(Pattern, Props)]
 pub struct TrimMonitor<'a> {
     label: Label,
@@ -117,9 +138,9 @@ pub struct TrimMonitor<'a> {
     incoming: TrimPicture,
     side: TrimSide,
     kind: TrimKind,
-    /// The counters' texts: outgoing, cut and incoming.
+    /// The counters: outgoing timecode, outgoing shift, incoming shift and incoming timecode.
     #[prop]
-    counters: (Label, Label, Label),
+    counters: (Label, Label, Label, Label),
     /// The frames a step button moves.
     #[prop]
     step: i64,
@@ -136,8 +157,19 @@ pub struct TrimMonitor<'a> {
 impl<'a> TrimMonitor<'a> {
     /// A monitor named `label` of the `outgoing` and `incoming` pictures, with `side` moving by `kind`.
     pub fn new(label: impl Into<Label>, outgoing: TrimPicture, incoming: TrimPicture, side: TrimSide, kind: TrimKind) -> Self {
-        let _ = (label, outgoing, incoming, side, kind);
-        todo!("mn.M12")
+        Self {
+            label: label.into(),
+            outgoing,
+            incoming,
+            side,
+            kind,
+            counters: ("".into(), "".into(), "".into(), "".into()),
+            step: 5,
+            dynamic: None,
+            playing_around: false,
+            automation_key: None,
+            _lifetime: std::marker::PhantomData,
+        }
     }
 
     /// The monitor's script name; each child is keyed `<key>.<part>`.
@@ -148,18 +180,143 @@ impl<'a> TrimMonitor<'a> {
 
     /// Shows the monitor.
     pub fn show(self, ui: &mut Ui) -> TrimMonitorOutput {
-        let _ = (self, ui);
-        todo!("mn.M12")
+        let Self { label, outgoing, incoming, side, kind, counters, step, dynamic, playing_around, automation_key, .. } = self;
+        let words = Env::of(ui).words::<TrimWords>();
+        let tone = if kind == TrimKind::Ripple { Tone::Bad } else { Tone::Warn };
+        let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
+        let mut shift = None;
+        let mut button = None;
+        let shown = Stack::new().fill().label(label).show(ui, |ui, _| {
+            let mut pictures = [Rect::NOTHING; 2];
+            Row::new().fill().show(ui, |ui, _| {
+                for (index, picture) in [outgoing.clone(), incoming.clone()].into_iter().enumerate() {
+                    let moving = side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
+                    Stack::new().fill().show(ui, |ui, _| {
+                        Text::new(picture.header.clone()).role(craft_ui::style::TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        let mut preview = FramePreview::new(picture.header.clone(), picture.frame);
+                        if moving {
+                            preview = preview.outline(tone);
+                        }
+                        if let Some(status) = picture.placeholder.clone() {
+                            preview = preview.status(status);
+                        }
+                        pictures[index] = preview.show(ui).rect;
+                    });
+                }
+            });
+            if pictures.iter().all(|rect| rect.is_positive()) {
+                let area = pictures[0].union(pictures[1]);
+                let mut drag = TrimDrag { common: Common::new(), pictures, tone, shift: None, live: None };
+                if let Some(key) = automation_key.clone() {
+                    drag = drag.automation_key(key);
+                }
+                shift = drag.show_at(ui, area).shift;
+                if let Some(text) = dynamic.clone() {
+                    let gap = Rect::from_min_max(
+                        pos2(pictures[0].right(), area.top()),
+                        pos2(pictures[1].left(), (area.top() + ui.spacing().interact_size.y).min(area.bottom())),
+                    );
+                    Text::new(text).tone(tone).show_at(ui, gap);
+                }
+            }
+            Row::new().fill_width().show(ui, |ui, _| {
+                for (index, values) in [
+                    [("outTimecode", counters.0.clone()), ("outShift", counters.1.clone())],
+                    [("inShift", counters.2.clone()), ("inTimecode", counters.3.clone())],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                        for (part, text) in values {
+                            let is_shift = part == "outShift" || part == "inShift";
+                            let moving =
+                                side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
+                            let mut value = Text::new(text);
+                            if is_shift {
+                                value = if moving { value.tone(tone) } else { value.shade(Shade::Muted) };
+                            }
+                            if let Some(key) = key(part) {
+                                value = value.automation_key(key);
+                            }
+                            value.show(ui);
+                        }
+                    });
+                }
+            });
+            Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                let mut play = IconButton::new(IconId::new(if playing_around { "pause" } else { "refresh" })).label(if playing_around {
+                    words.pause.clone()
+                } else {
+                    words.play.clone()
+                });
+                if let Some(key) = key("playAround") {
+                    play = play.automation_key(key);
+                }
+                if clicked(&play.show(ui)) {
+                    button = Some(TrimButton::PlayAround);
+                }
+                for (part, caption, name, action) in [
+                    ("backwardMany", format!("−{step}"), words.backward_many.clone(), TrimButton::Back(step)),
+                    ("backward", "−1".to_owned(), words.backward.clone(), TrimButton::Back(1)),
+                    ("applyTransition", words.transition.as_str().to_owned(), words.transition.clone(), TrimButton::DefaultTransitions),
+                    ("forward", "+1".to_owned(), words.forward.clone(), TrimButton::Forward(1)),
+                    ("forwardMany", format!("+{step}"), words.forward_many.clone(), TrimButton::Forward(step)),
+                ] {
+                    let mut control = Button::new(name).painted(caption);
+                    if let Some(key) = key(part) {
+                        control = control.automation_key(key);
+                    }
+                    if clicked(&control.show(ui)) {
+                        button = Some(action);
+                    }
+                }
+                let mut exit = IconButton::new(IconId::new("close")).label(words.exit.clone());
+                if let Some(key) = key("exit") {
+                    exit = exit.automation_key(key);
+                }
+                if clicked(&exit.show(ui)) {
+                    button = Some(TrimButton::Exit);
+                }
+            });
+        });
+        TrimMonitorOutput { response: shown.output, shift, button }
     }
 }
 
 /// The drag leaf of a [`TrimMonitor`]: the pictures' parts a horizontal drag begins on.
-#[allow(dead_code)] // P3(monitors-w7): mn.M12
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(content_painter)]
+#[component(content_painter, sample = TrimDrag::sample)]
 struct TrimDrag {
     #[common]
     common: Common,
+    pictures: [Rect; 2],
+    #[style_key]
+    tone: Tone,
+    shift: Option<(TrimSide, DragEvent<i64>)>,
+    live: Option<(TrimSide, i64)>,
+}
+
+const OUT: PartKey = PartKey::new("outgoing");
+const IN: PartKey = PartKey::new("incoming");
+const ROLL: PartKey = PartKey::new("roll");
+
+#[derive(Clone)]
+struct DragHold {
+    side: TrimSide,
+    value: i64,
+}
+
+impl Default for DragHold {
+    fn default() -> Self {
+        Self { side: TrimSide::Outgoing, value: 0 }
+    }
+}
+
+impl TrimDrag {
+    fn sample() -> Self {
+        Self { common: Common::new(), pictures: [Rect::NOTHING; 2], tone: Tone::Warn, shift: None, live: None }
+    }
 }
 
 impl Component for TrimDrag {
@@ -168,12 +325,80 @@ impl Component for TrimDrag {
     type Output = TrimMonitorOutput;
 
     fn style(cx: &StyleCx<'_>, key: TrimDragStyleKey) -> TrimMonitorStyle {
-        let _ = (cx, key);
-        todo!("mn.M12")
+        TrimMonitorStyle { metrics: Metrics::new(), focus: cx.focus_look(), step: cx.tokens.size.handle.sm, ink: cx.tone(key.tone) }
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let middle = Rect::from_min_max(pos2(self.pictures[0].right(), rect.top()), pos2(self.pictures[1].left(), rect.bottom()));
+        for (key, area) in [(OUT, self.pictures[0]), (IN, self.pictures[1]), (ROLL, middle)] {
+            cx.part(key, area).sense(Sense::DRAG).pointer_only("the trim controls provide keyboard actions");
+        }
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let words = cx.words::<TrimWords>();
+        for (part, key, name) in [(OUT, "outgoing", &words.outgoing), (IN, "incoming", &words.incoming), (ROLL, "roll", &words.roll)] {
+            let node = access.node(part, Role::BUTTON);
+            node.name = Name::Text(name.as_str().to_owned());
+            node.automation_key(key);
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // Press phases contain only this pass's input; a second pass cannot replay an event.
+        for (part, side) in [(OUT, TrimSide::Outgoing), (IN, TrimSide::Incoming), (ROLL, TrimSide::Both)] {
+            let phase = cx.part(part).press.phase;
+            if !phase.start().is_some_and(|start| start.button == PointerButton::Primary && start.clicks < 2) {
+                continue;
+            }
+            match phase {
+                PressPhase::DragStart { start, pos, .. } => {
+                    let value = ((pos.x - start.origin.x) / cx.style.step).round() as i64;
+                    *cx.press_slot::<DragHold>() = Some(DragHold { side, value });
+                    self.shift = Some((side, DragEvent::Begin(value)));
+                }
+                PressPhase::Drag { start, pos, .. } => {
+                    let value = ((pos.x - start.origin.x) / cx.style.step).round() as i64;
+                    if let Some(hold) = cx.press_slot::<DragHold>().as_mut()
+                        && value != hold.value
+                    {
+                        hold.value = value;
+                        self.shift = Some((hold.side, DragEvent::Update(value)));
+                    }
+                }
+                PressPhase::Release { start, pos, click: false, .. } => {
+                    if let Some(hold) = cx.press_slot::<DragHold>().take() {
+                        let value = ((pos.x - start.origin.x) / cx.style.step).round() as i64;
+                        self.shift = Some((hold.side, DragEvent::Commit(value)));
+                    }
+                }
+                // The frame dispatcher cancels an active press on Escape (runtime/frame.rs).
+                PressPhase::Cancel { .. } => {
+                    if let Some(hold) = cx.press_slot::<DragHold>().take() {
+                        self.shift = Some((hold.side, DragEvent::Cancel));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.live = cx.press_slot::<DragHold>().as_ref().map(|hold| (hold.side, hold.value));
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some((side, value)) = self.live {
+            let area = match side {
+                TrimSide::Outgoing => self.pictures[0],
+                TrimSide::Incoming => self.pictures[1],
+                TrimSide::Both => self.pictures[0].union(self.pictures[1]),
+            };
+            let text = if value > 0 { format!("+{value}") } else { value.to_string() };
+            let run = TextRun::new(&text).role(craft_ui::style::TypeRole::BodyStrong).color(cx.style.ink);
+            let size = ui.draw().layout(&run, area.width()).size();
+            ui.draw().text(Rect::from_center_size(pos2(area.center().x, area.bottom() - size.y / 2.0), size), &run);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TrimMonitorOutput {
-        let _ = cx;
-        todo!("mn.M12")
+        TrimMonitorOutput { response: cx.response.clone(), shift: self.shift, button: None }
     }
 }
