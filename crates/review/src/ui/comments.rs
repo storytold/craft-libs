@@ -36,8 +36,9 @@ use crate::annotate::AnnotationKind;
 use crate::comments::{CommentFilter, CommentSort, CommentThread, PageOrder, ReviewStatus, ThreadId, matches, sort_threads};
 
 use list::{CardKey, CommentList, RowEntry, Rows};
-use menus::{card_menu, filter_menu, pages_menu, sort_menu};
+pub(crate) use menus::card_menu;
 pub use menus::{comments_filter_menu, comments_more_menu};
+use menus::{filter_menu, pages_menu, sort_menu};
 use row::MORE;
 
 pub(super) use list::CardEvent;
@@ -134,6 +135,8 @@ pub struct CommentsPanelState {
     pub editing: Option<(ThreadId, usize, String)>,
     /// The selected card's reply draft.
     pub reply: String,
+    /// The next card shown should put the keyboard in its reply field (the menu's Reply row).
+    pub reply_focus: bool,
     /// The "Add a comment" box's draft.
     pub new_comment: String,
 }
@@ -446,10 +449,14 @@ enum FilterRow {
 
 /// What a row of a card's menu does.
 #[derive(Clone, Copy)]
-enum CardMenu {
+pub(crate) enum CardMenu {
     Edit,
     Status(ReviewStatus),
     Copy,
+    /// Start a reply to the thread: opens the reply field on the card.
+    Reply,
+    /// Toggle the thread's resolved state, as the balloon's Resolve button did.
+    Resolve,
     Delete,
     /// The host row at this index of the card's host rows.
     Host(usize),
@@ -828,7 +835,7 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
 }
 
 /// Applies the row of a card's menu that ran; a host row goes to `host` with the value of `rows` at its index.
-fn apply_menu<H: Value>(
+pub(crate) fn apply_menu<H: Value>(
     action: CardMenu,
     thread: &CommentThread,
     index: usize,
@@ -845,6 +852,14 @@ fn apply_menu<H: Value>(
         }
         CardMenu::Status(status) => edits.push(CommentEdit::SetStatus { thread: id, status }),
         CardMenu::Copy => edits.push(CommentEdit::CopyText { thread: id, index }),
+        CardMenu::Reply => {
+            // Open the reply field on this card, the same state the Reply push button set.
+            state.reveal(id);
+            state.reply_focus = true;
+            // Re-select the balloon: the kebab click is also a canvas click, which dismissed it.
+            edits.push(CommentEdit::Select(vec![id]));
+        }
+        CardMenu::Resolve => edits.push(CommentEdit::Resolve { thread: id, resolved: !thread.resolved }),
         CardMenu::Delete => edits.push(CommentEdit::Delete { thread: id, index }),
         CardMenu::Host(at) => {
             if let Some(value) = rows.get(at).and_then(Entry::value) {

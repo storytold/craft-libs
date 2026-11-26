@@ -9,10 +9,10 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
-use egui::{Pos2, Rect, Response, Ui, vec2};
+use egui::{Color32, Pos2, Rect, Response, Ui, vec2};
 use kurbo::Point;
 
-use super::comments::{CardActions, CardEvent, CommentEdit, CommentRow, CommentsPanelState, CommentsWords, apply};
+use super::comments::{CardActions, CardEvent, CommentEdit, CommentRow, CommentsPanelState, CommentsWords, apply, apply_menu, card_menu};
 use crate::comments::{CommentThread, ThreadId};
 use crate::revisions::Revision;
 
@@ -164,6 +164,8 @@ impl<'a> CommentBalloons<'a> {
         let gap = env.tokens.space.gap.row;
         let width = width.unwrap_or(env.tokens.size.dock.column);
         let now = now.unwrap_or(0);
+        // A Reply menu row sets this after the cards are shown, so consume it on the next pass.
+        let reply_focus = std::mem::take(&mut state.reply_focus);
 
         // The stacking is right only over items in this order, whatever order the caller listed them in.
         let mut order: Vec<(usize, &PlacedPage)> = items
@@ -205,7 +207,7 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed, bottom)) if placed == page.page => bottom + gap,
                     _ => f32::NEG_INFINITY,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, read_only);
+                let (mut row, thread) = card(item, &words, &*state, now, read_only, reply_focus);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 let rect = Rect::from_min_size(Pos2::new(x_of(page), anchor.y.max(floor)), vec2(width, height));
                 stacked = Some((page.page, rect.bottom()));
@@ -215,26 +217,59 @@ impl<'a> CommentBalloons<'a> {
                 leaders.push(Leader { anchor, edge: Pos2::new(edge, anchor.y), card: Pos2::new(attach, anchor.y.clamp(rect.top(), rect.bottom())) });
                 rows.push((row, thread, rect));
             }
-            // The leaders go first so the cards, shown after, sit above them for hits.
-            let response = Leaders::new(leaders).show_at(ui, room);
+            // The leaders go first so the cards, shown after, sit above them for hits. The dashed
+            // stretch starts at the text anchor on the page, so show the component over the page
+            // as well as the narrow markup margin or that stretch is clipped away.
+            // `room` is the leftover flow rect, which is empty for this overlay; cover the pages
+            // and the card column instead so the dashed stretch on the page isn't clipped away.
+            let leader_left = pages.iter().map(|p| p.rect.left()).fold(f32::INFINITY, f32::min);
+            let leader_right = pages.iter().map(|p| p.rect.right()).fold(f32::NEG_INFINITY, f32::max).max(column + width);
+            let leader_top = pages.iter().map(|p| p.rect.top()).fold(f32::INFINITY, f32::min);
+            let leader_bottom = pages.iter().map(|p| p.rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+            let leader_room = Rect::from_min_max(Pos2::new(leader_left, leader_top), Pos2::new(leader_right, leader_bottom));
+            let response = Leaders::new(leaders).show_at(ui, leader_room);
             let mut events = Vec::new();
             let mut pressed = Vec::new();
             let mut cards = Vec::new();
+            let mut mores = Vec::new();
+            let mut threads_for_more: Vec<&CommentThread> = Vec::new();
             for (at, (row, thread, rect)) in rows.into_iter().enumerate() {
                 let out = show_item(ui, rect, row, SetPosition::new(at).of(count));
                 let (placed, hit) = (Outcome::response(&out).rect, clicked(Outcome::response(&out)));
+                if let Some(thread) = thread {
+                    // Keep the thread alive for the menu pass below; the rows own it only here.
+                    for (index, button) in out.more_buttons.iter() {
+                        mores.push((thread, *index, button.clone()));
+                    }
+                }
                 events.extend(ItemOutput::<Vec<CardEvent>>::into_event(out).unwrap_or_default());
                 if let Some(thread) = thread {
                     if hit {
                         pressed.push(thread);
                     }
                     cards.push((thread.id, placed));
+                    if !threads_for_more.iter().any(|t| t.id == thread.id) {
+                        threads_for_more.push(thread);
+                    }
                 }
             }
-            (response, events, pressed, cards)
+            (response, events, pressed, cards, mores, threads_for_more)
         });
-        let (response, card_events, pressed, cards) = shown.inner;
+        let (response, card_events, pressed, cards, mores, threads_for_more) = shown.inner;
         let mut edits = Vec::new();
+        // The balloons have no collection to open the kebab menus, so hang them from the real
+        // buttons the cards just showed, the same way the Comments panel does.
+        let words = Env::of(ui).words::<CommentsWords>();
+        let editable = !read_only;
+        let by_id = |id: ThreadId| threads_for_more.iter().find(|t| t.id == id).copied();
+        let no_rows: &[craft_ui::contract::Entry<()>] = &[];
+        for (thread, index, button) in mores {
+            let Some(thread) = by_id(thread.id) else { continue };
+            if let Some(action) = card_menu::<()>(ui, &words, &button, index, thread, editable && !thread.locked, no_rows) {
+                let mut host = None;
+                apply_menu(action, thread, index, no_rows, state, &mut edits, &mut host);
+            }
+        }
         for event in card_events {
             apply(event, state, &mut edits);
         }
@@ -259,6 +294,7 @@ fn card<'r, 't: 'r>(
     state: &'r CommentsPanelState,
     now: i64,
     read_only: bool,
+    reply_focus: bool,
 ) -> (CommentRow<'r>, Option<&'t CommentThread>) {
     match item {
         BalloonItem::Thread { thread, .. } => {
@@ -267,11 +303,13 @@ fn card<'r, 't: 'r>(
             let selected = state.selected.lead == Some(thread.id);
             let editing = state.editing.as_ref().filter(|(id, ..)| *id == thread.id).map(|(_, index, text)| (*index, text.as_str()));
             let row = CommentRow::card(thread, name)
-                .actions(CardActions::Buttons)
+                .actions(CardActions::Menu)
+                .surface(true)
                 .body_rows(BODY_ROWS)
                 .state(selected, !read_only && !thread.locked, now)
                 .lead(selected)
-                .drafts(editing, if selected { state.reply.as_str() } else { "" });
+                .drafts(editing, if selected { state.reply.as_str() } else { "" })
+                .focus_reply(selected && reply_focus);
             (row, Some(thread))
         }
         BalloonItem::Revision { revision, .. } => {
@@ -309,7 +347,7 @@ struct Leader {
     card: Pos2,
 }
 
-/// The style of the leaders: the divider's colour for the stretch on the page and the border's for the one to the card.
+/// The style of the leaders: a red stretch on the page (the comment accent), the border's colour for the one to the card.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 struct LeadersStyle {
@@ -318,6 +356,9 @@ struct LeadersStyle {
     on_page: StyleColor,
     to_card: StyleColor,
 }
+
+/// The comment anchor's accent: a red that reads on both light pages and the dark canvas.
+const ANCHOR_RED: Color32 = Color32::from_rgb(0xE0, 0x4A, 0x4A);
 
 /// The leaders of the balloons, painted over the room the balloons fill.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -353,7 +394,7 @@ impl Component for Leaders {
 
     fn style(cx: &StyleCx<'_>, _: LeadersStyleKey) -> LeadersStyle {
         let lines = &cx.tokens.color.line;
-        LeadersStyle { metrics: Metrics::new(), on_page: cx.color(lines.divider), to_card: cx.color(lines.border) }
+        LeadersStyle { metrics: Metrics::new(), on_page: StyleColor(ANCHOR_RED), to_card: cx.color(lines.border) }
     }
 
     /// The leaders are paint only: the cards and the anchors take the pointer and the keys.
@@ -363,11 +404,23 @@ impl Component for Leaders {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let draw = ui.draw();
+        let red = cx.style.on_page;
         for leader in &self.lines {
-            draw.dashed(&[leader.anchor, leader.edge], draw.dashes(), StrokeWidth::Thin, cx.style.on_page);
+            draw.dashed(&[leader.anchor, leader.edge], draw.dashes(), StrokeWidth::Thin, red);
             if leader.edge != leader.card {
                 draw.stroke(&PaintShape::Path(vec![leader.edge, leader.card]), StrokeWidth::Thin, cx.style.to_card);
             }
+            // A small square around the anchor makes it clear which run of text the balloon belongs to.
+            let half = 3.5;
+            let a = leader.anchor;
+            let square = [
+                Pos2::new(a.x - half, a.y - half),
+                Pos2::new(a.x + half, a.y - half),
+                Pos2::new(a.x + half, a.y + half),
+                Pos2::new(a.x - half, a.y + half),
+                Pos2::new(a.x - half, a.y - half),
+            ];
+            draw.stroke(&PaintShape::Path(square.to_vec()), StrokeWidth::Thin, red);
         }
     }
 

@@ -212,21 +212,26 @@ fn a_read_only_card_takes_no_typing() {
     assert!(!shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Reply { .. })), "no reply is reported: {:?}", shown.edits.borrow());
 }
 
-/// The selected card's buttons: Reply puts the focus in the reply field, Resolve and Reopen report `Resolve`, Delete reports
-/// `Delete` of the whole thread.
+/// The selected card's menu: Reply puts the focus in the reply field, Resolve and Reopen report
+/// `Resolve`, Delete reports `Delete` of the whole thread.
 #[trial]
-fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
+fn a_selected_card_in_menu_form_reports_reply_resolve_reopen_and_delete() {
     let words = CommentsWords::default();
     let selected = || selecting(1);
-    let open = vec![(thread(1, "Open"), 100.0)];
-    let mut shown = Shown::new(open.clone(), selected(), BalloonPlace::Column, room(), Direction::Ltr);
+    let open = || vec![(thread(1, "Open"), 100.0)];
 
-    let reply = shown.fixture.by_label(words.reply_button.as_str()).expect("the Reply button");
+    let mut shown = Shown::new(open(), selected(), BalloonPlace::Column, room(), Direction::Ltr);
+    let more = shown.fixture.by_label(words.more.as_str()).expect("the More button");
+    shown.fixture.click(&more).settle();
+    let reply = shown.fixture.by_label(words.reply_button.as_str()).expect("the Reply menu row");
     shown.fixture.click(&reply).settle();
     shown.fixture.type_text("x").settle();
     assert_eq!(shown.state.borrow().reply, "x", "Reply puts the focus in the reply field");
 
-    let resolve = shown.fixture.by_label(words.resolve.as_str()).expect("the Resolve button");
+    let mut shown = Shown::new(open(), selected(), BalloonPlace::Column, room(), Direction::Ltr);
+    let more = shown.fixture.by_label(words.more.as_str()).expect("the More button");
+    shown.fixture.click(&more).settle();
+    let resolve = shown.fixture.by_label(words.resolve.as_str()).expect("the Resolve menu row");
     shown.fixture.click(&resolve).settle();
     assert!(
         shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread, resolved: true, .. } if *thread == ThreadId(1))),
@@ -234,7 +239,10 @@ fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
         shown.edits.borrow()
     );
 
-    let delete = shown.fixture.by_label(words.delete.as_str()).expect("the Delete button");
+    let mut shown = Shown::new(open(), selected(), BalloonPlace::Column, room(), Direction::Ltr);
+    let more = shown.fixture.by_label(words.more.as_str()).expect("the More button");
+    shown.fixture.click(&more).settle();
+    let delete = shown.fixture.by_label(words.delete.as_str()).expect("the Delete menu row");
     shown.fixture.click(&delete).settle();
     assert!(
         shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Delete { thread, index: 0, .. } if *thread == ThreadId(1))),
@@ -245,8 +253,10 @@ fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
     let mut done = thread(1, "Done");
     done.resolved = true;
     let mut shown = Shown::new(vec![(done, 100.0)], selected(), BalloonPlace::Column, room(), Direction::Ltr);
+    let more = shown.fixture.by_label(words.more.as_str()).expect("the More button");
+    shown.fixture.click(&more).settle();
     assert!(shown.fixture.by_label(words.resolve.as_str()).is_none(), "a resolved thread offers Reopen, not Resolve");
-    let reopen = shown.fixture.by_label(words.reopen.as_str()).expect("the Reopen button");
+    let reopen = shown.fixture.by_label(words.reopen.as_str()).expect("the Reopen menu row");
     shown.fixture.click(&reopen).settle();
     assert!(
         shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread, resolved: false, .. } if *thread == ThreadId(1))),

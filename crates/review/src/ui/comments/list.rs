@@ -99,6 +99,8 @@ pub(crate) enum CardEvent {
 pub(crate) struct RowOut {
     pub(super) response: Response,
     pub(super) events: Vec<CardEvent>,
+    /// The real kebab buttons, for a host without a collection (the balloons) to hang menus from.
+    pub(crate) more_buttons: Vec<(usize, Response)>,
 }
 
 impl Outcome for RowOut {
