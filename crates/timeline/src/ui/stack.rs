@@ -198,11 +198,14 @@ impl HeaderColumns {
             ColumnWidth::Fixed(width) => Some(width),
             _ => None,
         });
+        // Each measured name and pill has its own id: under one id, layout memory would take them for one component whose
+        // answer changes, and ask for a discard pass every other frame.
         let name = dragged.unwrap_or_else(|| {
             tracks
                 .iter()
-                .map(|track| {
-                    let text = Text::new(track.name.to_owned()).role(NAME_ROLE).measure_in(ui, Proposal::Ideal).x;
+                .enumerate()
+                .map(|(at, track)| {
+                    let text = Text::new(track.name.to_owned()).role(NAME_ROLE).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
                     text + 2.0 * name_inset(pad, track)
                 })
                 .fold(0.0, f32::max)
@@ -211,7 +214,8 @@ impl HeaderColumns {
         let patch = tracks
             .iter()
             .filter_map(|track| track.source_patch)
-            .map(|patch| patch_face(patch.source, patch.on).measure_in(ui, Proposal::Ideal).x)
+            .enumerate()
+            .map(|(at, patch)| patch_face(patch.source, patch.on).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x)
             .fold(switch, f32::max);
         let mut header = HeaderColumns { switches, name, switch, patch, actions, switch_parts: Vec::new() };
         header.name += (least - header.extent()).max(0.0);
