@@ -1245,6 +1245,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         }
                     }
                 }
+                // The pointer is over a row the move may not reach: the move's updates and drop are refused.
+                let mut move_refused = false;
                 if let Some((dragged, pointer)) = reports.drag {
                     let bounds = pane_rects
                         .iter()
@@ -1285,11 +1287,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         if !reported && let Some((id, last)) = &memory.moving {
                             let mut event = EditEvent::update(*id, last.clone());
                             retarget(&mut event, target);
-                            if event.value() != Some(last) {
+                            if event.value() != Some(last) || target.refused {
                                 edits.push(TimelineEdit::Clip(event));
                             }
                         }
                         if target.refused {
+                            move_refused = true;
                             cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
                         }
                     }
@@ -1302,8 +1305,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let diag = std::thread::current().name().is_some_and(|n| n.contains("locked_destinations_do_not_preview_a_move"));
                 for edit in std::mem::take(&mut edits) {
                     let refused = match &edit {
-                        TimelineEdit::Clip(EditEvent::Update { value, .. }) => !model.allows(value),
-                        TimelineEdit::Clip(EditEvent::Commit { after, .. }) => !model.allows(after),
+                        TimelineEdit::Clip(EditEvent::Update { value, .. }) => !model.allows(value) || (move_refused && matches!(value, ClipEdit::Move { .. })),
+                        TimelineEdit::Clip(EditEvent::Commit { after, .. }) => !model.allows(after) || (move_refused && matches!(after, ClipEdit::Move { .. })),
                         _ => false,
                     };
                     if diag {
