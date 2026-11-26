@@ -42,16 +42,16 @@ impl RecoveredDocument {
 
     /// A line under the message.
     #[must_use]
-    pub fn note(self, text: impl Into<String>) -> Self {
-        let _ = text;
-        todo!("dg.F6")
+    pub fn note(mut self, text: impl Into<String>) -> Self {
+        self.note = Some(text.into());
+        self
     }
 
     /// Where the copy lives, as the muted note.
     #[must_use]
-    pub fn location(self, text: impl Into<String>) -> Self {
-        let _ = text;
-        todo!("dg.F6")
+    pub fn location(mut self, text: impl Into<String>) -> Self {
+        self.location = Some(text.into());
+        self
     }
 
     /// Marks the copy password-protected.
@@ -171,9 +171,15 @@ impl RecoveryDialog {
             Reply::plain(words.recovery_discard.clone(), DialogRole::Alternate),
             Reply::plain(words.recovery_recover.clone(), DialogRole::Accept).enabled(reason.is_none(), reason),
         ];
-        let mut prompt = Prompt::new(words.recovery_title.clone(), message).answers(buttons(&env, replies));
+        let mut prompt = Prompt::new(words.recovery_title.clone(), message).answers(buttons(&env, replies)).dismissable();
         if self.document.protected {
             prompt = prompt.paragraph(words.recovery_protected.clone());
+        }
+        if let Some(note) = &self.document.note {
+            prompt = prompt.paragraph(note.clone());
+        }
+        if let Some(location) = &self.document.location {
+            prompt = prompt.note(location.clone());
         }
         let mut ticked = hosted && self.apply_to_all;
         prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
@@ -181,11 +187,7 @@ impl RecoveryDialog {
             prompt = prompt.opened(Bind::bound(&mut self.open));
         }
         let shown = prompt.show(ui);
-        let answer = match (shown.closed, shown.picked) {
-            (Some(CloseReason::Activated | CloseReason::Enter), Some(0)) => Some(RecoveryAnswer::Discard),
-            (Some(CloseReason::Activated | CloseReason::Enter), Some(_)) => Some(RecoveryAnswer::Recover),
-            _ => None,
-        };
+        let answer = shown.picked.map(|at| if at == 0 { RecoveryAnswer::Discard } else { RecoveryAnswer::Recover });
         let answer = answer.map(|answer| self.choice(answer, ticked));
         RecoveryOutput { response: shown.response, closed: shown.closed, answer }
     }
@@ -217,11 +219,19 @@ impl StackDialog for RecoveryDialog {
 
     /// `choice`, the answer OK gives.
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({ "choice": self.choice }))
+        let mut fields = json!({ "choice": self.choice });
+        if self.offers_apply_to_all() {
+            fields["applyToAll"] = Value::Bool(self.apply_to_all);
+        }
+        Some(fields)
     }
 
     /// `choice` takes `recover` (not while recovery is blocked) or `discard`.
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
+        if field == "applyToAll" && self.offers_apply_to_all() {
+            self.apply_to_all = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+            return Ok(());
+        }
         if field != "choice" {
             return Err(FieldRefusal::Unknown.message(field));
         }

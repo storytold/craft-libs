@@ -16,6 +16,7 @@ use craft_behavior::{IconId, Mixed};
 use craft_keymap::{Chord, mnemonic};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -127,7 +128,7 @@ impl Outcome for PromptOutput {
 }
 
 /// The index Escape and the close action answer with: the answer of `chosen` when there is one, else Cancel, else
-/// the first Alternate answer, else the first Other answer, else the default answer.
+/// the first Alternate answer, else the first Other answer, else the default answer. Dismissable prompts use no escape answer.
 fn escape_answer(answers: &[FooterButton], chosen: Option<DialogRole>) -> Option<usize> {
     let find = |wanted: DialogRole| answers.iter().position(|answer| answer.role() == wanted);
     chosen
@@ -206,8 +207,8 @@ impl Extras<'_> {
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and
 ///   Linux, Alt with the letter answers while the prompt is the top modal. A button's `FooterButton::chord` (Cmd+D
 ///   for Don't Save on macOS) answers while the prompt is the top modal.
-/// - Escape and the close action give the escape answer (Cancel, else the first Other answer, else the default
-///   answer); Enter, when no part takes it, gives the Accept answer while that button is enabled. Both come back as
+/// - Escape and the close action give the escape answer (Cancel, else Alternate, Other, or the default answer), or
+///   no answer when dismissable; Enter gives the enabled Accept answer. Answers come back as
 ///   `PromptOutput::picked`.
 /// - The open state is the `opened` binding, else the prompt's own, which starts open.
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -227,14 +228,24 @@ pub struct Prompt<'a> {
     escape: Option<DialogRole>,
     /// Whether the dialog reports the alert-dialog role, described by the message and any tone.
     alert: bool,
+    dismiss: bool,
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a> Prompt<'a> {
     /// Escape, the close action and a press outside close the prompt with no answer: `PromptOutput::picked` is `None`
     /// and `closed` is set.
     #[must_use]
-    pub fn dismissable(self) -> Self {
-        todo!("dg.F4")
+    pub fn dismissable(mut self) -> Self {
+        self.dismiss = true;
+        self
+    }
+
+    /// Sets the dialog's automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// A prompt titled `title` asking `message`; add its answers with `answers`.
@@ -248,6 +259,8 @@ impl<'a> Prompt<'a> {
             open: None,
             escape: None,
             alert: false,
+            dismiss: false,
+            automation_key: None,
         }
     }
 
@@ -310,12 +323,15 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
-        let Prompt { title, message, answers, extras, icon, open, escape, alert } = self;
+        let Prompt { title, message, answers, extras, icon, open, escape, alert, dismiss, automation_key } = self;
         let (escape_at, enter_at) = (escape_answer(&answers, escape), default_answer(&answers));
         // With no available default answer (none, or a blocked one) focus stays off the buttons: landing on the first
         // other one would let Enter answer with it (Discard under a blocked Recover, Cancel in a job window).
         let initial = if enter_at.is_some() { Initial::Default } else { Initial::Keep };
         let mut dialog = Dialog::prompt(title).buttons(answers).initial_focus(initial).close_on_enter(enter_at.is_some());
+        if let Some(key) = automation_key {
+            dialog = dialog.automation_key(key);
+        }
         if alert {
             let env = Env::of(ui);
             let view = env.view();
@@ -364,6 +380,7 @@ impl<'a> Prompt<'a> {
         let DialogOutput { response, closed, picked } = shown.output;
         let picked = picked.or(match closed {
             Some(CloseReason::Enter) => enter_at,
+            Some(_) if dismiss => None,
             Some(_) => escape_at,
             None => None,
         });

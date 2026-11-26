@@ -84,8 +84,9 @@ Rules of the host:
 - `get`, `get_mut` and `confirm::<D>()` reach the open dialog's value, so a script or a test sets fields and answers OK as a user would.
 - Automation that doesn't know the dialog's type goes by id. `open_dialogs` lists the open dialogs with their `StackDialog::json_fields`; `set_json_field(ctx, id, field, value)` sets one as the user would (a prompt's answer is its `choice` field, one it has an enabled button for); `confirm_by_id` and `cancel_by_id` close it. A dialog type opts in by implementing `json_fields` and `set_json_field`; `HostedParamDialog`, `StandardPrompt` and `UnsavedChangesDialog` do. `craft_automation::dialogs` runs `ui.dialog.set`, `ui.dialog.confirm` and `ui.dialog.cancel` on a host and lists its dialogs for `ui.inspect`, so an app's control channel needs no code per dialog type.
 - `take_keyed` returns the result with `StackDialog::key`, so a Cancel still names the command it answers.
-- A hosted form owns what its dialog edits. What the dialog asks of the app while open (a preview, a path, a colour, a link) waits on the hosted value until the app takes it, and the app answers through the hosted value's methods. The hosted forms: `HostedParamDialog`, `HostedFormatOptions`, `HostedImageSize`, `HostedCanvasSize`, `HostedExportAs`, `HostedSaveForWeb`, `HostedAbout`, `HostedNewDocument`, `HostedGuideLayoutDialog`, `HostedNewGuideDialog` (ui-patterns), `HostedAlert` (ui-panels), `HostedLayerStyle` and `HostedAdjustDialog<V, E>` around any adjustment editor (craft-imaging). A properties dialog is hosted as a `HostedParamDialog` over `PropertiesDialog::into_param_dialog()`. A footer button or a custom row's button that keeps a hosted form open comes back once, by its id, from `take_action`. Footer and row ids share that one channel.
+- A hosted form owns what its dialog edits. What the dialog asks of the app while open (a preview, a path, a colour) waits on the hosted value until the app takes it, and the app answers through the hosted value's methods. The hosted forms: `HostedParamDialog`, `HostedFormatOptions`, `HostedImageSize`, `HostedCanvasSize`, `HostedExportAs`, `HostedSaveForWeb`, `HostedAbout`, `HostedNewDocument`, `HostedGuideLayoutDialog`, `HostedNewGuideDialog` (ui-patterns), `HostedAlert` (ui-panels), `HostedLayerStyle` and `HostedAdjustDialog<V, E>` around any adjustment editor (craft-imaging). A properties dialog is hosted as a `HostedParamDialog` over `PropertiesDialog::into_param_dialog()`. A footer button or a custom row's button that keeps a hosted form open comes back once, by its id, from `take_action`. Footer and row ids share that one channel.
 - A `ParamDialog` with `tabs` shows a tab strip and the rows of the shown tab. Its own `params` are the shared rows, above the strip or under the tab's rows (`SharedRows`). Every tab's values open, are checked and answer together, whichever tab shows. A `ParamTab::read_only` tab shows its values without controls, under its note. A `read_only` dialog has only OK, no Alt reset, and answers with no values.
+- A keyed `ParamDialog` gives its rows, tabs and footer script names under `<dialog key>`.
 - While the host runs its dialogs, or inside a `with` closure, `BodyCx::dialogs` returns `None`. A dialog that the host runs opens children through its own `DialogHost` value.
 
 ## DialogStack
@@ -94,9 +95,9 @@ Rules of the host:
 
 ## Prompts
 
-`Prompt::new(title, message)` takes `answers` (`FooterButton`s), and optionally `paragraph`, `lines`, `details` and `extras`. Escape and the close action give the escape answer: Cancel, else the first Other answer, else the default answer. Enter gives the Accept answer while that button is enabled. Both come back as `PromptOutput::picked`.
+`Prompt::new(title, message)` takes `answers` (`FooterButton`s), and optionally `paragraph`, `lines`, `details` and `extras`. Escape and the close action give the escape answer: Cancel, else Alternate, Other, or the default answer. A dismissable prompt closes without an answer. Enter gives the Accept answer while that button is enabled.
 
-`StandardPrompt` is the set of confirmations every app asks the same way. Each one has the platform's button order and a letter on every answer, and Escape cancels:
+`StandardPrompt` is the set of confirmations every app asks the same way. Each one has the platform's button order and a letter on every answer. When its escape choice has no enabled button, Escape and the close action dismiss it and answer Cancel:
 
 | Constructor | Asks |
 | --- | --- |
@@ -108,4 +109,4 @@ Rules of the host:
 
 `dont_show_again` adds a check box. The answer is a `PromptAnswer`: its `choice` (`PromptChoice::Proceed`, `Alternate` or `Cancel`), `skip` (the box was ticked and the choice is Proceed; the app stores it) and the `tag` the app attached to say which question it answers.
 
-`Alert` is a notice with one OK. `UnsavedChangesDialog` asks Save, Don't Save or Cancel for one document and answers an `UnsavedAnswer`. `RecoveryDialog` offers to recover documents an earlier run autosaved, and answers a `RecoveryChoice`: a `RecoveryAnswer` and whether to apply it to every document still waiting.
+`Alert` is a notice with one OK. `UnsavedChangesDialog` asks Save, Don't Save or Cancel for one document and answers an `UnsavedAnswer`; `save_blocked` disables Save with a reason. `RecoveryDialog` offers to recover documents an earlier run autosaved, with an optional note and location, and answers a `RecoveryChoice`: a `RecoveryAnswer` and whether to apply it to every document still waiting.

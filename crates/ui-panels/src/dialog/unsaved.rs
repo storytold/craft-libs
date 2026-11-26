@@ -78,6 +78,7 @@ pub struct UnsavedChangesDialog {
     icon: Option<IconId>,
     /// The app's word for the Don't Save button, replacing the catalog's.
     dont_save: Option<Label>,
+    save_blocked: Option<Label>,
 }
 
 impl UnsavedChangesDialog {
@@ -98,6 +99,7 @@ impl UnsavedChangesDialog {
             note: None,
             icon: None,
             dont_save: None,
+            save_blocked: None,
         }
     }
 
@@ -178,15 +180,14 @@ impl UnsavedChangesDialog {
     /// Disables Save with `reason` as its tooltip; while blocked no Save answer comes, `set_json_field("choice",
     /// "save")` refuses it and `json_fields` lists `saveBlocked`.
     #[must_use]
-    pub fn save_blocked(self, reason: Option<Label>) -> Self {
-        let _ = reason;
-        todo!("dg.F3")
+    pub fn save_blocked(mut self, reason: Option<Label>) -> Self {
+        self.set_save_blocked(reason);
+        self
     }
 
     /// Sets or clears the reason Save is blocked, as [`save_blocked`](Self::save_blocked) does.
     pub fn set_save_blocked(&mut self, reason: Option<Label>) {
-        let _ = reason;
-        todo!("dg.F3")
+        self.save_blocked = reason;
     }
 
     /// The answers in the order the buttons are given: what each means and how it is asked. Cmd+D (Ctrl+D off macOS)
@@ -197,7 +198,8 @@ impl UnsavedChangesDialog {
             .iter()
             .map(|&answer| {
                 let reply = match answer {
-                    CloseAnswer::Save => Reply::new(if mac { &words.unsaved_save } else { &words.unsaved_yes }.clone(), DialogRole::Accept),
+                    CloseAnswer::Save => Reply::new(if mac { &words.unsaved_save } else { &words.unsaved_yes }.clone(), DialogRole::Accept)
+                        .enabled(self.save_blocked.is_none(), self.save_blocked.clone()),
                     CloseAnswer::DontSave if self.scope == CloseScope::Revert => Reply::new(words.unsaved_revert.clone(), DialogRole::Accept),
                     CloseAnswer::DontSave => {
                         let word = if mac { &words.unsaved_dont_save } else { &words.unsaved_no };
@@ -285,7 +287,7 @@ impl StackDialog for UnsavedChangesDialog {
     /// None for an answer the question has no button for.
     fn confirm(&mut self, _: &Context) -> Option<UnsavedAnswer> {
         let chosen = self.chosen();
-        self.offered().contains(&chosen).then(|| self.answer(chosen))
+        (self.offered().contains(&chosen) && (chosen != CloseAnswer::Save || self.save_blocked.is_none())).then(|| self.answer(chosen))
     }
 
     /// `choice` (`save`, `dontSave` or `cancel`), the answer a programmatic OK gives, and `applyToAll` while the
@@ -298,6 +300,9 @@ impl StackDialog for UnsavedChangesDialog {
         if let Some(reason) = &self.reason {
             fields["reason"] = Value::String(reason.clone());
         }
+        if let Some(reason) = &self.save_blocked {
+            fields["saveBlocked"] = Value::String(reason.as_str().to_owned());
+        }
         Some(fields)
     }
 
@@ -306,6 +311,9 @@ impl StackDialog for UnsavedChangesDialog {
             "choice" => {
                 let answer = self.offered().iter().copied().find(|answer| value.as_str() == Some(answer_name(*answer)));
                 let Some(answer) = answer else { return Err(FieldRefusal::Rejects(&value).message(field)) };
+                if answer == CloseAnswer::Save && self.save_blocked.is_some() {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                }
                 self.set_answer(answer);
             }
             "applyToAll" if self.offers_apply_to_all() => match value.as_bool() {

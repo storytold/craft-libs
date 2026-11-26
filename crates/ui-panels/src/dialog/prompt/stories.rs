@@ -127,6 +127,19 @@ fn standard_prompt_changed_on_disk(ui: &mut Ui, _: &mut StoryData) -> StoryOutpu
     StandardPrompt::changed_on_disk("poster.pdf").show(ui).into()
 }
 
+#[story(StandardPrompt, covers = [], drive = Drive::Never)]
+fn standard_prompt_without_cancel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = opener(ui, data, "Show question…");
+    if *open && StandardPrompt::custom("Continue?")
+        .button(PromptChoice::Proceed, "Continue")
+        .button(PromptChoice::Alternate, "Choose another")
+        .alternate_role(DialogRole::Alternative)
+        .show(ui).answer.is_some() {
+        *open = false;
+    }
+    StoryOutput::default()
+}
+
 #[story(UnsavedChangesDialog, covers = [], drive = Drive::Never)]
 fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let remaining = if *data.value("several_documents", true) { 3 } else { 1 };
@@ -134,7 +147,20 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     if *data.value("save_failed", false) {
         dialog = dialog.reason("Couldn't save “poster.psd”: the disk is full.");
     }
+    if *data.value("save_unavailable", false) {
+        dialog = dialog.save_blocked(Some("Stop recording first".into()));
+    }
     dialog.show(ui).into()
+}
+
+#[story(UnsavedChangesDialog, covers = [], drive = Drive::Never)]
+fn unsaved_changes_dialog_save_unavailable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = opener(ui, data, "Show save question…");
+    if *open && UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")
+        .save_blocked(Some("Stop recording first".into())).show(ui).answer.is_some() {
+        *open = false;
+    }
+    StoryOutput::default()
 }
 
 #[story(RecoveryDialog, covers = [], drive = Drive::Never)]
@@ -143,8 +169,16 @@ fn recovery_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let blocked = *data.value("recover_blocked", false);
     let remaining = if *data.value("several_documents", false) { 3 } else { 1 };
     let protected = *data.value("protected", false);
+    let why = *data.value("why_it_ended", true);
+    let location = *data.value("location", true);
     let document = RecoveredDocument::new("poster", "poster.psd", age);
     let document = if blocked { document.blocked("Stop recording first") } else { document };
     let document = if protected { document.protected() } else { document };
-    RecoveryDialog::new(document).remaining(remaining).show(ui).into()
+    let document = if why { document.note("The previous session ended unexpectedly.") } else { document };
+    let document = if location { document.location("Recovery folder") } else { document };
+    let open = opener(ui, data, "Show recovery offer…");
+    if *open && RecoveryDialog::new(document).remaining(remaining).show(ui).closed.is_some() {
+        *open = false;
+    }
+    StoryOutput::default()
 }
