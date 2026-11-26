@@ -51,6 +51,22 @@ pub struct RangeSliderStyle {
     thumb_height: f32,
     /// The length a slider asks for along its axis.
     length: f32,
+    /// The span bar's thickness.
+    #[allow(dead_code)] // P3(panels-w3): pn.F19
+    bar_height: f32,
+}
+
+/// The range's form: two thumbs, a filled span with an end handle, or a labelled axis without input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RangeSliderForm {
+    /// Two thumbs.
+    #[default]
+    Thumbs,
+    /// A filled bar with one end handle.
+    Span,
+    /// A groove and labelled marks, with no input.
+    Axis,
 }
 
 /// The two ends of the range, each mixed or not.
@@ -107,6 +123,18 @@ pub struct RangeSlider<'a> {
     /// Paints the groove with `face`, a component shown as the look of the track. The fill is not drawn over it.
     #[prop]
     track_face: Option<TrackFace<'a>>,
+    /// The range's form; two thumbs by default.
+    #[prop]
+    form: RangeSliderForm,
+    /// The least end distance a drag leaves.
+    #[prop(quantity = "span")]
+    min_span: Option<f64>,
+    /// Fills from the categorical data series.
+    #[prop]
+    series: Option<usize>,
+    /// Tooltip and value text of the bar.
+    #[prop(into)]
+    readout: Option<Label>,
 }
 
 impl<'a> RangeSlider<'a> {
@@ -122,6 +150,11 @@ impl<'a> RangeSlider<'a> {
             fill: true,
             marks: Marks::default(),
             track_face: None,
+            // P3(panels-w3): pn.F15, pn.F16, pn.F17, pn.F18
+            form: Default::default(),
+            min_span: Default::default(),
+            series: Default::default(),
+            readout: Default::default(),
         }
     }
 
@@ -187,6 +220,8 @@ impl Component for RangeSlider<'_> {
             thumb_width: cx.tokens.size.handle.sm,
             thumb_height: track::knob_size(cx).y,
             length,
+            // P3(panels-w3): pn.F19
+            bar_height: Default::default(),
         }
     }
 

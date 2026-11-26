@@ -1,5 +1,6 @@
 //! The ribbon: a tab strip over a scrolling row of command groups.
 
+pub(crate) mod backstage;
 pub(crate) mod gallery;
 mod group;
 mod plan;
@@ -29,7 +30,8 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::tabs::{StripEnd, Tab, TabKind, TabRole, TabStrip, TabStripOutput};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2, vec2};
 
-pub use craft_ui::buttons::{GroupLevel, RibbonLook};
+pub use backstage::{BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
+pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonLook};
 pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput};
 pub use group::RibbonGroup;
 pub use plan::{GroupWidths, plan};
@@ -475,6 +477,10 @@ struct RegionStyle {
     /// The body's own fill where the look asks for one (`RibbonLook::body`): the raised surface laid thinly
     /// over the chrome (`BODY_LIFT`), a band lighter than the bars around it.
     fill: Option<craft_ui::style::StyleColor>,
+    /// The panel radius of a card body.
+    radius: f32,
+    /// The regular padding around a card body.
+    inset: f32,
 }
 
 /// What a row region reports.
@@ -541,7 +547,11 @@ impl Component for Region {
             body,
             title,
             start: cx.tokens.space.pad.regular,
-            fill: cx.env::<RibbonLook>().body.then(|| cx.color(cx.tokens.color.surface.raised.with_alpha(BODY_LIFT))),
+            // P3(widgets-w2): rb.F2
+            fill: (cx.env::<RibbonLook>().body != RibbonBody::Plain).then(|| cx.color(cx.tokens.color.surface.raised.with_alpha(BODY_LIFT))),
+            // P3(widgets-w2): rb.F1
+            radius: Default::default(),
+            inset: Default::default(),
         }
     }
 

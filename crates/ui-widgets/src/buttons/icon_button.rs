@@ -16,6 +16,15 @@ use craft_theme::{
 };
 use egui::{Pos2, Vec2};
 
+const OVER_PICTURE_LOOK: craft_theme::CustomVariant =
+    craft_theme::CustomVariant::new::<IconButtonStyleKey>("craft_ui.over-picture", over_picture_look);
+const OVER_PICTURE: Variant = Variant::Custom(OVER_PICTURE_LOOK);
+
+fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
+    let _ = tokens;
+    todo!("cv.F23")
+}
+
 /// The marker dot's look: the one reading of the tokens that `IconButton` and `Tab` paint it from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MarkerStyle {
@@ -50,6 +59,7 @@ pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
     Variant::look(Emphasis::Ghost, Tone::Good),
     Variant::look(Emphasis::Ghost, Tone::Warn),
     Variant::look(Emphasis::Ghost, Tone::Bad),
+    OVER_PICTURE,
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
@@ -134,6 +144,9 @@ pub struct IconButton<'a> {
 }
 
 impl<'a> IconButton<'a> {
+    /// Round scrim fill at full radius with an on-strong glyph in every state.
+    pub const OVER_PICTURE: Variant = OVER_PICTURE;
+
     /// An icon button showing `icon`; `label` it with the accessible name.
     pub fn new(icon: impl Into<IconSpec<'a>>) -> Self {
         IconButton {

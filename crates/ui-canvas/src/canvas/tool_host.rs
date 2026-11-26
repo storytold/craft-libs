@@ -887,7 +887,12 @@ fn sub_decl(owner: Id, node: &SubNode, rect: Rect, parent: Id) -> SubDecl<'_> {
 fn paint_tool(ui: &Ui, env: &Env, tool: &dyn CanvasTool, cx: ToolContext<'_>) {
     let painter = ui.painter().clone();
     let record = RefCell::new(PaintRecord::default());
-    let draw = Draw::new(&painter, &record, DrawEnv { tokens: &env.tokens, direction: env.direction, ink: env.ink });
+    // P3(canvas-w4): cv.F5
+    let draw = Draw::new(
+        &painter,
+        &record,
+        DrawEnv { tokens: &env.tokens, direction: env.direction, ink: env.ink, mark: env.get::<crate::primitives::FlagMark>() },
+    );
     let content = ContentPainterCx::new(painter.clone(), env, env.ink);
     let march = March { policy: env.motion, dash: env.tokens.stroke.dash };
     tool.paint(&draw, &cx.painter(&content, march).styled(host_style(ui, env)));

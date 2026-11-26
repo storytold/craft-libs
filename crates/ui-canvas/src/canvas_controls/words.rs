@@ -10,6 +10,12 @@ craft_ui::words! {
         x: "guides.x" = "X";
         y: "guides.y" = "Y";
 
+        left_of_centre: template "guides.leftOfCentre" = "{distance} left of centre";
+        right_of_centre: template "guides.rightOfCentre" = "{distance} right of centre";
+        above_centre: template "guides.aboveCentre" = "{distance} above centre";
+        below_centre: template "guides.belowCentre" = "{distance} below centre";
+        at_centre: "guides.atCentre" = "Centre";
+
         shape_rect: "marquee.shapeRect" = "Rectangle";
         shape_ellipse: "marquee.shapeEllipse" = "Ellipse";
         shape_polygon: "marquee.shapePolygon" = "Polygon";

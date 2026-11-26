@@ -170,6 +170,8 @@ const MOVES: [PaneCommands; 5] =
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PaneSpec {
+    /// Whether a docked pane has a header menu; a closable pane keeps Close.
+    pub menu: bool,
     /// The title; it may follow the selection.
     pub title: Label,
     /// The state used when the app keeps none.
@@ -224,6 +226,7 @@ impl PaneSpec {
     /// A movable, closable pane titled `title` with a title row and no size limits.
     pub fn new(title: impl Into<Label>, default_state: PaneState, float_size: Vec2) -> Self {
         PaneSpec {
+            menu: true, // P3(panels-w1): pn.F1
             title: title.into(),
             default_state,
             limits: SizeLimits::default(),

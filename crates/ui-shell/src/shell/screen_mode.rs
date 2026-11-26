@@ -166,6 +166,8 @@ impl ScreenModeCommands {
 pub(super) struct ScreenModeFollow {
     /// The mode last sent to the window.
     applied: ScreenMode,
+    /// An OS exit releases a held mode until the hold ends.
+    released: bool,
     /// The window was in OS full screen in the last pass that had its facts.
     os_full: bool,
     /// The window was maximized when it went to full screen, and returns to it on Windows.
@@ -185,7 +187,9 @@ impl ScreenModeFollow {
         name: Arc<str>,
         os: bool,
         set: ScreenModeSet,
+        held: Option<ScreenMode>,
     ) -> (ScreenMode, bool) {
+        let _ = (held, self.released); // P3(show-w1): ss.F2
         let before = match bind.read(cx) {
             Some(Mixed::Same(held)) => held,
             _ => ScreenMode::default(),

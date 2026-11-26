@@ -20,7 +20,7 @@ pub use face::Arrangement;
 pub use icon_button::{IconButton, IconButtonStyle, PopupMark, PressFocus};
 pub use link::{Link, LinkStyle};
 pub use split_button::{SplitButton, SplitButtonStyle, SplitMenu, SplitOutput};
-pub use toggle_button::{ToggleButton, ToggleButtonStyle};
+pub use toggle_button::{ToggleButton, ToggleButtonOutput, ToggleButtonStyle};
 
 /// How much of a ribbon group's content is shown. A group sets it for its content through `Overrides::values`, and
 /// styles and measurements keyed on the env follow a change.
@@ -161,13 +161,31 @@ pub struct RibbonLook {
     /// The height of a ribbon strip's underline under the shown tab; 0 keeps the thick stroke.
     pub underline: u8,
     /// Whether the ribbon's body stands on its own lighter fill, ruled at its top and bottom, as the old ribbon's did.
-    pub body: bool,
+    pub body: RibbonBody,
+    /// Most characters a stacked ribbon label keeps on one line; 0 keeps 10.
+    pub one_line: u8,
+    /// Whether the ribbon's groups draw no title line.
+    pub untitled: bool,
+}
+
+/// How the ribbon's group row stands: no fill, a ruled band, or a raised card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, MemoProps)]
+#[non_exhaustive]
+pub enum RibbonBody {
+    /// No fill.
+    #[default]
+    Plain,
+    /// A lighter ruled fill.
+    Band,
+    /// A raised, rounded, inset card.
+    Card,
 }
 
 impl RibbonLook {
     /// Stacked icons `large` points square and the others `small`; 0 keeps the framework's side.
     pub const fn new(large: u8, small: u8) -> Self {
-        RibbonLook { large, small, arrow: 0, row: 0, tab_ink: false, underline: 0, body: false }
+        // P3(widgets-w2): rb.F2, wg.F2, wg.F4
+        RibbonLook { large, small, arrow: 0, row: 0, tab_ink: false, underline: 0, body: RibbonBody::Plain, one_line: 0, untitled: false }
     }
 
     /// The strip's tabs in the normal text colour at rest, and its underline `underline` points high (0 keeps the
@@ -179,8 +197,21 @@ impl RibbonLook {
     }
 
     /// The body on its own lighter fill, ruled at its top and bottom.
-    pub const fn body(mut self) -> Self {
-        self.body = true;
+    pub const fn body(mut self, body: RibbonBody) -> Self {
+        // P3(widgets-w2): rb.F2
+        self.body = body;
+        self
+    }
+
+    /// Most characters a stacked ribbon label keeps on one line; 0 keeps 10.
+    pub const fn one_line(mut self, chars: u8) -> Self {
+        self.one_line = chars;
+        self
+    }
+
+    /// The ribbon's groups draw no title line.
+    pub const fn untitled(mut self) -> Self {
+        self.untitled = true;
         self
     }
 

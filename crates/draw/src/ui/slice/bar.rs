@@ -110,6 +110,8 @@ impl<'a> SliceBar<'a> {
                 text(&[SliceCommand::Options]).show(ui)
             }
         };
+        // P3(ribbon-w1): rb.F5
+        let response = response.response;
         if locked {
             let notice = Env::of(ui).words::<SliceToolWords>().locked.clone();
             Text::new(notice).shade(Shade::Muted).role(TypeRole::Caption).elide(Elide::End).show(ui);

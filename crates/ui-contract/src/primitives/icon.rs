@@ -340,7 +340,8 @@ impl SvgIcon {
 
     /// The icon's ink layer in white for a square of `side` points at `ppp`, its alpha from the drawing.
     pub(crate) fn mask(&self, side: f32, ppp: f32) -> egui::ColorImage {
-        self.layer(side, ppp, svg_set::Layer::Ink)
+        // P3(widgets-w1): wg.F17
+        self.layer(side, ppp, svg_set::Layer::Run { run: 0, class: svg_set::Class::Ink })
     }
 
     /// The icon's `layer` for a square of `side` points at `ppp`.
@@ -374,12 +375,23 @@ impl SvgIcon {
             let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
             crate::runtime::egui::textures::paint(painter, texture, rect, uv, tint, egui::CornerRadius::ZERO);
         }
-        let fixed = match inks.fixed {
-            Some(color) => (svg_set::Layer::FixedMask, color),
-            // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: a white tint leaves them unchanged)
-            None => (svg_set::Layer::Fixed, Color32::WHITE),
+        // P3(widgets-w1): wg.F18
+        let (ink, accent, fixed) = match inks {
+            LayerInks::Single(color) => (color, color, Some(color)),
+            LayerInks::Layered { ink, accent } => (ink, accent, None),
         };
-        let layers = [(svg_set::Layer::Ink, inks.ink), (svg_set::Layer::Accent, inks.accent), fixed];
+        // P3(widgets-w1): wg.F17
+        let fixed = match fixed {
+            Some(color) => (svg_set::Layer::Silhouette, color),
+            // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: a white tint leaves them unchanged)
+            None => (svg_set::Layer::Run { run: 2, class: svg_set::Class::Fixed }, Color32::WHITE),
+        };
+        // P3(widgets-w1): wg.F17
+        let layers = [
+            (svg_set::Layer::Run { run: 0, class: svg_set::Class::Ink }, ink),
+            (svg_set::Layer::Run { run: 1, class: svg_set::Class::Accent }, accent),
+            fixed,
+        ];
         let count = if matches!(self.entry, svg_set::Entry::Catalog(_)) { 1 } else { layers.len() };
         for (layer, color) in layers.into_iter().take(count) {
             // Each layer is its own texture, so a disabled icon's one-ink fixed layer and the enabled one as drawn
@@ -397,19 +409,20 @@ impl SvgIcon {
     }
 }
 
-/// The inks an icon's layers paint in: the ink layer, the accent layer, and the fixed layer (`None` paints it as
-/// drawn).
+/// The inks an icon paints in; fixed parts retain their drawn colours in the layered look.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LayerInks {
-    ink: Color32,
-    accent: Color32,
-    fixed: Option<Color32>,
+pub(crate) enum LayerInks {
+    /// Every part paints in one ink.
+    Single(Color32),
+    /// Ink and accent parts take their own inks; fixed parts paint as drawn.
+    Layered { ink: Color32, accent: Color32 },
 }
 
 impl LayerInks {
     /// Every layer in `color`.
     pub(crate) fn single(color: Color32) -> Self {
-        LayerInks { ink: color, accent: color, fixed: Some(color) }
+        // P3(widgets-w1): wg.F18
+        LayerInks::Single(color)
     }
 
     /// The inks of an icon painted in `color`: the accent parts in `colors.accent.solid` and the fixed parts as drawn,
@@ -418,12 +431,14 @@ impl LayerInks {
     /// as drawn.
     pub(crate) fn of(tokens: &UiTokens, color: Color32, single_ink: bool, on_dark: bool) -> Self {
         if on_dark && !single_ink {
-            return LayerInks { ink: color, accent: color, fixed: None };
+            // P3(widgets-w1): wg.F18
+            return LayerInks::Layered { ink: color, accent: color };
         }
         if single_ink {
             return LayerInks::single(color);
         }
-        LayerInks { ink: color, accent: crate::style::rgba_color(tokens.color.accent.solid), fixed: None }
+        // P3(widgets-w1): wg.F18
+        LayerInks::Layered { ink: color, accent: crate::style::rgba_color(tokens.color.accent.solid) }
     }
 }
 

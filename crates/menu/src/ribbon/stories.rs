@@ -12,6 +12,16 @@ use egui::{Event, Modifiers, PointerButton, Ui};
 
 use super::{Ribbon, RibbonGroup, RibbonLook, RibbonMenuRequest, RibbonRow, RibbonTab};
 
+#[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
+fn ribbon_card(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("rb.F1")
+}
+
+#[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
+fn ribbon_untitled(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("wg.F6")
+}
+
 /// The group titles of each tab.
 const GROUPS: [[&str; 4]; 3] =
     [["Clipboard", "Font", "Paragraph", "Styles"], ["Pages", "Tables", "Illustrations", "Links"], ["Views", "Show", "Zoom", "Window"]];
@@ -84,7 +94,9 @@ fn show(ui: &mut Ui, data: &mut StoryData, setup: Setup) -> StoryOutput {
         ribbon = ribbon.context_menu(&mut rows);
     }
     if setup.app_icons {
-        ribbon = ribbon.look(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body()).launcher_icon(IconId::new("chevron_down"));
+        // P3(widgets-w2): rb.F2
+        ribbon =
+            ribbon.look(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(super::RibbonBody::Band)).launcher_icon(IconId::new("chevron_down"));
     }
     let direction = if setup.rtl { Direction::Rtl } else { Env::of(ui).direction };
     let out = with_env(

@@ -218,3 +218,15 @@ fn app_shell_options_bottom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn app_shell_options_floating(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     options_shell(ui, data, "options_floating", OptionsBarPlace::new(false, true, Some([24.0, 40.0])))
 }
+
+/// A button opens a page below the title.
+#[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
+fn app_shell_page_below_title(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("sh.F14")
+}
+
+/// A shown presentation page holds the window in full screen until hidden.
+#[story(AppShell<'static, ()>, covers = [], drive = Drive::Never)]
+fn app_shell_presentation_page(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("ss.F1")
+}

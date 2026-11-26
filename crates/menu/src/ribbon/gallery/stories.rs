@@ -13,6 +13,11 @@ use egui::Ui;
 use super::{Gallery, GalleryFace, GalleryItem, GalleryMore};
 use crate::ribbon::GroupLevel;
 
+#[story(Gallery<'static, usize>, covers = [], drive = Drive::Never)]
+fn gallery_more_body(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("rb.F8")
+}
+
 type Paint = Box<dyn Fn(&craft_ui::primitives::ContentPainterCx, egui::Rect)>;
 
 /// How many tiles every story's gallery holds: more than a row at either level.

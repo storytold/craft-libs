@@ -149,6 +149,8 @@ impl<'a> ArtboardBar<'a> {
         });
         Divider::vertical().show(ui);
         let response = BarItems::new(vec![BarItem::new(ArtboardCommand::AddNew).display(ItemDisplay::Text)]).label(words.commands.clone()).show(ui);
+        // P3(ribbon-w1): rb.F5
+        let response = response.response;
         Divider::vertical().show(ui);
         let button = IconButton::new(IconId::new("align_edge_left")).label(words.align.clone()).popup(PopupKind::Menu).show(ui);
         Menu::new(words.align.clone()).opened_by(&button.response, Trigger::Press).show(ui, |ui, _| {

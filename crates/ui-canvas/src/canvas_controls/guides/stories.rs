@@ -132,3 +132,9 @@ fn guides_with_a_key_guide(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .show_at(ui, at)
     })
 }
+
+/// Reads guide positions from the bounds' centre.
+#[story(Guides<'static>, covers = [], drive = Drive::Never)]
+fn readout_from_centre(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("cv.F15")
+}

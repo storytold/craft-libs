@@ -631,6 +631,8 @@ fn write_tracked<T: Value>(event: &EditEvent<T>, count: &Cell<u64>, apply: impl 
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct EditResponse<T> {
+    /// A field reporting empty Backspace took Backspace with no text in this pass; carried by `map`.
+    pub empty_backspace: bool,
     /// The component's response.
     pub response: Response,
     /// The pass's events in order (`EditEvents`); empty when nothing was edited.
@@ -690,6 +692,8 @@ pub struct Hover {
 impl<T> EditResponse<T> {
     pub(crate) fn new(response: Response, events: EditEvents<T>, validity: Validity<T>) -> Self {
         EditResponse {
+            // P3(panels-w2): pn.F9
+            empty_backspace: Default::default(),
             response,
             events,
             submitted: false,
@@ -714,6 +718,8 @@ impl<T> EditResponse<T> {
     /// its children.
     pub fn lifted(response: Response, events: EditEvents<T>, shown: Option<Mixed<Arc<T>>>) -> Self {
         EditResponse {
+            // P3(panels-w2): pn.F9
+            empty_backspace: Default::default(),
             response,
             events,
             submitted: false,
@@ -756,6 +762,8 @@ impl<T: Clone> EditResponse<T> {
             Mixed::Mixed => Mixed::Mixed,
         });
         EditResponse {
+            // P3(panels-w2): pn.F9
+            empty_backspace: self.empty_backspace,
             response: self.response,
             events: self.events.map(&f),
             submitted: self.submitted,

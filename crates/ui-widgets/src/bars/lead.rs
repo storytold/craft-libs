@@ -36,7 +36,8 @@ impl<'a> BarHome<'a> {
     pub fn show(self, ui: &mut Ui) -> EditResponse<bool> {
         let shown = ToggleButton::new(self.label, self.on).icon(IconSpec::svg(IconId::new("home"))).icon_only().enabled(self.enabled).show(ui);
         Divider::vertical().show(ui);
-        shown
+        // P3(ribbon-w2): rb.F7
+        shown.edit
     }
 }
 

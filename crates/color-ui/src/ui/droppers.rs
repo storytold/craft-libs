@@ -123,6 +123,8 @@ impl<'a> DropperButton<'a> {
     pub fn show(self, ui: &mut Ui) -> DropperButtonOutput {
         let DropperButton { label, armed, kind, key } = self;
         let edit = ToggleButton::new(label, armed).icon(IconId::new("eyedropper")).icon_only().id_salt(kind.key()).show(ui);
+        // P3(canvas-w5): rb.F7
+        let edit = edit.edit;
         let request = edit.value().copied().filter(|on| *on).map(|_| EyedropperRequest::new(key.unwrap_or_else(|| kind.key().to_owned())));
         DropperButtonOutput { edit, request }
     }
@@ -133,7 +135,7 @@ impl<'a> DropperButton<'a> {
 /// [`cancelled`](DropperTool::cancelled).
 pub struct DropperTool<'a> {
     sample: Box<dyn FnMut([f64; 2]) -> Option<Srgba> + 'a>,
-    sampled: Option<Srgba>,
+    sampled: Option<([f64; 2], Srgba)>,
     cancelled: bool,
 }
 
@@ -145,7 +147,25 @@ impl<'a> DropperTool<'a> {
 
     /// The newest sample, once.
     pub fn take(&mut self) -> Option<Srgba> {
-        self.sampled.take()
+        // P3(canvas-w5): cv.F24
+        self.sampled.take().map(|(_, color)| color)
+    }
+
+    /// The newest sample and the document point it was taken at, once.
+    pub fn take_at(&mut self) -> Option<([f64; 2], Srgba)> {
+        todo!("cv.F24")
+    }
+
+    /// Selects continuous sampling or a single pick on release, with a hover swatch and cancellation.
+    #[must_use]
+    pub fn mode(self, mode: DropperMode) -> Self {
+        let _ = mode;
+        todo!("cv.F20")
+    }
+
+    /// Whether this pass picked or cancelled in pick mode; always false in sample mode.
+    pub fn ended(&self) -> bool {
+        todo!("cv.F21")
     }
 
     /// Whether the user cancelled the dropper (Escape on the canvas) since the last call.
@@ -157,9 +177,21 @@ impl<'a> DropperTool<'a> {
         let Some(space) = cx.space() else { return };
         let Point { x, y } = space.view.to_doc(at);
         if let Some(color) = (self.sample)([x, y]) {
-            self.sampled = Some(color);
+            // P3(canvas-w5): cv.F24
+            self.sampled = Some(([x, y], color));
         }
     }
+}
+
+/// Continuous press, drag and release sampling, or a single click pick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DropperMode {
+    /// Samples while pressing, dragging and releasing.
+    #[default]
+    Sample,
+    /// A click picks once.
+    Pick,
 }
 
 impl CanvasTool for DropperTool<'_> {

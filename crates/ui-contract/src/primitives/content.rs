@@ -62,7 +62,15 @@ impl<'a> ContentPainterCx<'a> {
     #[doc(hidden)]
     pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R {
         let record = RefCell::new(PaintRecord::default());
-        paint(&Draw::new(&self.painter, &record, DrawEnv { tokens: self.tokens, direction: self.direction, ink: self.ink }).data(self.data))
+        // P3(canvas-w4): cv.F5
+        paint(
+            &Draw::new(
+                &self.painter,
+                &record,
+                DrawEnv { tokens: self.tokens, direction: self.direction, ink: self.ink, mark: self.env.get::<super::FlagMark>() },
+            )
+            .data(self.data),
+        )
     }
 
     /// The colour of text and glyphs on the surface being painted: the resolved content-text colour `Draw` paints

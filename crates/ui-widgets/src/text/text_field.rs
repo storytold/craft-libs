@@ -147,6 +147,13 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A focused empty field takes Backspace and reports it in `EditResponse::empty_backspace`.
+    #[must_use]
+    pub fn reports_empty_backspace(mut self) -> Self {
+        let _ = &mut self;
+        todo!("pn.F8")
+    }
+
     /// An icon before the text, decorative: screen readers skip it.
     #[must_use]
     pub fn leading(mut self, icon: impl Into<IconSpec<'static>>) -> Self {

@@ -16,6 +16,11 @@ use craft_ui::testing::canvas_story::{OUTLINE, StoryDocument, StoryPicture, Stor
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Color32, Ui, vec2};
 
+#[story(TransformBox<'static>, covers = [], drive = Drive::Never)]
+fn locked(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    todo!("cv.F13")
+}
+
 /// The picture before any transform, in document units.
 const PICTURE: DocRect = DocRect::new(200.0, 120.0, 440.0, 280.0);
 /// The layer the box transforms, shown where the box is: a blue picture with a dark grey edge.

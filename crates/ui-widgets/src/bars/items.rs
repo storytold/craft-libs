@@ -60,6 +60,18 @@ pub struct BarItem {
 }
 
 impl BarItem {
+    /// Uses the item's own name in place of its command's.
+    pub fn label(mut self, label: impl Into<Label>) -> Self {
+        let _ = (&mut self, label);
+        todo!("rb.F3")
+    }
+
+    /// Uses the item's own icon in place of its command's.
+    pub fn icon(mut self, icon: IconId) -> Self {
+        let _ = (&mut self, icon);
+        todo!("rb.F3")
+    }
+
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
         BarItem { command: command.into(), section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free }
@@ -299,7 +311,7 @@ impl BarItems {
 impl Component for BarItems {
     const ROLE: Role = Role::GROUP;
     type Style = BarItemsStyle;
-    type Output = Response;
+    type Output = BarItemsOutput;
 
     fn style(cx: &StyleCx<'_>, _: BarItemsStyleKey) -> BarItemsStyle {
         let gap = cx.tokens.space.gap.inline;
@@ -344,7 +356,8 @@ impl Component for BarItems {
     }
 
     fn sense(&self) -> Sense {
-        Sense::HOVER
+        // P3(ribbon-w1): rb.F5
+        Sense::HOVER | Sense::CONTEXT_CLICK
     }
 
     /// Fits the items into the rect, places the shown items, the rules between sections and the "More" part, and
@@ -460,7 +473,25 @@ impl Component for BarItems {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
+    fn finish(self, cx: Cx<'_, Self>) -> BarItemsOutput {
+        // P3(ribbon-w1): rb.F5
+        BarItemsOutput { response: cx.response.clone(), menu: Default::default() }
+    }
+}
+
+/// The strip's response and the item whose context menu is open.
+#[non_exhaustive]
+pub struct BarItemsOutput {
+    /// The strip's response.
+    pub response: Response,
+    /// The item whose context menu is open, held while its menu stays open.
+    pub menu: Option<crate::contract::ContextMenuRequest<CommandRef>>,
+}
+
+impl crate::contract::Outcome for BarItemsOutput {
+    type Value = crate::contract::NoValue;
+
+    fn response(&self) -> &Response {
+        todo!("rb.F4")
     }
 }

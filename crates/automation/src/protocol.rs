@@ -83,7 +83,9 @@ fn encode_with_limit(value: &Value, maximum: usize) -> std::io::Result<Vec<u8>> 
 /// Write `reply` as one line, replacing a reply over [`MAX_RESPONSE_BYTES`] by an error reply with
 /// the same `id` and `response exceeds {MAX_RESPONSE_BYTES} bytes; operation may have completed`.
 /// The whole reply is encoded before anything is written, so no partial reply goes out.
-pub fn write_reply(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+pub fn write_reply(out: &mut impl Write, reply: &Value, max: usize) -> std::io::Result<()> {
+    // P3(platform-w1): pf.F7
+    let _ = max;
     let encoded = match encode_with_limit(reply, MAX_RESPONSE_BYTES - 1) {
         Ok(bytes) => bytes,
         Err(_) => {

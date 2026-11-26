@@ -66,7 +66,9 @@ pub enum LineRead {
 /// Read one line into `line` (cleared first), never buffering more than [`MAX_REQUEST_BYTES`]
 /// plus one byte. A line within the limit that is not UTF-8 is an `InvalidData` error, and the
 /// whole line has been consumed.
-pub fn read_bounded_line(reader: &mut impl BufRead, line: &mut String) -> std::io::Result<LineRead> {
+pub fn read_bounded_line(reader: &mut impl BufRead, line: &mut String, max: usize) -> std::io::Result<LineRead> {
+    // P3(platform-w1): pf.F6
+    let _ = max;
     line.clear();
     let mut bytes = Vec::new();
     let n = std::io::Read::take(&mut *reader, (MAX_REQUEST_BYTES + 1) as u64).read_until(b'\n', &mut bytes)?;

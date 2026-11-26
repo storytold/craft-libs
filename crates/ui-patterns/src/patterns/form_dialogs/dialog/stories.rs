@@ -282,3 +282,9 @@ fn param_dialog_preview_tinted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 fn param_dialog_title_note(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).opened(data.bind("open", true)).title_note("Layer 1").show(ui).into()
 }
+
+/// Rows stand indented under a check.
+#[crate::testing::story(ParamDialog<'static>, covers = [], drive = crate::testing::Drive::Never)]
+fn param_dialog_rows_under_a_check(_: &mut egui::Ui, _: &mut crate::testing::StoryData) -> crate::testing::StoryOutput {
+    todo!("dl.F21")
+}

@@ -199,6 +199,8 @@ pub type SharedOverlay = Arc<dyn Fn(&ContentPainterCx, CanvasTransform, Rect) + 
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ParamResult {
+    /// The accepting extra button's id, or none for OK and automation confirmation.
+    pub button: Option<String>,
     /// The dialog's key: the command the values are for.
     pub key: String,
     /// The values the user confirmed, keyed by parameter.
@@ -552,7 +554,7 @@ impl<'a> ParamDialog<'a> {
     /// The answer OK gives with `fields`: with `remember`, it keeps the part of them the dialog saves.
     fn result(key: String, params: &[Param], remember: Option<SaveKey>, remember_for: Lifetime, fields: DialogFields) -> ParamResult {
         let remember = remember.map(|save| (save, remember_for, Self::remembered(params, &fields)));
-        ParamResult { key, fields, remember, id: DialogId::NULL }
+        ParamResult { key, fields, remember, id: DialogId::NULL, button: Default::default() } // P3(dialogs-w1): dl.F5
     }
 
     /// Opens `values` for `params`: the `saved` values a remembering dialog keeps over them, then the defaults of
@@ -1456,6 +1458,18 @@ impl HostRows {
 }
 
 impl HostedParamDialog {
+    /// Holds OK for the host and withdraws a successful answer instead of closing.
+    #[must_use]
+    pub fn accept_stays_open(self) -> Self {
+        todo!("dl.F6")
+    }
+
+    /// Shows the hosted form modelessly; the default is modal.
+    #[must_use]
+    pub fn modeless(self) -> Self {
+        todo!("dl.F8")
+    }
+
     /// A hosted dialog for the command `key`, opening with `fields`; `build` makes the dialog over the values. The
     /// values open now, as a `ParamDialog`'s first pass opens its own: the remembered values `ctx` keeps over
     /// `fields`, then the defaults of the keys still missing. Automation reads and sets these values before any pass.

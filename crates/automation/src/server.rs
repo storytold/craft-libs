@@ -14,11 +14,67 @@ use egui::ViewportId;
 use serde_json::{Value, json};
 
 use crate::control::{ControlRequest, REPLY_DEADLINE};
-use crate::protocol::write_reply;
+use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
     AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ServerHandshake, configure_stream,
     read_bounded_line, repeat_auth_reply,
 };
+
+/// Caps on authenticated request and reply lines, and the time a connection has to authenticate.
+/// Before authentication, request lines stay capped at `MAX_REQUEST_BYTES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerLimits {
+    /// The longest request line after authentication.
+    pub max_request: usize,
+    /// The longest reply line.
+    pub max_response: usize,
+    /// The time a connection has to authenticate.
+    pub auth_deadline: Duration,
+}
+
+impl Default for ServerLimits {
+    fn default() -> Self {
+        todo!("pf.F1")
+    }
+}
+
+impl ServerLimits {
+    /// Sets the longest authenticated request line.
+    pub fn max_request(self, bytes: usize) -> Self {
+        let _ = bytes;
+        todo!("pf.F1")
+    }
+
+    /// Sets the longest reply line.
+    pub fn max_response(self, bytes: usize) -> Self {
+        let _ = bytes;
+        todo!("pf.F1")
+    }
+
+    /// Sets the time a connection has to authenticate.
+    pub fn auth_deadline(self, d: Duration) -> Self {
+        let _ = d;
+        todo!("pf.F1")
+    }
+}
+
+/// Serves a listener under the supplied caps, waiting after failed accepts and bounding refused drains.
+pub fn serve_with(
+    listener: TcpListener,
+    token: String,
+    host: WindowHost,
+    limits: ServerLimits,
+) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+    let _ = (listener, token, host, limits);
+    todo!("pf.F2")
+}
+
+/// Binds `127.0.0.1:port` and serves it under the supplied limits.
+pub fn listen_with(port: u16, token: String, host: WindowHost, limits: ServerLimits) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+    let _ = (port, token, host, limits);
+    todo!("pf.F3")
+}
 
 /// A running control server. Dropping it stops accepting connections and returns once the port is
 /// free, so a restart on the same port binds it again at once; connections already open end at their
@@ -121,7 +177,8 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
     let mut handshake = ServerHandshake::new();
     let mut authenticated = false;
     loop {
-        match read_bounded_line(&mut reader, &mut line) {
+        // P3(platform-w1): pf.F6
+        match read_bounded_line(&mut reader, &mut line, MAX_REQUEST_BYTES) {
             Ok(LineRead::Eof) | Err(_) => break,
             Ok(LineRead::TooLong) => {
                 let reply = json!({
@@ -129,7 +186,8 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
                     "ok": false,
                     "error": format!("request exceeds {MAX_REQUEST_BYTES} bytes"),
                 });
-                let _ = write_reply(&mut out, &reply);
+                // P3(platform-w1): pf.F7
+                let _ = write_reply(&mut out, &reply, MAX_RESPONSE_BYTES);
                 let _ = out.flush();
                 break;
             }
@@ -142,13 +200,15 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             if authenticated && reader.get_mut().authenticated().is_err() {
                 break;
             }
-            if write_reply(&mut out, &reply).is_err() || out.flush().is_err() || step == AuthStep::Rejected {
+            // P3(platform-w1): pf.F7
+            if write_reply(&mut out, &reply, MAX_RESPONSE_BYTES).is_err() || out.flush().is_err() || step == AuthStep::Rejected {
                 break;
             }
             continue;
         }
         if let Some(reply) = repeat_auth_reply(&line) {
-            if write_reply(&mut out, &reply).is_err() || out.flush().is_err() {
+            // P3(platform-w1): pf.F7
+            if write_reply(&mut out, &reply, MAX_RESPONSE_BYTES).is_err() || out.flush().is_err() {
                 break;
             }
             continue;
@@ -176,7 +236,8 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             }
             Err(e) => json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}),
         };
-        if write_reply(&mut out, &reply).is_err() || out.flush().is_err() {
+        // P3(platform-w1): pf.F7
+        if write_reply(&mut out, &reply, MAX_RESPONSE_BYTES).is_err() || out.flush().is_err() {
             break;
         }
     }

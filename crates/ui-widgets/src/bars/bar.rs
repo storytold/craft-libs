@@ -17,6 +17,17 @@ use craft_theme::ControlSize;
 use egui::{Response, Ui};
 use std::num::NonZeroU8;
 
+/// The bar's surface, keeping the same arrangement in each look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BarLook {
+    /// The standard chrome surface.
+    #[default]
+    Chrome,
+    /// A pill scrim with ghost members in on-strong text.
+    OverPicture,
+}
+
 /// The trailing group's content.
 type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
@@ -108,6 +119,12 @@ pub struct Bar<'a> {
 }
 
 impl<'a> Bar<'a> {
+    /// Sets a chrome or over-picture surface with the same member arrangement.
+    pub fn look(mut self, look: BarLook) -> Self {
+        let _ = (&mut self, look);
+        todo!("ss.F4")
+    }
+
     /// A bar named `label` of `kind`.
     pub fn new(label: impl Into<Label>, kind: BarKind) -> Self {
         let gap = match kind {

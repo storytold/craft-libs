@@ -4,6 +4,13 @@
 
 use craft_svg::tree::{self, Limits, usvg};
 
+/// Splits consecutive non-shared top-level parts of equal class into complete SVG documents.
+#[allow(dead_code)] // P3(widgets-w1): wg.F14
+pub(crate) fn split_runs(svg: &[u8]) -> Result<Vec<String>, String> {
+    let _ = svg;
+    todo!("wg.F14")
+}
+
 /// Elements and text nodes an icon SVG may have; a glyph has a handful.
 const MAX_NODES: u32 = 10_000;
 /// The first bytes of a gzip stream.

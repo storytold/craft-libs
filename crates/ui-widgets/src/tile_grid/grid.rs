@@ -79,10 +79,44 @@ impl Default for GridZoom<'_> {
     }
 }
 
+/// How equal cards make their columns; justified tiles ignore this rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ColumnRule {
+    /// Size cards at the current zoom.
+    #[default]
+    Zoom,
+    /// Columns that fit at the zoomed card width share the width from the start edge.
+    FillRow,
+    /// Exactly this many columns share the width.
+    Exactly(usize),
+    /// Centre the largest pictures that fit the view, without scrolling.
+    FitToView {
+        /// The most columns allowed.
+        most_columns: usize,
+    },
+}
+
 /// What the grid reports besides the collection's events.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum GridEvent<K> {
+    /// A group title was committed, trimmed, non-empty and changed.
+    #[non_exhaustive]
+    GroupRenamed {
+        /// The group whose title changed.
+        group: usize,
+        /// The new title.
+        title: String,
+    },
+    /// A released header drag changed the order of groups.
+    #[non_exhaustive]
+    GroupMoved {
+        /// The moved group.
+        group: usize,
+        /// The destination counted without the moved group.
+        to: usize,
+    },
     /// A tile's stars were clicked (the selected tiles when the tile is one of them, else that tile), or a rating key was
     /// pressed (the selected tiles, or the lead when none is selected): the rating, 0 clears. The one route to a rating; the tile's own `TilePartEvent::Rate` does not
     /// reach the collection's events.
@@ -247,6 +281,15 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// the width between them. The row starts at the start edge, and what the columns leave over lies after the last card.
     #[prop(flag)]
     fill_row: bool,
+    /// How equal cards make their columns; justified tiles ignore this rule.
+    #[prop]
+    column_rule: ColumnRule,
+    /// Group headers rename in place; Enter or focus loss commits, Escape cancels.
+    #[prop(flag)]
+    can_rename_groups: bool,
+    /// A drag starting on a header moves the group, with a drop line between groups.
+    #[prop(flag)]
+    can_move_groups: bool,
     /// The width of a card over its picture's height.
     #[prop(quantity = "aspect ratio")]
     aspect: f32,
@@ -373,6 +416,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             reveal: None,
             justified: false,
             fill_row: false,
+            // P3(panels-w2): pn.F25, pn.F3, pn.F5
+            column_rule: Default::default(),
+            can_rename_groups: Default::default(),
+            can_move_groups: Default::default(),
             aspect: 1.0,
             zoom: GridZoom::Fixed(1.0),
             factor: 1.0,

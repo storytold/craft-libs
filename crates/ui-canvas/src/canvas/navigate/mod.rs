@@ -326,3 +326,6 @@ fn document_bounds(view: &CanvasView, size: Size) -> Option<Rect> {
     let bounds = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |r, &p| r.union(Rect::from_min_max(p, p)));
     (bounds.is_finite() && view.rect.is_finite()).then_some(bounds)
 }
+
+mod turn;
+pub use turn::{TurnAxis, wheel_turn};
