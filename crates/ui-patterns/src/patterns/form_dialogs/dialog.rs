@@ -674,8 +674,8 @@ impl<'a> ParamDialog<'a> {
         let footer = ResetFooter::new(ui, cancel_label.clone(), alt_resets);
         let tabbed = !tabs.is_empty();
         let every = every_param(Cow::Borrowed(&*params), &tabs);
-        let read_only_ok =
-            read_only.then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key("ok"));
+        let read_only_ok = read_only
+            .then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key("ok"));
 
         let mut form = match bound {
             Some(bind) => FormDialog::new(title.clone(), bind),
@@ -1208,15 +1208,12 @@ impl DialogRows<'_> {
         }
         if tabs.len() > 1 {
             let last = tabs.len() - 1;
-            let strip = TabStrip::new(title.clone())
-                .kind(TabKind::Text)
-                .shown(*shown)
-                .show_items(ui, &Titles(tabs), &mut |key, _| {
-                    let tab = tabs.get(*key);
-                    let part = tab.and_then(|tab| tab.key.clone()).unwrap_or_else(|| key.to_string());
-                    Tab::new(tab.map_or_else(Label::default, |tab| tab.title.clone()))
-                        .automation_key(crate::runtime::access::part_key(self.key, &format!("tab.{part}")))
-                });
+            let strip = TabStrip::new(title.clone()).kind(TabKind::Text).shown(*shown).show_items(ui, &Titles(tabs), &mut |key, _| {
+                let tab = tabs.get(*key);
+                let part = tab.and_then(|tab| tab.key.clone()).unwrap_or_else(|| key.to_string());
+                Tab::new(tab.map_or_else(Label::default, |tab| tab.title.clone()))
+                    .automation_key(crate::runtime::access::part_key(self.key, &format!("tab.{part}")))
+            });
             for event in strip.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(key) = keys.into_iter().last()

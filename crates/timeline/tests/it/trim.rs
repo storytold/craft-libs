@@ -18,8 +18,11 @@ fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
             ui.ctx().request_discard("exercise a second pass");
         }
         let out = TrimMonitor::new("Trim", TrimPicture::new(None, "Left"), TrimPicture::new(None, "Right"), TrimSide::Both, TrimKind::Roll)
-            .automation_key("trimMonitor").show(ui);
-        if let Some(event) = out.shift { seen.borrow_mut().push(event); }
+            .automation_key("trimMonitor")
+            .show(ui);
+        if let Some(event) = out.shift {
+            seen.borrow_mut().push(event);
+        }
     });
     fixture.room(vec2(800.0, 400.0));
     fixture.settle();
@@ -37,8 +40,13 @@ fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
         fixture.frame(vec![pointer::moved(at + vec2(distance as f32, 0.0))]);
         let last = events.borrow().last().cloned();
         if let Some((TrimSide::Outgoing, event)) = last {
-            if event.value() == Some(&1) && first.is_none() { first = Some(distance); }
-            if event.value() == Some(&2) { second = Some(distance); break; }
+            if event.value() == Some(&1) && first.is_none() {
+                first = Some(distance);
+            }
+            if event.value() == Some(&2) {
+                second = Some(distance);
+                break;
+            }
         }
     }
     let first = first.expect("drag reached one frame");

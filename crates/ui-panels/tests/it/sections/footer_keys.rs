@@ -58,13 +58,11 @@ fn a_keyed_footer_bars_actions_report_keys_under_its_key() {
 fn a_dialog_footers_buttons_report_keys_under_the_dialog_key() {
     for keyed in [false, true] {
         let mut fixture = Fixture::new(move |ui| {
-            let dialog = craft_ui::dialog::Dialog::new("Options")
-                .opened(Bind::given(true))
-                .buttons([
-                    FooterButton::new("OK", DialogRole::Accept).key("ok"),
-                    FooterButton::new("Extra", DialogRole::Other).key(String::from("extra")),
-                    FooterButton::new("Cancel", DialogRole::Cancel),
-                ]);
+            let dialog = craft_ui::dialog::Dialog::new("Options").opened(Bind::given(true)).buttons([
+                FooterButton::new("OK", DialogRole::Accept).key("ok"),
+                FooterButton::new("Extra", DialogRole::Other).key(String::from("extra")),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+            ]);
             let dialog = if keyed { dialog.automation_key("options") } else { dialog };
             dialog.show(ui, |_, _| {});
         });

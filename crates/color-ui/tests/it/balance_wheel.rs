@@ -21,8 +21,12 @@ fn a_wheel_drag_sets_the_offset_a_double_click_centres_and_escape_restores() {
         let out = BalanceWheel::new("Balance", Bind::given(shown.get())).show(ui);
         owner.set(out.offset.response.id);
         for event in &out.offset.events {
-            if let Some(next) = event.value() { shown.set(*next); }
-            if let EditEvent::Cancel { before: Some(craft_behavior::Mixed::Same(before)), .. } = event { shown.set(*before); }
+            if let Some(next) = event.value() {
+                shown.set(*next);
+            }
+            if let EditEvent::Cancel { before: Some(craft_behavior::Mixed::Same(before)), .. } = event {
+                shown.set(*before);
+            }
             recorded.borrow_mut().push(event.clone());
         }
         if request.get() && out.offset.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {

@@ -2,7 +2,9 @@
 //! Ellipse tool's centre mark, the rotate handle and the Line tool's live-line controls, with box or free ends, the
 //! corner-only and side-only handle sets, sides grabbed along an edge band, and the rotate knob.
 
-use super::{BOX, EDGE, LINE_END, HandlePlacement, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput, TransformReach};
+use super::{
+    BOX, EDGE, HandlePlacement, LINE_END, LineEnd, LineEnds, LineLook, ROTATE_HANDLE, RotateZone, TransformBox, TransformBoxOutput, TransformReach,
+};
 use craft_behavior::GesturePhase;
 use craft_behavior::geometry::quad::{BoxHandles, BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
@@ -81,17 +83,23 @@ fn transform_box_handles_in_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     let top = view.to_doc(room.center_top());
     let view = craft_ui::testing::canvas_story::story_view(room, ppp, PICTURE.center() + DocVec::new(0.0, PICTURE.y0 - top.y + 30.0), 100.0);
     let layer = layer();
-    Canvas::new("Document").view(view).show_at(ui, room, |ui, body| {
-        show_document(ui, body.rect, &StoryDocument::STANDARD);
-        show_quad(ui, body.rect, "Layer", state.quad, &layer);
-        free_box(state_at.bind(&mut *state)).handle_placement(HandlePlacement::InView).show_at(ui, body.rect)
-    }).inner.map(|output| StoryOutput::from(output.edit)).unwrap_or_default()
+    Canvas::new("Document")
+        .view(view)
+        .show_at(ui, room, |ui, body| {
+            show_document(ui, body.rect, &StoryDocument::STANDARD);
+            show_quad(ui, body.rect, "Layer", state.quad, &layer);
+            free_box(state_at.bind(&mut *state)).handle_placement(HandlePlacement::InView).show_at(ui, body.rect)
+        })
+        .inner
+        .map(|output| StoryOutput::from(output.edit))
+        .unwrap_or_default()
 }
 
 /// Scaling about an off-centre reference point.
 #[story(TransformBox<'static>, covers = [Default], drive = Drive::Drag(Grip::part(BOX.at(BoxPart::Corner(2).index())).toward(vec2(1.0, 1.0))))]
 fn transform_box_scale_about_reference(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let initial = BoxState::new(BoxState::from_rect(PICTURE).quad, Point::new(PICTURE.x0 + PICTURE.width() * 0.3, PICTURE.y0 + PICTURE.height() * 0.3));
+    let initial =
+        BoxState::new(BoxState::from_rect(PICTURE).quad, Point::new(PICTURE.x0 + PICTURE.width() * 0.3, PICTURE.y0 + PICTURE.height() * 0.3));
     data.value("box", initial);
     on_canvas(ui, data, |state| free_box(state).rules(BoxRules::default().with_scale_origin(ScaleOrigin::Reference)))
 }

@@ -13,7 +13,9 @@ const OUTLINE_POINTS: [Point; 4] = [Point::new(320.0, 100.0), Point::new(450.0, 
 fn picture() -> StoryPicture<impl Fn(Point) -> Color32> {
     let mut path = BezPath::new();
     path.move_to(OUTLINE_POINTS[0]);
-    for point in &OUTLINE_POINTS[1..] { path.line_to(*point); }
+    for point in &OUTLINE_POINTS[1..] {
+        path.line_to(*point);
+    }
     path.close_path();
     let shape = StoryShape::filled(&path, Color32::from_rgb(70, 130, 180)).outlined(OUTLINE, Color32::from_gray(40));
     let size = StoryDocument::STANDARD.size();
@@ -29,16 +31,20 @@ fn show(ui: &mut Ui, data: &mut StoryData, distance: f64) -> StoryOutput {
     for handle in handles.iter_mut() {
         handle.distance = if handle.key == 1 { handle.value / 2.0 } else { handle.value };
     }
-    on_picture(ui, &picture(), |ui, rect, _| {
-        OffsetHandles::new("Offsets", &OUTLINE_POINTS, at.bind(&mut *handles)).show_at(ui, rect).edit
-    })
+    on_picture(ui, &picture(), |ui, rect, _| OffsetHandles::new("Offsets", &OUTLINE_POINTS, at.bind(&mut *handles)).show_at(ui, rect).edit)
 }
 
 #[story(OffsetHandles<'static>, covers = [Default], drive = Drive::Drag(Grip::part(HANDLE.at(1)).toward(vec2(0.0, -1.0))))]
-fn offset_handles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput { show(ui, data, 20.0) }
+fn offset_handles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show(ui, data, 20.0)
+}
 
 #[story(OffsetHandles<'static>, covers = [], drive = Drive::Never)]
-fn offset_handles_zero(ui: &mut Ui, data: &mut StoryData) -> StoryOutput { show(ui, data, 0.0) }
+fn offset_handles_zero(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show(ui, data, 0.0)
+}
 
 #[story(OffsetHandles<'static>, covers = [], drive = Drive::Drag(Grip::part(HANDLE.at(1)).toward(vec2(0.0, -1.0))))]
-fn offset_handles_dragging(ui: &mut Ui, data: &mut StoryData) -> StoryOutput { show(ui, data, 20.0) }
+fn offset_handles_dragging(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show(ui, data, 20.0)
+}

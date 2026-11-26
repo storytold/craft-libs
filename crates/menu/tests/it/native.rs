@@ -82,17 +82,34 @@ fn a_system_panel_with_the_keys_gets_the_platform_edit_items() {
     assert_eq!(synced.len(), 3);
     let edit = |bar: &MenuBar| bar.menus.iter().position(|m| m.role == craft_menu::MenuRole::Edit).unwrap();
     let index = edit(&synced[0]);
-    let kinds: Vec<_> = synced[1].menus[index].children.iter().map(|node| match node {
-        craft_menu::Node::Standard { kind, label, .. } => {
-            assert!(label.starts_with("translated "));
-            *kind
-        }
-        _ => panic!("the panel gets platform text items"),
-    }).collect();
-    assert_eq!(kinds, [craft_menu::Standard::Undo, craft_menu::Standard::Redo, craft_menu::Standard::Cut, craft_menu::Standard::Copy, craft_menu::Standard::Paste, craft_menu::Standard::Delete, craft_menu::Standard::SelectAll]);
+    let kinds: Vec<_> = synced[1].menus[index]
+        .children
+        .iter()
+        .map(|node| match node {
+            craft_menu::Node::Standard { kind, label, .. } => {
+                assert!(label.starts_with("translated "));
+                *kind
+            }
+            _ => panic!("the panel gets platform text items"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            craft_menu::Standard::Undo,
+            craft_menu::Standard::Redo,
+            craft_menu::Standard::Cut,
+            craft_menu::Standard::Copy,
+            craft_menu::Standard::Paste,
+            craft_menu::Standard::Delete,
+            craft_menu::Standard::SelectAll
+        ]
+    );
     assert_eq!(synced[0], synced[2]);
     for (i, original) in synced[0].menus.iter().enumerate() {
-        if i != index { assert_eq!(original, &synced[1].menus[i]); }
+        if i != index {
+            assert_eq!(original, &synced[1].menus[i]);
+        }
     }
 }
 

@@ -48,7 +48,11 @@ fn tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
-    let scale = *story.choice("scale", HistogramScale::Typical, &[("Peak", HistogramScale::Peak), ("Typical", HistogramScale::Typical), ("Sqrt", HistogramScale::Sqrt)]);
+    let scale = *story.choice(
+        "scale",
+        HistogramScale::Typical,
+        &[("Peak", HistogramScale::Peak), ("Typical", HistogramScale::Typical), ("Sqrt", HistogramScale::Sqrt)],
+    );
     let marker = *story.value("marker", true);
     let (mut r, mut g, mut b) = (bell(100.0, 36.0, 9000.0), bell(120.0, 40.0, 8000.0), bell(150.0, 30.0, 7000.0));
     // Clipped pixels at both ends, far above the interior.

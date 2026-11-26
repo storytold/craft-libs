@@ -6,7 +6,10 @@ pub(crate) mod stories;
 use craft_behavior::kurbo::{Point, Vec2 as DocVec};
 use craft_behavior::{HitLevel, HitPriority, HitShape, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense};
 use craft_ui::canvas::{CanvasSpace, GestureSnap, canvas_snap, canvas_space, readout};
-use craft_ui::contract::{Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role};
+use craft_ui::contract::{
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
+    Pointer as _, Props as _, Remember as _, Role,
+};
 use craft_ui::primitives::{Dashes, FocusKind, FocusRing, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
@@ -140,7 +143,9 @@ impl<'a> OffsetHandles<'a> {
 }
 
 fn place(points: &[Point], handle: &OffsetHandle, space: &CanvasSpace, stem: f32) -> Option<(Point, DocVec, Pos2, Pos2)> {
-    if points.len() < 3 { return None; }
+    if points.len() < 3 {
+        return None;
+    }
     let index = match handle.place {
         OffsetPlace::Top => (0..points.len()).min_by(|&a, &b| points[a].y.total_cmp(&points[b].y)),
         OffsetPlace::Bottom => (0..points.len()).max_by(|&a, &b| points[a].y.total_cmp(&points[b].y)),
@@ -161,19 +166,35 @@ impl Component for OffsetHandles<'_> {
 
     fn style(cx: &StyleCx<'_>, key: OffsetHandlesStyleKey) -> OffsetHandlesStyle {
         let _ = key;
-        OffsetHandlesStyle { metrics: Metrics::new(), focus: cx.focus_look(), line: cx.color(cx.tokens.color.overlay.line), radius: cx.tokens.size.handle.sm / 2.0, stem: cx.tokens.size.handle.md * 3.0, hit: cx.tokens.size.hit.target, dash: cx.tokens.stroke.dash_gap }
+        OffsetHandlesStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            line: cx.color(cx.tokens.color.overlay.line),
+            radius: cx.tokens.size.handle.sm / 2.0,
+            stem: cx.tokens.size.handle.md * 3.0,
+            hit: cx.tokens.size.hit.target,
+            dash: cx.tokens.stroke.dash_gap,
+        }
     }
 
-    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 { Vec2::ZERO }
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::ZERO
+    }
 
-    fn bind(&mut self) -> Option<BindMut<'_, Vec<OffsetHandle>>> { Some(self.handles.reborrow()) }
+    fn bind(&mut self) -> Option<BindMut<'_, Vec<OffsetHandle>>> {
+        Some(self.handles.reborrow())
+    }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (Some(space), Some(handles)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
         for handle in &handles {
             if let Some((_, _, _, at)) = place(self.outline, handle, &space, cx.style.stem) {
-                cx.part(HANDLE.at(handle.key), HitShape::circle(at, cx.style.hit)).sense(Sense::DRAG | Sense::TAKE_FOCUS)
-                    .priority(HitPriority::new(HitLevel::Handle, 0)).focus_shape(FocusShape::Circle).focusable().nudges();
+                cx.part(HANDLE.at(handle.key), HitShape::circle(at, cx.style.hit))
+                    .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .focus_shape(FocusShape::Circle)
+                    .focusable()
+                    .nudges();
             }
         }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
@@ -194,9 +215,14 @@ impl Component for OffsetHandles<'_> {
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     let Some(grip) = held.as_mut().filter(|grip| grip.key == handle.key) else { continue };
-                    if !grip.began { cx.begin(); grip.began = true; }
+                    if !grip.began {
+                        cx.begin();
+                        grip.began = true;
+                    }
                     let mut to = space.view.to_doc(pos);
-                    if let Some(snap) = canvas_snap(&cx.env) { to = snap.point(to, press.mods, GestureSnap::default()).0; }
+                    if let Some(snap) = canvas_snap(&cx.env) {
+                        to = snap.point(to, press.mods, GestureSnap::default()).0;
+                    }
                     let along = (to - grip.from).dot(grip.normal);
                     let mut next = grip.start.clone();
                     if let Some(target) = next.iter_mut().find(|target| target.key == grip.key) {
@@ -208,7 +234,9 @@ impl Component for OffsetHandles<'_> {
                     cx.propose(next);
                 }
                 PressPhase::Release { .. } => {
-                    if held.take().is_some_and(|grip| grip.began) { cx.commit(); }
+                    if held.take().is_some_and(|grip| grip.began) {
+                        cx.commit();
+                    }
                 }
                 PressPhase::Cancel { .. } => held = None,
                 _ => {}
@@ -240,7 +268,9 @@ impl Component for OffsetHandles<'_> {
             let Some((_, _, base, at)) = place(self.outline, handle, &space, cx.style.stem) else { continue };
             if handle.distance != 0.0 {
                 let mut points: Vec<_> = offset_contour(self.outline, handle.distance).into_iter().map(|p| space.view.to_screen(p)).collect();
-                if let Some(first) = points.first().copied() { points.push(first); }
+                if let Some(first) = points.first().copied() {
+                    points.push(first);
+                }
                 painter.dashed(&points, Dashes::even(cx.style.dash), StrokeWidth::Thin, cx.style.line.egui());
             }
             let draw = ui.draw();
@@ -248,7 +278,12 @@ impl Component for OffsetHandles<'_> {
             let radius = cx.style.radius;
             let shape = match handle.mark {
                 OffsetMark::Circle => PaintShape::Circle(at, radius),
-                OffsetMark::Diamond => PaintShape::Polygon(vec![at + Vec2::new(0.0, -radius), at + Vec2::new(radius, 0.0), at + Vec2::new(0.0, radius), at + Vec2::new(-radius, 0.0)]),
+                OffsetMark::Diamond => PaintShape::Polygon(vec![
+                    at + Vec2::new(0.0, -radius),
+                    at + Vec2::new(radius, 0.0),
+                    at + Vec2::new(0.0, radius),
+                    at + Vec2::new(-radius, 0.0),
+                ]),
             };
             draw.fill(&shape, cx.style.line);
             if cx.focus_visible() && cx.active_part().is_some_and(|part| part == HANDLE.at(handle.key)) {
@@ -274,12 +309,16 @@ impl Component for OffsetHandles<'_> {
 /// The contour of `points` moved outward by `by`.
 pub(crate) fn offset_contour(points: &[Point], by: f64) -> Vec<Point> {
     let n = points.len();
-    if n < 3 { return points.to_vec(); }
+    if n < 3 {
+        return points.to_vec();
+    }
     let area: f64 = (0..n).map(|i| points[i].x * points[(i + 1) % n].y - points[(i + 1) % n].x * points[i].y).sum();
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };
-    (0..n).map(|i| {
-        let tangent = points[(i + 1) % n] - points[(i + n - 1) % n];
-        let length = tangent.hypot();
-        if length == 0.0 { points[i] } else { points[i] + DocVec::new(tangent.y, -tangent.x) * (sign * by / length) }
-    }).collect()
+    (0..n)
+        .map(|i| {
+            let tangent = points[(i + 1) % n] - points[(i + n - 1) % n];
+            let length = tangent.hypot();
+            if length == 0.0 { points[i] } else { points[i] + DocVec::new(tangent.y, -tangent.x) * (sign * by / length) }
+        })
+        .collect()
 }

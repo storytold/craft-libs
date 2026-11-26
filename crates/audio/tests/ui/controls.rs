@@ -9,7 +9,11 @@ const THIN: &[f64] = &[-96.0, -30.0, -12.0, 0.0, 15.0];
 
 fn fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0)
-        .marks(MARKS.to_vec()).thin_marks(THIN.to_vec()).floor_text("-∞".into()).show(ui).into()
+        .marks(MARKS.to_vec())
+        .thin_marks(THIN.to_vec())
+        .floor_text("-∞".into())
+        .show(ui)
+        .into()
 }
 
 fn labels(height: f32) -> Vec<Rect> {

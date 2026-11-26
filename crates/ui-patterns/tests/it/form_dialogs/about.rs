@@ -50,7 +50,10 @@ fn a_click_on_a_name_in_the_grab_bag_reports_its_profile() {
     assert!(fixture.by_role(Role::TABLE).is_empty(), "the tab opens on the grab bag");
     let bob = fixture.by_label("@bob").expect("the grab bag lists bob");
     fixture.click(&bob).idle(4);
-    assert!(matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://github.com/bob"), "one click opens bob's profile");
+    assert!(
+        matches!(fixture.opened(), [craft_ui::runtime::open::OpenRequest::Url { url, .. }] if url == "https://github.com/bob"),
+        "one click opens bob's profile"
+    );
     let table = fixture.by_label("Table").expect("the View control offers Table");
     fixture.click(&table).idle(10);
     assert!(!fixture.by_role(Role::TABLE).is_empty(), "Table shows the contributors as a table");

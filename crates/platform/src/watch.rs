@@ -106,10 +106,13 @@ impl FileStamp {
 
 fn folder_stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
-    let mut entries = std::fs::read_dir(path).ok()?.map(|entry| {
-        let entry = entry.ok()?;
-        Some((entry.file_name(), FileStamp::at(&entry.path())))
-    }).collect::<Option<Vec<_>>>()?;
+    let mut entries = std::fs::read_dir(path)
+        .ok()?
+        .map(|entry| {
+            let entry = entry.ok()?;
+            Some((entry.file_name(), FileStamp::at(&entry.path())))
+        })
+        .collect::<Option<Vec<_>>>()?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     entries.hash(&mut hasher);

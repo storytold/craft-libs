@@ -91,7 +91,15 @@ pub struct Autosave {
 impl Autosave {
     /// `None` turns autosave off (PhotoCraft's `fileHandling.autosave = false`).
     pub fn new(interval: Option<Duration>) -> Self {
-        Self { interval, next: None, saved: HashMap::new(), in_flight: HashMap::new(), retry_discard: BTreeSet::new(), due_now: false, pending: false }
+        Self {
+            interval,
+            next: None,
+            saved: HashMap::new(),
+            in_flight: HashMap::new(),
+            retry_discard: BTreeSet::new(),
+            due_now: false,
+            pending: false,
+        }
     }
 
     /// A changed preference; the next deadline moves to now plus the new interval.

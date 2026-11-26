@@ -92,7 +92,11 @@ struct ReplyShared {
 impl ReplySender {
     /// A reply sender over `sender`, with no wake function.
     pub fn new(sender: Sender<ControlResponse>) -> Self {
-        Self(std::sync::Arc::new(ReplyShared { sender: std::sync::Mutex::new(Some(sender)), wake: std::sync::Mutex::new(None), sent: std::sync::atomic::AtomicBool::new(false) }))
+        Self(std::sync::Arc::new(ReplyShared {
+            sender: std::sync::Mutex::new(Some(sender)),
+            wake: std::sync::Mutex::new(None),
+            sent: std::sync::atomic::AtomicBool::new(false),
+        }))
     }
 
     /// Sends `response`, then calls the wake function when one is set.

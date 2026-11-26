@@ -536,9 +536,17 @@ impl StandardPrompt {
         let (title, message, answers) = self.content(&words, &common, env.format());
         let choices: Vec<PromptChoice> = answers.iter().map(|(choice, _)| *choice).collect();
         let replies: Vec<Reply> = answers.into_iter().map(|(_, reply)| reply).collect();
-        let footer: Vec<_> = buttons(&env, replies).into_iter().zip(&choices).map(|(button, choice)| {
-            button.key(match choice { PromptChoice::Proceed => "ok", PromptChoice::Cancel => "cancel", PromptChoice::Alternate => "alternate" })
-        }).collect();
+        let footer: Vec<_> = buttons(&env, replies)
+            .into_iter()
+            .zip(&choices)
+            .map(|(button, choice)| {
+                button.key(match choice {
+                    PromptChoice::Proceed => "ok",
+                    PromptChoice::Cancel => "cancel",
+                    PromptChoice::Alternate => "alternate",
+                })
+            })
+            .collect();
         // The reply's own role, not `PromptChoice::role`: a kind's Proceed reply can be Destructive, and the prompt
         // finds the escape answer by its button's role.
         let escape = self

@@ -130,11 +130,15 @@ fn standard_prompt_changed_on_disk(ui: &mut Ui, _: &mut StoryData) -> StoryOutpu
 #[story(StandardPrompt, covers = [], drive = Drive::Never)]
 fn standard_prompt_without_cancel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = opener(ui, data, "Show question…");
-    if *open && StandardPrompt::custom("Continue?")
-        .button(PromptChoice::Proceed, "Continue")
-        .button(PromptChoice::Alternate, "Choose another")
-        .alternate_role(DialogRole::Alternative)
-        .show(ui).answer.is_some() {
+    if *open
+        && StandardPrompt::custom("Continue?")
+            .button(PromptChoice::Proceed, "Continue")
+            .button(PromptChoice::Alternate, "Choose another")
+            .alternate_role(DialogRole::Alternative)
+            .show(ui)
+            .answer
+            .is_some()
+    {
         *open = false;
     }
     StoryOutput::default()
@@ -156,8 +160,8 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(UnsavedChangesDialog, covers = [], drive = Drive::Never)]
 fn unsaved_changes_dialog_save_unavailable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = opener(ui, data, "Show save question…");
-    if *open && UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")
-        .save_blocked(Some("Stop recording first".into())).show(ui).answer.is_some() {
+    if *open && UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").save_blocked(Some("Stop recording first".into())).show(ui).answer.is_some()
+    {
         *open = false;
     }
     StoryOutput::default()

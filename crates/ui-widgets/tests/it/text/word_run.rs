@@ -104,8 +104,11 @@ fn shift_extends_one_range_across_runs_that_share_it() {
     let value = Rc::new(RefCell::new(None::<WordRange<usize>>));
     let bound = value.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let words: Vec<_> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].iter().enumerate()
-            .map(|(key, text)| RunWord { key, text: (*text).to_owned(), state: WordState::Normal }).collect();
+        let words: Vec<_> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+            .iter()
+            .enumerate()
+            .map(|(key, text)| RunWord { key, text: (*text).to_owned(), state: WordState::Normal })
+            .collect();
         let mut range = bound.borrow().clone();
         WordRun::new("First", &words[..3], Bind::bound(&mut range)).show(ui);
         WordRun::new("Second", &words[3..], Bind::bound(&mut range)).show(ui);

@@ -9,8 +9,8 @@ use craft_ui::canvas::{
     NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewCommands, ViewRequest, WheelNavigation, WheelScheme, tool_pass,
 };
 use craft_ui::canvas_controls::Guides;
-use craft_ui::dialog::FullWindowView;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::dialog::FullWindowView;
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, FirePhase, FireSource, Scope};
@@ -38,11 +38,17 @@ fn a_fitted_view_refits_on_resize_and_a_kept_zoom_does_not() {
         options.animated_zoom = false;
         let rect = ui.available_rect_before_wrap();
         outer.set(rect);
-        if again.get() { counted.set(counted.get() + 1); }
+        if again.get() {
+            counted.set(counted.get() + 1);
+        }
         let shown = held.get().settled(rect, PixelSize::new(2000, 1500), ui.pixels_per_point(), &ZoomScheme::PHOTOSHOP);
         let mut zero = Point::ZERO;
-        let result = Canvas::new("Document").view(shown.view()).fitted(shown.is_fit()).document(shown.target())
-            .navigation(options).with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut zero))))
+        let result = Canvas::new("Document")
+            .view(shown.view())
+            .fitted(shown.is_fit())
+            .document(shown.target())
+            .navigation(options)
+            .with_rulers(Some(Rulers::new("Rulers", Bind::bound(&mut zero))))
             .show(ui, |_, _| {});
         if let Some(next) = result.output.view {
             observed.set(Some(next));

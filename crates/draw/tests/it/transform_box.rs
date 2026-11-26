@@ -7,8 +7,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, S
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
-    TransformSession, TransformSettings,
+    HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay,
+    TransformReach, TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{Canvas, RulerText, Snap};
@@ -19,8 +19,8 @@ use craft_ui::dialog::Dialog;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use craft_ui::testing::input::key_press;
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -429,7 +429,11 @@ fn a_secondary_or_middle_drag_leaves_the_box() {
 fn a_handle_past_the_view_stays_in_reach_at_its_edge() {
     for placement in [HandlePlacement::Document, HandlePlacement::InView] {
         let state = BoxState::from_rect(Rect::new(-80.0, -80.0, 200.0, 220.0));
-        let mut h = harness(state, |config| { config.placement = placement; config.rules = free_rules(); config.inside_moves = false; });
+        let mut h = harness(state, |config| {
+            config.placement = placement;
+            config.rules = free_rules();
+            config.inside_moves = false;
+        });
         let view = h.host.borrow().view;
         let corner = view.to_screen(state.quad[0]);
         assert!(corner.x < view.rect.left());
@@ -449,11 +453,17 @@ fn a_handle_past_the_view_stays_in_reach_at_its_edge() {
 
 #[trial]
 fn a_rotate_drag_past_half_a_turn_reports_the_unwrapped_turn() {
-    let mut h = harness(BoxState::from_rect(RECT), |config| { config.zone = RotateZone::Handle; config.twice = true; });
-    let reach: Vec<_> = (1..80).map(|up| Point::new(RECT.center().x, RECT.y0 - f64::from(up))).filter(|&point| {
-        hover(&mut h, point);
-        h.host.borrow().hovered == Some(BoxPart::Outside)
-    }).collect();
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.zone = RotateZone::Handle;
+        config.twice = true;
+    });
+    let reach: Vec<_> = (1..80)
+        .map(|up| Point::new(RECT.center().x, RECT.y0 - f64::from(up)))
+        .filter(|&point| {
+            hover(&mut h, point);
+            h.host.borrow().hovered == Some(BoxPart::Outside)
+        })
+        .collect();
     assert!(!reach.is_empty());
     let centre = h.screen(RECT.center());
     let at = h.screen(reach[reach.len() / 2]);

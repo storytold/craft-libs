@@ -40,7 +40,9 @@ fn hovering_another_title_switches_the_open_menu() {
         Menu::new("File", vec![Item::new("file.open", "Open file").into()]),
         Menu::new("Edit", vec![Item::new("edit.copy", "Copy item").into()]),
     ]));
-    let mut fixture = Fixture::new(move |ui| { MenuBarUi::new(&bar).show(ui); });
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
     fixture.os(Os::Linux).settle();
     let edit = fixture.by_label("Edit").expect("Edit title");
     fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();

@@ -30,7 +30,10 @@ fn fixture(items: Vec<RenderQueueItem>, style: RenderQueueStyle) -> (Fixture, Rc
         let mut state = state.borrow_mut();
         let Seen { selection, finished, events } = &mut *state;
         let out = RenderQueueList::new("Queue", &items, Bind::bound(selection))
-            .style(style).show_finished(Bind::bound(finished)).automation_key("k").show(ui);
+            .style(style)
+            .show_finished(Bind::bound(finished))
+            .automation_key("k")
+            .show(ui);
         events.extend(out.events);
     });
     fixture.room(vec2(1200.0, 800.0));
@@ -51,16 +54,15 @@ fn click(fixture: &mut Fixture, key: &str) {
 
 #[trial]
 fn queue_row_buttons_report_their_item_in_order() {
-    let (mut fixture, seen) = fixture(vec![
-        item(1, RenderStatus::Ready),
-        item(2, RenderStatus::encoding(0.4, None)),
-        item(3, RenderStatus::Failed("error".into())),
-    ], RenderQueueStyle::Queue);
+    let (mut fixture, seen) = fixture(
+        vec![item(1, RenderStatus::Ready), item(2, RenderStatus::encoding(0.4, None)), item(3, RenderStatus::Failed("error".into()))],
+        RenderQueueStyle::Queue,
+    );
     for key in ["k.item.1.up", "k.item.2.up", "k.item.3.down", "k.item.2.remove"] {
         assert!(fixture.tree().is_disabled_key(target(&fixture, key).node), "{key} is disabled");
     }
-    let positions: Vec<_> = ["up", "down", "retry", "remove"].iter()
-        .map(|part| target(&fixture, &format!("k.item.3.{part}")).rect.center().x).collect();
+    let positions: Vec<_> =
+        ["up", "down", "retry", "remove"].iter().map(|part| target(&fixture, &format!("k.item.3.{part}")).rect.center().x).collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "row actions follow their reading order");
     for key in ["k.item.3.up", "k.item.1.down", "k.item.2.cancel", "k.item.3.retry", "k.item.1.remove"] {
         click(&mut fixture, key);
@@ -86,19 +88,29 @@ fn queue_row_buttons_report_their_item_in_order() {
 
 #[trial]
 fn the_jobs_variant_hides_finished_rows_and_cancels_only_running_ones() {
-    let (mut fixture, seen) = fixture(vec![
-        item(1, RenderStatus::Ready), item(2, RenderStatus::working(None, "Working")),
-        item(3, RenderStatus::encoding(0.5, None)), item(4, RenderStatus::Done),
-        item(5, RenderStatus::Failed("error".into())), item(6, RenderStatus::Cancelled),
-    ], RenderQueueStyle::Jobs);
+    let (mut fixture, seen) = fixture(
+        vec![
+            item(1, RenderStatus::Ready),
+            item(2, RenderStatus::working(None, "Working")),
+            item(3, RenderStatus::encoding(0.5, None)),
+            item(4, RenderStatus::Done),
+            item(5, RenderStatus::Failed("error".into())),
+            item(6, RenderStatus::Cancelled),
+        ],
+        RenderQueueStyle::Jobs,
+    );
     for id in 1..=3 {
         target(&fixture, &format!("k.item.{id}.cancel"));
         for part in ["up", "down", "retry", "remove"] {
             assert!(fixture.tree().find_key(&format!("k.item.{id}.{part}")).is_empty());
         }
     }
-    for id in 4..=6 { assert!(fixture.tree().find_key(&format!("k.item.{id}")).is_empty()); }
-    for part in ["start", "stop", "clear"] { assert!(fixture.tree().find_key(&format!("k.{part}")).is_empty()); }
+    for id in 4..=6 {
+        assert!(fixture.tree().find_key(&format!("k.item.{id}")).is_empty());
+    }
+    for part in ["start", "stop", "clear"] {
+        assert!(fixture.tree().find_key(&format!("k.{part}")).is_empty());
+    }
     click(&mut fixture, "k.item.2.cancel");
     assert!(seen.borrow().events.iter().any(|event| matches!(event, RenderQueueEvent::Cancel(id) if *id == RenderItemId::new(2))));
     click(&mut fixture, "k.showFinished");

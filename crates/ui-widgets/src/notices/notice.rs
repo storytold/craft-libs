@@ -371,10 +371,11 @@ impl<'a> Notice<'a> {
         self.actions
             .iter()
             .map(|action| match &action.command {
-                Some(command) => cx.resolve_command(command.clone()).map_or(
-                    ResolvedAction { label: Label::Empty, enabled: false, hint: None },
-                    |resolved| ResolvedAction { label: Label::from(resolved.label.clone()), enabled: resolved.enabled, hint: resolved.hint.clone() },
-                ),
+                Some(command) => {
+                    cx.resolve_command(command.clone()).map_or(ResolvedAction { label: Label::Empty, enabled: false, hint: None }, |resolved| {
+                        ResolvedAction { label: Label::from(resolved.label.clone()), enabled: resolved.enabled, hint: resolved.hint.clone() }
+                    })
+                }
                 None => ResolvedAction { label: action.label.clone(), enabled: true, hint: None },
             })
             .collect()

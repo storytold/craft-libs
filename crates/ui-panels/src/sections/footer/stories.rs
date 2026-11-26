@@ -27,13 +27,10 @@ fn footer_actions(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(FooterBar, covers = [], drive = Drive::Never)]
 fn footer_bar_keyed_actions(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    FooterBar::actions([
-        FooterAction::new(IconId::new("plus"), "New").key("new"),
-        FooterAction::new(IconId::new("trash"), "Delete").key("delete"),
-    ])
-    .automation_key("library")
-    .show_footer(ui)
-    .into()
+    FooterBar::actions([FooterAction::new(IconId::new("plus"), "New").key("new"), FooterAction::new(IconId::new("trash"), "Delete").key("delete")])
+        .automation_key("library")
+        .show_footer(ui)
+        .into()
 }
 
 #[story(FooterBar, covers = [], drive = Drive::Never)]

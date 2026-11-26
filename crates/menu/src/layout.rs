@@ -285,7 +285,9 @@ pub fn mac_layout(bar: &MenuBar, options: &LayoutOptions) -> Layout {
     // The Help menu stays even when empty: it has the search field.
     finish(&mut bar, |m| m.role == MenuRole::Help);
     let text_items = [Standard::Undo, Standard::Redo, Standard::Cut, Standard::Copy, Standard::Paste, Standard::Delete, Standard::SelectAll]
-        .into_iter().map(|kind| options.standard(kind)).collect();
+        .into_iter()
+        .map(|kind| options.standard(kind))
+        .collect();
     Layout { bar, clashes, text_items }
 }
 

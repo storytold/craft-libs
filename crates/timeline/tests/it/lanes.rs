@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Selection, SelectionChange};
+use craft_timeline::ui::keyframes::KeyGroup;
 use craft_timeline::ui::{
     KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeMark, LabelPalette, TimelineOverview, TimelineView, overview_runs,
 };
-use craft_timeline::ui::keyframes::KeyGroup;
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, format_time};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, Target, trial};

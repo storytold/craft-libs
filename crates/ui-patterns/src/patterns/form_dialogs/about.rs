@@ -496,7 +496,9 @@ impl Shown<'_> {
                             let contributor = &list[at];
                             let name =
                                 Link::new(contributor.name(mode).into_owned()).tooltip(writer.summary(contributor)).id_salt(("name", at)).show(ui);
-                            if clicked(&name) && let Some(url) = contributor.profile.as_deref() {
+                            if clicked(&name)
+                                && let Some(url) = contributor.profile.as_deref()
+                            {
                                 open_link(ui, url);
                             }
                         }

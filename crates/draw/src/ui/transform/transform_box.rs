@@ -402,7 +402,18 @@ struct Grip {
 impl Default for Grip {
     fn default() -> Self {
         let none = BoxState::from_rect(DocRect::ZERO);
-        Grip { part: BoxPart::Inside, start: none, from: Point::ZERO, began: false, follows: false, moves_pivot: false, pressed: none, last: none, turn: 0.0, rotating: false }
+        Grip {
+            part: BoxPart::Inside,
+            start: none,
+            from: Point::ZERO,
+            began: false,
+            follows: false,
+            moves_pivot: false,
+            pressed: none,
+            last: none,
+            turn: 0.0,
+            rotating: false,
+        }
     }
 }
 
@@ -879,7 +890,18 @@ impl<'a> TransformBox<'a> {
                     let moves_pivot = acting.alt && self.move_only().is_none() && away_from_handles;
                     let follows = follows_in_slop(part);
                     let (part, begin) = if moves_pivot { (BoxPart::Pivot, BoxState::new(shown.quad, from)) } else { (part, *shown) };
-                    held = Some(Grip { part, start: begin, from, began: false, follows, moves_pivot, pressed: *shown, last: *shown, turn: 0.0, rotating: false });
+                    held = Some(Grip {
+                        part,
+                        start: begin,
+                        from,
+                        began: false,
+                        follows,
+                        moves_pivot,
+                        pressed: *shown,
+                        last: *shown,
+                        turn: 0.0,
+                        rotating: false,
+                    });
                 }
                 // Inside the slop a part that follows there moves the box from the first move; the outside starts at
                 // the drag.

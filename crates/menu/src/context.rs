@@ -209,7 +209,9 @@ impl<'a> Rows<'a> {
                 }
                 Node::Submenu { children, enabled, key, .. } => {
                     if let Some(key) = key {
-                        Menu::submenu_row_keyed(ui, label.label, key.as_str(), *enabled && !is_dead(children), |ui, _| self.show(ui, children, &text.children));
+                        Menu::submenu_row_keyed(ui, label.label, key.as_str(), *enabled && !is_dead(children), |ui, _| {
+                            self.show(ui, children, &text.children)
+                        });
                     } else if !enabled || is_dead(children) {
                         let mut row = MenuItem::submenu(label.label).enabled(false);
                         if let Some(letter) = label.hidden {

@@ -150,11 +150,7 @@ fn notice_center_keyed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let ctx = ui.ctx().clone();
     let window = WindowKey::new("notice-center-keyed-story");
     if toast::cards(&ctx, &window).is_empty() {
-        let notice = PostedNotice::new("Settings restored")
-            .action("Review")
-            .automation_key("settings.notice")
-            .action_key("review")
-            .sticky();
+        let notice = PostedNotice::new("Settings restored").action("Review").automation_key("settings.notice").action_key("review").sticky();
         let _ = NoticeCenter::new().window(window.clone()).post(&ctx, &notice, &[]);
     }
     let area = stage(ui);

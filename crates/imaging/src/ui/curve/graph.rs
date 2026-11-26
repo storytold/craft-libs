@@ -742,9 +742,8 @@ impl Component for CurveGraph<'_> {
         }
         if self.bars && self.domain != CurveDomain::Free {
             if self.domain == CurveDomain::Hue {
-                let stops: Vec<DataColor> = (0..=36)
-                    .map(|i| DataColor::new(Color32::from(Srgba::from_hsb(Hsb { h: (i * 10 % 360) as f32, s: 1.0, b: 1.0 }))))
-                    .collect();
+                let stops: Vec<DataColor> =
+                    (0..=36).map(|i| DataColor::new(Color32::from(Srgba::from_hsb(Hsb { h: (i * 10 % 360) as f32, s: 1.0, b: 1.0 })))).collect();
                 ui.child("under", frame.under, ToneRamp::new(&stops));
             } else {
                 let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];

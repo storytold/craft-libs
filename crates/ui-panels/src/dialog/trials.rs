@@ -623,14 +623,20 @@ fn an_armed_answer_waits_until_its_prompt_was_seen() {
 
 #[trial]
 fn escape_on_a_prompt_without_cancel_answers_cancel() {
-    let prompt = || StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue")
-        .button(PromptChoice::Alternate, "Other").alternate_role(DialogRole::Alternative);
+    let prompt = || {
+        StandardPrompt::custom("Continue?")
+            .button(PromptChoice::Proceed, "Continue")
+            .button(PromptChoice::Alternate, "Other")
+            .alternate_role(DialogRole::Alternative)
+    };
     assert_eq!(prompt_answer_to(prompt(), Key::Escape), Some(PromptChoice::Cancel));
     assert_eq!(prompt_answer_to(link_prompt(), Key::Escape), Some(PromptChoice::Cancel));
     let (host, mut fixture) = hosted(prompt());
     let close = fixture.by_label("Close").expect("close action");
     fixture.click(&close).idle(2);
-    assert!(matches!(host.borrow_mut().take::<StandardPrompt>(), Some(DialogResult::Ok(answer)) if answer.choice == PromptChoice::Cancel && !answer.skip));
+    assert!(
+        matches!(host.borrow_mut().take::<StandardPrompt>(), Some(DialogResult::Ok(answer)) if answer.choice == PromptChoice::Cancel && !answer.skip)
+    );
 }
 
 // PLAN: The automation owner must add the footer-key ui.click protocol trial: craft-automation depends on this crate.
@@ -649,7 +655,10 @@ fn a_prompts_footer_buttons_answer_to_its_key() {
         let node = fixture.tree().keys().into_iter().find(|node| fixture.tree().key_of(*node) == Some(key.as_str())).expect("keyed footer button");
         let target = fixture.target(node).expect("footer button has bounds");
         fixture.click(&target).idle(2);
-        assert!(matches!(host.borrow_mut().take::<StandardPrompt>(), Some(DialogResult::Ok(answer)) if answer.choice == expected), "{key} answers {expected:?}");
+        assert!(
+            matches!(host.borrow_mut().take::<StandardPrompt>(), Some(DialogResult::Ok(answer)) if answer.choice == expected),
+            "{key} answers {expected:?}"
+        );
     }
     let (_, fixture) = hosted(StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue"));
     assert!(fixture.tree().keys().into_iter().all(|node| fixture.tree().key_of(node).is_none()), "an unkeyed prompt gives its buttons no keys");
@@ -692,7 +701,9 @@ fn a_recovery_offer_shows_its_note_and_location_and_escape_answers_nothing() {
         assert!(dialog.confirm(fixture.ctx()).is_some_and(|answer| answer.apply_to_all));
     }
     fixture.key(Key::Enter, Modifiers::NONE).idle(2);
-    assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Ok(answer)) if answer.answer == RecoveryAnswer::Recover && answer.apply_to_all));
+    assert!(
+        matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Ok(answer)) if answer.answer == RecoveryAnswer::Recover && answer.apply_to_all)
+    );
     for (label, expected) in [("Discard", RecoveryAnswer::Discard), ("Recover", RecoveryAnswer::Recover)] {
         let (host, mut fixture) = hosted(RecoveryDialog::new(document()));
         let button = fixture.by_label(label).expect("recovery answer button");

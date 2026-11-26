@@ -216,10 +216,13 @@ impl<'a> FullWindowCanvas<'a> {
             let shown = given.settled(rect, size, ppp, &scheme);
             // What the tool host did; none in a measuring run, where it does not run.
             let mut hosted = None;
-            let canvas = Canvas::new(label.clone()).view(shown.view()).fitted(shown.is_fit()).document(shown.target()).navigation(navigation).outer_view_commands().show_at(
-                ui,
-                rect,
-                |ui, body| {
+            let canvas = Canvas::new(label.clone())
+                .view(shown.view())
+                .fitted(shown.is_fit())
+                .document(shown.target())
+                .navigation(navigation)
+                .outer_view_commands()
+                .show_at(ui, rect, |ui, body| {
                     if let Some(controls) = controls.as_mut() {
                         controls(ui, body.rect);
                     }
@@ -263,8 +266,7 @@ impl<'a> FullWindowCanvas<'a> {
                         }
                         display.show_at(ui, body.rect);
                     }
-                },
-            );
+                });
             let output = canvas.output;
             let hosted: ToolHostResponse = hosted.unwrap_or_default();
             // The host's view is the tool's, else the canvas's own (the wheel, a middle-button pan, the clamp).

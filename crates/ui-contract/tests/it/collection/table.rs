@@ -295,13 +295,16 @@ fn a_resize_drag_reports_settled_once_at_release() {
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
-            let props = CollectionProps::new().columns(vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(width.get())).resizable()]);
+            let props =
+                CollectionProps::new().columns(vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(width.get())).resizable()]);
             let out = Table::new(props).show_items(ui, &source, &mut |key, cx| {
                 rows.note(*key, cx.rect);
                 Row::new()
             });
             for event in &out.events {
-                if let CollectionEvent::Column(ColumnEvent::Resized { width: next, .. }) = event { width.set(*next); }
+                if let CollectionEvent::Column(ColumnEvent::Resized { width: next, .. }) = event {
+                    width.set(*next);
+                }
             }
             events.borrow_mut().extend(out.events);
         });
@@ -316,7 +319,9 @@ fn a_resize_drag_reports_settled_once_at_release() {
     assert!(!events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))));
     frames.frame(vec![pointer::release(end)], &mut show);
     assert_eq!(events.borrow().iter().filter(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { settled: true, .. }))).count(), 1);
-    assert!(events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { width: final_width, settled: true, .. }) if *final_width == width.get())));
+    assert!(events.borrow().iter().any(
+        |e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { width: final_width, settled: true, .. }) if *final_width == width.get())
+    ));
 
     // A new drag returning to its starting width still ends with a save point.
     frames.idle(60, &mut show);

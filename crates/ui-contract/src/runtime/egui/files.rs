@@ -93,7 +93,10 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     let mut later = Vec::new();
     for file in dropped {
         #[cfg(target_arch = "wasm32")]
-        if by_reference && !file.path().is_absolute() && let Some(web_file) = file.web_file() {
+        if by_reference
+            && !file.path().is_absolute()
+            && let Some(web_file) = file.web_file()
+        {
             let handle = craft_platform::browser_files::keep_file(web_file.clone());
             at_hand.push(OsFile { name: handle.name.clone(), path: None, mime: String::new(), bytes: None, handle: Some(handle) });
             continue;

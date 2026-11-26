@@ -1,7 +1,7 @@
 //! Offset gestures and winding-independent handle placement.
 
-use craft_behavior::{CanvasView, PartKey};
 use craft_behavior::kurbo::Point;
+use craft_behavior::{CanvasView, PartKey};
 use craft_draw::ui::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -13,7 +13,9 @@ use std::rc::Rc;
 const OUTLINE: [Point; 4] = [Point::new(200.0, 100.0), Point::new(300.0, 200.0), Point::new(200.0, 300.0), Point::new(100.0, 200.0)];
 const HANDLE: PartKey = PartKey::new("offset handle");
 
-fn control_id() -> Id { Id::new("offset trial") }
+fn control_id() -> Id {
+    Id::new("offset trial")
+}
 
 struct Host {
     handles: Vec<OffsetHandle>,
@@ -27,16 +29,22 @@ fn rig(rate: f64, distance: f64, reversed: bool) -> (Fixture, Rc<RefCell<Host>>)
     }));
     let state = Rc::clone(&host);
     let mut outline = OUTLINE;
-    if reversed { outline.reverse(); }
+    if reversed {
+        outline.reverse();
+    }
     let mut fixture = Fixture::new(move |ui| {
         let mut host = state.borrow_mut();
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(200.0, 200.0), 1.0);
-        let out = Canvas::new("Document").view(view).show(ui, |ui, body| {
-            OffsetHandles::new("Offsets", &outline, Bind::bound(&mut host.handles)).id(control_id()).show_at(ui, body.rect)
-        });
-        if ui.ctx().current_pass_index() == 0 { ui.ctx().request_discard("exercise a second pass"); }
-        if let Some(out) = out.inner { host.events.extend(out.edit.events.iter().filter_map(EditKind::of)); }
+        let out = Canvas::new("Document")
+            .view(view)
+            .show(ui, |ui, body| OffsetHandles::new("Offsets", &outline, Bind::bound(&mut host.handles)).id(control_id()).show_at(ui, body.rect));
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise a second pass");
+        }
+        if let Some(out) = out.inner {
+            host.events.extend(out.edit.events.iter().filter_map(EditKind::of));
+        }
     });
     fixture.room(vec2(400.0, 400.0));
     fixture.settle();

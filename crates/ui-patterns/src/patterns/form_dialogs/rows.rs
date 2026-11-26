@@ -886,7 +886,9 @@ impl<'p> Pass<'p> {
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
-            if let Some(key) = &line.automation_key { slider = slider.automation_key(key.clone()); }
+            if let Some(key) = &line.automation_key {
+                slider = slider.automation_key(key.clone());
+            }
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
             }
@@ -918,7 +920,8 @@ impl<'p> Pass<'p> {
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {
-                let compact = Line { compact: true, name: line.name.clone(), automation_key: line.automation_key.clone(), helped: Cell::new(false), ..*line };
+                let compact =
+                    Line { compact: true, name: line.name.clone(), automation_key: line.automation_key.clone(), helped: Cell::new(false), ..*line };
                 compact.show(ui, show);
                 if compact.helped.get() {
                     line.helped.set(true);
@@ -942,7 +945,9 @@ impl<'p> Pass<'p> {
                     .snap_popup_slider(places.is_some())
                     .commit_decimals(decimals_for_step(step))
                     .scrub_by_label();
-                if let Some(key) = &line.automation_key { field = field.automation_key(key.clone()); }
+                if let Some(key) = &line.automation_key {
+                    field = field.automation_key(key.clone());
+                }
                 if places.is_some() || default_step != 1.0 {
                     field = field.step(step).snap_typed(places.is_some());
                 }
@@ -974,7 +979,9 @@ impl<'p> Pass<'p> {
                 (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, self.shaded),
             }
             .step(step);
-            if let Some(key) = &line.automation_key { field = field.automation_key(key.clone()); }
+            if let Some(key) = &line.automation_key {
+                field = field.automation_key(key.clone());
+            }
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
@@ -1009,7 +1016,9 @@ impl<'p> Pass<'p> {
                     bound_field(self.units, line.name.clone(), line.bind(Some(base / factor), None), *decimals, Some(chosen.kind), None, self.shaded)
                         .step(*step / factor)
                         .id_salt("field");
-                if let Some(key) = &line.automation_key { field = field.automation_key(key.clone()); }
+                if let Some(key) = &line.automation_key {
+                    field = field.automation_key(key.clone());
+                }
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
@@ -1027,7 +1036,9 @@ impl<'p> Pass<'p> {
             let mut field = UnitSelect::new(line.name.clone(), line.bind(Some(base / factor), None), Bind::given(chosen.kind), &entries)
                 .unit_label(unit_name.clone())
                 .id_salt("field");
-            if let Some(key) = &line.automation_key { field = field.automation_key(key.clone()); }
+            if let Some(key) = &line.automation_key {
+                field = field.automation_key(key.clone());
+            }
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
@@ -1053,7 +1064,9 @@ impl<'p> Pass<'p> {
         line.show(ui, |ui| {
             beside(ui, |ui| {
                 let mut field = line.scalar_field(self.units, line.bind(Some(value as f64), default), WHOLE, None, false).id_salt("field");
-                if let Some(key) = &line.automation_key { field = field.automation_key(key.clone()); }
+                if let Some(key) = &line.automation_key {
+                    field = field.automation_key(key.clone());
+                }
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
@@ -1078,7 +1091,9 @@ impl<'p> Pass<'p> {
     fn check(&mut self, ui: &mut Ui, line: &Line<'_>, default: bool) {
         let value = self.work.bool(line.key).unwrap_or(default);
         let mut check = Checkbox::new(line.bind(value, Some(default))).label(line.name.clone()).id_salt(line.key).enabled(line.enabled);
-        if let Some(key) = &line.automation_key { check = check.automation_key(key.clone()); }
+        if let Some(key) = &line.automation_key {
+            check = check.automation_key(key.clone());
+        }
         if let Some(tip) = line.param.tooltip_text() {
             check = check.tooltip(tip.clone());
         }
@@ -1103,7 +1118,9 @@ impl<'p> Pass<'p> {
         let default = line.param.default_value().and_then(text_of);
         line.show(ui, |ui| {
             let mut select = Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries);
-            if let Some(key) = &line.automation_key { select = select.automation_key(key.clone()); }
+            if let Some(key) = &line.automation_key {
+                select = select.automation_key(key.clone());
+            }
             if searchable {
                 select = select.searchable();
             }
@@ -1131,7 +1148,9 @@ impl<'p> Pass<'p> {
                 .collect();
         line.show(ui, |ui| {
             let mut select = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries);
-            if let Some(key) = &line.automation_key { select = select.automation_key(key.clone()); }
+            if let Some(key) = &line.automation_key {
+                select = select.automation_key(key.clone());
+            }
             let shown = select.show(ui);
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));
             if let Some(v) = shown.value().cloned() {
@@ -1248,7 +1267,9 @@ impl<'p> Pass<'p> {
         let default = line.param.kind.default_value().and_then(text_of);
         let value = self.work.text(line.key).map(str::to_owned).or_else(|| default.clone()).unwrap_or_default();
         let mut group = RadioGroup::new(line.name.clone(), line.bind(value, default)).enabled(line.enabled);
-        if let Some(key) = &line.automation_key { group = group.automation_key(key.clone()); }
+        if let Some(key) = &line.automation_key {
+            group = group.automation_key(key.clone());
+        }
         if let Some(tip) = line.param.tooltip_text() {
             group = group.tooltip(tip.clone());
         }
@@ -1257,7 +1278,9 @@ impl<'p> Pass<'p> {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
                     let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
-                    if let Some(key) = &line.automation_key { radio = radio.automation_key(crate::runtime::access::part_key(key, id)); }
+                    if let Some(key) = &line.automation_key {
+                        radio = radio.automation_key(crate::runtime::access::part_key(key, id));
+                    }
                     if let Some(reason) = line.param.disabled_reason(id) {
                         radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
                     }
@@ -1363,7 +1386,9 @@ impl<'p> Pass<'p> {
         line.show(ui, |ui| {
             beside(ui, |ui| {
                 let mut swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose");
-                if let Some(key) = &line.automation_key { swatch = swatch.automation_key(key.clone()); }
+                if let Some(key) = &line.automation_key {
+                    swatch = swatch.automation_key(key.clone());
+                }
                 let swatch = swatch.show(ui);
                 if let Some(request) = swatch.pick_color {
                     self.color = Some(request);
@@ -1455,10 +1480,13 @@ impl<'p> Pass<'p> {
 
     fn channel(&mut self, ui: &mut Ui, line: &Line<'_>, names: &[String], default: usize) {
         let value = self.work.int(line.key).and_then(|i| usize::try_from(i).ok()).unwrap_or(default);
-        let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(i, name)| Entry::new(i, Label::from(name.clone())).key(i.to_string())).collect();
+        let entries: Vec<Entry<usize>> =
+            names.iter().enumerate().map(|(i, name)| Entry::new(i, Label::from(name.clone())).key(i.to_string())).collect();
         line.show(ui, |ui| {
             let mut select = Select::new(line.name.clone(), line.bind(value, None), &entries);
-            if let Some(key) = &line.automation_key { select = select.automation_key(key.clone()); }
+            if let Some(key) = &line.automation_key {
+                select = select.automation_key(key.clone());
+            }
             let shown = select.show(ui);
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Int(i64::try_from(v).unwrap_or(0)));
@@ -1473,7 +1501,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
-                    if let Some(key) = &line.automation_key { row = row.automation_key(key.clone()); }
+                    if let Some(key) = &line.automation_key {
+                        row = row.automation_key(key.clone());
+                    }
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
                     }
@@ -1485,7 +1515,9 @@ impl<'p> Pass<'p> {
                 }
                 None => {
                     let mut field = TextField::new(line.name.clone(), line.bind(value.clone(), Some(default.to_owned()))).id_salt("text");
-                    if let Some(key) = &line.automation_key { field = field.automation_key(key.clone()); }
+                    if let Some(key) = &line.automation_key {
+                        field = field.automation_key(key.clone());
+                    }
                     let options = line.param.option();
                     if let Some(lines) = options.lines() {
                         field = field.lines(lines);
@@ -1549,7 +1581,13 @@ impl<'p> Pass<'p> {
         // In a document dialog a group under a heading of the same name shows no caption of its own, as a radio row's.
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
         let headed = inline && self.heading.as_deref() == Some(plain(&line.name).as_str());
-        let line = &Line { bare: line.bare || headed, name: line.name.clone(), automation_key: line.automation_key.clone(), helped: Cell::new(false), ..*line };
+        let line = &Line {
+            bare: line.bare || headed,
+            name: line.name.clone(),
+            automation_key: line.automation_key.clone(),
+            helped: Cell::new(false),
+            ..*line
+        };
         line.show_body(ui, |ui| {
             let _ = row.draw(ui, &mut self.work, &mut context);
         });

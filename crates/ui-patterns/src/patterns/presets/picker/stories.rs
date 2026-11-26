@@ -46,8 +46,7 @@ fn preset_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn preset_picker_action_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rows = PresetSource::new((), PresetFns::new(rows));
     let ((swatch, state), at) = data.value_at("action", (None::<u32>, PresetState::<u32>::new()));
-    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state))
-        .placeholder("Custom").action_rows(["More presets…".into()]).show(ui).into()
+    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state)).placeholder("Custom").action_rows(["More presets…".into()]).show(ui).into()
 }
 
 /// The compact chip in an options bar: the swatch over its caption, on the bar's line.

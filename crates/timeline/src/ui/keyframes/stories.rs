@@ -96,7 +96,11 @@ fn linear_hold_and_bezier_keys(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
                         SelectionChange::Set(items) => items,
                         SelectionChange::Toggle(key) => {
                             let mut items = selection.items.clone();
-                            if let Some(at) = items.iter().position(|item| *item == key) { items.remove(at); } else { items.push(key); }
+                            if let Some(at) = items.iter().position(|item| *item == key) {
+                                items.remove(at);
+                            } else {
+                                items.push(key);
+                            }
                             items
                         }
                         _ => Vec::new(),

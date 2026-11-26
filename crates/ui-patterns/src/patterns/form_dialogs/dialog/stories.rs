@@ -190,13 +190,16 @@ fn hosted_param_dialog_with_host_notes(ui: &mut Ui, data: &mut StoryData) -> Sto
 #[story(ParamDialog<'static>, covers = [], drive = Drive::Never)]
 fn hosted_param_dialog_that_runs_and_stays_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let ctx = ui.ctx().clone();
-    let open = move || HostedParamDialog::new(&ctx, "find", DialogFields::new(), |fields| {
-        ParamDialog::new("find", "Find", Param::parse_list(r#"{"query":text}"#))
-            .values(Bind::bound(fields))
-            .cancel_label(Label::from("Done"))
-    }).held_ok();
+    let open = move || {
+        HostedParamDialog::new(&ctx, "find", DialogFields::new(), |fields| {
+            ParamDialog::new("find", "Find", Param::parse_list(r#"{"query":text}"#)).values(Bind::bound(fields)).cancel_label(Label::from("Done"))
+        })
+        .held_ok()
+    };
     hosted_with(ui, data, (), open, |host| {
-        if let Some(dialog) = host.get_mut::<HostedParamDialog>() && dialog.take_ok().is_some() {
+        if let Some(dialog) = host.get_mut::<HostedParamDialog>()
+            && dialog.take_ok().is_some()
+        {
             dialog.withdraw_ok();
             dialog.set_notes(vec![Label::from("Search complete")]);
         }
@@ -216,7 +219,9 @@ fn hosted_param_dialog_with_a_hidden_extra_button(ui: &mut Ui, data: &mut StoryD
         dialog
     };
     hosted_with(ui, data, (), open, |host| {
-        if let Some(dialog) = host.get_mut::<HostedParamDialog>() && !dialog.take_edited().is_empty() {
+        if let Some(dialog) = host.get_mut::<HostedParamDialog>()
+            && !dialog.take_edited().is_empty()
+        {
             dialog.set_action_shown("discard", true);
         }
     })
@@ -234,7 +239,10 @@ const OUTPUT_SPEC: &str = r#"{"layer":"text|image","keepOriginal":bool}"#;
 
 /// The editable tabs of the tabbed stories.
 fn tabs() -> Vec<ParamTab> {
-    vec![ParamTab::new("General", Param::parse_list(GENERAL_SPEC)).key("general"), ParamTab::new("Output", Param::parse_list(OUTPUT_SPEC)).key("output")]
+    vec![
+        ParamTab::new("General", Param::parse_list(GENERAL_SPEC)).key("general"),
+        ParamTab::new("Output", Param::parse_list(OUTPUT_SPEC)).key("output"),
+    ]
 }
 
 /// A tabbed dialog over `tabs`, with `shared` as its own rows, open while the story's `open` value is on.

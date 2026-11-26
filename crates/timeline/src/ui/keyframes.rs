@@ -6,8 +6,8 @@ pub(crate) mod stories;
 use std::sync::Arc;
 
 use craft_behavior::{
-    EditEvent, GestureId, Granularity, HitLevel, HitPriority, IconId, Intent, MarqueeSelect, Metrics, Mixed, PartKey, PointerButton,
-    PressPhase, Selection, SelectionChange, Sense,
+    EditEvent, GestureId, Granularity, HitLevel, HitPriority, IconId, Intent, MarqueeSelect, Metrics, Mixed, PartKey, PointerButton, PressPhase,
+    Selection, SelectionChange, Sense,
 };
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
@@ -412,7 +412,13 @@ impl Component for KeyframeLane<'_> {
             out.marquee = Some(marquee);
         }
         for key in &sorted {
-            let delta = if seen.group.contains(&key.id) { seen.shown } else if selection.contains(&key.id) { group.shown } else { Tick::ZERO };
+            let delta = if seen.group.contains(&key.id) {
+                seen.shown
+            } else if selection.contains(&key.id) {
+                group.shown
+            } else {
+                Tick::ZERO
+            };
             let mut displayed = **key;
             displayed.time += delta;
             let rect = self.glyph_rect(&displayed, &axis, lane, glyph);
@@ -437,7 +443,13 @@ impl Component for KeyframeLane<'_> {
         let draw = ui.draw();
         for key in self.sorted() {
             let on = self.selection.contains(&key.id);
-            let delta = if seen.group.contains(&key.id) { seen.shown } else if on { self.group.map_or(Tick::ZERO, |group| group.shown) } else { Tick::ZERO };
+            let delta = if seen.group.contains(&key.id) {
+                seen.shown
+            } else if on {
+                self.group.map_or(Tick::ZERO, |group| group.shown)
+            } else {
+                Tick::ZERO
+            };
             let mut displayed = *key;
             displayed.time += delta;
             let at = self.glyph_rect(&displayed, &axis, lane, style.glyph);
@@ -473,7 +485,11 @@ impl Component for KeyframeLane<'_> {
             double_clicked,
             context,
             delete,
-            clicked, marquee, marquee_ended, snapped_at, places,
+            clicked,
+            marquee,
+            marquee_ended,
+            snapped_at,
+            places,
         }
     }
 }

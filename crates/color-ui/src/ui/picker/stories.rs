@@ -13,8 +13,8 @@ use egui::Ui;
 use super::channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
 use super::screen_pick::ScreenPickButton;
 use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, SystemPanel};
-use craft_window::color_panel::SystemPanelState;
 use crate::ui::{AreaMode, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerTab, ColorWarning, PickerLibrary, PickerSwatches};
+use craft_window::color_panel::SystemPanelState;
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
 
@@ -129,7 +129,8 @@ impl PanelSession for StoryPanel {
 /// The system-panel row with a stand-in session.
 #[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
 fn color_picker_system_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let mut slot = data.note("panel", Some(SystemPanel::with(|color| Ok(Box::new(StoryPanel(std::cell::Cell::new(color))))))).take().unwrap_or_default();
+    let mut slot =
+        data.note("panel", Some(SystemPanel::with(|color| Ok(Box::new(StoryPanel(std::cell::Cell::new(color))))))).take().unwrap_or_default();
     let (color, color_at) = data.value_at("color", start());
     let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
     *data.note("panel", None::<SystemPanel>) = Some(slot);

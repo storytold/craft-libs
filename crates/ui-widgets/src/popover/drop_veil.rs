@@ -2,8 +2,8 @@
 //! dims the body, frames it and shows a card with the label; a drop is reported in the output.
 
 use crate::contract::{
-    Accessible as _, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, Inner, NoValue, OsFiles, Outcome,
-    Pad, PaintUi, PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, ShowContainer, Sizing, WindowDropTarget, WordSetCx as _,
+    Accessible as _, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, Inner, NoValue, OsFiles, Outcome, Pad, PaintUi,
+    PartsCx, Pointer as _, Politeness, Props as _, Remember as _, Role, ShowContainer, Sizing, WindowDropTarget, WordSetCx as _,
 };
 use crate::display::StatusCard;
 use crate::runtime::drag;

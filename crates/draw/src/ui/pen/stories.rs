@@ -1,8 +1,8 @@
 //! Stories of the Path Options popover.
 
 use super::{BezierOverlay, EditSubpath, PathOptionsPopover, PathOptionsSettings, PenEvent, PenMode, PenShape, PenTool};
-use craft_behavior::{CanvasView, EditEvent};
 use craft_behavior::kurbo::{Point, Rect};
+use craft_behavior::{CanvasView, EditEvent};
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::testing::canvas_story::{StoryPicture, StoryShape, paint_shapes};

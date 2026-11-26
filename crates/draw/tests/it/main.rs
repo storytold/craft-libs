@@ -22,8 +22,8 @@ pub(crate) mod paths_panel;
 pub(crate) mod bezier;
 
 // draw-pen-b
-pub(crate) mod pen;
 pub(crate) mod offset;
+pub(crate) mod pen;
 
 // draw-crop-b
 pub(crate) mod crop_size;

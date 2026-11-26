@@ -936,8 +936,7 @@ fn a_drag_source_button_starts_one_session_per_drag_and_a_click_starts_none() {
     let rect = Cell::new(Rect::NOTHING);
     let seen = RefCell::new(Vec::new());
     let mut show = |ui: &mut Ui| {
-        let out = IconButton::new(IconId::new("copy")).label("Drag source")
-            .drag_source(17_u32, craft_ui::contract::DragPreview::None).show(ui);
+        let out = IconButton::new(IconId::new("copy")).label("Drag source").drag_source(17_u32, craft_ui::contract::DragPreview::None).show(ui);
         rect.set(out.rect);
         seen.borrow_mut().push((out.clicks, out.drag_started(), craft_ui::runtime::drag::active::<u32>(ui.ctx()).map(|v| *v)));
         if ui.ctx().current_pass_index() == 0 {
@@ -949,8 +948,16 @@ fn a_drag_source_button_starts_one_session_per_drag_and_a_click_starts_none() {
     let at = rect.get().center();
     let far = at + vec2(60.0, 0.0);
     seen.borrow_mut().clear();
-    for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![key_press(Key::Enter, Modifiers::NONE)], vec![key_press(Key::Space, Modifiers::NONE)],
-        vec![craft_ui::testing::pointer::secondary(at, true)], vec![moved(far)], vec![craft_ui::testing::pointer::secondary(far, false)]] {
+    for events in [
+        vec![moved(at)],
+        vec![press(at)],
+        vec![release(at)],
+        vec![key_press(Key::Enter, Modifiers::NONE)],
+        vec![key_press(Key::Space, Modifiers::NONE)],
+        vec![craft_ui::testing::pointer::secondary(at, true)],
+        vec![moved(far)],
+        vec![craft_ui::testing::pointer::secondary(far, false)],
+    ] {
         frames.frame(events, &mut show);
     }
     assert!(seen.borrow().iter().all(|(clicks, started, payload)| *clicks == 0 && !started && payload.is_none()));

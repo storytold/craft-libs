@@ -916,8 +916,7 @@ impl<'a> BezierOverlay<'a> {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                     let target = self.marquee_target(paths, view, start.origin, cx.style.reach);
                     self.report.pressed_empty = target == Target::Marquee;
-                    *cx.press_slot::<Held>() =
-                        Some(Held { origin: start.origin, target, start: paths.to_vec(), began: false, tool: self.tool });
+                    *cx.press_slot::<Held>() = Some(Held { origin: start.origin, target, start: paths.to_vec(), began: false, tool: self.tool });
                 }
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
                     let first = matches!(press.phase, PressPhase::DragStart { .. });
@@ -970,7 +969,13 @@ impl<'a> BezierOverlay<'a> {
                 let target = self.press_target(item.hit(paths, view, start.origin), start, mods, paths);
                 Held { origin: start.origin, target, start: paths.to_vec(), began: false, tool: self.tool }
             }
-            (None, None) => Held { origin: start.origin, target: self.marquee_target(paths, view, start.origin, cx.style.reach), start: paths.to_vec(), began: false, tool: self.tool },
+            (None, None) => Held {
+                origin: start.origin,
+                target: self.marquee_target(paths, view, start.origin, cx.style.reach),
+                start: paths.to_vec(),
+                began: false,
+                tool: self.tool,
+            },
         };
         let moves = !matches!(held.target, Target::Nothing | Target::Toggle { .. } | Target::Pick { .. });
         if first && moves {

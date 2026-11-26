@@ -621,7 +621,8 @@ pub(crate) fn run<C: Component>(
             state.end = Some(End::Rewrite { refuses: false });
         }
     }
-    let keeps_escape = part.options.keep_on_escape && part.options.escape != EscapeRule::Clear && !read_only && cx.core.resolved.enabled && part.options.enabled;
+    let keeps_escape =
+        part.options.keep_on_escape && part.options.escape != EscapeRule::Clear && !read_only && cx.core.resolved.enabled && part.options.enabled;
     let resolved = resolve(&mut state, cx.value(), commit_now, keeps_escape);
     if resolved.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field

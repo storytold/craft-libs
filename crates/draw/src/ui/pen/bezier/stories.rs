@@ -1,8 +1,8 @@
 //! Stories of `BezierOverlay`.
 
 use super::{
-    ANCHOR, AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleStyle, HandlesShown, Knot, KnotRef,
-    PathOptionsSettings, PathSelection, SEGMENT, MARQUEE, index,
+    ANCHOR, AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleStyle, HandlesShown, Knot, KnotRef, MARQUEE,
+    PathOptionsSettings, PathSelection, SEGMENT, index,
 };
 use craft_behavior::kurbo::Point;
 use craft_theme::Srgba;
@@ -136,10 +136,7 @@ fn a_path_in_its_own_colour(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(BezierOverlay<'static>, covers = [], drive = Drive::Drag(Grip::new(MARQUEE).toward(Vec2::X)))]
 fn body_drag_moves_a_closed_path(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let square = [(80.0, 40.0), (600.0, 40.0), (600.0, 360.0), (80.0, 360.0)]
-        .map(|(x, y)| Knot::corner(Point::new(x, y))).to_vec();
+    let square = [(80.0, 40.0), (600.0, 40.0), (600.0, 360.0), (80.0, 360.0)].map(|(x, y)| Knot::corner(Point::new(x, y))).to_vec();
     let (paths, paths_at) = data.value_at("body-paths", vec![EditPath::new(2, vec![EditSubpath::new(square, true)])]);
-    on_canvas(ui, |ui, at| {
-        BezierOverlay::new("Paths", paths_at.bind(&mut *paths), &PathSelection::default()).body_drag(true).show_at(ui, at)
-    })
+    on_canvas(ui, |ui, at| BezierOverlay::new("Paths", paths_at.bind(&mut *paths), &PathSelection::default()).body_drag(true).show_at(ui, at))
 }

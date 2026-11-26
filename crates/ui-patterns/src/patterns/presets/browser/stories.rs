@@ -5,7 +5,8 @@ use crate::choice::SwatchFace;
 use crate::contract::{Bind, DropAt, DropPlace, Entry, ListDrag, SelectMode};
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{
-    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetTiles, PresetView,
+    CellShape, GroupHeads, PresetEvent, PresetFns, PresetFooterOptions, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetTiles,
+    PresetView,
 };
 use crate::primitives::{FacePaint, IconSpec};
 use crate::runtime::env::{Env, Label};
@@ -198,21 +199,29 @@ fn preset_browser_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_browser_list_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let marks = data.value("marks", vec![true, false, false]).clone();
-    let rows = PresetSource::new(marks, PresetFns::new(|marks: &Vec<bool>, _| vec![
-        PresetRow::group(10, "Built in", 0),
-        PresetRow::item(1, "Amber", 1).mark(marks[0]).automation_key("amber"),
-        PresetRow::item(2, "Coral", 1).mark(marks[1]).automation_key("coral"),
-        PresetRow::group(20, "Custom", 0),
-        PresetRow::item(3, "Teal", 1).mark(marks[2]).tag("User").automation_key("teal"),
-    ]));
+    let rows = PresetSource::new(
+        marks,
+        PresetFns::new(|marks: &Vec<bool>, _| {
+            vec![
+                PresetRow::group(10, "Built in", 0),
+                PresetRow::item(1, "Amber", 1).mark(marks[0]).automation_key("amber"),
+                PresetRow::item(2, "Coral", 1).mark(marks[1]).automation_key("coral"),
+                PresetRow::group(20, "Custom", 0),
+                PresetRow::item(3, "Teal", 1).mark(marks[2]).tag("User").automation_key("teal"),
+            ]
+        }),
+    );
     let out = PresetBrowser::new("Presets", data.bind("marks_state", PresetState::<u32>::new()), &rows)
-        .view_lock(PresetView::List).toolbar(true)
+        .view_lock(PresetView::List)
+        .toolbar(true)
         .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
         .show(ui);
     let marks = data.value("marks", vec![true, false, false]);
     for event in &out.events {
         if let PresetEvent::Mark { target, on, .. } = event {
-            if let Some(mark) = marks.get_mut((*target as usize).saturating_sub(1)) { *mark = *on; }
+            if let Some(mark) = marks.get_mut((*target as usize).saturating_sub(1)) {
+                *mark = *on;
+            }
         }
     }
     out.into()
@@ -221,11 +230,19 @@ fn preset_browser_list_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// Search matches hidden keywords as well as visible names.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_browser_keywords(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![
-        PresetRow::item(1, "Amber", 0).caption("Golden").keywords(["warm"]),
-        PresetRow::item(2, "Coral", 0).caption("Pink").keywords(["warm"]),
-        PresetRow::item(3, "Teal", 0).caption("Blue green").keywords(["cool"]),
-    ]));
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| {
+            vec![
+                PresetRow::item(1, "Amber", 0).caption("Golden").keywords(["warm"]),
+                PresetRow::item(2, "Coral", 0).caption("Pink").keywords(["warm"]),
+                PresetRow::item(3, "Teal", 0).caption("Blue green").keywords(["cool"]),
+            ]
+        }),
+    );
     PresetBrowser::new("Swatches", data.bind("keywords_state", PresetState::<u32>::new()), &rows)
-        .view_lock(PresetView::Grid).toolbar(true).show(ui).into()
+        .view_lock(PresetView::Grid)
+        .toolbar(true)
+        .show(ui)
+        .into()
 }

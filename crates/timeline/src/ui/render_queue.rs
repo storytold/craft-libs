@@ -280,10 +280,14 @@ fn queue_row<'r>(
         row = row.trailing_field(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)));
     }
     if style == RenderQueueStyle::Queue {
-        let reorder = |to| RenderQueueEvent::Reorder(EditEvent::set(
-            Mixed::Same(ReorderMove::new(id, vec![id], index, false)),
-            ReorderMove::new(id, vec![id], to, false), Arc::from(label), None,
-        ));
+        let reorder = |to| {
+            RenderQueueEvent::Reorder(EditEvent::set(
+                Mixed::Same(ReorderMove::new(id, vec![id], index, false)),
+                ReorderMove::new(id, vec![id], to, false),
+                Arc::from(label),
+                None,
+            ))
+        };
         row = row.trailing_field(button(&words.down, "down").enabled(index + 1 < len), on_click(reorder(index + 1)));
         row = row.trailing_field(button(&words.up, "up").enabled(index > 0 && !item.status.is_running()), on_click(reorder(index.saturating_sub(1))));
     }
@@ -363,12 +367,24 @@ impl<'a> RenderQueueList<'a> {
                     let before = held_finished.read(cx).unwrap_or(false);
                     show_all = before;
                     let mut checkbox = Checkbox::new(Bind::bound(&mut show_all)).label(words.show_finished.clone());
-                    if let Some(key) = &key { checkbox = checkbox.automation_key(format!("{key}.showFinished")); }
+                    if let Some(key) = &key {
+                        checkbox = checkbox.automation_key(format!("{key}.showFinished"));
+                    }
                     checkbox.show(ui);
-                    if show_all != before { held_finished.write(cx, &before, show_all, &name); }
+                    if show_all != before {
+                        held_finished.write(cx, &before, show_all, &name);
+                    }
                 }
             }
-            let visible: Vec<_> = items.iter().filter(|item| style != RenderQueueStyle::Jobs || show_all || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled)).cloned().collect();
+            let visible: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    style != RenderQueueStyle::Jobs
+                        || show_all
+                        || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled)
+                })
+                .cloned()
+                .collect();
             let before = held.read(cx).unwrap_or_default();
             let mut selected = before.clone();
             if visible.is_empty() {
@@ -379,13 +395,17 @@ impl<'a> RenderQueueList<'a> {
                     .select(SelectMode::Multi)
                     .deletable(style == RenderQueueStyle::Queue)
                     .selection(Bind::bound(&mut selected));
-                if let Some(key) = &key { list = list.automation_key(key.clone()); }
-                if style == RenderQueueStyle::Queue { list = list.reorder(ReorderRule::new()); }
+                if let Some(key) = &key {
+                    list = list.automation_key(key.clone());
+                }
+                if style == RenderQueueStyle::Queue {
+                    list = list.reorder(ReorderRule::new());
+                }
                 let out = list.show_items(ui, &source, &mut |item_key, _| {
-                        let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
-                        let item = &visible[index];
-                        queue_row(&env, &words, item, index, visible.len(), key.as_ref(), style, &name, &events)
-                    });
+                    let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
+                    let item = &visible[index];
+                    queue_row(&env, &words, item, index, visible.len(), key.as_ref(), style, &name, &events)
+                });
                 let mut out_events = events.borrow_mut();
                 for event in out.events {
                     match event {
@@ -405,12 +425,16 @@ impl<'a> RenderQueueList<'a> {
         };
 
         fn keyed<'a>(button: Button<'a>, key: Option<&Arc<str>>, part: &str) -> Button<'a> {
-            match key { Some(key) => button.automation_key(format!("{key}.{part}")), None => button }
+            match key {
+                Some(key) => button.automation_key(format!("{key}.{part}")),
+                None => button,
+            }
         }
         let footer = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 let mut out_events = events.borrow_mut();
-                let start = keyed(Button::new(words.start.clone()).variant(Variant::PRIMARY).enabled(!running && ready), key.as_ref(), "start").show(ui);
+                let start =
+                    keyed(Button::new(words.start.clone()).variant(Variant::PRIMARY).enabled(!running && ready), key.as_ref(), "start").show(ui);
                 if clicked(&start) {
                     out_events.push(RenderQueueEvent::Start);
                 }

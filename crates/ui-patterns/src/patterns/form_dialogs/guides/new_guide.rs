@@ -198,7 +198,8 @@ impl<'a> NewGuideDialog<'a> {
         }
         let mut orientations = [Entry::new(Axis::X, words.horizontal.clone()), Entry::new(Axis::Y, words.vertical.clone())];
         if let Some(key) = &automation_key {
-            orientations = [orientations[0].clone().full_key(part_key(key, "horizontal")), orientations[1].clone().full_key(part_key(key, "vertical"))];
+            orientations =
+                [orientations[0].clone().full_key(part_key(key, "horizontal")), orientations[1].clone().full_key(part_key(key, "vertical"))];
         }
         let mut ok_enabled = true;
         let shown = dialog.show(ui, |ui, form, values| {
@@ -294,7 +295,15 @@ fn set_ruler_position(units: &GuideUnits, values: &mut NewGuideValues, typed: f6
 }
 
 /// The Position row; `false` while its text does not parse.
-fn position_row(ui: &mut Ui, words: &GuideDialogWords, numbers: &Units, units: &GuideUnits, values: &mut NewGuideValues, focus_here: bool, key: Option<&str>) -> bool {
+fn position_row(
+    ui: &mut Ui,
+    words: &GuideDialogWords,
+    numbers: &Units,
+    units: &GuideUnits,
+    values: &mut NewGuideValues,
+    focus_here: bool,
+    key: Option<&str>,
+) -> bool {
     let ruler = units.ruler;
     let extent = position_extent(units, values.along);
     let shown = ruler_position(units, values);

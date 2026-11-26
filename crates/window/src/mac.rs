@@ -223,7 +223,9 @@ pub fn order_front_without_activating() -> bool {
         true
     }
     #[cfg(not(all(feature = "appkit", target_os = "macos")))]
-    { false }
+    {
+        false
+    }
 }
 
 /// Sets the opacity (1 is opaque) of the AppKit windows titled `title`. egui has no viewport command for it, and a

@@ -24,7 +24,10 @@ fn a_marquee_selects_the_tiles_it_sweeps() {
         let keys = [0_usize, 1, 2];
         let source = keyed(&keys, |key: &usize| *key);
         let mut selected = held.borrow_mut();
-        TileGrid::new("Library").marquee(true).selection(Bind::bound(&mut *selected)).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        TileGrid::new("Library")
+            .marquee(true)
+            .selection(Bind::bound(&mut *selected))
+            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
     });
     fixture.room(Vec2::new(600.0, 400.0)).settle();
     let first = fixture.by_label("Tile 0").expect("first tile").rect;

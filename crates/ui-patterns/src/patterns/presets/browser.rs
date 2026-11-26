@@ -21,9 +21,9 @@ use super::words::PresetWords;
 use crate::bars::{Bar, BarKind};
 use crate::choice::Segmented;
 use crate::contract::{
-    Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry, ListDrag, MemoProps,
-    MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
+    Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry,
+    ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
@@ -36,7 +36,10 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange, SelectionModel};
+use craft_behavior::{
+    ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange,
+    SelectionModel,
+};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Id, Pos2, Rect, Ui};
@@ -1186,7 +1189,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .can_drag(can_drag)
             .accepts(list_accepts);
         if props.mark.is_some() {
-            list = list.columns(vec![ColumnSpec::toggle(MARK, Label::Empty, ToggleColumn::default()), ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0))]).rename_column(NAME);
+            list = list
+                .columns(vec![
+                    ColumnSpec::toggle(MARK, Label::Empty, ToggleColumn::default()),
+                    ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
+                ])
+                .rename_column(NAME);
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
@@ -1317,7 +1325,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         for event in pass.seen {
             match event {
                 Seen::Toggle(edit) => {
-                    if matches!(edit.phase(), Some(GesturePhase::Commit) | None) && let Some(toggle) = edit.value() && toggle.column == MARK && let BrowserKey::Preset(key) = &toggle.key {
+                    if matches!(edit.phase(), Some(GesturePhase::Commit) | None)
+                        && let Some(toggle) = edit.value()
+                        && toggle.column == MARK
+                        && let BrowserKey::Preset(key) = &toggle.key
+                    {
                         events.push(PresetEvent::Mark { target: key.clone(), on: toggle.on });
                     }
                 }

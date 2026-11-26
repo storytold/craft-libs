@@ -9,8 +9,8 @@ use craft_behavior::kurbo::Point;
 use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
     CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, EyedropperOptions,
-    EyedropperTool, MAX_SAMPLERS, PickedColor,
-    SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords, StillCapture,
+    EyedropperTool, MAX_SAMPLERS, PickedColor, SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords,
+    StillCapture,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;

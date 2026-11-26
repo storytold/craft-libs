@@ -428,10 +428,18 @@ fn an_out_of_view_lazy_unit_keeps_its_extent_when_the_row_shrinks() {
     );
     let after = end.get().left() - narrowed.right();
     assert!((after - distance).abs() < 1.0, "the off-screen unit keeps its shown extent: {distance} -> {after}");
-    fixture.frame(vec![pointer::moved(Pos2::new(100.0, 50.0)), egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point, delta: Vec2::new(-10000.0, 0.0), modifiers: egui::Modifiers::NONE,
-        phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
-    }]).settle();
+    fixture
+        .frame(vec![
+            pointer::moved(Pos2::new(100.0, 50.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(-10000.0, 0.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ])
+        .settle();
     let reached = last.borrow().rect;
     let view = viewport.get();
     assert!(reached.width() > 0.0 && reached.intersects(view), "scrolling brings the kept neighbour into the view: {reached:?} in {view:?}");

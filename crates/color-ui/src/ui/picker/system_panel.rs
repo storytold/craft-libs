@@ -39,7 +39,14 @@ impl Default for SystemPanel {
 impl SystemPanel {
     /// A slot whose sessions are the system's own `craft_window::color_panel` sessions.
     pub fn new() -> Self {
-        Self { open: Box::new(|color| craft_window::color_panel::open(color).map(|panel| Box::new(panel) as Box<dyn PanelSession>).map_err(|error| error.to_string())), session: None, error: None, scripted: false }
+        Self {
+            open: Box::new(|color| {
+                craft_window::color_panel::open(color).map(|panel| Box::new(panel) as Box<dyn PanelSession>).map_err(|error| error.to_string())
+            }),
+            session: None,
+            error: None,
+            scripted: false,
+        }
     }
 
     /// A slot that opens sessions through `open`, for a scripted stand-in.
@@ -50,14 +57,24 @@ impl SystemPanel {
     /// Opens a session showing `color`.
     pub fn open(&mut self, color: [u8; 3]) -> Result<(), String> {
         match (self.open)(color) {
-            Ok(session) => { self.session = Some(session); self.error = None; Ok(()) }
-            Err(error) => { self.error = Some(error.clone()); Err(error) }
+            Ok(session) => {
+                self.session = Some(session);
+                self.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.error = Some(error.clone());
+                Err(error)
+            }
         }
     }
 
     /// Shows `color` in the open session.
     pub fn set(&self, color: [u8; 3]) -> Result<(), String> {
-        match &self.session { Some(session) => session.set(color), None => Ok(()) }
+        match &self.session {
+            Some(session) => session.set(color),
+            None => Ok(()),
+        }
     }
 
     /// The open session's state: the colour the user chose and whether the panel is still open; `None` with no open

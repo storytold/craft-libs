@@ -37,7 +37,8 @@ fn jobs(ui: &mut Ui, data: &mut StoryData, items: &[RenderQueueItem]) -> StoryOu
     RenderQueueList::new("Jobs", items, selection_at.bind(selection))
         .style(RenderQueueStyle::Jobs)
         .show_finished(finished_at.bind(finished))
-        .show(ui).into()
+        .show(ui)
+        .into()
 }
 
 #[story(RenderQueueList<'static>, drive = Drive::Never)]
@@ -47,14 +48,18 @@ fn render_queue_jobs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(RenderQueueList<'static>, drive = Drive::Never)]
 fn render_queue_jobs_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    jobs(ui, data, &[
-        item(1, RenderStatus::Ready),
-        item(2, RenderStatus::working(Some(0.4), "Processing")),
-        item(3, RenderStatus::encoding(0.6, None)),
-        item(4, RenderStatus::Done),
-        item(5, RenderStatus::Failed("Disk full".to_owned())),
-        item(6, RenderStatus::Cancelled),
-    ])
+    jobs(
+        ui,
+        data,
+        &[
+            item(1, RenderStatus::Ready),
+            item(2, RenderStatus::working(Some(0.4), "Processing")),
+            item(3, RenderStatus::encoding(0.6, None)),
+            item(4, RenderStatus::Done),
+            item(5, RenderStatus::Failed("Disk full".to_owned())),
+            item(6, RenderStatus::Cancelled),
+        ],
+    )
 }
 
 #[story(RenderQueueList<'static>, drive = Drive::Never)]

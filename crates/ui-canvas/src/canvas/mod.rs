@@ -462,7 +462,9 @@ impl<'a> Canvas<'a> {
         if area.width() > 0.0 && area.height() > 0.0 {
             let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
             view.rect = area;
-            if (never_shown || self.fitted) && let Some(document) = self.document {
+            if (never_shown || self.fitted)
+                && let Some(document) = self.document
+            {
                 ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
             }
         }
