@@ -1087,7 +1087,25 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, e
     // The focus service holds last pass's registration: a part that is not in this pass's results is not active.
     core.focus = focus::facts(&ctx, id);
     core.active = core.focus.part.filter(|part| results.contains_key(&(part.key, part.index)));
-    core.scroll_moves = super::cx::scroll_moves(&parts.scrolls, &results);
+    // Each pass uses only the phases it received; Escape and lost presses emit Cancel in press.rs.
+    let slot = core.memory.press::<super::cx::HeldScroll>(id);
+    let mut ended = false;
+    for decl in &parts.scrolls {
+        for index in [super::cx::THUMB, super::cx::THUMB_START, super::cx::THUMB_END] {
+            match results.get(&(decl.key, Some(index))).map(|result| result.press.phase) {
+                Some(craft_behavior::PressPhase::Down { .. }) => {
+                    *slot = Some(super::cx::HeldScroll { key: decl.key, range: decl.span.visible.clone() })
+                }
+                Some(craft_behavior::PressPhase::Release { .. } | craft_behavior::PressPhase::Cancel { .. }) => ended = true,
+                _ => {}
+            }
+        }
+    }
+    let moves = super::cx::scroll_moves(&parts.scrolls, &results, slot.as_ref());
+    if ended {
+        *slot = None;
+    }
+    core.scroll_moves = moves;
     core.value_parts = declared_with(&parts, |extras| extras.value);
     core.state_layer_parts = declared_with(&parts, |extras| extras.state_layer);
     core.focus_shapes =

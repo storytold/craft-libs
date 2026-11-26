@@ -1,7 +1,7 @@
 //! `PartsCx` and `PartBuilder`: step 7's part declarations.
 
 use super::measure::MeasureCx;
-use super::scroll::{ScrollDecl, THUMB, thumb_covers_centre};
+use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
 use crate::contract::{Component, Tooltip};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::FocusShape;
@@ -443,7 +443,7 @@ impl<C: Component> PartsCx<'_, C> {
 
     /// Declares one axis's scroll bar: the track as part `key` and the thumb as part `key.at(THUMB)`, inside
     /// `rect`. The pipeline runs thumb drag, end drag when the span resizes its ends, and page press on the
-    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. Both parts take a secondary press
+    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. All parts take a secondary press
     /// (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its component's, not the content's
     /// beneath it.
     pub fn scroll(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan) {
@@ -459,6 +459,35 @@ impl<C: Component> PartsCx<'_, C> {
             .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
             .priority(HitPriority::new(HitLevel::Body, 1))
             .pointer_only("Page Up and Page Down scroll the region");
-        self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, ends: None, span, min_thumb });
+        let ends = span.resize_ends.as_ref().map(|_| {
+            let length = if axis == Axis::X { thumb.width() } else { thumb.height() };
+            let zone = self.measure.tokens.size.hit.target.min(length / 3.0);
+            let (first, last, cursor) = if axis == Axis::X {
+                (
+                    Rect::from_min_max(thumb.min, egui::pos2(thumb.min.x + zone, thumb.max.y)),
+                    Rect::from_min_max(egui::pos2(thumb.max.x - zone, thumb.min.y), thumb.max),
+                    CursorIcon::ResizeHorizontal,
+                )
+            } else {
+                (
+                    Rect::from_min_max(thumb.min, egui::pos2(thumb.max.x, thumb.min.y + zone)),
+                    Rect::from_min_max(egui::pos2(thumb.min.x, thumb.max.y - zone), thumb.max),
+                    CursorIcon::ResizeVertical,
+                )
+            };
+            let ends = if axis == Axis::X && rtl { [last, first] } else { [first, last] };
+            // Like the thumb, the ends are pointer-only: paging keys scroll rather than resize.
+            for (index, rect) in [(THUMB_START, ends[0]), (THUMB_END, ends[1])] {
+                self.part(key.at(index), rect)
+                    .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 2))
+                    .exact_hit()
+                    .cursor(cursor)
+                    .drag_cursor(cursor)
+                    .pointer_only("Page Up and Page Down scroll the region");
+            }
+            ends
+        });
+        self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, ends, span, min_thumb });
     }
 }

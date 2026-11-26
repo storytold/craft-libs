@@ -51,8 +51,30 @@ pub enum ThumbEnd {
 /// The visible range after `end` moved `delta` points along a track `track` points long; the other end stays, and
 /// the range is kept inside the content range and the span's `resize_ends` lengths.
 pub fn resize_end(span: &ScrollSpan, track: f32, end: ThumbEnd, delta: f32) -> Range<f64> {
-    let _ = (span, track, end, delta);
-    todo!("wd.C19")
+    if track <= 0.0 || delta == 0.0 {
+        return span.visible.clone();
+    }
+    let shift = f64::from(delta) * (span.content.end - span.content.start) / f64::from(track);
+    if !shift.is_finite() {
+        return span.visible.clone();
+    }
+    let length = span.visible.end - span.visible.start;
+    let limits = span.resize_ends.clone().unwrap_or(length..=length);
+    let (lo, hi) = (limits.start().min(*limits.end()), limits.start().max(*limits.end()));
+    match end {
+        ThumbEnd::Start => {
+            let (start, end) = (span.content.start.min(span.visible.end), span.content.start.max(span.visible.end));
+            let moved = (span.visible.start + shift).max(start).min(end);
+            let length = (span.visible.end - moved).max(lo).min(hi);
+            (span.visible.end - length).max(span.content.start)..span.visible.end
+        }
+        ThumbEnd::End => {
+            let (start, end) = (span.visible.start.min(span.content.end), span.visible.start.max(span.content.end));
+            let moved = (span.visible.end + shift).max(start).min(end);
+            let length = (moved - span.visible.start).max(lo).min(hi);
+            span.visible.start..(span.visible.start + length).min(span.content.end)
+        }
+    }
 }
 
 /// The thumb of `span` on a track `track` points long: its start along the track and its length, at least
