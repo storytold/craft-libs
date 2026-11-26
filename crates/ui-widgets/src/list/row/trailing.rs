@@ -67,6 +67,16 @@ pub(in crate::list) const fn cell_key(at: usize) -> (&'static str, usize) {
     ("cell", at)
 }
 
+/// The key of a hosted line in the leading column.
+pub(in crate::list) const fn lead_key(at: usize) -> (&'static str, usize) {
+    ("lead", at)
+}
+
+/// The key of the hosted label field.
+pub(in crate::list) const fn label_key() -> (&'static str, usize) {
+    ("label", 0)
+}
+
 /// A hosted component's size where the row has room, and the least width it narrows to where it has not.
 #[derive(Clone, Copy)]
 pub(in crate::list) struct HostedSize {

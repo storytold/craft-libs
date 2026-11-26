@@ -1,6 +1,8 @@
 //! Stories of the row types of the list family: `ListRow`.
 
-use super::{CellStatus, HueTarget, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, TrailingFace, TrailingPart};
+use super::{
+    CellStatus, HueTarget, LabelUnderline, LeadColumn, ListRow, RowInk, RowProgress, RowRun, ThumbRows, ThumbSize, TrailingFace, TrailingPart,
+};
 use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
@@ -14,6 +16,81 @@ use egui::{Color32, Pos2, Rangef, Rect, Ui};
 #[story(ListRow<'static>, covers = [Default], drive = Drive::Activate)]
 fn list_row(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ListRow::new("Background").show(ui).into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_lead_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(ui, ListRow::new("A caption").lead_column(LeadColumn::new("00:00:00:00").text("12").text("00:01:24:10").text("00:01:27:04")))
+        .into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_lead_link(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(
+        ui,
+        ListRow::new("A caption").lead_column(LeadColumn::new("00:00:00:00").field(crate::buttons::Link::new("00:01:24:10"), |_| {})),
+    )
+    .into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_progress_states(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Rendering").progress(0.5),
+            ListRow::new("Working").progress(RowProgress::unknown()),
+            ListRow::new("Failed").progress(RowProgress::new(0.3).tone(Tone::Bad)),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_detail_tones(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![ListRow::new("Working").detail("00:01:24").detail_tabular(), ListRow::new("Failed").detail("Could not finish").detail_tone(Tone::Bad)]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_scale(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_rows(ui, || {
+        vec![
+            ListRow::new("Small").thumb(ThumbSize::Medium, thumb).thumb_scale(0.7),
+            ListRow::new("Large").thumb(ThumbSize::Medium, thumb).thumb_scale(1.5),
+        ]
+    })
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_label_chip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const LABEL: ColumnKey = ColumnKey::new("label");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    let split = left + width * 0.6;
+    let cells = [
+        (NAME, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
+        (LABEL, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
+    ];
+    let red = craft_theme::Srgba::rgb(0.8, 0.2, 0.2);
+    let row = ListRow::new("Labelled")
+        .cells(&cells)
+        .label_chip(red, "Red")
+        .icon(IconSpec::svg(IconId::new("eye")))
+        .cell(LABEL, "Red")
+        .cell_swatch(LABEL, red);
+    show_as_only_item_across(ui, row, Rangef::new(left, left + width)).into()
+}
+
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_move_buttons(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    show_as_only_item(
+        ui,
+        ListRow::new("Item")
+            .trailing_part(TrailingPart::new(0), TrailingFace::Strong("Up".into()), "Move up")
+            .part_enabled(TrailingPart::new(0), false)
+            .trailing_part(TrailingPart::new(1), TrailingFace::Strong("Down".into()), "Move down"),
+    )
+    .into()
 }
 
 #[story(ListRow<'static>, covers = [LongText], drive = Drive::Never)]

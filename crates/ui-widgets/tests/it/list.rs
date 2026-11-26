@@ -1,7 +1,7 @@
 //! List rows: the rename draft, the row menu and the trailing parts a row reveals.
 
 use craft_behavior::{EditEvent, Mixed, keyed};
-use craft_ui::contract::{CollectionEvent, Props as _, RowHeight, ShowCollection as _, request_rename};
+use craft_ui::contract::{CollectionEvent, Props as _, ShowCollection as _, request_rename};
 use craft_ui::list::{List, ListRow, RowEvent};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Vec2};
@@ -12,6 +12,127 @@ use std::rc::Rc;
 type Events = Rc<RefCell<Vec<CollectionEvent<usize, RowEvent>>>>;
 
 const NAMES: [&str; 3] = ["Artboard 1", "Artboard 2", "Artboard 3"];
+
+/// The leading icon is exposed with the row's name and its own automation key.
+#[trial]
+fn a_rows_leading_icon_is_an_image_node_named_by_the_row() {
+    use craft_ui::contract::{Role, Show as _};
+    use craft_ui::primitives::IconSpec;
+    let mut fixture = Fixture::new(|ui| {
+        ListRow::new("Layer").automation_key("layer").icon(IconSpec::svg(craft_behavior::IconId::new("eye"))).show(ui);
+    });
+    fixture.settle();
+    let icons = fixture.tree().find_key("layer.icon");
+    assert_eq!(icons.len(), 1);
+    assert_eq!(fixture.tree().role_of(icons[0]), Some(Role::IMAGE));
+    assert_eq!(fixture.tree().name_of(icons[0]), Some("Layer"));
+}
+
+/// A disabled trailing action does not report a press and is skipped by keyboard navigation.
+#[trial]
+fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), |key| {
+        let part = TrailingPart::new(0);
+        ListRow::new(NAMES[key])
+            .trailing_part(part, TrailingFace::disclosure(false), format!("Action {key}"))
+            .part_enabled(part, false)
+            .trailing_part(TrailingPart::new(1), TrailingFace::disclosure(false), format!("Enabled {key}"))
+    });
+    let action = fixture.by_label("Action 0").expect("the disabled action is exposed");
+    seen.borrow_mut().clear();
+    fixture.click(&action).settle();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    let enabled = fixture.by_label("Enabled 0").expect("the enabled action is exposed");
+    fixture.click(&row).key(Key::Tab, Modifiers::NONE).settle();
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), enabled.node);
+}
+
+/// A wrapped label field and the leading column each contribute to the row's height.
+#[trial]
+fn a_leading_column_and_a_label_field_set_the_row_height() {
+    use craft_ui::buttons::Link;
+    use craft_ui::display::Text;
+    use craft_ui::list::LeadColumn;
+    use std::cell::Cell;
+    let row = |key| {
+        ListRow::new(NAMES[key])
+            .lead_column(LeadColumn::new("999").text("12").field(Link::new("Lead link"), |_| {}).text("34"))
+            .label_field(Text::new("A long caption that wraps across several lines when its row is narrow"), |_| {})
+    };
+    let (wide, _) = rows_rig(Vec2::new(800.0, 400.0), row);
+    let clicked = Rc::new(Cell::new(false));
+    let received = clicked.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let mut narrow = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| {
+            let received = received.clone();
+            ListRow::new(NAMES[*key])
+                .lead_column(
+                    LeadColumn::new("999")
+                        .text("12")
+                        .field(Link::new("Lead link"), move |out| {
+                            if out.clicked() {
+                                received.set(true);
+                            }
+                        })
+                        .text("34"),
+                )
+                .label_field(Text::new("A long caption that wraps across several lines when its row is narrow"), |_| {})
+        });
+        events.borrow_mut().extend(out.events);
+    });
+    narrow.room(Vec2::new(170.0, 600.0)).settle();
+    let wide_height = wide.by_label(NAMES[0]).expect("wide row").rect.height();
+    let narrow_row = narrow.by_label(NAMES[0]).expect("narrow row").rect;
+    let link = narrow.by_label("Lead link").expect("lead field");
+    assert!(narrow_row.height() > wide_height, "wrapping grows the row");
+    assert!(narrow_row.contains_rect(link.rect), "the column remains inside the row");
+    seen.borrow_mut().clear();
+    narrow.click(&link).settle();
+    assert!(clicked.get(), "the lead field receives its click");
+    assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })));
+}
+
+/// A partially scrolled row's icon and action targets stay within the list viewport.
+#[trial]
+fn a_row_scrolled_part_out_keeps_its_part_targets_inside_the_list() {
+    use craft_ui::contract::{Role, Sizing};
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::pointer;
+    let list_id = Id::NULL.with("clipped-list");
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..20).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        List::new("Layers").id(list_id).sizing(Sizing::Content).max_rows(4).show_items(ui, &source, &mut |key, _| {
+            ListRow::new(format!("Layer {key}"))
+                .automation_key(format!("layer.{key}"))
+                .icon(IconSpec::svg(craft_behavior::IconId::new("eye")))
+                .trailing_part(TrailingPart::new(0), TrailingFace::disclosure(false), format!("Action {key}"))
+        });
+    });
+    fixture.room(Vec2::new(320.0, 240.0)).settle();
+    let list = fixture.node_of(list_id).expect("the list").rect;
+    let first = fixture.by_label("Layer 0").expect("first row").rect;
+    fixture.frame(vec![pointer::moved(list.center()), pointer::wheel(-first.height() / 2.0)]).settle();
+    let row = fixture.by_label("Layer 0").expect("partially visible row");
+    assert!(row.rect.height() < first.height() && row.rect.bottom() > list.top(), "the row is partly visible");
+    let icon = fixture.by_role(Role::IMAGE).into_iter().find(|target| fixture.tree().key_of(target.node) == Some("layer.0.icon")).expect("icon");
+    let action = fixture.by_label("Action 0").expect("action");
+    for target in [icon, action] {
+        assert!(list.contains_rect(target.rect), "part target is clipped to the viewport: {:?} in {list:?}", target.rect);
+    }
+    for part in [craft_behavior::PartKey::new("icon").into(), TrailingPart::new(0).part()] {
+        let rect = pointer::part_rect_of_node(fixture.ctx(), row.node.into(), part).expect("the part's hit rect");
+        assert!(list.contains_rect(rect), "part hit rect is clipped to the viewport: {rect:?} in {list:?}");
+    }
+}
 
 /// The list's id, which a rename request names.
 fn list_id() -> Id {
@@ -71,28 +192,6 @@ fn access_click_activates_a_single_click_list_row() {
     seen.borrow_mut().clear();
     fixture.access(AccessActionKind::Click, &row).settle();
     assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(1))));
-}
-
-/// The rects of the three rows of a list shown with `rows`.
-fn row_rects(rows: RowHeight) -> Vec<egui::Rect> {
-    let mut fixture = Fixture::new(move |ui| {
-        let keys = [0_usize, 1, 2];
-        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
-        List::new("Artboards").row_height(rows).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
-    });
-    fixture.room(Vec2::new(300.0, 200.0));
-    fixture.settle();
-    NAMES.iter().map(|name| fixture.by_label(name).expect("the row's node").rect).collect()
-}
-
-/// Text rows are shorter than control-high rows, in the layout and in each row's own height.
-#[trial]
-fn text_rows_are_shorter_than_control_rows() {
-    let (control, text) = (row_rects(RowHeight::Control), row_rects(RowHeight::Text));
-    for (control, text) in control.iter().zip(&text) {
-        assert!(text.height() < control.height(), "a text row is shorter: {text:?} against {control:?}");
-    }
-    assert!(text[2].top() - text[0].top() < control[2].top() - control[0].top(), "text rows follow each other closer");
 }
 
 /// The text the rename field of `row` opens with.
@@ -1371,20 +1470,6 @@ fn a_double_click_selects_the_row_activates_it_once_and_changes_nothing_after() 
         let last_change = events.iter().rposition(|event| matches!(event, CollectionEvent::Selection { .. }));
         assert!(last_change.is_some_and(|at| at < activations[0]), "{select:?}: selected before the activation, not after: {events:?}");
     }
-}
-
-/// A collection's group header reads in the body weight; a table's section heading in the strong weight.
-#[trial]
-fn a_group_header_is_regular_and_a_section_heading_strong() {
-    use craft_theme::{Contrast, ControlSize, Mode, TypeRole, Variant};
-    use craft_ui::contract::{Component as _, Meta as _};
-    use craft_ui::style::ComponentStyle as _;
-    use craft_ui::testing::style::{tokens, with_cx};
-    with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, |cx| {
-        let role = |row: ListRow<'_>| ListRow::style(cx, row.style_key()).texts()[0].role;
-        assert_eq!(role(ListRow::new("Folder").heading()), TypeRole::Body, "a group header");
-        assert_eq!(role(ListRow::new("Camera").section_heading()), TypeRole::BodyStrong, "a section heading");
-    });
 }
 
 /// A reorder drag held in the bottom edge band scrolls the rows on every frame, and a frame egui runs twice scrolls

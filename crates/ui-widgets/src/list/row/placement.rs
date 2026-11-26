@@ -88,14 +88,14 @@ impl Sizes {
         (cell - 2.0 * self.cell_inset).max(0.0)
     }
 
-    fn side(&self, thumb: ThumbSize) -> f32 {
-        thumb.pick(self.thumbs)
+    fn side(&self, thumb: ThumbSize, scale: f32) -> f32 {
+        thumb.pick(self.thumbs) * scale.max(0.0)
     }
 
     /// The height of a row with a thumbnail of `thumb` and, if `detail`, a detail line: the row height, the thumbnail
     /// with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest.
-    pub(super) fn height(&self, thumb: ThumbSize, detail: bool) -> f32 {
-        let base = match self.side(thumb) {
+    pub(super) fn height(&self, thumb: ThumbSize, scale: f32, detail: bool) -> f32 {
+        let base = match self.side(thumb, scale) {
             0.0 => self.row,
             side => (side + self.thumb_pad).max(self.thumb_row),
         };
@@ -114,7 +114,7 @@ impl ListRow<'_> {
     /// The height of a control-high row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item
     /// layout of a list of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Control, false).height(thumb, detail)
+        Sizes::of(cx, TypeRole::Body, RowHeight::Control, false).height(thumb, 1.0, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at
@@ -190,6 +190,7 @@ pub(super) struct Placed {
     pub(super) first: Option<Rect>,
     pub(super) extras: Vec<(Rect, Option<Rect>)>,
     pub(super) label: Rect,
+    pub(super) chip: Option<Rect>,
     pub(super) items: Vec<Option<Rect>>,
     /// The row's least width: the label at its least, the required items at theirs.
     pub(super) min_width: f32,
@@ -198,14 +199,22 @@ pub(super) struct Placed {
 }
 
 impl ListRow<'_> {
+    fn thumb_side(&self, sizes: &Sizes) -> f32 {
+        sizes.side(self.thumb, self.thumb_scale)
+    }
+
     /// Whether the detail takes a second line: a heading shows it at the end of the label's line.
     pub(super) fn detail_line(&self) -> bool {
         self.detail.is_some() && !self.heading
     }
 
     /// Whether the leading part holds thumbnails; without a first thumbnail or a thumbnail side none are placed.
-    fn shows_thumbs(&self, sizes: &Sizes) -> bool {
-        self.first.is_some() && sizes.side(self.thumb) > 0.0
+    pub(super) fn shows_thumbs(&self, sizes: &Sizes) -> bool {
+        self.first.is_some() && self.thumb_side(sizes) > 0.0
+    }
+
+    pub(super) fn shows_icon(&self, sizes: &Sizes) -> bool {
+        self.icon.is_some() && self.lead.is_none() && self.lead_paint.is_none() && !self.shows_thumbs(sizes)
     }
 
     /// The size of a row that is its thumbnails (`thumbnails_only`): the leading part wide, a thumbnail high.
@@ -216,7 +225,7 @@ impl ListRow<'_> {
     /// The width of the leading part: every thumbnail and what is between them, the leading text's slot, or the icon;
     /// `None` for a row with none of them.
     fn leading(&self, sizes: &Sizes, widths: &Widths) -> Option<f32> {
-        let side = sizes.side(self.thumb);
+        let side = self.thumb_side(sizes);
         if self.shows_thumbs(sizes) {
             let first = self.thumb_aspect.of(side);
             let between = |extra: &Thumb<'_>| if extra.link.is_some() { sizes.icon } else { sizes.gap };
@@ -262,7 +271,7 @@ impl ListRow<'_> {
 
     /// The thumbnail width and height of this row.
     pub(super) fn thumb_size(&self, sizes: &Sizes) -> Vec2 {
-        let side = sizes.side(self.thumb);
+        let side = self.thumb_side(sizes);
         Vec2::new(self.thumb_aspect.of(side), side)
     }
 
@@ -292,7 +301,8 @@ impl ListRow<'_> {
     pub(super) fn text_block(&self, label: Rect, sizes: &Sizes, lines: f32) -> (Rect, f32) {
         let band = Rect::from_x_y_ranges(label.x_range(), label.top()..=label.bottom() - self.progress_line(sizes));
         let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
-        let block = sizes.label_line + detail + lines;
+        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
+        let block = label_height + detail + lines;
         (band, band.top() + ((band.height() - block) / 2.0).max(0.0))
     }
 
@@ -332,7 +342,12 @@ impl ListRow<'_> {
                 ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional }
             })
             .collect();
-        let lead = self.lead_text.as_ref().map(|(_, widest)| text_width(&lead_run(widest, self.lead_role)));
+        let lead = self.lead.as_ref().map(|column| {
+            column.lines.iter().fold(text_width(&lead_run(&column.widest, self.lead_role)), |width, line| match line {
+                super::LeadLine::Text(_) => width,
+                super::LeadLine::Field(field) => width.max(field.size.map_or(0.0, |size| size.least)),
+            })
+        });
         Widths { items, lead }
     }
 
@@ -482,7 +497,8 @@ impl ListRow<'_> {
         let disclosure = if self.keeps_disclosure() { sizes.icon } else { 0.0 };
         let marker = if self.clipped { sizes.icon } else { 0.0 };
         let check = if self.check.is_some() { sizes.icon + sizes.gap } else { 0.0 };
-        let column = disclosure + marker + check;
+        let chip_width = if self.label_chip.is_some() { sizes.icon + sizes.gap } else { 0.0 };
+        let column = disclosure + marker + check + chip_width;
         let base = sizes.pad;
         let indent_full = self.indent_full(sizes);
         let end = band_width - sizes.trailing_pad;
@@ -534,6 +550,7 @@ impl ListRow<'_> {
         let disclosure_rect = self.group.is_some().then(|| inner.span(column_start, disclosure));
         let marker_rect = (marker > 0.0).then(|| inner.span(column_start + disclosure, marker));
         let check_rect = (check > 0.0).then(|| inner.span(column_start + disclosure + marker, sizes.icon));
+        let chip = self.label_chip.as_ref().map(|_| inner.span(column_start + disclosure + marker + check, sizes.icon));
         let mut at = leading_start;
         let (mut icon, mut first, mut extras) = (None, None, Vec::new());
         match leading {
@@ -586,6 +603,7 @@ impl ListRow<'_> {
             marker: marker_rect,
             check: check_rect,
             icon,
+            chip,
             first,
             extras,
             label,

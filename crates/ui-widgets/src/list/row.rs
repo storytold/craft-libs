@@ -247,37 +247,47 @@ type LeadPaintFn<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 
 /// Lines stacked in a row's leading slot: a text in the lead role, which reports [`RowEvent::LeadClicked`], or a hosted
 /// component at its height. The slot is as wide as `widest`, or the widest field.
-#[allow(dead_code)] // P3(panels-w1): pn.K1
 pub struct LeadColumn<'a> {
     widest: Label,
-    text: Option<Label>,
-    field: Option<Hosted<'a>>,
+    lines: Vec<LeadLine<'a>>,
+}
+
+enum LeadLine<'a> {
+    Text(Label),
+    Field(Hosted<'a>),
+}
+
+impl LeadColumn<'_> {
+    fn line_heights(&self, text_height: f32) -> impl Iterator<Item = f32> + '_ {
+        self.lines.iter().map(move |line| match line {
+            LeadLine::Text(_) => text_height,
+            LeadLine::Field(field) => field.size.map_or(0.0, |size| size.ideal.y),
+        })
+    }
 }
 
 impl<'a> LeadColumn<'a> {
     /// A column whose slot is as wide as `widest` measures.
     pub fn new(widest: impl Into<Label>) -> Self {
-        let _ = widest;
-        todo!("pn.K1")
+        Self { widest: widest.into(), lines: Vec::new() }
     }
 
     /// A line of text in the lead role.
     #[must_use]
-    pub fn text(self, text: impl Into<Label>) -> Self {
-        let _ = text;
-        todo!("pn.K1")
+    pub fn text(mut self, text: impl Into<Label>) -> Self {
+        self.lines.push(LeadLine::Text(text.into()));
+        self
     }
 
     /// A hosted component at its height; `field` is shown and its output goes to `output` in the pass it is shown.
     #[must_use]
-    pub fn field<C: Show + 'a>(self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
-        let _ = (field, output);
-        todo!("pn.K1")
+    pub fn field<C: Show + 'a>(mut self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
+        self.lines.push(LeadLine::Field(Hosted { item: Some(Box::new(Hosting::new(field, output))), size: None }));
+        self
     }
 }
 
 /// The progress a row's progress part shows: a fraction or an unknown extent, in the default or a toned fill.
-#[allow(dead_code)] // P3(panels-w1): pn.K5
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowProgress {
     amount: Option<f32>,
@@ -287,28 +297,26 @@ pub struct RowProgress {
 impl RowProgress {
     /// A progress `fraction` full, between 0 and 1.
     pub fn new(fraction: f32) -> Self {
-        let _ = fraction;
-        todo!("pn.K5")
+        Self { amount: Some(fraction), tone: Tone::Neutral }
     }
 
     /// A progress of unknown extent.
     pub fn unknown() -> Self {
-        todo!("pn.K5")
+        Self { amount: None, tone: Tone::Neutral }
     }
 
     /// The progress in the fill of `tone`.
     #[must_use]
-    pub fn tone(self, tone: Tone) -> Self {
-        let _ = tone;
-        todo!("pn.K5")
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
     }
 }
 
 impl From<f32> for RowProgress {
     /// A progress `fraction` full.
     fn from(fraction: f32) -> Self {
-        let _ = fraction;
-        todo!("pn.K5")
+        Self::new(fraction)
     }
 }
 
@@ -479,14 +487,13 @@ pub struct ListRow<'a> {
     /// replaces the row's icon; thumbnails replace it in turn.
     #[prop(boxed = "FnOnce(&ContentPainterCx, Rect) + 'a", name = "lead_painter")]
     pub(super) lead_paint: Option<LeadPaintFn<'a>>,
-    /// The leading text and the widest text its slot is sized for (`lead_text`).
-    pub(super) lead_text: Option<(Label, Label)>,
-    /// The leading column that replaces `lead_text`.
-    #[allow(dead_code)] // P3(panels-w1): pn.K3
+    /// The column in the leading slot.
     pub(super) lead: Option<LeadColumn<'a>>,
+    pub(super) label_field: Option<Hosted<'a>>,
+    pub(super) label_chip: Option<(craft_theme::Srgba, Label)>,
+    pub(super) cell_swatches: Vec<(ColumnKey, craft_theme::Srgba)>,
     /// The detail line's digits take tabular figures.
     #[prop(flag)]
-    #[allow(dead_code)] // P3(panels-w1): pn.K7
     pub(super) detail_tabular: bool,
     /// The detail line's ink: `Neutral` keeps `text.faint`, other tones take the status ink; a selected row keeps the
     /// selection ink.
@@ -495,7 +502,6 @@ pub struct ListRow<'a> {
     pub(super) detail_tone: Tone,
     /// Scales the row thumbnail and the row's least height; 1 is the size without it.
     #[prop]
-    #[allow(dead_code)] // P3(panels-w1): pj.P5
     pub(super) thumb_scale: f32,
     /// The type role of the leading text: `Caption` unless set.
     #[prop]
@@ -624,8 +630,10 @@ impl<'a> ListRow<'a> {
             tips: Vec::new(),
             icon: None,
             lead_paint: None,
-            lead_text: None,
             lead: None,
+            label_field: None,
+            label_chip: None,
+            cell_swatches: Vec::new(),
             detail_tabular: false,
             detail_tone: Tone::Neutral,
             thumb_scale: 1.0,
@@ -965,24 +973,23 @@ impl<'a> ListRow<'a> {
     /// A click on it picks the row as a click on the row does and reports [`RowEvent::LeadClicked`]; a double click
     /// there does not activate the row.
     #[must_use]
-    pub fn lead_text(mut self, text: impl Into<Label>, widest: impl Into<Label>) -> Self {
-        self.lead_text = Some((text.into(), widest.into()));
-        self
+    pub fn lead_text(self, text: impl Into<Label>, widest: impl Into<Label>) -> Self {
+        self.lead_column(LeadColumn::new(widest).text(text))
     }
 
     /// `column` in the leading slot; the row is at least as tall as it.
     #[must_use]
-    pub fn lead_column(self, column: LeadColumn<'a>) -> Self {
-        let _ = column;
-        todo!("pn.K2")
+    pub fn lead_column(mut self, column: LeadColumn<'a>) -> Self {
+        self.lead = Some(column);
+        self
     }
 
     /// The label band shows `field` at the band's width; the row grows as the field wraps, and the label stays the
     /// accessible name. The row hands the field's output to `output` in the pass it is shown.
     #[must_use]
-    pub fn label_field<C: Show + 'a>(self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
-        let _ = (field, output);
-        todo!("pn.K4")
+    pub fn label_field<C: Show + 'a>(mut self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
+        self.label_field = Some(Hosted { item: Some(Box::new(Hosting::new(field, output))), size: None });
+        self
     }
 
     /// A progress part under the detail line: a fraction or an unknown extent, in the default or a toned fill.
@@ -994,24 +1001,30 @@ impl<'a> ListRow<'a> {
 
     /// A colour-label chip before the icon in the label cell, read as `name`.
     #[must_use]
-    pub fn label_chip(self, color: craft_theme::Srgba, name: impl Into<Label>) -> Self {
-        let _ = (color, name);
-        todo!("pj.P6")
+    pub fn label_chip(mut self, color: craft_theme::Srgba, name: impl Into<Label>) -> Self {
+        self.label_chip = Some((color, name.into()));
+        self
     }
 
     /// A colour chip before the text of the cell in `column`.
     #[must_use]
-    pub fn cell_swatch(self, column: ColumnKey, color: craft_theme::Srgba) -> Self {
-        let _ = (column, color);
-        todo!("pj.P7")
+    pub fn cell_swatch(mut self, column: ColumnKey, color: craft_theme::Srgba) -> Self {
+        self.cell_swatches.push((column, color));
+        self
     }
 
     /// Sets the `enabled` of the trailing `part` added earlier; a disabled part paints disabled, takes no press and is
     /// no focus stop.
     #[must_use]
-    pub fn part_enabled(self, part: TrailingPart, enabled: bool) -> Self {
-        let _ = (part, enabled);
-        todo!("pj.P9")
+    pub fn part_enabled(mut self, part: TrailingPart, enabled: bool) -> Self {
+        for trailing in &mut self.trailing {
+            if let TrailingItem::Part { part: held, enabled: value, .. } = &mut trailing.item
+                && *held == part
+            {
+                *value = enabled;
+            }
+        }
+        self
     }
 
     /// A drag that starts on `spot` drags `payload` through the drag session, with a ghost as large as the part, and

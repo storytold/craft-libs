@@ -6,8 +6,8 @@ use super::paint::draw_clip_arrow;
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
-use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key};
-use super::{HueTarget, ListRow, RowDragSpot, RowInk};
+use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
+use super::{HueTarget, LeadLine, ListRow, RowDragSpot, RowInk};
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
     Styled as _, WordSetCx as _,
@@ -22,8 +22,8 @@ use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
 use craft_behavior::{ColumnKey, Metrics, NavShape, PartKey, PartRef, PointerButton, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
-use craft_theme::variant::Tone;
-use craft_theme::{Rgba, Stateful, TypeRole, over};
+use craft_theme::variant::{Emphasis, Tone};
+use craft_theme::{Rgba, Stateful, TypeRole, Variant, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
@@ -41,8 +41,8 @@ const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
 /// The leading icon's access sub-node.
-#[allow(dead_code)] // P3(panels-w1): pn.K29
 const ICON: PartKey = PartKey::new("icon");
+const CHIP: PartKey = PartKey::new("chip");
 /// A status cell, by its column's position: its tip's part and its cell node.
 const STATUS: PartKey = PartKey::new("status");
 /// A status cell's action link, by the cell's index among the row's status cells.
@@ -110,7 +110,13 @@ impl Component for ListRow<'_> {
             ),
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
-            detail: TextLook::new(TypeRole::Caption, ink(text.faint)),
+            detail: TextLook::new(
+                TypeRole::Caption,
+                match key.detail_tone {
+                    Tone::Neutral => ink(text.faint),
+                    tone => row_ink_of(cx, cx.tone(tone), form),
+                },
+            ),
             cell: TextLook::new(role, ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
@@ -131,7 +137,7 @@ impl Component for ListRow<'_> {
             return Vec2::ZERO;
         }
         let above = if self.space_above { sizes.gap_row } else { 0.0 };
-        let height = sizes.height(self.thumb, self.detail_line());
+        let height = sizes.height(self.thumb, self.thumb_scale, self.detail_line());
         let rtl = cx.env.direction().is_rtl();
         // A collection measures a row's height at the row's width (`Proposal::Width`), which offers no room of its own.
         let offered = match cx.proposal {
@@ -155,6 +161,12 @@ impl Component for ListRow<'_> {
         let probe = self.place_in(&[], sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(room, height)), rtl);
         let probe_min = probe.min_width + toggles;
         let band = offered.map_or(f32::INFINITY, |_| (probe.label.width() - toggles).max(0.0));
+        if let Some(field) = &mut self.label_field
+            && let Some(item) = field.item.as_mut()
+            && let Some(size) = &mut field.size
+        {
+            size.ideal.y = item.measure(cx, label_key(), Proposal::Size(Vec2::new(band, f32::INFINITY))).y;
+        }
         let wrapped = self.lines.as_ref().map_or(0.0, |lines| {
             let run = lines.run().role(cx.style.detail.role).wrap(self.lines_wrap());
             sizes.gap + cx.layout_at(&run, band).size().y
@@ -165,12 +177,18 @@ impl Component for ListRow<'_> {
             DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size()
         });
         let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
-        let text = sizes.label_line + detail + self.progress_line(sizes) + wrapped + self.below_height(sizes);
-        let height = if self.lines.is_some() || self.progress.is_some() || !self.below.is_empty() {
+        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
+        let text = label_height + detail + self.progress_line(sizes) + wrapped + self.below_height(sizes);
+        let lead_height = self.lead.as_ref().map_or(0.0, |column| {
+            let line = cx.layout(&lead_run(&column.widest, self.lead_role)).size().y;
+            column.line_heights(line).sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32
+        });
+        let height = if self.lines.is_some() || self.progress.is_some() || !self.below.is_empty() || self.label_field.is_some() {
             height.max(text + sizes.gap)
         } else {
             height.max(sizes.label_line)
-        };
+        }
+        .max(lead_height + sizes.gap);
         // A document label taller than the row's line makes the row its line's height with the room a row keeps around
         // a line of its own text.
         let height = document.map_or(height, |size| height.max(size.y + sizes.gap));
@@ -190,10 +208,10 @@ impl Component for ListRow<'_> {
         let label = document.map_or_else(|| cx.layout(&self.label_run(cx.resolved.label).role(cx.style.text.role)).size().x, |size| size.x);
         // The label band holds the detail line under the label, so it is as wide as the wider of the two.
         let label = match self.detail.as_ref().filter(|_| self.detail_line()) {
-            Some(detail) => label.max(cx.layout(&TextRun::new(detail.as_str()).role(cx.style.detail.role)).size().x),
+            Some(detail) => label.max(cx.layout(&self.detail_run(detail).role(cx.style.detail.role)).size().x),
             None => label,
         };
-        let label = label.max(self.below_width(sizes));
+        let label = label.max(self.below_width(sizes)).max(self.label_field.as_ref().and_then(|field| field.size).map_or(0.0, |size| size.ideal.x));
         let own = probe.ideal_width - sizes.min_label + label.max(sizes.min_label) + self.indent_full(sizes);
         if cx.proposal == Proposal::Ideal {
             self.report_cell_widths(cx, own);
@@ -325,9 +343,40 @@ impl Component for ListRow<'_> {
                 part.cursor(cursor.clone());
             }
         }
-        if let (Some(slot), Some(_)) = (placed.icon, &self.lead_text) {
-            let rect = Rect::from_x_y_ranges(slot.x_range(), rect.y_range());
-            cx.part(LEAD, rect).sense(Sense::CLICK | Sense::PICKS_ITEM).pointer_only("The leading text is a pointer target; the keys act on the row");
+        if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
+            let sizes = cx.style.sizes;
+            let line_height = cx.layout_at(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+            let heights: Vec<_> = column.line_heights(line_height).collect();
+            let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
+            let mut top = rect.center().y - total / 2.0;
+            let mut previous_field_bottom = rect.top();
+            for (at, line) in column.lines.iter().enumerate() {
+                if matches!(line, LeadLine::Text(_)) {
+                    let mut next_top = top + heights[at] + sizes.gap_row;
+                    let mut bottom = rect.bottom();
+                    for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {
+                        if matches!(next, LeadLine::Field(_)) {
+                            bottom = next_top;
+                            break;
+                        }
+                        next_top += height + sizes.gap_row;
+                    }
+                    let target = Rect::from_x_y_ranges(slot.x_range(), previous_field_bottom..=bottom);
+                    cx.part(LEAD, target)
+                        .sense(Sense::CLICK | Sense::PICKS_ITEM)
+                        .pointer_only("The leading text is a pointer target; the keys act on the row");
+                    break;
+                }
+                previous_field_bottom = top + heights[at];
+                top += heights[at] + sizes.gap_row;
+            }
+        }
+        if let Some(slot) = placed.icon.filter(|_| self.shows_icon(&cx.style.sizes)) {
+            let shape = Rect::from_center_size(slot.center(), Vec2::splat(cx.style.sizes.mark));
+            cx.part(ICON, shape);
+        }
+        if let (Some(slot), Some((_, name))) = (placed.chip, &self.label_chip) {
+            cx.part(CHIP, slot).tooltip(name.clone());
         }
     }
 
@@ -383,7 +432,7 @@ impl Component for ListRow<'_> {
                 self.event = Some(RowEvent::CellAction { column: cell.column.clone() });
             }
         }
-        if self.lead_text.is_some()
+        if self.lead.is_some()
             && let Some(source) = cx.part_activated(LEAD)
         {
             self.event =
@@ -443,7 +492,6 @@ impl Component for ListRow<'_> {
             TrailingItem::Part { part, name, .. } if handle(part) => Some(name.as_str().to_owned()),
             _ => None,
         });
-        // P3(panels-w1): pn.K6: reads the fraction of a `RowProgress`; an unknown extent has none.
         let percent =
             self.progress.and_then(|progress| progress.amount).map(|fraction| cx.format().percent(f64::from(Progress::clamped(fraction)), 0));
         let described: Vec<String> = self
@@ -465,6 +513,14 @@ impl Component for ListRow<'_> {
         }
         if self.progress.is_some() {
             access.node(PROGRESS, Role::PROGRESS_INDICATOR).name = Name::Text(label.to_owned());
+        }
+        if self.shows_icon(&cx.style.sizes) {
+            let node = access.node(ICON, Role::IMAGE);
+            node.name = Name::Text(label.to_owned());
+            node.automation_key("icon");
+        }
+        if let Some((_, name)) = &self.label_chip {
+            access.node(CHIP, Role::IMAGE).name = Name::Text(name.as_str().to_owned());
         }
         // A rule head's group is always open and has no disclosure.
         if let Some(open) = self.group.filter(|_| !self.rule_head) {
@@ -563,6 +619,9 @@ impl Component for ListRow<'_> {
         self.label_rect = placed.label;
         {
             let draw = ui.draw();
+            if let (Some(slot), Some((color, _))) = (placed.chip, &self.label_chip) {
+                draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &crate::primitives::IconSpec::swatch(*color));
+            }
             if self.layer && self.divider_below {
                 draw.edge_rule(RuleKind::Divider, rect, RectSide::Bottom);
             }
@@ -574,7 +633,7 @@ impl Component for ListRow<'_> {
                 }
             }
         }
-        let lead_painted = self.lead_paint.is_some() || self.lead_text.is_some();
+        let show_icon = self.shows_icon(sizes);
         self.paint_toggles(ui, cx, &placed);
         let ink = cx.resolve(&style.text.color);
         self.paint_marks(&ui.draw(), cx, &placed, ink);
@@ -583,12 +642,28 @@ impl Component for ListRow<'_> {
             let runs = [run];
             ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
         });
-        if let (Some(slot), Some((text, _))) = (placed.icon, &self.lead_text) {
-            let draw = ui.draw();
-            let run = lead_run(text, self.lead_role).color(cx.resolve(&style.detail.color));
-            let shown = draw.layout(&run, slot.width());
-            let x = if rtl { slot.left() } else { slot.right() - shown.size().x };
-            draw.galley(Pos2::new(x, slot.center().y - shown.size().y / 2.0), &shown);
+        if let (Some(slot), Some(column)) = (placed.icon, &mut self.lead) {
+            let text_height = ui.draw().layout(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+            let heights: Vec<_> = column.line_heights(text_height).collect();
+            let height = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
+            let mut top = rect.center().y - height / 2.0;
+            for (at, (line, line_height)) in column.lines.iter_mut().zip(heights).enumerate() {
+                match line {
+                    LeadLine::Text(text) => {
+                        let draw = ui.draw();
+                        let run = lead_run(text, self.lead_role).color(cx.resolve(&style.detail.color));
+                        let shown = draw.layout(&run, slot.width());
+                        let x = if rtl { slot.left() } else { slot.right() - shown.size().x };
+                        draw.galley(Pos2::new(x, top + (line_height - shown.size().y) / 2.0), &shown);
+                    }
+                    LeadLine::Field(field) => {
+                        if let Some(item) = field.item.take() {
+                            item.show(ui, lead_key(at), Rect::from_min_size(Pos2::new(slot.left(), top), Vec2::new(slot.width(), line_height)));
+                        }
+                    }
+                }
+                top += line_height + sizes.gap_row;
+            }
         } else if let (Some(slot), Some(paint)) = (placed.icon, self.lead_paint.take()) {
             let _ = ui.child("lead", Rect::from_x_y_ranges(slot.x_range(), rect.y_range()), RowThumb::new(paint));
         }
@@ -611,14 +686,23 @@ impl Component for ListRow<'_> {
             }
             if let Some(slot) = placed.icon
                 && let Some(icon) = self.icon.as_mut()
-                && !lead_painted
+                && show_icon
             {
                 icon.color.get_or_insert(icon_hue.unwrap_or_else(|| cx.resolve(&style.icon.color)));
                 draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), icon);
             }
         }
         self.paint_thumbs(ui, cx, &placed, ink);
-        let text_end = if self.thumbnails_only { placed.label.top() } else { self.paint_text(&ui.draw(), cx, placed.label, label_hue, document) };
+        let (text_end, label_rect) = if self.thumbnails_only {
+            (placed.label.top(), placed.label)
+        } else {
+            self.paint_text(&ui.draw(), cx, placed.label, label_hue, document)
+        };
+        if let Some(field) = &mut self.label_field {
+            if let Some(item) = field.item.take() {
+                item.show(ui, label_key(), label_rect);
+            }
+        }
         let mut from = 0.0;
         for (at, below) in self.below.iter_mut().enumerate() {
             let (Some(item), Some(size)) = (below.item.take(), below.size) else { continue };
@@ -627,9 +711,10 @@ impl Component for ListRow<'_> {
             item.show(ui, below_key(at), Rect::from_min_size(Pos2::new(x, text_end + sizes.gap), Vec2::new(width, size.ideal.y)));
             from += width + sizes.gap;
         }
-        // P3(panels-w1): pn.K6: paints the fraction of a `RowProgress`; an unknown extent paints nothing yet.
-        if let Some(fraction) = self.progress.and_then(|progress| progress.amount) {
-            ui.face(PROGRESS, Progress::new(fraction));
+        if let Some(progress) = self.progress {
+            let face = progress.amount.map_or_else(Progress::indeterminate, Progress::new);
+            let face = if progress.tone == Tone::Neutral { face } else { face.variant(Variant::look(Emphasis::Solid, progress.tone)) };
+            ui.face(PROGRESS, face);
         }
         self.paint_cells(ui, cx, &placed);
         self.paint_statuses(ui, cx, &placed);
@@ -671,7 +756,9 @@ impl ListRow<'_> {
         for text in &self.texts {
             if self.cells.iter().any(|(column, _)| *column == text.column) {
                 let line = cx.layout_at(&TextRun::new(text.text.as_str()).role(cx.style.cell.role), f32::INFINITY).size().x;
-                cx.cell_width(&text.column, line + inset);
+                let swatch =
+                    if self.cell_swatches.iter().any(|(column, _)| *column == text.column) { cx.style.sizes.icon + cx.style.sizes.gap } else { 0.0 };
+                cx.cell_width(&text.column, line + swatch + inset);
             }
         }
         for (column, field) in &self.cell_fields {
@@ -720,6 +807,26 @@ impl ListRow<'_> {
 
     /// Measures each hosted component not yet measured in this pass, for its slot.
     fn measure_hosted(&mut self, cx: &MeasureCx<'_, Self>) {
+        if let Some(column) = &mut self.lead {
+            for (at, line) in column.lines.iter_mut().enumerate() {
+                if let LeadLine::Field(field) = line
+                    && field.size.is_none()
+                    && let Some(item) = field.item.as_mut()
+                {
+                    let ideal = item.measure(cx, lead_key(at), Proposal::Ideal);
+                    let least = item.measure(cx, lead_key(at), Proposal::Min).x;
+                    field.size = Some(HostedSize { ideal, least });
+                }
+            }
+        }
+        if let Some(field) = &mut self.label_field
+            && field.size.is_none()
+            && let Some(item) = field.item.as_mut()
+        {
+            let ideal = item.measure(cx, label_key(), Proposal::Ideal);
+            let least = item.measure(cx, label_key(), Proposal::Min).x;
+            field.size = Some(HostedSize { ideal, least });
+        }
         for (at, trailing) in self.trailing.iter_mut().enumerate() {
             if let TrailingItem::Hosted(hosted) = &mut trailing.item
                 && hosted.size.is_none()
