@@ -118,8 +118,8 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
     let mut after_header = Vec::new();
     for (decl, extras) in &input.parts.decls {
         if extras.focusable && input.parts_focus {
-            let stop = own().part(PartRef { key: decl.key, index: decl.index });
-            let stop = if extras.nudges { stop.role(input.role.nudge(true)) } else { stop };
+            let stop = own().part(PartRef { key: decl.key, index: decl.index }).role(input.role.deletes(extras.deletes));
+            let stop = if extras.nudges { stop.role(input.role.deletes(extras.deletes).nudge(true)) } else { stop };
             let stop = if extras.default_stop { stop.default_stop() } else { stop };
             // A part group that joined the body's roving group has its parts registered there, unless it nests in it.
             let joined = group.map(|_| parts_group(ctx, input.id, input.group.filter(|_| !nested)));

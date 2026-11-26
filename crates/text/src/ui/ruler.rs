@@ -589,6 +589,7 @@ impl Component for TextRuler<'_> {
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();
@@ -603,6 +604,7 @@ impl Component for TextRuler<'_> {
                 .priority(handle)
                 .cursor(craft_behavior::CursorIcon::ResizeHorizontal)
                 .focusable()
+                .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect)
                 .value_part();

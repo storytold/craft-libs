@@ -368,7 +368,8 @@ impl Component for SliceOverlay<'_> {
                     .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
                     .priority(level)
                     .cursor(if item.origin == SliceOrigin::User { CursorIcon::Move } else { CursorIcon::Default })
-                    .focusable();
+                    .focusable()
+                    .deletes();
                 if self.selected == Some(item.number) {
                     part.selected().flags(Flags::SELECTED);
                 }

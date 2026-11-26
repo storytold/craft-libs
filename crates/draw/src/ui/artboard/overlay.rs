@@ -359,7 +359,8 @@ impl Component for ArtboardOverlay<'_> {
                 .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .cursor(if item.locked { CursorIcon::Default } else { CursorIcon::Move })
-                .focusable();
+                .focusable()
+                .deletes();
             if self.selected.first() == Some(&index) {
                 part.selected().flags(Flags::SELECTED);
             }
@@ -372,7 +373,8 @@ impl Component for ArtboardOverlay<'_> {
                     .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(resize_cursor(&view, DocVec::new(f64::from(handle[0]), f64::from(handle[1]))))
-                    .focusable();
+                    .focusable()
+                    .deletes();
             }
         }
         if !self.items.is_empty() {

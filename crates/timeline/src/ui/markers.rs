@@ -305,7 +305,8 @@ impl Component for MarkerStrip<'_> {
                 .part(MARKER.at(marker.id.0), hit)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
-                .focusable();
+                .focusable()
+                .deletes();
             if !tip.is_empty() {
                 part.tooltip(tip);
             }

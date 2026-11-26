@@ -502,7 +502,8 @@ impl Component for Guides<'_> {
                 .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(resize_cursor(&space.view, motion_across(guide.along)))
-                .focusable();
+                .focusable()
+                .deletes();
             if self.selected.contains(&guide.key) {
                 part.selected().flags(Flags::SELECTED);
             }

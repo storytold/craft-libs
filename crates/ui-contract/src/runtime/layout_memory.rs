@@ -790,16 +790,6 @@ pub(crate) fn leaf_call(ctx: &Context, id: Id, calls: &mut [Call], ask: impl FnM
     let moment = Moment::of(ctx);
     if !real(ctx) {
         with(ctx, &moment, |memory| {
-            let name = format!("{id:?}");
-            if name.contains("header.") {
-                eprintln!(
-                    "DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: leaf_call draft {} at {:?} drafts {} floor {:?}",
-                    &name[name.len().saturating_sub(40)..],
-                    memory.transcript_at(),
-                    memory.drafts.len(),
-                    memory.drafts.last().map(|d| d.floor)
-                );
-            }
             if let Some(leaf) = memory.leaf(id) {
                 let kept = &mut leaf.calls;
                 for call in calls {
