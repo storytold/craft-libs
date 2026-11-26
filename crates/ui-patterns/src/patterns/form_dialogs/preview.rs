@@ -805,11 +805,13 @@ impl PanePager {
         let caption = self.caption_in(&env, previewing);
         let mut step = None;
         Row::new().show(ui, |ui, _| {
-            let back = IconButton::new(IconId::new("chevron_left")).label(words.previous.clone()).enabled(self.back).show(ui);
+            let back = IconButton::new(IconId::new("chevron_left")).label(words.previous.clone()).enabled(self.back);
+            let back = match &self.keys { Some((key, _)) => back.automation_key(key.clone()), None => back }.show(ui);
             // An empty pager has no position to report: its caption says so.
             let text = Text::new(caption.clone());
             if self.count > 0 { text.numeric(self.shown as f64) } else { text }.show(ui);
-            let next = IconButton::new(IconId::new("chevron_right")).label(words.next.clone()).enabled(self.next).show(ui);
+            let next = IconButton::new(IconId::new("chevron_right")).label(words.next.clone()).enabled(self.next);
+            let next = match &self.keys { Some((_, key)) => next.automation_key(key.clone()), None => next }.show(ui);
             if crate::contract::clicked(&back) {
                 step = Some(PagerStep::Back);
             }

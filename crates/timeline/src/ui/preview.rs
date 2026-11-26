@@ -38,6 +38,11 @@ pub fn frame_rect(area: Rect, size: Vec2, fit: FrameFit) -> (Rect, Rect) {
     }
 }
 
+pub(crate) fn fill_letterbox(ui: &mut PaintUi<'_>, rect: Rect) {
+    // design: allow[raw-colour/const](the bars belong to the picture, as in a video player, so they are black in every theme)
+    ui.draw().data_fill(&PaintShape::Rect(rect, CornerRadius::ZERO), DataColor::new(Color32::BLACK));
+}
+
 /// The part of the frame a crop leaves visible, as texture coordinates.
 fn crop_uv(crop: [f32; 4]) -> Rect {
     let [left, top, right, bottom] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) } else { 0.0 });
@@ -121,8 +126,7 @@ impl Component for FramePreview {
             (Some((texture, size)), run, line) => {
                 let strip = line.map_or(0.0, |line| line.y);
                 let area = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.max.y - strip).max(rect.min.y)));
-                // design: allow[raw-colour/const](the bars belong to the picture, as in a video player, so they are black in every theme)
-                ui.draw().data_fill(&PaintShape::Rect(area, CornerRadius::ZERO), DataColor::new(Color32::BLACK));
+                fill_letterbox(ui, area);
                 let (target, uv) = frame_rect(area, size, self.fit);
                 ui.content_painter(cx).picture(texture, target, uv, 0.0);
                 if let (Some(run), Some(line)) = (run, line) {
