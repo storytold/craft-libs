@@ -3,6 +3,7 @@
 use craft_behavior::{Axis, Sense};
 use craft_theme::{Stateful, States};
 use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, PaintUi, Props as _, Role, Styled as _};
+use craft_ui::display::grown_role;
 use craft_ui::primitives::{Span, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
@@ -37,6 +38,7 @@ pub(crate) struct TimecodeReadout<'a> {
     common: Common,
     value: &'a str,
     caption: &'a str,
+    captions: bool,
     /// The panel's first row: the time in the accent ink.
     #[style_key]
     #[prop]
@@ -46,7 +48,13 @@ pub(crate) struct TimecodeReadout<'a> {
 impl<'a> TimecodeReadout<'a> {
     /// `value` over `caption`, named `spoken` for a screen reader.
     pub(crate) fn new(spoken: impl Into<Label>, value: &'a str, caption: &'a str) -> Self {
-        TimecodeReadout { common: Common::new(), value, caption, accent: false }.label(spoken)
+        TimecodeReadout { common: Common::new(), value, caption, captions: true, accent: false }.label(spoken)
+    }
+
+    /// Whether the caption is painted beneath the value.
+    pub(crate) fn captions(mut self, captions: bool) -> Self {
+        self.captions = captions;
+        self
     }
 
     fn value_run(&self, role: TypeRole) -> TextRun<'a> {
@@ -99,19 +107,30 @@ impl Component for TimecodeReadout<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let value = cx.layout(&self.value_run(cx.style.value.role)).size();
-        let caption = cx.layout(&self.caption_run(cx.style.caption.role)).size();
-        Vec2::new(value.x.max(caption.x), value.y + cx.style.gap + caption.y)
+        let caption = if self.captions { cx.layout(&self.caption_run(cx.style.caption.role)).size() } else { Vec2::ZERO };
+        Vec2::new(value.x.max(caption.x), value.y + if self.captions { cx.style.gap + caption.y } else { 0.0 })
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rect = cx.content_rect;
         let draw = ui.draw();
         let centred = |top: f32, size: Vec2| Pos2::new(rect.left() + (rect.width() - size.x).max(0.0) / 2.0, top);
-        let value = draw.layout(&self.value_run(cx.style.value.role).color(cx.resolve(&cx.style.value.color)), rect.width());
-        let caption = draw.layout(&self.caption_run(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)), rect.width());
-        let below = rect.top() + value.size().y + cx.style.gap;
+        let caption =
+            self.captions.then(|| draw.layout(&self.caption_run(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)), rect.width()));
+        let caption_height = caption.as_ref().map_or(0.0, |caption| caption.size().y + cx.style.gap);
+        let room = Vec2::new(rect.width(), (rect.height() - caption_height).max(0.0));
+        let role = grown_role(
+            |role| draw.layout(&self.value_run(role), f32::INFINITY).size(),
+            TypeRole::Mono,
+            TypeRole::Display,
+            room,
+            &ui.env.tokens.typography,
+        );
+        let value = draw.layout(&self.value_run(role).color(cx.resolve(&cx.style.value.color)), rect.width());
         draw.galley(centred(rect.top(), value.size()), &value);
-        draw.galley(centred(below, caption.size()), &caption);
+        if let Some(caption) = caption {
+            draw.galley(centred(rect.top() + value.size().y + cx.style.gap, caption.size()), &caption);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

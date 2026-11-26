@@ -63,6 +63,38 @@ fn panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TimecodePanel::new("Timecode", data.bind("settings", rows()), text).show(ui).into()
 }
 
+#[trial]
+fn the_first_row_grows_with_the_panel_and_stays_inside_it() {
+    let mut fixture = Fixture::story(&Story::new("timecode panel", panel));
+    fixture.room(Vec2::new(300.0, 110.0));
+    fixture.settle();
+    let first_name = "Current Time \u{b7} Program: CurrentTime";
+    let second_name = "Duration \u{b7} Program: Duration";
+    let third_name = "Remaining \u{b7} Program: Remaining";
+    let small = fixture.by_label(first_name).expect("the first row remains").rect;
+    let small_value = fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect;
+    let add = fixture.by_label("Add a timecode row").expect("the add button remains").rect;
+    assert!(small.bottom() <= add.top(), "the first row stays above Add");
+    assert!(fixture.by_label(third_name).is_none(), "later rows are dropped first");
+    match fixture.by_label(second_name) {
+        Some(second) => assert!(second.rect.bottom() <= add.top(), "a placed row stays above Add"),
+        None => assert!(fixture.by_label(second_name).is_none(), "the second row is dropped"),
+    }
+
+    fixture.room(Vec2::new(300.0, 350.0));
+    fixture.settle();
+    let large = fixture.by_label(first_name).expect("the first row").rect;
+    let large_value = fixture.texts().iter().find(|run| run.text == "CurrentTime").expect("the first value is painted").rect;
+    assert!(large_value.height() > small_value.height(), "the painted value grows with the room");
+    let second = fixture.by_label(second_name).expect("the second row fits").rect;
+    let third = fixture.by_label(third_name).expect("the third row fits").rect;
+    let add = fixture.by_label("Add a timecode row").expect("the add button").rect;
+    assert!(large.height() > small.height(), "the first row takes the extra room");
+    assert!(large.width() <= 300.0 && large.bottom() <= second.top());
+    assert!(second.bottom() <= third.top() && third.bottom() <= add.top());
+    assert!(add.bottom() <= 350.0, "the panel's contents stay in its room");
+}
+
 fn kinds(fixture: &mut Fixture) -> Vec<TimecodeRowKind> {
     fixture.data().value("settings", rows()).rows.iter().map(|row| row.kind).collect()
 }
