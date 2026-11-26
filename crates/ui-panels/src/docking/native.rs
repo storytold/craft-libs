@@ -181,6 +181,13 @@ pub fn send_to(ctx: &Context, viewport: ViewportId, recorded: Rect, rect: Rect) 
 /// family comes in front of the other layers at the end of the pass.
 pub(crate) fn raise(ctx: &Context, output: &FloatingGroupOutput, asked: bool) {
     let host = WindowHost::of(ctx);
+    if asked {
+        eprintln!(
+            "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: raise {:?} viewport={:?}",
+            output.response.id,
+            host.viewport_of(output.response.id)
+        );
+    }
     match host.viewport_of(output.response.id) {
         Some(viewport) => {
             let began = output.placed.is_some_and(|change| change.phase == GesturePhase::Begin);
