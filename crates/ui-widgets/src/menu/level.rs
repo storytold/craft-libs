@@ -403,13 +403,13 @@ impl MenuLevel {
 }
 
 /// The level a menu container puts into its body's env: the rows of the body register with it.
-pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, submenu: bool, valued: bool, pad: f32) {
+pub(crate) fn level_env<C: Component>(cx: &Cx<'_, C>, values: &mut AppValues, submenu: bool, valued: bool, pad: f32, rows_key: Option<Arc<str>>) {
     let level = MenuLevel::of(&cx.recall::<LevelMemory>());
     let pointer = cx.core.ctx.input(|input| input.pointer.latest_pos());
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     level.begin(submenu, valued, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
     // The env here is the one around the container: a submenu reads the level of the menu it opens from.
-    let owner_key = cx.core.resolved.automation_key.map(Arc::from).or_else(|| cx.env.get::<MenuLevel>().owner_key());
+    let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
     level.set_owner_key(owner_key);
     values.set(level);
 }

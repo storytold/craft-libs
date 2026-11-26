@@ -14,6 +14,7 @@ use crate::runtime::env::Env;
 use craft_behavior::dock::WorkspaceSet;
 use craft_theme::ControlSize;
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 /// What a [`WorkspaceSwitcher`] reports.
 #[derive(Debug)]
@@ -58,12 +59,21 @@ pub struct WorkspaceSwitcher<'a, P> {
     commands: Option<Vec<CommandRef>>,
     look: SelectLook,
     kind: SwitcherKind,
+    /// The face's script name and the key the header rows are keyed under ([`WorkspaceSwitcher::automation_keys`]).
+    keys: Option<(Arc<str>, Arc<str>)>,
 }
 
 impl<'a, P> WorkspaceSwitcher<'a, P> {
     /// A switcher over `set`.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        WorkspaceSwitcher { set, commands: None, look: SelectLook::Field, kind: SwitcherKind::default() }
+        WorkspaceSwitcher { set, commands: None, look: SelectLook::Field, kind: SwitcherKind::default(), keys: None }
+    }
+
+    /// Script names: the face is keyed `face`, and each header row `<rows>.<action>`, where `action` is the last
+    /// dot-separated part of its command's id (`window.workspace.reset` is `<rows>.reset`). Unkeyed by default.
+    pub fn automation_keys(mut self, face: impl Into<Arc<str>>, rows: impl Into<Arc<str>>) -> Self {
+        self.keys = Some((face.into(), rows.into()));
+        self
     }
 
     /// The header menu's command rows, in place of the default `WorkspaceCommands` rows.
@@ -89,7 +99,16 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
 
     /// Shows the switcher and reports the workspace picked.
     pub fn show(self, ui: &mut Ui) -> WorkspaceSwitcherOutput {
-        let WorkspaceSwitcher { set, commands, look, kind } = self;
+        let WorkspaceSwitcher { set, commands, look, kind, keys } = self;
+        // A header row, keyed under the rows key when the switcher has one.
+        let row = |ui: &mut Ui, command: CommandRef| {
+            let key = keys.as_ref().map(|(_, rows)| format!("{rows}.{}", command.id.rsplit('.').next().unwrap_or(command.id.as_str())));
+            let mut item = MenuItem::command(command);
+            if let Some(key) = key {
+                item = item.automation_key(key);
+            }
+            item.show(ui);
+        };
         let env = Env::of(ui);
         let words = env.words::<DockWords>();
         let named = set.builtin.iter().chain(&set.saved);
@@ -102,14 +121,14 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
                 (named.map(|w| Entry::new(w.id.clone(), w.name.clone()).closed_label(folder.to_upper(&w.name))).collect(), SelectLook::Caption)
             }
         };
-        let shown = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)
+        let mut select = Select::new(words.choose_workspace.clone(), Bind::given(set.current.clone()), &entries)
             .size(ControlSize::Sm)
             .sizing(Sizing::Content)
             .look(look)
             .header_menu(|ui, _| match &commands {
                 Some(rows) => {
-                    for row in rows {
-                        MenuItem::command(row.clone()).show(ui);
+                    for command in rows {
+                        row(ui, command.clone());
                     }
                 }
                 None => {
@@ -117,11 +136,14 @@ impl<'a, P> WorkspaceSwitcher<'a, P> {
                         if ran == WorkspaceCommands::Lock {
                             Divider::horizontal().show(ui);
                         }
-                        MenuItem::command(ran).show(ui);
+                        row(ui, CommandRef::from(ran));
                     }
                 }
-            })
-            .show(ui);
+            });
+        if let Some((face, _)) = &keys {
+            select = select.automation_key(face.clone());
+        }
+        let shown = select.show(ui);
         let switched = shown.value().cloned();
         WorkspaceSwitcherOutput { response: shown.response, switched }
     }

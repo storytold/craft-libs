@@ -2,12 +2,15 @@
 //! menu): the host's rows, then the dock's rows.
 
 use super::MenuItem;
+use super::level::MenuLevel;
 use super::popup::{Menu, entry_rows};
 use crate::contract::{Entry, Props as _, Show as _};
 use crate::display::Divider;
+use crate::runtime::access::part_key;
 use crate::runtime::commands::CommandRef;
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
 use egui::Ui;
+use std::sync::Arc;
 
 /// A dock row of a panel or column menu that a command cannot name: it goes back to the dock as the pick. The panel
 /// commands themselves are `PanelRow::Command` rows.
@@ -36,6 +39,16 @@ pub enum PanelRow {
     Alternated(CommandRef, super::Alternate),
     /// A separator.
     Separator,
+    /// A row keyed `<menu key>.<part>` under the key of the menu that shows it ([`PanelRow::keyed`]).
+    Keyed(Arc<str>, Box<PanelRow>),
+}
+
+impl PanelRow {
+    /// `row`, its node keyed `<menu key>.<part>` under the key of the menu that shows it (the dock's group menu takes
+    /// the group's menu key); with no menu key the row takes none, as an unkeyed row does. A separator takes no key.
+    pub fn keyed(part: impl Into<Arc<str>>, row: PanelRow) -> PanelRow {
+        PanelRow::Keyed(part.into(), Box::new(row))
+    }
 }
 
 /// What a [`PanelMenu`] reports.
@@ -73,28 +86,55 @@ impl PanelMenu {
 
     fn rows(ui: &mut Ui, rows: &[PanelRow], picked: &mut Option<GroupItem>) {
         for row in rows {
-            match row {
-                PanelRow::Command(command) => {
-                    MenuItem::command(command.clone()).show(ui);
+            Self::row(ui, row, None, picked);
+        }
+    }
+
+    /// One row, its node keyed `key` when given.
+    fn row(ui: &mut Ui, row: &PanelRow, key: Option<Arc<str>>, picked: &mut Option<GroupItem>) {
+        match row {
+            PanelRow::Command(command) => {
+                let mut item = MenuItem::command(command.clone());
+                if let Some(key) = key {
+                    item = item.automation_key(key);
                 }
-                PanelRow::Item(entry) => {
-                    if entry_rows(ui, std::slice::from_ref(entry)).is_some() {
-                        *picked = entry.value().copied();
-                    }
+                item.show(ui);
+            }
+            PanelRow::Item(entry) => {
+                let entry = match key {
+                    Some(key) => entry.clone().full_key(key),
+                    None => entry.clone(),
+                };
+                if entry_rows(ui, std::slice::from_ref(&entry)).is_some() {
+                    *picked = entry.value().copied();
                 }
-                PanelRow::Submenu(label, rows) => {
+            }
+            PanelRow::Submenu(label, rows) => match key {
+                Some(key) => {
+                    Menu::submenu_row_keyed(ui, label.clone(), key, true, |ui, _| Self::rows(ui, rows, picked));
+                }
+                None => {
                     Menu::submenu_row(ui, label.clone(), |ui, _| Self::rows(ui, rows, picked));
                 }
-                PanelRow::Alternated(command, alternate) => {
-                    // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
-                    // on the row through the swap.
-                    let held = crate::runtime::pointer::frame(ui.ctx()).mods;
-                    let shown = if alternate.selected_by(held) { &alternate.command } else { command };
-                    MenuItem::command(shown.clone()).id_salt(command.key()).show(ui);
+            },
+            PanelRow::Alternated(command, alternate) => {
+                // The alternate swaps the command only; the salt is the row's own command, so hover and focus stay
+                // on the row through the swap.
+                let held = crate::runtime::pointer::frame(ui.ctx()).mods;
+                let shown = if alternate.selected_by(held) { &alternate.command } else { command };
+                let mut item = MenuItem::command(shown.clone()).id_salt(command.key());
+                if let Some(key) = key {
+                    item = item.automation_key(key);
                 }
-                PanelRow::Separator => {
-                    Divider::horizontal().show(ui);
-                }
+                item.show(ui);
+            }
+            PanelRow::Separator => {
+                Divider::horizontal().show(ui);
+            }
+            PanelRow::Keyed(part, row) => {
+                let owner = Env::of(ui).get::<MenuLevel>().owner_key();
+                let key = owner.map(|owner| part_key(&owner, part));
+                Self::row(ui, row, key, picked);
             }
         }
     }

@@ -181,3 +181,41 @@ fn a_window_floated_after_an_undo_takes_a_new_id() {
     assert_eq!(ids.len(), 1, "Float made a window again");
     assert_ne!(ids, undone, "the window after the undo does not take the undone window's id");
 }
+
+/// A host that names each group's panel-menu button after its panel.
+struct KeyedMenu;
+
+impl DockPanels<usize> for KeyedMenu {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn menu_key(&self, panel: &usize) -> Option<Arc<str>> {
+        Some(format!("menu.{panel}").into())
+    }
+
+    /// A host row, so the group shows its panel menu button.
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![PanelRow::Separator]
+    }
+}
+
+/// The dock's own rows of a group menu are keyed under the key the host gave the group's panel-menu button, so a
+/// script finds a row from the button's key.
+#[trial]
+fn the_dock_rows_of_a_group_menu_are_keyed_under_its_menu_buttons_key() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![0, 1], 0)), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut KeyedMenu, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let button = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|button| fixture.tree().name_of(button.node) == Some("Panel Menu"))
+        .expect("the panel menu button");
+    let button_key = fixture.tree().key_of(button.node).map(str::to_owned).expect("the button takes the host's key");
+    fixture.click(&button).idle(2);
+    let float = fixture.by_label("Float").expect("the menu's Float row");
+    let row_key = fixture.tree().key_of(float.node).map(str::to_owned).expect("the Float row is keyed");
+    assert!(row_key.starts_with(&format!("{button_key}.")), "the row key {row_key} is under the button key {button_key}");
+}
