@@ -41,15 +41,15 @@ pub const STRIP: ColumnKey = ColumnKey::new("strip");
 /// The track name.
 pub const NAME: ColumnKey = ColumnKey::new("name");
 /// The lock switch.
-pub const LOCK: ColumnKey = ColumnKey::new("locked");
+pub const LOCK: ColumnKey = ColumnKey::new("lock");
 /// The targeting switch.
 pub const TARGET: ColumnKey = ColumnKey::new("target");
 /// The sync lock switch.
 pub const SYNC_LOCK: ColumnKey = ColumnKey::new("syncLock");
 /// The output switch (the eye or the speaker).
-pub const OUTPUT: ColumnKey = ColumnKey::new("enabled");
+pub const OUTPUT: ColumnKey = ColumnKey::new("output");
 /// The mute switch.
-pub const MUTE: ColumnKey = ColumnKey::new("muted");
+pub const MUTE: ColumnKey = ColumnKey::new("mute");
 /// The solo switch.
 pub const SOLO: ColumnKey = ColumnKey::new("solo");
 /// The source patch switch: the first switch column of a header, shown when some track has a source patch. Its face is
@@ -174,6 +174,9 @@ pub struct HeaderColumns {
     pub patch: f32,
     /// The host's action columns after the switches, one for each id some track has.
     pub actions: Vec<ActionId>,
+    /// The host's own automation part for a switch column's cells ([`Timeline::switch_parts`](super::Timeline::switch_parts));
+    /// a column not named here keys its cells by its column key.
+    pub switch_parts: Vec<(ColumnKey, &'static str)>,
 }
 
 impl HeaderColumns {
@@ -210,7 +213,7 @@ impl HeaderColumns {
             .filter_map(|track| track.source_patch)
             .map(|patch| patch_face(patch.source, patch.on).measure_in(ui, Proposal::Ideal).x)
             .fold(switch, f32::max);
-        let mut header = HeaderColumns { switches, name, switch, patch, actions };
+        let mut header = HeaderColumns { switches, name, switch, patch, actions, switch_parts: Vec::new() };
         header.name += (least - header.extent()).max(0.0);
         header
     }
@@ -426,7 +429,11 @@ impl<'a> TrackStack<'a> {
         for key in &header.switches {
             let name = switch_name(words, key);
             let width = ColumnWidth::Fixed(header.switch_width(key));
-            columns.push(ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(ToggleColumn::sweepable())));
+            let toggle = match header.switch_parts.iter().find(|(column, _)| column == key) {
+                Some((_, part)) => ToggleColumn::sweepable().automation_part(*part),
+                None => ToggleColumn::sweepable(),
+            };
+            columns.push(ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(toggle)));
         }
         // The action cells are plain cells: each row's button part in them takes its presses.
         for column in header.actions.iter().filter_map(|id| action_column(*id)) {

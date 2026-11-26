@@ -2232,6 +2232,12 @@ pub(crate) fn begin(ctx: &Context) {
                 .is_some_and(|chord| TypingRule::CommandKeysOnly.fires(chord, keys.keymap.platform()));
         shortcuts.typing && !shortcut.canvas && !command_key
     };
+    // A momentary or tool command's key stays down for its release, which the dispatcher reads; any other command's
+    // press leaves egui's input once it runs (`keys::withdraw_fired`).
+    let holds = |command: &CommandRef| {
+        with(ctx, |board| board.def(command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. })))
+    };
+    let mut ran_presses: Vec<(usize, Option<craft_keymap::Key>)> = Vec::new();
     let (mut fired, mut dimmed) = (Vec::new(), Vec::new());
     let mut changes = shortcuts.mods.iter().map(|(index, _)| *index).peekable();
     for (index, shortcut) in shortcuts.keys.iter().enumerate() {
@@ -2260,6 +2266,12 @@ pub(crate) fn begin(ctx: &Context) {
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
                 let repeated = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place)));
+                if let Some(ran) = &repeated
+                    && let Some(place) = shortcut.egui_press
+                    && !holds(&ran.command)
+                {
+                    ran_presses.push((place, key));
+                }
                 fired.extend(repeated.map(|fired| Fired { phase: FirePhase::Repeat, ..fired }));
             }
             FirePhase::Press => {
@@ -2272,7 +2284,16 @@ pub(crate) fn begin(ctx: &Context) {
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
                 match (hold, tap) {
                     (Some((key, hold)), tap) => wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport }),
-                    (None, Some(tap)) => fired.extend(press(tap, key, time, Some(shortcut.place))),
+                    (None, Some(tap)) => {
+                        let ran = press(tap, key, time, Some(shortcut.place));
+                        if let Some(ran) = &ran
+                            && let Some(place) = shortcut.egui_press
+                            && !holds(&ran.command)
+                        {
+                            ran_presses.push((place, key));
+                        }
+                        fired.extend(ran);
+                    }
                     // A chord that binds only disabled commands runs nothing; the app hears of the first one, to say
                     // why it did not run as a menu row's hint does, and may receive it as declined.
                     (None, None) => {
@@ -2290,6 +2311,7 @@ pub(crate) fn begin(ctx: &Context) {
     for _ in changes {
         fired.extend(settle(wait.take(), now, None));
     }
+    keys::withdraw_fired(ctx, &ran_presses);
     // The key's release goes to another window: a momentary command ends and a wait drops.
     if shortcuts.focus_lost {
         wait = None;

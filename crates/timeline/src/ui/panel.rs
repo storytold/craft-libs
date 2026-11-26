@@ -327,6 +327,8 @@ pub struct Timeline<'a, M: TimelineModel> {
     key: Option<Arc<str>>,
     /// The view fits the whole sequence this pass (a sequence shown for the first time).
     fit: bool,
+    /// The host's own automation parts for switch columns ([`switch_parts`](Self::switch_parts)).
+    switch_parts: Vec<(ColumnKey, &'static str)>,
 }
 
 /// Lead members the host puts in the toolbar before Snap.
@@ -378,12 +380,21 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             drops: Vec::new(),
             key: None,
             fit: false,
+            switch_parts: Vec::new(),
         }
     }
 
     /// While `on` the view fits the whole sequence to the room: the host asks it for a sequence it has no saved view of.
     pub fn fit(mut self, on: bool) -> Self {
         self.fit = on;
+        self
+    }
+
+    /// The automation part of each switch column named in `parts`: a keyed track's switch in that column is keyed
+    /// `<track key>.<part>`, the host's own id for it; a column not named is keyed by its column key
+    /// (`timeline.track.V1.target`).
+    pub fn switch_parts(mut self, parts: impl IntoIterator<Item = (ColumnKey, &'static str)>) -> Self {
+        self.switch_parts = parts.into_iter().collect();
         self
     }
 
@@ -1047,6 +1058,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             drops,
             key,
             fit,
+            switch_parts,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<TimelineWords>();
@@ -1110,7 +1122,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
             // since its inset and every pane's columns take them.
             let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref() };
             let least = Stack::new().measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
-            let header = HeaderColumns::measure(ui, &tracks, header_width, least);
+            let mut header = HeaderColumns::measure(ui, &tracks, header_width, least);
+            header.switch_parts.clone_from(&switch_parts);
             let shared = Panes {
                 words: &words,
                 header: &header,

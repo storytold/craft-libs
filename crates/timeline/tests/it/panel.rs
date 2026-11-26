@@ -7,7 +7,8 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, IconId, SelectionChange};
+use craft_behavior::{ColumnKey, EditEvent, IconId, SelectionChange};
+use craft_timeline::ui::stack;
 use craft_timeline::ui::{ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool};
 use craft_timeline::{ActionId, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
@@ -79,6 +80,8 @@ struct Sequence {
     drops: bool,
     /// Where the panel's content painter records the faces it is handed.
     faces: Option<Faces>,
+    /// The host's own automation parts for switch columns (`Timeline::switch_parts`).
+    switch_parts: Vec<(ColumnKey, &'static str)>,
     /// The rows and the axis of the latest pass that ran the panel's body.
     rows: Vec<TimelineRow>,
     axis: Option<TimeAxis>,
@@ -172,8 +175,13 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .show(ui);
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
+    let switch_parts = sequence.switch_parts.clone();
     // Keyed as a host keys it, so each track row carries its track key.
-    let mut timeline = Timeline::new("Timeline", &mut *sequence).automation_key("timeline").tool(tool).no_modifier_trims(no_modifier_trims);
+    let mut timeline = Timeline::new("Timeline", &mut *sequence)
+        .automation_key("timeline")
+        .tool(tool)
+        .no_modifier_trims(no_modifier_trims)
+        .switch_parts(switch_parts);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
     }
@@ -234,6 +242,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         no_modifier_trims: false,
         drops: false,
         faces: None,
+        switch_parts: Vec::new(),
         rows: Vec::new(),
         axis: None,
     }));
@@ -1026,6 +1035,24 @@ fn a_tracks_switches_are_keyed_under_its_track_as_its_host_buttons_are() {
     let button_key = tree.key_of(button.node).map(str::to_owned).expect("the button has a key");
     let track_key = button_key.strip_suffix(".voiceover").unwrap_or_else(|| panic!("the button is keyed <track key>.voiceover: {button_key}"));
     assert_eq!(tree.key_of(target.node), Some(format!("{track_key}.target").as_str()), "the targeting switch is keyed under the track");
+}
+
+/// A host that names its own part for a switch column finds that column's switches by it, still under the track: an
+/// app keeps the ids its scripts used (FilmCraft's `.locked`), whatever the column's key.
+#[trial]
+fn a_switch_column_the_host_names_keys_its_switches_by_the_hosts_part() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.actions = vec![(V1, MENU_ACTIONS)];
+        sequence.switch_parts = vec![(stack::TARGET, "targeted")];
+    });
+    let v1 = panel.row("V1");
+    let button = panel.in_row(VOICEOVER_LABEL, v1);
+    let target = panel.in_row("Toggle track targeting", v1);
+    let tree = panel.fixture.tree();
+    let button_key = tree.key_of(button.node).map(str::to_owned).expect("the button has a key");
+    let track_key = button_key.strip_suffix(".voiceover").unwrap_or_else(|| panic!("the button is keyed <track key>.voiceover: {button_key}"));
+    assert_eq!(tree.key_of(target.node), Some(format!("{track_key}.targeted").as_str()), "the switch is keyed by the host's part");
 }
 
 /// Escape cancels a lane move, a trim and a marquee: the gestures report their cancel, the release after it commits

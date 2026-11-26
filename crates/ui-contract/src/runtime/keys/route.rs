@@ -187,10 +187,20 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         push(&mut routed, focused, Intent::Edit(command), false);
     }
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
-    let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over);
+    let (mut shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts);
+    // Where each shortcut's press is in egui's input now that the held presses left it.
+    let gone: Vec<usize> =
+        batch.presses.iter().zip(&held).filter(|(_, held)| !host && **held).filter_map(|(press, _)| press.in_egui).collect();
+    for shortcut in &mut shortcuts.keys {
+        shortcut.egui_press = shortcut
+            .press
+            .and_then(|at| batch.presses.get(at))
+            .and_then(|press| press.in_egui)
+            .map(|place| place - gone.iter().filter(|left| **left < place).count());
+    }
     let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content));
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
@@ -527,6 +537,25 @@ fn withdraw_taken(ctx: &Context, host: bool, batch: &Batch, held: &[bool], texts
     let open = crate::runtime::egui::input::withdraw(ctx, &places, &text_places);
     current(ctx, |stage| {
         for key in presses.iter().zip(open).filter(|(_, open)| *open).filter_map(|(press, _)| press.release) {
+            if !stage.consumed.contains(&key) {
+                stage.consumed.push(key);
+            }
+        }
+    });
+}
+
+/// Takes the presses that ran a command out of the running pass's egui input, as `withdraw_taken` takes the held
+/// ones: one press, one reader, so a reader of egui's keys after the dispatcher (the app's interface zoom keys) does
+/// not act on the same press again. `fired` holds each press's [`Shortcut::egui_press`] and the key its release names;
+/// a release still to come leaves with the press, through the strip.
+pub(crate) fn withdraw_fired(ctx: &Context, fired: &[(usize, Option<Key>)]) {
+    if fired.is_empty() {
+        return;
+    }
+    let places: Vec<usize> = fired.iter().map(|(place, _)| *place).collect();
+    let open = crate::runtime::egui::input::withdraw(ctx, &places, &[]);
+    current(ctx, |stage| {
+        for key in fired.iter().zip(open).filter(|(_, open)| *open).filter_map(|((_, key), _)| *key) {
             if !stage.consumed.contains(&key) {
                 stage.consumed.push(key);
             }

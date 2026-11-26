@@ -49,6 +49,7 @@ pub use intents::{with_canvas_window_intents, with_window_intents};
 pub(crate) use nodes::{redirect_node, register_expanded, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
+    withdraw_fired,
 };
 pub use route::{escape_mods, focus_holds};
 
@@ -113,6 +114,9 @@ pub(crate) struct Shortcut {
     pub(crate) at: Option<f64>,
     /// The event's place among the frame's events ([`Batch::place`]), which the editor inputs it comes between share.
     pub(crate) place: usize,
+    /// For a press left in egui's input, its place among the key presses there once the routing withdrew the ones the
+    /// focused component holds; a press that runs a command leaves egui's input by it (`withdraw_fired`).
+    pub(crate) egui_press: Option<usize>,
 }
 
 /// What the intent routing did with one press.
