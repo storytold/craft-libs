@@ -106,6 +106,8 @@ pub struct Bar<'a> {
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
     cancelled: bool,
+    /// The bar's own surface was clicked this pass (`BodyCx::surface_clicked`).
+    surface_clicked: bool,
     trailing: Option<TrailingFn<'a>>,
     /// The group at the reading start, outside the scroll.
     #[allow(dead_code)] // P3(audio-w5): au.C31
@@ -137,8 +139,18 @@ impl<'a> Bar<'a> {
         if kind == BarKind::Options {
             props = props.child_glyphs(GlyphRole::Tool);
         }
-        Bar { common: Common::new(), props, kind, commit_cancel: None, committed: false, cancelled: false, trailing: None, leading: None }
-            .label(label)
+        Bar {
+            common: Common::new(),
+            props,
+            kind,
+            commit_cancel: None,
+            committed: false,
+            cancelled: false,
+            surface_clicked: false,
+            trailing: None,
+            leading: None,
+        }
+        .label(label)
     }
 
     /// Sets the number of rows the body holds.
@@ -244,8 +256,10 @@ impl Component for Bar<'_> {
         BarStyle { metrics: Metrics::new() }
     }
 
+    /// The bar's own surface, where no member takes a press: a click there is `BarOutput::surface_clicked` (a status
+    /// bar's host dismisses its message).
     fn sense(&self) -> Sense {
-        Sense::empty()
+        Sense::SURFACE
     }
 
     /// An options bar is a group and a status bar a status region; a bar the caller did not label is named by the
@@ -283,11 +297,16 @@ impl Component for Bar<'_> {
                 BarCommands::Cancel => self.cancelled = true,
             }
         }
-        BarOutput { response: cx.response.clone(), committed: self.committed, cancelled: self.cancelled, surface_clicked: false }
+        BarOutput { response: cx.response.clone(), committed: self.committed, cancelled: self.cancelled, surface_clicked: self.surface_clicked }
     }
 }
 
 impl Container for Bar<'_> {
+    /// Reads the surface click once the members ran: a press a member took is none.
+    fn body_end(&mut self, _ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        self.surface_clicked |= cx.surface_clicked();
+    }
+
     /// The cancel button and the commit button, then the trailing group, on one row as the body's members are, so a
     /// rule in the group is as tall as the row.
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
