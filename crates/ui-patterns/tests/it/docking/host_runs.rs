@@ -98,3 +98,49 @@ fn the_apps_egui_code_in_a_dock_runs_once_per_pass_and_raises_no_id_clash() {
         .collect();
     assert!(clashes.is_empty(), "egui reported id clashes: {clashes:?}");
 }
+
+/// Keyed controls in a hosted panel and its group header remain available to automation after layout settles.
+#[trial]
+fn hosted_panel_and_header_keep_their_keyed_access_nodes() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::docking::HeaderPlace;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+
+    struct KeyedPanels(Rc<std::cell::Cell<bool>>);
+    impl DockPanels<usize> for KeyedPanels {
+        fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+            Button::new("Action").automation_key("host.action").show(ui);
+        }
+
+        fn group_header(&mut self, _: &[usize], _: usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+            let mut tabs = vec![DocumentTab::new(1_u64, "Sequence").key("host.tab.1")];
+            if self.0.get() {
+                tabs.push(DocumentTab::new(2_u64, "Other").key("host.tab.2"));
+            }
+            let _ = DocumentTabs::new("Sequences", &tabs).automation_key("host.tabs").selected(1).show(ui);
+        }
+
+        fn header_place(&self, _: &[usize], _: usize) -> HeaderPlace {
+            HeaderPlace::End { share: 0.66 }
+        }
+    }
+
+    let specs = Tracked::new(Specs);
+    let added = Rc::new(std::cell::Cell::new(false));
+    let show_added = Rc::clone(&added);
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![HOSTED], 0)), Vec::new())));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut KeyedPanels(Rc::clone(&show_added)), DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1000.0, 700.0)).settle();
+    let tree = fixture.tree();
+    let keys: Vec<_> = tree.keys().into_iter().filter_map(|node| tree.key_of(node).map(str::to_owned)).collect();
+    assert!(keys.iter().any(|key| key == "host.action"), "the hosted body remains accessible: {keys:?}");
+    assert!(keys.iter().any(|key| key == "host.tab.1"), "the hosted header tab remains accessible: {keys:?}");
+    added.set(true);
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let keys: Vec<_> = tree.keys().into_iter().filter_map(|node| tree.key_of(node).map(str::to_owned)).collect();
+    assert!(keys.iter().any(|key| key == "host.tab.2"), "the added tab becomes accessible: {keys:?}");
+}
