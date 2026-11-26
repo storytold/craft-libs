@@ -655,6 +655,70 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
+/// Command-click toggles one row while a plain click replaces the selection.
+#[trial]
+fn a_command_click_toggles_and_a_plain_click_replaces() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            });
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert!(selection.borrow().items.contains(&0) && selection.borrow().items.contains(&2));
+    frames.idle(60, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert_eq!(selection.borrow().items, vec![0]);
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(selection.borrow().items, vec![1]);
+}
+
+/// A context request retains a selected group, but selects an unselected row before asking for its menu.
+#[trial]
+fn a_menu_on_a_selected_row_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    for (row, expected) in [(0, vec![0, 2]), (1, vec![1])] {
+        seen.events.borrow_mut().clear();
+        let point = at(row);
+        frames.frame(vec![pointer::moved(point)], &mut show);
+        frames.frame(vec![pointer::secondary(point, true)], &mut show);
+        frames.frame(vec![pointer::secondary(point, false)], &mut show);
+        assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(request) if request.key == row)));
+        let mut selected = selection.borrow().items.clone();
+        selected.sort_unstable();
+        assert_eq!(selected, expected);
+    }
+}
+
 /// A press the focused list takes as a move or a stacking move is gone from egui's input, where the app reads its
 /// own shortcuts: one press, one action. A chord the list does not take still reaches the app.
 #[trial]

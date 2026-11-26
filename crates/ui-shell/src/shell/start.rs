@@ -298,8 +298,8 @@ type AppSection<'a> = (Label, RefCell<&'a mut dyn FnMut(&mut Ui)>);
 ///   [`StartPlace::AfterSections`] sections, in call order. The page scrolls as a whole, and each grid and list takes
 ///   the height of its rows.
 /// - **Greeting layout.** With `layout(StartLayout::Greeting)` the page shows the `title`, the templates without a
-///   section heading, the `more_templates` link, then the recent files as rows in the order the app gave them, then the
-///   app's own section: no view switch, no sort, no Pinned Folders and no drop card.
+///   section heading, the `more_templates` link, then the recent files as rows in the order the app gave them (omitted
+///   with `max_recent(0)`), then the app's own section: no view switch, no sort, no Pinned Folders and no drop card.
 /// - **Recent files.** A grid of cards or a list, by the `view` binding, in the order of the `sort` binding. A click or
 ///   Enter opens a file; arrows move; the context menu (secondary click, the menu key or Shift+F10) and the
 ///   [`StartRecentCommands`] remove it from the list, clear the list or show it in its folder. A file's
@@ -338,7 +338,7 @@ pub struct StartScreen<'a> {
     /// The template cards; the section is left out when there are none.
     #[prop]
     templates: &'a [Template],
-    /// At most this many recent files show.
+    /// At most this many recent files show; zero omits the Recent section.
     #[prop]
     max_recent: usize,
     /// The time the age lines count from, in seconds since the Unix epoch. Without it the cards show no age.
@@ -1158,12 +1158,14 @@ fn greeting_body(
     {
         page.push(StartAction::MoreTemplates);
     }
-    let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now);
-    if let Some((thumbnails, source)) = page.thumbnails {
-        list = list.thumbnails(thumbnails, source);
-    }
-    for action in list.show(ui).actions {
-        page.push(action);
+    if max_recent > 0 {
+        let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now);
+        if let Some((thumbnails, source)) = page.thumbnails {
+            list = list.thumbnails(thumbnails, source);
+        }
+        for action in list.show(ui).actions {
+            page.push(action);
+        }
     }
 }
 

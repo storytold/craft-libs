@@ -198,6 +198,19 @@ fn start_screen_greeting(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+#[story(StartScreen<'static>, covers = [], drive = Drive::Never)]
+fn greeting_with_max_recent_0(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let (files, templates) = (plain_files(), plain_templates());
+    let (mut view, mut sort) = (RecentView::default(), RecentSort::default());
+    StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+        .templates(&templates)
+        .layout(StartLayout::Greeting)
+        .title("Good afternoon")
+        .max_recent(0)
+        .show(ui)
+        .into()
+}
+
 /// Templates that stand for page sizes: their cards show the pages.
 fn page_templates() -> Vec<Template> {
     vec![

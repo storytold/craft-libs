@@ -86,8 +86,10 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     header_fields: Vec<(ColumnKey, Option<HeaderField<'a, K>>)>,
     /// Rows first in the header menu, before Columns and Reset Columns and a divider; each runs its command.
     #[prop]
-    #[allow(dead_code)] // P3(project-w1): pj.P3
     header_commands: Vec<crate::runtime::commands::CommandRef>,
+    /// Scale factor for row thumbnails.
+    #[prop]
+    thumb_zoom: f32,
 }
 
 /// A component and its output taker, hosted in a header cell.
@@ -112,15 +114,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Table<'a, K> {
             accepts: None,
             header_fields: Vec::new(),
             header_commands: Vec::new(),
+            thumb_zoom: 1.0,
         }
         .label(label)
-    }
-
-    /// Every row's thumbnail side is `factor` times its `ThumbSize`, passed to `ListRow::thumb_scale`.
-    #[must_use]
-    pub fn thumb_zoom(self, factor: f32) -> Self {
-        let _ = factor;
-        todo!("pj.P4")
     }
 
     /// Hosts `field` in the header cell of `column`, in place of its label; `output` gets what the field returns, once
@@ -176,6 +172,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
         let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
         ui.show(popup, layer, |ui, _| {
             Menu::inline(words.columns.clone()).show(ui, |ui, _| {
+                if !self.header_commands.is_empty() {
+                    for command in &self.header_commands {
+                        MenuItem::command(command.clone()).show(ui);
+                    }
+                    Divider::horizontal().show(ui);
+                }
                 if !hideable.is_empty() {
                     MenuItem::new(words.columns.clone()).enabled(false).show(ui);
                     for (key, header) in &hideable {
@@ -240,7 +242,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        row.rows(self.items.row_height)
+        row.rows(self.items.row_height).thumb_scale(self.thumb_zoom)
     }
 
     fn rename_draft(&self, key: &K) -> Option<String> {

@@ -21,7 +21,7 @@ use crate::runtime::env::Label;
 use crate::runtime::toggle_sweep::{self, Segment, Travel};
 use craft_behavior::{
     Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton,
-    PressCancel, PressPhase, ScrollPos,
+    PressPhase, ScrollPos,
 };
 use egui::{Pos2, Rect, Vec2};
 use std::any::Any;
@@ -399,14 +399,6 @@ impl DropTarget<dyn Any + Send + Sync> for KindDrop {
     }
 }
 
-fn cancel_reason(cancel: PressCancel) -> CancelReason {
-    match cancel {
-        PressCancel::Escape => CancelReason::Escape,
-        PressCancel::Removed => CancelReason::Removed,
-        _ => CancelReason::Blur,
-    }
-}
-
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// Scrolls the rows while the pointer, `y` below the rows' top edge, is within a row of an edge of the `view`,
     /// faster the further past it, up to `EDGE_ROWS_PER_SECOND` a full band in or beyond the edge: the rate of a row
@@ -588,7 +580,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Move(EditEvent::update(gesture, pos - origin)));
     }
 
-    fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) {
+    fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
         let id = cx.core.id;
         let key = self.source.key(at);
         let keys = self.keys_at(&self.acted_on(at));
@@ -610,9 +602,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else if props.reorder.is_some() {
             cx.start_drag(drag, preview);
         } else {
-            return;
+            return false;
         }
         self.drags.grabbed = Some(key);
+        true
     }
 
     /// The one drop spot of an empty collection: its first position, marked over the whole collection.
@@ -769,8 +762,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if self.drags.sweep.is_none()
                     && let Some(at) = hit
                 {
-                    if free {
+                    if free && self.drags.grabbed.is_none() {
                         self.free_move(cx, origin, layer(pos));
+                        if !props.drag_payloads.is_empty()
+                            && !rect.contains(layer(pos))
+                            && self.begin_row_drag(cx, props, at)
+                            && let Some(gesture) = self.drags.moving.take()
+                        {
+                            self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, CancelReason::Blur, Some(Mixed::Same(Vec2::ZERO)))));
+                        }
                     } else if (props.reorder.is_some() || !props.drag_payloads.is_empty()) && self.drags.grabbed.is_none() {
                         self.begin_row_drag(cx, props, at);
                     }
@@ -786,10 +786,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             PressPhase::Cancel { reason, .. } => {
                 if let Some(gesture) = self.drags.moving.take() {
-                    self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, cancel_reason(reason), Some(Mixed::Same(Vec2::ZERO)))));
+                    self.events.push(CollectionEvent::Move(EditEvent::cancel(gesture, reason.into(), Some(Mixed::Same(Vec2::ZERO)))));
                 }
                 for (gesture, before, _) in self.drags.sweep.take().map(|sweep| sweep.open).unwrap_or_default() {
-                    self.events.push(CollectionEvent::Toggle(EditEvent::cancel(gesture, cancel_reason(reason), Some(Mixed::Same(before)))));
+                    self.events.push(CollectionEvent::Toggle(EditEvent::cancel(gesture, reason.into(), Some(Mixed::Same(before)))));
                 }
             }
             _ => {}

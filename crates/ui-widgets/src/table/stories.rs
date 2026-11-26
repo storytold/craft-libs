@@ -2,7 +2,8 @@
 
 use super::{Table, sort_rows};
 use crate::contract::{Bind, CollectionEvent, ColumnEvent, ColumnKind, ColumnSort, ColumnSpec, ShowCollection as _, ToggleColumn};
-use crate::list::{ListRow, ToggleCell};
+use crate::list::{ListRow, ThumbSize, ToggleCell};
+use crate::runtime::commands::CommandRef;
 use crate::testing::pointer::{moved, secondary};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::text::TextField;
@@ -16,6 +17,13 @@ const SIZE: ColumnKey = ColumnKey::new("size");
 const MODIFIED: ColumnKey = ColumnKey::new("modified");
 const WARNINGS: ColumnKey = ColumnKey::new("warnings");
 const KEEP: ColumnKey = ColumnKey::new("keep");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
+#[command(prefix = "tableStory", story)]
+enum TableStoryCommand {
+    #[command(label = "Edit Columns…")]
+    EditColumns,
+}
 
 /// Sizes in megabytes with one decimal, as a file list shows them.
 const MEGABYTES: FileSize = FileSize::BINARY.smallest(SizeUnit::Mega);
@@ -137,7 +145,6 @@ fn table(
         });
     let widths = data.value("widths", Widths::new());
     for event in &out.events {
-        // P3(project-w1): pj.P1: the story keeps every resize, not only a settled one.
         let CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) = event else { continue };
         match widths.iter_mut().find(|(held, _)| held == key) {
             Some((_, held)) => *held = *width,
@@ -163,6 +170,28 @@ fn open_header_menu(fixture: &mut Fixture) {
 #[story(Table<'static, usize>, covers = [Open], drive = Drive::Custom(open_header_menu))]
 fn table_header_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     table(ui, data, files(12), Some(ColumnSort::ascending(NAME)), true, false, Selection::default())
+}
+
+#[story(Table<'static, usize>, covers = [], drive = Drive::Custom(open_header_menu), title = "Header menu with host rows")]
+fn table_header_menu_with_host_rows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = files(12);
+    Table::<usize>::new("Files", columns(false, &Widths::new()))
+        .header_commands(vec![CommandRef::from(TableStoryCommand::EditColumns)])
+        .show_items(ui, &Files(&rows), &mut |key, icx| ListRow::new(rows[*key].name.clone()).cells(icx.cells()))
+        .into()
+}
+
+#[story(Table<'static, usize>, covers = [], drive = Drive::Never)]
+fn thumbnails_following_zoom(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = files(4);
+    Table::<usize>::new("Files", columns(false, &Widths::new()))
+        .thumb_zoom(2.0)
+        .show_items(ui, &Files(&rows), &mut |key, icx| {
+            ListRow::new(rows[*key].name.clone()).cells(icx.cells()).thumb(ThumbSize::Medium, |cx, rect| {
+                cx.surface(rect, crate::style::SurfaceKind::Raised, crate::style::Corners::None);
+            })
+        })
+        .into()
 }
 
 #[story(Table<'static, usize>, covers = [One], drive = Drive::Never)]

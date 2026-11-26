@@ -62,6 +62,14 @@ impl ColumnKey {
         }
     }
 
+    /// The column's name or position as an automation key part.
+    pub fn part(&self) -> Cow<'_, str> {
+        match &self.0 {
+            KeyRepr::Name(name) => Cow::Borrowed(name.as_ref()),
+            KeyRepr::Position(column) => Cow::Owned(column.to_string()),
+        }
+    }
+
     /// The position a key made by [`ColumnKey::index`] holds; `None` for a named key.
     pub fn position(&self) -> Option<u32> {
         match self.0 {

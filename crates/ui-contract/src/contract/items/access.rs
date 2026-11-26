@@ -30,8 +30,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             node.name = access::Name::Text(name);
             node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
             node.flags.set(crate::style::Flags::MIXED, mixed);
-            if let Some(key) = row_key.zip(toggle.automation_part.or(column.as_str())).map(|(row, part)| access::part_key(row, part)) {
-                node.full_key(key);
+            if let Some(row) = row_key {
+                let part = column.part();
+                node.full_key(access::part_key(row, toggle.automation_part.unwrap_or(&part)));
             }
             if let Some(chord) = toggle.key {
                 node.shortcut(chord.display(crate::runtime::windows::os_of(ctx)));

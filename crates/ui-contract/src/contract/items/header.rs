@@ -14,7 +14,7 @@ use crate::contract::{
 use crate::primitives::{DataMode, DataWidth, PaintShape};
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::access::items::{HeaderCell, report_header};
-use crate::runtime::access::{Name, SubDecl, SubNode, report_sub};
+use crate::runtime::access::{Name, SubDecl, SubNode, part_key, report_sub};
 use crate::runtime::commands::{self, CommandRef, CommandSet, CommandState};
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::{Env, Label};
@@ -142,6 +142,7 @@ struct Cell {
     spec: usize,
     rect: Rect,
     hash: u64,
+    grip: Option<Rect>,
     /// The remove control's rect inside the cell, for a column with one.
     remove: Option<Rect>,
 }
@@ -418,12 +419,14 @@ impl Header {
             let part = pcx.part(HEADER.at(hash), shown(rect)).sense(sense);
             let part = if hosted { part } else { part.focusable() };
             part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer().tooltip(spec.tip.clone().unwrap_or_else(|| help.clone()));
+            let mut grip_rect = None;
             if spec.resizable {
                 let edge = if rtl {
                     Rect::from_min_size(rect.min, Vec2::new(grip, rect.height()))
                 } else {
                     Rect::from_min_max(Pos2::new(rect.max.x - grip, rect.min.y), rect.max)
                 };
+                grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
                     .sense(Sense::DRAG | Sense::CLICK)
                     .priority(HitPriority::new(HitLevel::Body, 1))
@@ -447,7 +450,7 @@ impl Header {
                     .tooltip(remove.name.clone());
                 place
             });
-            self.cells.push(Cell { spec: at, rect, hash, remove });
+            self.cells.push(Cell { spec: at, rect, hash, grip: grip_rect, remove });
         }
         let room = shown(flow.rect());
         self.room = (room.width() > 0.0).then_some(room);
@@ -506,7 +509,7 @@ impl Header {
 
     fn resize(&mut self, key: &ColumnKey, width: f32, shown: f32, settled: bool) {
         let width = width.max(self.min);
-        if (width - shown).abs() <= f32::EPSILON {
+        if !settled && (width - shown).abs() <= f32::EPSILON {
             return;
         }
         let owned_by_app = self
@@ -528,7 +531,7 @@ impl Header {
         let Some((key, shown)) = self.fit.take() else { return };
         let Some(at) = self.specs.iter().position(|spec| spec.key == key) else { return };
         let label = self.label_width(ui, env, at) + self.remove_side(at);
-        self.resize(&key, widest.max(label), shown, true); // P3(project-w1): pj.P2
+        self.resize(&key, widest.max(label), shown, true);
     }
 
     /// The width the remove control of the column at `at` takes from its cell: the header's height, or nothing for a
@@ -616,7 +619,7 @@ impl Header {
                     self.fit = Some((key.clone(), rect.width()));
                 }
                 match cx.part(GRIP.at(hash)).press.phase {
-                    PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
+                    PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
                         let from = match &self.memory.grab {
                             Some(Grab { key: held, from }) if *held == key => *from,
                             _ => {
@@ -625,10 +628,11 @@ impl Header {
                             }
                         };
                         let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
-                        self.resize(&key, from + travel, rect.width(), false); // P3(project-w1): pj.P2
+                        self.resize(&key, from + travel, rect.width(), false);
                     }
                     PressPhase::Release { .. } => {
                         if matches!(&self.memory.grab, Some(Grab { key: held, .. }) if *held == key) {
+                            self.resize(&key, rect.width(), rect.width(), true);
                             self.memory.grab = None;
                         }
                     }
@@ -636,7 +640,7 @@ impl Header {
                         if let Some(Grab { key: held, from }) = self.memory.grab.take()
                             && held == key
                         {
-                            self.resize(&key, from, rect.width(), true); // P3(project-w1): pj.P2
+                            self.resize(&key, from, rect.width(), true);
                         }
                     }
                     _ => {}
@@ -762,8 +766,8 @@ impl Header {
         let shown = self.cells[at].rect.width();
         while let Some((step, _)) = cx.core.intents.take_move() {
             match step {
-                NavMove::Forward => self.resize(&key, shown + self.step, shown, true), // P3(project-w1): pj.P2
-                NavMove::Back => self.resize(&key, shown - self.step, shown, true),    // P3(project-w1): pj.P2
+                NavMove::Forward => self.resize(&key, shown + self.step, shown, true),
+                NavMove::Back => self.resize(&key, shown - self.step, shown, true),
                 _ => {}
             }
         }
@@ -862,6 +866,32 @@ impl Header {
             .collect();
         report_header(ctx, id, cx.core.resolved.automation_key, cx.core.resolved.enabled, &cells);
         for cell in &self.cells {
+            let spec = &self.specs[cell.spec];
+            if let Some(grip) = cell.grip {
+                let mut node = SubNode::new(GRIP.at(cell.hash), Role::SPLITTER);
+                let name = cx.core.env.resolve(&spec.header).as_str().to_owned();
+                node.name = Name::Text(name.clone());
+                if let Some(owner) = cx.core.resolved.automation_key {
+                    node.full_key(part_key(&part_key(owner, "resize"), &spec.key.part()));
+                }
+                report_sub(
+                    ctx,
+                    &SubDecl {
+                        owner: id,
+                        component: "Collection",
+                        node: &node,
+                        rect: grip,
+                        enabled: cx.core.resolved.enabled,
+                        focusable: false,
+                        clickable: false,
+                        context_menu: false,
+                        active: false,
+                        face: None,
+                        label: &name,
+                        parent: id,
+                    },
+                );
+            }
             let (Some(rect), Some(remove)) = (cell.remove, &self.specs[cell.spec].remove) else { continue };
             let name = cx.core.env.resolve(&remove.name).as_str().to_owned();
             let enabled = cx.core.resolved.enabled && remove.enabled;

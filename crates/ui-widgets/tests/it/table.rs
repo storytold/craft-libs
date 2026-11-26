@@ -136,7 +136,6 @@ fn files(names: &'static [&'static str], controls: f32) -> (Fixture, Rc<RefCell<
         let out = Table::new("Files", columns).show_items(ui, &source, &mut |key, icx| ListRow::new(names[*key]).cells(icx.cells()));
         for event in out.events {
             if let CollectionEvent::Column(column) = event {
-                // P3(project-w1): pj.P1: `Resized` gained `settled`; this trial reads every resize.
                 if let ColumnEvent::Resized { key, width: wide, .. } = &column
                     && *key == NAME
                 {
@@ -164,7 +163,6 @@ fn fit(fixture: &mut Fixture, label: &str) -> f32 {
 
 fn resized(events: &RefCell<Vec<ColumnEvent>>) -> Option<f32> {
     events.borrow().iter().rev().find_map(|event| match event {
-        // P3(project-w1): pj.P1: `Resized` gained `settled`; this trial reads every resize.
         ColumnEvent::Resized { key, width, .. } if *key == NAME => Some(*width),
         _ => None,
     })
@@ -506,4 +504,60 @@ fn a_plain_header_menu_lists_no_column_commands() {
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Reset Columns").is_some(), "the menu opens with Reset Columns");
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Move Column Right").is_none(), "no column commands");
     assert!(menu_row(&fixture, Role::MENU_ITEM, "Resize Column…").is_none(), "no Resize Column");
+}
+
+/// Host commands precede the built-in rows in either header menu and run when chosen.
+#[trial]
+fn host_command_rows_lead_the_header_menu_and_run_their_command() {
+    use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, CommandRef, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const EDIT: &str = "trial.edit_columns";
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, "Name", ColumnWidth::Controls(6.0)).hideable()];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns)
+            .header_commands(vec![CommandRef::new(EDIT)])
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("File").cells(icx.cells()));
+    });
+    let catalog = AppCatalog::new(vec![CommandDef::new(EDIT, "Edit Columns…", Scope::app())], 1).expect("catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).in_room(Room::Dialog).settle();
+    for empty in [false, true] {
+        let header = fixture.by_label("Name").expect("header").rect;
+        let point = if empty { Pos2::new((header.right() + fixture.shown().right()) / 2.0, header.center().y) } else { header.center() };
+        secondary_click(&mut fixture, point);
+        let command = menu_row(&fixture, Role::MENU_ITEM, "Edit Columns…").expect("host command");
+        let reset = menu_row(&fixture, Role::MENU_ITEM, "Reset Columns").expect("reset");
+        let column = menu_row(&fixture, Role::MENU_ITEM_CHECK_BOX, "Name").expect("column choice");
+        assert!(command.rect.bottom() <= column.rect.top() && command.rect.bottom() <= reset.rect.top());
+        take_output(fixture.ctx());
+        fixture.click(&command).settle();
+        assert!(take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id == EDIT));
+    }
+}
+
+/// A narrow sorted header elides its label while keeping room for its sort mark.
+#[trial]
+fn a_sorted_headers_label_ends_before_its_sort_mark() {
+    let mut fixture = Fixture::new(|ui| {
+        let columns = vec![ColumnSpec::new(NAME, LONG, ColumnWidth::Controls(4.0)).sortable()];
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        Table::new("Files", columns)
+            .sort(Some(ColumnSort::ascending(NAME)))
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("File").cells(icx.cells()));
+    });
+    fixture.in_room(Room::Dialog).settle();
+    let header = fixture.by_label(LONG).expect("header").rect;
+    let shapes = fixture.frame_clipped_shapes();
+    let label = fixture.texts().iter().find(|text| text.text == LONG && header.intersects(text.rect)).expect("header label");
+    assert!(label.elided, "the long header is elided");
+    let label_end = label.rect.right().min(label.clip.right());
+    let shown_label = egui::Rect::from_min_max(label.rect.min, egui::pos2(label_end, label.rect.bottom()));
+    for (_, shape) in &shapes {
+        if matches!(shape, egui::Shape::Mesh(_)) {
+            let rect = shape.visual_bounding_rect();
+            assert!(!header.contains_rect(rect) || !rect.intersects(shown_label), "mesh {rect:?} overlaps label {shown_label:?}");
+        }
+    }
 }
