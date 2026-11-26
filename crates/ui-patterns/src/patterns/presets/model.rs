@@ -6,9 +6,8 @@ mod library;
 
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
-use crate::list::{ThumbAspect, ToggleFace};
+use crate::list::ThumbAspect;
 use crate::primitives::{FacePaint, IconSpec};
-use crate::runtime::env::Label;
 use craft_behavior::IconId;
 use std::fmt;
 use std::sync::Arc;
@@ -132,9 +131,6 @@ pub struct PresetRow<K> {
     pub accessible_name: Option<String>,
     /// List view: icons after the label at the row's end, each with its accessible name; the grid ignores them.
     pub trailing: Vec<(IconSpec<'static>, String)>,
-    /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
-    /// translated name.
-    pub search_name: Option<String>,
     /// Extra texts the browser's search matches, never shown.
     pub keywords: Vec<String>,
     /// List view: the row's state in the mark column; `None` when the row has no mark.
@@ -143,29 +139,6 @@ pub struct PresetRow<K> {
     pub tag: Option<String>,
     /// The row's script name: the browser writes it as the list row's automation key; a row without one has no key.
     pub automation_key: Option<Arc<str>>,
-}
-
-/// The mark column of a browser's list view: a toggle per row (`PresetRow::mark`) that reports `PresetEvent::Mark`.
-#[derive(Clone, Debug)]
-#[allow(dead_code)] // P3(export-w1): ex.F2
-pub struct PresetMark {
-    face: ToggleFace,
-    name: Label,
-    tooltip: Option<Label>,
-}
-
-impl PresetMark {
-    /// A mark drawn with the icon `on` while on and `off` while off, named `name` for a screen reader.
-    pub fn new(on: IconId, off: IconId, name: impl Into<Label>) -> Self {
-        PresetMark { face: ToggleFace::icons(on, off), name: name.into(), tooltip: None }
-    }
-
-    /// Sets the tooltip of the mark.
-    #[must_use]
-    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
-        self.tooltip = Some(text.into());
-        self
-    }
 }
 
 /// What the row menu of a browser or picker shows.
@@ -196,7 +169,6 @@ impl<K> PresetRow<K> {
             tooltip: None,
             accessible_name: None,
             trailing: Vec::new(),
-            search_name: None,
             keywords: Vec::new(),
             mark: None,
             tag: None,

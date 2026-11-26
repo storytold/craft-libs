@@ -476,3 +476,51 @@ fn host_row_menu_rows_are_menu_items_and_only_a_checked_row_a_check_box() {
     assert_eq!(names(Role::MENU_ITEM), ["Options…"], "a plain host row is a menu item");
     assert_eq!(names(Role::MENU_ITEM_CHECK_BOX), ["Locked"], "a checked host row is a check box");
 }
+
+/// A mark press edits only the mark, including when its frame runs a second pass.
+#[trial]
+fn a_press_on_a_mark_reports_it_and_picks_nothing() {
+    use craft_behavior::IconId;
+    use craft_ui::patterns::presets::PresetMark;
+    use std::cell::Cell;
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let selection = Rc::new(RefCell::new(Selection::single(2_u32)));
+    let held = selection.clone();
+    let repeat = Rc::new(Cell::new(false));
+    let rerun = repeat.clone();
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![
+        PresetRow::item(ALPHA, "Alpha", 0).mark(false).automation_key("k"),
+        PresetRow::item(2, "Beta", 0).automation_key("unmarked"),
+    ]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+            .view_lock(PresetView::List)
+            .selection(Bind::bound(&mut *held.borrow_mut()))
+            .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+            .show(ui);
+        seen.borrow_mut().extend(out.events);
+        if rerun.replace(false) { ui.ctx().request_discard("repeat the mark press pass"); }
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let tree = fixture.tree();
+    let nodes = tree.find_key("k.mark");
+    assert_eq!(nodes.len(), 1, "the mark is keyed under its row");
+    assert!(tree.find_key("unmarked.mark").is_empty(), "a row without a mark has no cell");
+    let mark = fixture.target(nodes[0]).expect("the mark has bounds");
+    events.borrow_mut().clear();
+    let pos = mark.center();
+    fixture.frame(vec![Event::PointerMoved(pos)]);
+    repeat.set(true);
+    fixture.frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    fixture.frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    assert_eq!(events.borrow().iter().filter(|event| matches!(event, PresetEvent::Mark { target: ALPHA, on: true, .. })).count(), 1);
+    assert!(!events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. } | PresetEvent::Selection(_))));
+    assert_eq!(*selection.borrow(), Selection::single(2));
+    let beta = fixture.by_label("Beta").expect("the unmarked row");
+    events.borrow_mut().clear();
+    fixture.click_at(pos2(mark.center().x, beta.center().y));
+    assert!(!events.borrow().iter().any(|event| matches!(event, PresetEvent::Mark { .. })));
+}

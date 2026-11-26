@@ -109,10 +109,6 @@ pub struct PresetPickerOutput<K> {
     pub open: bool,
     /// The thumbnail of the face was pressed (with `edit_face`): the host opens its editor.
     pub edit_requested: bool,
-    /// The row `PresetPicker::create_row` added was chosen in this pass; the popover has closed.
-    pub create: bool,
-    /// The row `PresetPicker::detach_row` added was chosen in this pass; the popover has closed.
-    pub detach: bool,
     /// The index, among the `action_rows`, of the row chosen in this pass; the popover has closed.
     pub action: Option<usize>,
     /// The modifiers the pick carried; `Mods::NONE` when nothing was picked.
@@ -222,12 +218,6 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// rest of the field opens the list.
     #[prop(flag)]
     edit_face: bool,
-    /// The label of the action row after the presets that creates a preset.
-    #[prop(into)]
-    create_row: Option<Label>,
-    /// The label of the action row after the presets that detaches the value from its preset.
-    #[prop(into)]
-    detach_row: Option<Label>,
     action_rows: Vec<Label>,
     /// Paints the thumbnail of the closed field in place of the picked preset's `preview`, whatever is picked: the
     /// value the host holds when it is more than a preset (a brush's current tip). Without it the field shows the
@@ -280,8 +270,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
             edit_face: self.edit_face,
-            create_row: self.create_row.clone(),
-            detach_row: self.detach_row.clone(),
             action_rows: self.action_rows.clone(),
             face_thumb: self.face_thumb.clone(),
             columns: self.columns,
@@ -330,8 +318,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             footer: None,
             thumb_range: TileZoom::Ladder,
             edit_face: false,
-            create_row: None,
-            detach_row: None,
             action_rows: Vec::new(),
             face_thumb: None,
             columns: 6,
@@ -388,9 +374,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             footer,
             thumb_range,
             edit_face,
-            create_row,
-            detach_row,
-            action_rows: _, // P3(export-w1): ex.F4
+            action_rows,
             face_thumb,
             columns,
             resizable,
@@ -441,9 +425,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             };
             // The actions follow the presets as rows of the browser's collection, set off by a divider, as the
             // preset menu lists them.
-            let actions: Vec<(Label, bool)> =
-                [create_row.clone().map(|label| (label, true)), detach_row.clone().map(|label| (label, false))].into_iter().flatten().collect();
-            let action_labels = actions.iter().map(|(label, _)| label.clone());
+            let actions = &action_rows;
+            let action_labels = actions.iter().cloned();
             let mut browse = |ui: &mut Ui| {
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
@@ -513,8 +496,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 closed_as,
                 open: open_after,
                 edit_requested,
-                create: false,
-                detach: false,
                 action: None,
                 mods: Mods::NONE,
             };
@@ -531,11 +512,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                             out.mods = mods;
                         }
                         PresetEvent::Open(_) | PresetEvent::Selection(_) => {}
-                        PresetEvent::Action(at) => match actions.get(at) {
-                            Some(&(_, true)) => out.create = true,
-                            Some(&(_, false)) => out.detach = true,
-                            None => {}
-                        },
+                        PresetEvent::Action(at) if at < actions.len() => out.action = Some(at),
                         other => out.events.push(other),
                     }
                 }
@@ -567,8 +544,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 closed_as: None,
                 open: false,
                 edit_requested: false,
-                create: false,
-                detach: false,
                 action: None,
                 mods: Mods::NONE,
             },

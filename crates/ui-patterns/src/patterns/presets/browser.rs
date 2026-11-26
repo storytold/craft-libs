@@ -14,20 +14,20 @@ pub use reorder::PresetReorder;
 
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions};
-use super::model::{CellShape, PresetMark, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
+use super::model::{CellShape, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
 use crate::bars::{Bar, BarKind};
 use crate::choice::Segmented;
 use crate::contract::{
-    Bind, BodyCx, CollectionEvent, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry, ListDrag, MemoProps,
+    Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry, ListDrag, MemoProps,
     MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, TooltipSpec, request_rename,
+    ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
-use crate::list::{List, ListRow, RowInk, ThumbSize};
+use crate::list::{List, ListRow, RowInk, ThumbSize, ToggleCell, ToggleFace, ToggleState};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{ContentPainterCx, IconSpec};
@@ -36,7 +36,7 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
-use craft_behavior::{DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange, SelectionModel};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange, SelectionModel};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Id, Pos2, Rect, Ui};
@@ -259,6 +259,44 @@ impl<'a> BrowserTools<'a> {
     }
 }
 
+/// The mark column of a browser's list view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetMark {
+    face: ToggleFace,
+    name: Label,
+    tooltip: Option<Label>,
+}
+
+impl PresetMark {
+    /// A mark drawn with the icon `on` while on and `off` while off, named `name` for a screen reader.
+    pub fn new(on: IconId, off: IconId, name: impl Into<Label>) -> Self {
+        Self { face: ToggleFace::icons(on, off), name: name.into(), tooltip: None }
+    }
+
+    /// Sets the tooltip of the mark.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+}
+
+impl MemoProps for PresetMark {
+    fn key(&self, key: &mut crate::contract::MemoKey) {
+        match &self.face {
+            ToggleFace::Icons { on, off, .. } => {
+                key.write_u32(0);
+                on.key(key);
+                off.key(key);
+            }
+            ToggleFace::Check => key.write_u32(1),
+            _ => key.changes_every_pass(),
+        }
+        self.name.key(key);
+        self.tooltip.key(key);
+    }
+}
+
 /// A library of named presets shown as thumbnails.
 ///
 /// - **Rows.** The host's flat display list: groups with their depth, then presets. The grid view shows each group as
@@ -272,6 +310,7 @@ impl<'a> BrowserTools<'a> {
 ///   Enter go from the field to the presets.
 /// - **Selection.** The host's `selection`, in the collection's modes (`select`): `Single` by default, `Multi` for
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
+/// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
 /// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
 ///   for, which the browser keeps until the menu closes, else on the selection's lead.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
@@ -511,7 +550,14 @@ impl<K: Clone> DisplayOrder<BrowserKey<K>> for Shown<'_, K> {
     }
 }
 
-impl<K: Clone> ItemSource<BrowserKey<K>> for Shown<'_, K> {}
+const MARK: ColumnKey = ColumnKey::new("mark");
+const NAME: ColumnKey = ColumnKey::new("name");
+
+impl<K: Clone> ItemSource<BrowserKey<K>> for Shown<'_, K> {
+    fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
+        *column == MARK && self.row(at).is_some_and(|row| row.mark == Some(true))
+    }
+}
 
 /// The positions of the rows to show: without a search, the rows outside closed groups; with one, the presets whose
 /// name matches and their groups.
@@ -521,7 +567,7 @@ fn shown_rows<K>(rows: &[PresetRow<K>], open: &[bool], matcher: Option<&Matcher>
         let mut path: Vec<usize> = Vec::new();
         for (at, row) in rows.iter().enumerate() {
             path.truncate(row.depth);
-            if !row.is_group() && matcher.score(&row.label).is_some() {
+            if !row.is_group() && (matcher.score(&row.label).is_some() || row.keywords.iter().any(|word| matcher.score(word).is_some())) {
                 keep[at] = true;
                 for &ancestor in &path {
                     keep[ancestor] = true;
@@ -643,6 +689,7 @@ enum Seen<K> {
     Reorder(EditEvent<ReorderMove<K>>),
     Rename(EditEvent<Rename<K>>),
     Delete(Vec<K>),
+    Toggle(EditEvent<ToggleEdit<K>>),
 }
 
 /// The events of a collection that the browser acts on, whatever its items report.
@@ -666,6 +713,7 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
             CollectionEvent::Reorder(edit) => out.push(Seen::Reorder(edit)),
             CollectionEvent::Rename(edit) => out.push(Seen::Rename(edit)),
             CollectionEvent::Delete(keys) => out.push(Seen::Delete(keys)),
+            CollectionEvent::Toggle(edit) => out.push(Seen::Toggle(edit)),
             CollectionEvent::Dropped { at, op, payload, .. } => out.push(Seen::Dropped(at, op, payload)),
             _ => {}
         }
@@ -748,7 +796,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             empty: empty_text,
             mark,
         } = self;
-        let _ = mark; // P3(export-w1): ex.F2
 
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
@@ -843,6 +890,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     payloads: &payloads,
                 }),
                 empty: empty_text.clone(),
+                mark: mark.clone(),
                 sent: Outbox::new(&mut sent),
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
@@ -941,6 +989,7 @@ struct ListProps<'p, 'a, K: 'static> {
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
     host: Option<HostFns<'p, 'a, K>>,
     empty: Option<Label>,
+    mark: Option<PresetMark>,
     sent: Outbox<'p, ListRun<K>>,
 }
 
@@ -1136,6 +1185,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .can_rename(rename_row)
             .can_drag(can_drag)
             .accepts(list_accepts);
+        if props.mark.is_some() {
+            list = list.columns(vec![ColumnSpec::toggle(MARK, Label::Empty, ToggleColumn::default()), ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0))]).rename_column(NAME);
+        }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
         }
@@ -1176,6 +1228,19 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 icx.tip(move |ui| tip(ui, &key));
             }
             let mut line = ListRow::new(row.label.clone()).depth(row.depth);
+            if let Some(key) = &row.automation_key {
+                line = line.automation_key(key.clone());
+            }
+            if let (Some(mark), Some(on)) = (&props.mark, row.mark) {
+                let mut cell = ToggleCell::new(MARK, mark.face.clone(), ToggleState::of(on), mark.name.clone()).always_visible();
+                if let Some(tooltip) = &mark.tooltip {
+                    cell = cell.tooltip(tooltip.clone());
+                }
+                line = line.toggle(cell);
+            }
+            if let Some(tag) = &row.tag {
+                line = line.trailing(tag.clone());
+            }
             if let Some(caption) = &row.caption {
                 line = line.detail(caption.clone());
             }
@@ -1251,6 +1316,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         };
         for event in pass.seen {
             match event {
+                Seen::Toggle(edit) => {
+                    if matches!(edit.phase(), Some(GesturePhase::Commit) | None) && let Some(toggle) = edit.value() && toggle.column == MARK && let BrowserKey::Preset(key) = &toggle.key {
+                        events.push(PresetEvent::Mark { target: key.clone(), on: toggle.on });
+                    }
+                }
                 Seen::Selection(change) => {
                     let selectable = |key: &K| row_of(key).is_some_and(|at| !rows[at].is_group());
                     if let Some(change) = app_change(change, selectable) {
