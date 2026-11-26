@@ -818,6 +818,7 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
     // A component the transcript does not hold was added; one that answers differently under the inputs it read then
     // changed. An input that changed since (a shared column a later row widened in the measuring run's sweep) is not a
     // change of this component: the input's own records and reports are checked where they are made.
+    let mut why = String::from("the transcript does not hold it");
     let same = transcript.leaves.get(&id).is_some_and(|leaf| {
         leaf.calls.iter().enumerate().all(|(at, call)| {
             let made = made.iter().find(|made| call.inputs.is_empty() && made.proposal == call.proposal && made.room == call.room);
@@ -830,19 +831,24 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
                     now
                 }
             };
-            (now - call.took).abs().max_elem() <= tolerance
+            let same = (now - call.took).abs().max_elem() <= tolerance;
+            if !same {
+                let (proposal, room, kept, inputs, asked) = (call.proposal, call.room, call.took, call.inputs.len(), made.is_none());
+                why = format!("{proposal:?} in {room:?} answers {now:?} where it kept {kept:?} ({inputs} inputs read, asked again: {asked})");
+            }
+            same
         })
     });
     if !same {
-        mismatch(ctx, moment, id);
+        mismatch(ctx, moment, id, &why);
     }
 }
 
-fn mismatch(ctx: &Context, moment: &Moment, what: Id) {
-    log::debug!(target: sizing::RERUN_LOG, "a kept transcript changed at {what:?}");
+fn mismatch(ctx: &Context, moment: &Moment, what: Id, why: &str) {
+    log::debug!(target: sizing::RERUN_LOG, "a kept transcript changed at {what:?}: {why}");
     #[cfg(feature = "testing")]
     if std::env::var_os("CRAFT_UI_TRACE_KEPT").is_some() {
-        eprintln!("layout memory: a kept transcript changed at {what:?}\n{}", std::backtrace::Backtrace::force_capture());
+        eprintln!("layout memory: a kept transcript changed at {what:?}: {why}\n{}", std::backtrace::Backtrace::force_capture());
     }
     with(ctx, moment, |memory| memory.changed(moment.frame, None));
 }
@@ -867,7 +873,7 @@ pub(crate) fn leaf_fill(ctx: &Context, id: Id, body: Id, axis: Axis) {
         scope.served.as_ref().is_some_and(|transcript| transcript.leaves.get(&id).is_some_and(|leaf| leaf.fill == Some(axis)))
     });
     if !same {
-        mismatch(ctx, &moment, id);
+        mismatch(ctx, &moment, id, "its fill is not the kept one");
     }
 }
 
@@ -917,7 +923,7 @@ pub(crate) fn backstop(ctx: &Context, id: Id, took: Vec2) {
         real.as_ref().is_none_or(|real| real.get(&id).is_some_and(|was| (*was - took).abs().max_elem() <= tolerance))
     });
     if !same {
-        mismatch(ctx, &moment, id);
+        mismatch(ctx, &moment, id, "its real extent is not the kept one");
     }
 }
 
