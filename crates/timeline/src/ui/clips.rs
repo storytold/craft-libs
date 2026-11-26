@@ -967,10 +967,18 @@ impl<'a> ClipLane<'a> {
     /// and reports [`unlinked`](ClipLaneEvents::unlinked)); Esc restores the selection it started from.
     fn run_marquee<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
         let press = cx.part_if_declared(BACKDROP).map(|result| result.press);
-        if let Some(p) = &press
-            && !matches!(p.phase, PressPhase::Idle | PressPhase::Hover)
         {
-            eprintln!("DIAG escape_cancels_the_box_and_restores_the_selection: lane phase={:?} sweeps={}", p.phase, self.tool.sweeps());
+            // every change of the lane backdrop's phase (also None, Idle and Hover): a drag that never starts shows here
+            static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            let now = format!("sweeps={} locked={}", self.tool.sweeps(), self.locked);
+            let phase = press.as_ref().map(|p| format!("{:?}", p.phase).chars().take(60).collect::<String>());
+            let line = format!("{phase:?} {now}");
+            if let Ok(mut last) = LAST.lock()
+                && *last != line
+            {
+                eprintln!("DIAG escape_cancels_the_box_and_restores_the_selection: lane backdrop {line}");
+                *last = line;
+            }
         }
         match press.map(|press| press.phase) {
             Some(PressPhase::DragStart { start, pos, .. })

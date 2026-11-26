@@ -455,6 +455,23 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         let mut events = Vec::new();
         let response = shown.response.response.clone();
         for event in shown.response.events {
+            eprintln!(
+                "DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: collection event {}",
+                match &event {
+                    CollectionEvent::Selection { .. } => "selection",
+                    CollectionEvent::Activate(_) => "activate",
+                    CollectionEvent::Reorder(edit) => match edit {
+                        EditEvent::Begin { .. } => "reorder begin",
+                        EditEvent::Update { .. } => "reorder update",
+                        EditEvent::Set { .. } => "reorder set",
+                        EditEvent::Commit { .. } => "reorder commit",
+                        EditEvent::Cancel { .. } => "reorder cancel",
+                        _ => "reorder other",
+                    },
+                    CollectionEvent::Dropped { .. } => "dropped",
+                    _ => "other",
+                }
+            );
             match event {
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     events.extend(keys.last().cloned().map(DocumentTabsEvent::Selected))
