@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
+use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
@@ -207,13 +207,8 @@ fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from
         fixture.fixture().frame(vec![pointer::press(from)]);
         fixture.fixture().frame(vec![pointer::moved(from.lerp(to, 0.5))]);
         fixture.fixture().frame(vec![pointer::moved(to)]);
-        let painted: Vec<String> = fixture
-            .fixture()
-            .texts()
-            .iter()
-            .filter(|run| !run.text.is_empty() && !before.contains(&run.text))
-            .map(|run| run.text.clone())
-            .collect();
+        let painted: Vec<String> =
+            fixture.fixture().texts().iter().filter(|run| !run.text.is_empty() && !before.contains(&run.text)).map(|run| run.text.clone()).collect();
         fixture.fixture().frame(vec![pointer::release(to)]);
         fixture.fixture().frame(Vec::new());
         assert!(painted.iter().all(|text| fixture.fixture().texts().iter().all(|run| &run.text != text)), "the readout ends with the drag");
@@ -258,10 +253,7 @@ fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from
         "centre sentences belong to the named option"
     );
     // A rerun paints the held drag once; the release checks in read also guard against placing a second guide.
-    for (along, position, pending, sentence) in [
-        (Axis::Y, 470.0, false, &words.right_of_centre),
-        (Axis::X, 130.0, true, &words.above_centre),
-    ] {
+    for (along, position, pending, sentence) in [(Axis::Y, 470.0, false, &words.right_of_centre), (Axis::X, 130.0, true, &words.above_centre)] {
         let (text, _) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, pending, true);
         let expected = sentence.fill(&[("distance", distance.as_str())]);
         assert_eq!(

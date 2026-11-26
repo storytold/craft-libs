@@ -164,14 +164,8 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
         c.set(ColorToken::AccentBorder, over(c.accent.border, c.surface.panel));
     }
     let before_pass = c;
-    let pass = Pass {
-        pinned: &pinned,
-        ramp: &unpinned,
-        high,
-        correct_pins: high || controls == ControlDerivation::Distinct,
-        mode,
-        anchors: &anchors,
-    };
+    let pass =
+        Pass { pinned: &pinned, ramp: &unpinned, high, correct_pins: high || controls == ControlDerivation::Distinct, mode, anchors: &anchors };
     let mut moves = Moves::new();
     for (i, rule) in rules.iter().enumerate() {
         fix_rule(&mut c, &pass, rule, &rules[..=i], &mut moves);

@@ -23,9 +23,7 @@ pub trait SettingsFiles: Send + Sync {
 
     /// The file's text; `Ok(None)` when it doesn't exist and `InvalidData` for invalid UTF-8.
     fn read(&self, path: &Path) -> io::Result<Option<String>> {
-        self.read_bytes(path)?
-            .map(|bytes| String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)))
-            .transpose()
+        self.read_bytes(path)?.map(|bytes| String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))).transpose()
     }
     /// Replaces the file atomically; a new file is owner-only.
     fn write(&self, path: &Path, text: &str) -> io::Result<()>;
