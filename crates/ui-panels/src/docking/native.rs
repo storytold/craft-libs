@@ -181,13 +181,14 @@ pub fn send_to(ctx: &Context, viewport: ViewportId, recorded: Rect, rect: Rect) 
 /// family comes in front of the other layers at the end of the pass.
 pub(crate) fn raise(ctx: &Context, output: &FloatingGroupOutput, asked: bool) {
     let host = WindowHost::of(ctx);
-    if asked
-        && std::thread::current()
-            .name()
-            .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+    if std::thread::current()
+        .name()
+        .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+        && (asked || ctx.cumulative_pass_nr() % 4 == 0)
     {
         eprintln!(
-            "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: raise {:?} viewport={:?}",
+            "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: raise asked={asked} pass={} {:?} viewport={:?}",
+            ctx.cumulative_pass_nr(),
             output.response.id,
             host.viewport_of(output.response.id)
         );

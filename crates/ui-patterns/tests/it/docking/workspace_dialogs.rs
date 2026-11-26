@@ -7,8 +7,8 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::docking::WorkspaceCommands;
 use craft_ui::patterns::dock::{
-    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherKind,
-    WorkspaceSwitcher,
+    DeleteWorkspaceDialog, EditWorkspacesAction, EditWorkspacesDialog, HostedNewWorkspace, NewWorkspace, NewWorkspaceDialog, SwitcherActions,
+    SwitcherKind, WorkspaceSwitcher,
 };
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::testing::{Fixture, trial};
@@ -138,6 +138,25 @@ fn switcher_rows(commands: Option<Vec<CommandRef>>) -> (bool, bool) {
 fn the_switcher_lists_the_apps_command_rows_in_place_of_the_default_ones() {
     assert_eq!(switcher_rows(None), (true, true), "the default rows");
     assert_eq!(switcher_rows(Some(vec![WorkspaceCommands::New.into()])), (false, true), "only the app's rows");
+}
+
+// With inline actions the open list shows the command rows under the names, with no More options button, and running
+// one closes the list as a pick does.
+#[trial]
+fn inline_switcher_actions_sit_under_the_names_and_close_the_list_when_run() {
+    let set = workspaces();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WorkspaceSwitcher::new(&set).actions(SwitcherActions::Inline).show(ui);
+    });
+    fixture.settle();
+    let select = fixture.by_label("Choose a workspace").expect("the switcher");
+    fixture.click(&select).settle();
+    assert!(fixture.by_label("More options").is_none(), "no header menu button");
+    let reset = fixture.by_label("Reset Workspace").expect("the rows are in the list");
+    let name = fixture.by_label("Review").expect("the list shows the names");
+    assert!(reset.rect.top() > name.rect.top(), "the rows sit under the names");
+    fixture.click(&reset).settle();
+    assert!(fixture.by_label("Review").is_none(), "running a row closes the list");
 }
 
 /// Whether the buttons Rename, Delete and Restore Original are enabled.

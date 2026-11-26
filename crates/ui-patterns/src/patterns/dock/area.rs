@@ -671,6 +671,17 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             }
             passed = Some(result);
         });
+        if focus.is_some()
+            && std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+        {
+            eprintln!(
+                "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: area body ran={} pass={}",
+                passed.is_some(),
+                ctx.cumulative_pass_nr()
+            );
+        }
         let requested = close_requests::<P>(&ctx);
         let Passed { geometry, actions, events, focused, pressed, picked, edit, space, columns, windows, files, sources } =
             passed.unwrap_or_else(|| Passed {
@@ -920,6 +931,17 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     };
     register_bands(&scene, ctx, body.rect, &leaves);
     let started = memory.moving.as_ref().map(|moving| moving.before.layout());
+    if focus.is_some()
+        && std::thread::current()
+            .name()
+            .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+    {
+        eprintln!(
+            "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: floating shown={} windows={}",
+            prune.floating,
+            scene.layout.floating.len()
+        );
+    }
     let moved = if prune.floating { pass.windows(ui, body, &open, started) } else { None };
     let mut report = pass.report;
     let label: Arc<str> = Arc::from(body.words::<DockWords>().move_window.as_str());
@@ -1857,6 +1879,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .id(group_id);
             if let Some(scale) = scale {
                 group = group.scale(scale);
+            }
+            if scene.focus.is_some()
+                && std::thread::current()
+                    .name()
+                    .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+            {
+                eprintln!(
+                    "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: window {:?} holds {:?} focus={:?} native={}",
+                    group_id,
+                    window.panels().collect::<Vec<_>>(),
+                    scene.focus,
+                    opening.spec.is_some()
+                );
             }
             // The host's focus request brings the window that holds its panel to the front.
             if scene.focus.is_some_and(|focus| window.panels().any(|held| held == focus)) {

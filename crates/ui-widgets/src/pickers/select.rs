@@ -16,7 +16,7 @@ use crate::contract::{
     MeasureCx, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, step_stop, step_stops,
 };
-use crate::display::{Shade, Text};
+use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
 use crate::list::{List, ListRow, ThumbAspect};
 use crate::menu::Menu;
@@ -122,6 +122,17 @@ impl<'a> HeaderMenu<'a> {
     }
 }
 
+/// The rows an open list shows under its entries: the host's controls, which report whether one of them ran this pass.
+struct ListActions<'a>(Box<ListActionRows<'a>>);
+
+type ListActionRows<'a> = dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> bool + 'a;
+
+impl<'a> ListActions<'a> {
+    fn new(rows: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> bool + 'a) -> Self {
+        ListActions(Box::new(rows))
+    }
+}
+
 /// A field that shows the picked entry and opens a listbox of all of them. A press, Enter, Space or Alt+Down opens the
 /// listbox with the picked entry active, and typing opens it on the first entry the typed letters begin. The open list
 /// is one gesture: each entry the keys (Up, Down, Page keys, Home, End, type-ahead) make active is proposed as the
@@ -177,6 +188,11 @@ pub struct Select<'a, T: Value + 'static> {
     /// A button in the popup header opens a menu of these rows (a list's own options: sort, view).
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     header_menu: Option<HeaderMenu<'a>>,
+    /// Rows the open list shows under its entries, after a rule: the list's own actions, laid out directly in the
+    /// popup rather than behind the header menu's button. The closure shows them and reports whether one ran this
+    /// pass; the list then closes, as a pick closes it.
+    #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>) -> bool")]
+    list_actions: Option<ListActions<'a>>,
     /// How the closed box looks and how wide it is.
     #[style_key]
     #[prop]
@@ -201,6 +217,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             picture_only: false,
             preview: false,
             header_menu: None,
+            list_actions: None,
             look: SelectLook::Field,
         }
         .label(label)
@@ -437,6 +454,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let (search_label, no_matches, wide) = (self.search_label.clone(), self.no_matches.clone(), self.list_width.is_some());
         let folder = cx.env.folder();
         let mut header_menu = self.header_menu.as_mut();
+        let mut list_actions = self.list_actions.as_mut();
+        let mut acted = false;
         let list = cx.id.with("options");
         let overlay = Overlay::dropdown().list(list);
         let overlay = match self.list_width {
@@ -478,15 +497,23 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 Some(at) => options.reveal(at),
                 None => options,
             };
-            options
+            let events = options
                 // A kept option matches any query by carrying the query among its texts.
                 .filter(
                     &query,
                     |at| if kept(*at) { vec![labels[*at].clone(), Label::from(query.trim().to_owned())] } else { vec![labels[*at].clone()] },
                 )
                 .show_items(ui, &rows, &mut |at, _| rows.row(*at, held, dress, picture))
-                .events
+                .events;
+            if let Some(actions) = list_actions.as_mut() {
+                Divider::horizontal().show(ui);
+                acted = (actions.0)(ui, body);
+            }
+            events
         });
+        if acted {
+            popup.close(cx);
+        }
         let mut picked = None;
         for event in events.into_iter().flatten() {
             match event {
