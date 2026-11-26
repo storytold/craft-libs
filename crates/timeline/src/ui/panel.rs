@@ -1299,12 +1299,22 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // preview back with a `Cancel`, so a prohibited move never stays shown nor lands.
                 let mut refused_now = false;
                 let mut kept = Vec::with_capacity(edits.len());
+                let diag = std::thread::current().name().is_some_and(|n| n.contains("locked_destinations_do_not_preview_a_move"));
                 for edit in std::mem::take(&mut edits) {
                     let refused = match &edit {
                         TimelineEdit::Clip(EditEvent::Update { value, .. }) => !model.allows(value),
                         TimelineEdit::Clip(EditEvent::Commit { after, .. }) => !model.allows(after),
                         _ => false,
                     };
+                    if diag {
+                        let what = match &edit {
+                            TimelineEdit::Clip(EditEvent::Update { value, .. }) => format!("update {value:?}"),
+                            TimelineEdit::Clip(EditEvent::Commit { .. }) => "commit".to_string(),
+                            TimelineEdit::Clip(EditEvent::Cancel { .. }) => "cancel".to_string(),
+                            _ => "other".to_string(),
+                        };
+                        eprintln!("DIAG locked_destinations_do_not_preview_a_move: {what} refused {refused} moving {}", memory.moving.is_some());
+                    }
                     if !refused {
                         kept.push(edit);
                         continue;
