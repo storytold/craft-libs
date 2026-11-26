@@ -9,12 +9,25 @@ use crate::runtime::env::{Message, with_env};
 use crate::style::TrackFill;
 use crate::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use crate::value_drag::TrackFace;
-use craft_behavior::Mixed;
+use craft_behavior::{Axis, Mixed};
 use craft_theme::ControlSize;
 use egui::Ui;
 
 const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 const CAP: f64 = 80.0;
+
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Vertical table")]
+fn slider_vertical_table(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const TABLE: &[(f64, f64)] = &[(0.0, 0.0), (25.0, 0.5), (100.0, 1.0)];
+    Slider::new(data.bind("vertical", 25.0), RANGE)
+        .axis(Axis::Y)
+        .scale(SliderScale::Table(TABLE))
+        .thumb(SliderThumb::Cap)
+        .marks_labelled([(0.0, "Low"), (100.0, "High")])
+        .label("Level")
+        .show(ui)
+        .into()
+}
 
 /// A slider of the "Values" group: `label` at `start` over 0 to 100.
 fn value_row(ui: &mut Ui, data: &mut StoryData, label: &str, start: f64) -> StoryOutput {

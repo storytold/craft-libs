@@ -12,20 +12,20 @@ use super::track::{self, Pick, Press, Scale, SliderScale, ThumbRing, TrackFace, 
 use super::words::ValueDragWords;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, Outcome, PaintUi, PartsCx,
-    Pointer as _, Remember as _, Role, WordSetCx as _,
+    Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::Name;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TrackLook};
+use crate::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TextLook, TrackLook};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
     HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
 };
 use craft_keymap::Mods;
-use craft_theme::{Rgba, Stateful, States};
+use craft_theme::{Opacity, Rgba, Stateful, States};
 use egui::{CornerRadius, Pos2, Rangef, Rect, Vec2, pos2};
 use std::ops::RangeInclusive;
 
@@ -66,6 +66,10 @@ pub struct ThumbRowStyle {
     span_muted: StyleColor,
     /// The thickness of a span.
     span: f32,
+    #[style(text)]
+    caption: TextLook,
+    series: [DataColor; 8],
+    caption_gap: f32,
 }
 
 /// How a thumb's value is kept among the row's other values.
@@ -164,15 +168,14 @@ impl ThumbSpan {
 
     /// A span between two ends, which may be the row's start or end, in `ink`.
     pub fn between(from: SpanEnd, to: SpanEnd, ink: SpanInk) -> Self {
-        let _ = (from, to, ink);
-        todo!("au.C8")
+        ThumbSpan { from, to, ink, caption: None }
     }
 
     /// Centres `caption` in the span, dropped when it does not fit.
     #[must_use]
-    pub fn caption(self, caption: Label) -> Self {
-        let _ = caption;
-        todo!("au.C8")
+    pub fn caption(mut self, caption: Label) -> Self {
+        self.caption = Some(caption);
+        self
     }
 }
 
@@ -739,13 +742,14 @@ impl<'r, const N: usize> Layout<'r, N> {
     /// The pieces of `span` along the row, as x ranges: between its thumbs, and in a wrapping row forward from the
     /// first round to the second, in two pieces when that passes the end of the range.
     fn span_xs(&self, values: &[f64; N], span: &ThumbSpan) -> Vec<(f32, f32)> {
-        // P3(audio-w1): au.C8: only thumb ends are read; `Start` and `End` are written with the span rule.
-        let (SpanEnd::Thumb(from), SpanEnd::Thumb(to)) = (span.from, span.to) else { todo!("au.C8") };
-        if from >= N || to >= N {
-            return Vec::new();
-        }
-        let (a, b) = (self.at(values, from), self.at(values, to));
         let scale = &self.rules.scale;
+        let end = |end| match end {
+            SpanEnd::Thumb(i) if i < N => Some(self.at(values, i)),
+            SpanEnd::Thumb(_) => None,
+            SpanEnd::Start => Some(scale.min),
+            SpanEnd::End => Some(scale.max),
+        };
+        let (Some(a), Some(b)) = (end(span.from), end(span.to)) else { return Vec::new() };
         let pieces = if self.rules.wrap.is_some() && b < a { vec![(a, scale.max), (scale.min, b)] } else { vec![(a.min(b), a.max(b))] };
         pieces
             .into_iter()
@@ -772,10 +776,14 @@ impl<'r, const N: usize> Layout<'r, N> {
         let rules = &self.rules;
         let from = rules.placed(anchor);
         let placed_at = if rules.anchored.is_some() { rules.aim(&from, i, self.at(&from, i)) } else { self.at(&from, i) };
-        let travel = Travel { track: self.left..self.right, units: rules.scale.min..=rules.scale.max, rtl: self.rtl };
+        let nonlinear = rules.wrap.is_none() && rules.scale.kind() != SliderScale::Linear;
+        let units = if nonlinear { 0.0..=1.0 } else { rules.scale.min..=rules.scale.max };
+        let travel = Travel { track: self.left..self.right, units, rtl: self.rtl, axis: craft_behavior::Axis::X };
         // Alt moves one half of a split thumb alone: that drag is not scaled finer.
         let fine = !click && !rules.thumbs[i].alt_reports && !(self.alone && rules.partner(i).is_some());
-        let Some(at) = travel.value(press, placed_at, state, fine) else { return out };
+        let origin = if nonlinear { rules.scale.position(placed_at) } else { placed_at };
+        let Some(at) = travel.value(press, origin, state, fine) else { return out };
+        let at = if nonlinear { rules.scale.at_position(at) } else { at };
         let value = rules.thumbs[i].follow.map_or(at, |f| (f.value_at)(&from, at));
         // A jump in a wrapping row goes the short way round, in an anchored row forward from the first thumb.
         let value = if press.grabs() || rules.wrap.is_none() {
@@ -909,13 +917,11 @@ pub struct ThumbRow<'a, const N: usize> {
     /// Bands along the row between thumbs, under their tips; none by default.
     #[prop]
     spans: &'a [ThumbSpan],
-    /// The row's track mapping (`Log` for frequencies); steps stay linear.
+    /// The row's track mapping (`Log` for frequencies); steps stay linear. A wrapping row uses `Linear`.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w1): au.C6
     scale: SliderScale,
     /// Each thumb's value in the caller's words beside its tip, and as its AccessKit value text.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w1): au.C7
     value_texts: Option<[Label; N]>,
     /// Paints a groove above the thumbs with `face`, a component shown as the look of the track (a colour gradient);
     /// the thumbs point up at it.
@@ -964,7 +970,9 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
 
     /// What the values of this row may be.
     pub fn rules(&self) -> RowRules<'_, N> {
-        let scale = Scale::new(&self.range, self.step, SliderScale::Linear);
+        let wrapping = self.wrap || self.anchor.is_some();
+        debug_assert!(!wrapping || self.scale == SliderScale::Linear, "a wrapping row uses a linear scale");
+        let scale = Scale::new(&self.range, self.step, if wrapping { SliderScale::Linear } else { self.scale });
         let wrap = (self.wrap || self.anchor.is_some()).then_some(scale.span()).filter(|period| *period > 0.0);
         let anchored = self.anchor.filter(|a| wrap.is_some() && a.first < N);
         RowRules { thumbs: &self.thumbs, scale, wrap, anchored, push: self.neighbours == Neighbours::Push }
@@ -1005,12 +1013,24 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             span_faint: cx.color(colors.text.faint),
             span_muted: cx.color(colors.text.muted),
             span: cx.tokens.size.ramp.groove,
+            caption: track::mark_text(cx),
+            series: colors.data.series.map(|color| DataColor::new(egui::Color32::from(craft_theme::Srgba::from(color.faded(Opacity::SPAN))))),
+            caption_gap: cx.tokens.space.gap.tight,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let groove = if self.track_face.is_some() { cx.style.track.thickness } else { 0.0 };
-        Vec2::new(cx.style.length, cx.icon() + groove)
+        let caption_height = self
+            .spans
+            .iter()
+            .filter_map(|span| span.caption.as_ref())
+            .map(|caption| {
+                let text = cx.env.resolve(caption);
+                cx.layout(&TextRun::new(text.as_str()).role(cx.style.caption.role)).size().y
+            })
+            .fold(0.0_f32, f32::max);
+        Vec2::new(cx.style.length, cx.icon().max(caption_height) + groove)
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -1178,7 +1198,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             };
             let node = access.node(Thumb::PART.at(i as u64), Role::SLIDER);
             node.name = named(cx.resolved.label, name);
-            node.numeric = Some(numeric.step(step).wraps(rules.wrap.is_some()));
+            let numeric = numeric.step(step).wraps(rules.wrap.is_some());
+            node.numeric = Some(match &self.value_texts {
+                Some(texts) => numeric.text(cx.env.resolve(&texts[i]).as_str()),
+                None => numeric,
+            });
         }
     }
 
@@ -1202,14 +1226,36 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let thumbs = band(cx.rect, self.track_face.is_some().then_some(style.track.thickness));
         let top = thumbs.top();
         let halves = self.halves(&rules, &shown);
+        let span_height = self
+            .spans
+            .iter()
+            .filter_map(|span| span.caption.as_ref())
+            .map(|caption| {
+                let text = cx.env.resolve(caption);
+                draw.layout(&TextRun::new(text.as_str()).role(style.caption.role), f32::INFINITY).size().y
+            })
+            .fold(style.span, f32::max);
         for span in self.spans {
-            let ink = match span.ink {
-                SpanInk::Faint => style.span_faint,
-                SpanInk::Muted => style.span_muted,
-                SpanInk::Series(_) => todo!("au.C9"),
-            };
             for (left, right) in layout.span_xs(&shown, span) {
-                draw.fill(&PaintShape::Rect(Rect::from_x_y_ranges(left..=right, top..=top + style.span), CornerRadius::ZERO), ink);
+                let rect = Rect::from_x_y_ranges(left..=right, top..=top + span_height);
+                let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
+                match span.ink {
+                    SpanInk::Faint => draw.fill(&shape, style.span_faint),
+                    SpanInk::Muted => draw.fill(&shape, style.span_muted),
+                    SpanInk::Series(n) => {
+                        if let Some(color) = style.series.get(n as usize) {
+                            draw.data_fill(&shape, *color);
+                        }
+                    }
+                }
+                if let Some(caption) = &span.caption {
+                    let text = cx.env.resolve(caption);
+                    let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                    let size = draw.layout(&run, f32::INFINITY).size();
+                    if size.x <= rect.width() {
+                        draw.text(Rect::from_center_size(rect.center(), size), &run);
+                    }
+                }
             }
         }
         for i in 0..N {
@@ -1227,6 +1273,17 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 None => draw.fill(&shape, state.resolve(&style.face)),
             }
             draw.stroke(&shape, StrokeWidth::Thin, state.resolve(&style.edge));
+        }
+        if let Some(texts) = &self.value_texts {
+            for i in 0..N {
+                let text = cx.env.resolve(&texts[i]);
+                let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                let size = draw.layout(&run, f32::INFINITY).size();
+                let after = xs[i] + style.thumb.x / 2.0 + style.caption_gap;
+                let x = if after + size.x <= cx.rect.right() { after } else { xs[i] - style.thumb.x / 2.0 - style.caption_gap - size.x };
+                let x = x.clamp(cx.rect.left(), (cx.rect.right() - size.x).max(cx.rect.left()));
+                draw.text(Rect::from_min_size(pos2(x, top), size), &run);
+            }
         }
     }
 

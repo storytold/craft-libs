@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
-use craft_behavior::{Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
+use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::Stateful;
 use egui::{Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
@@ -50,6 +50,7 @@ pub struct SliderStyle {
     length: f32,
     /// The lines at the ends of a trimmed span.
     trim: StyleColor,
+    cap: Stateful<SurfaceStyle>,
 }
 
 /// The running drag: where the thumb was along the track when it began, and what the press moves.
@@ -82,6 +83,7 @@ pub struct Slider<'a> {
     #[prop]
     fill: bool,
     /// The shape of the thumb.
+    #[style_key]
     #[prop]
     thumb: SliderThumb,
     marks: Marks,
@@ -126,7 +128,7 @@ pub enum TrackPress {
 }
 
 /// The shape of a slider's thumb.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SliderThumb {
     /// A knob on the track.
@@ -199,15 +201,23 @@ impl<'a> Slider<'a> {
     /// Where the track face paints: the faced groove, or a colour band under a triangle pointer.
     fn face_rect(&self, style: &SliderStyle, along: Along) -> Rect {
         match self.thumb {
-            SliderThumb::Triangle => Rect::from_center_size(along.span().center(), Vec2::new(along.span().width(), style.band)),
-            SliderThumb::Round => track::ramp_rect(&style.track, along),
-            SliderThumb::Cap => todo!("au.C4"),
+            SliderThumb::Triangle => {
+                let span = along.span();
+                let size = if self.axis == Axis::X { Vec2::new(span.width(), style.band) } else { Vec2::new(style.band, span.height()) };
+                Rect::from_center_size(span.center(), size)
+            }
+            SliderThumb::Round | SliderThumb::Cap => track::ramp_rect(&style.track, along),
         }
     }
 
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
-        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb.x, axis: self.axis }
+        Along {
+            area: self.marks.area(rect, &style.track, self.axis, flow.is_rtl()),
+            flow,
+            thumb: if self.axis == Axis::X { style.thumb.x } else { style.thumb.y },
+            axis: self.axis,
+        }
     }
 }
 
@@ -221,26 +231,42 @@ impl Component for Slider<'_> {
     fn style(cx: &StyleCx<'_>, key: SliderStyleKey) -> SliderStyle {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
+        let knob = track::knob(cx);
+        let mut cap = knob.clone();
+        cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
-            metrics: Metrics::new().min_size(Vec2::new(length, control.height)).least_width(control.height),
+            metrics: Metrics::new()
+                .min_size(if key.axis == Axis::X { Vec2::new(length, control.height) } else { Vec2::new(control.height, length) })
+                .least_width(control.height),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
             track: cx.track(),
             space: MarkSpace::new(cx),
-            knob: track::knob(cx),
+            knob,
             ring: ThumbRing::new(cx),
-            thumb: track::knob_size(cx),
+            thumb: if key.thumb == SliderThumb::Cap {
+                if key.axis == Axis::X { Vec2::new(control.icon, cx.glyph()) } else { Vec2::new(cx.glyph(), control.icon) }
+            } else {
+                track::knob_size(cx)
+            },
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.fg),
+            cap,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
         let along = if cx.proposal == Proposal::Min { 0.0 } else { cx.style.length };
-        Vec2::new(along, cx.icon() + self.marks.below(&cx.style.track))
+        let across =
+            cx.icon().max(if self.axis == Axis::X { cx.style.thumb.y } else { cx.style.thumb.x }) + self.marks.below(&cx.style.track, self.axis);
+        if self.axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
+    }
+
+    fn fills(&self) -> Option<Axis> {
+        if self.axis == Axis::Y { Some(Axis::Y) } else { self.common.sizing_fill_axis() }
     }
 
     fn sense(&self) -> Sense {
@@ -282,12 +308,13 @@ impl Component for Slider<'_> {
         let rtl = cx.flow.is_rtl();
         let length = along.length().max(1.0);
         // The drag runs over positions along the track, so every scale shares the maths.
-        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl };
+        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl, axis: self.axis };
         let pick = along.pick(false);
         let marks = &self.marks;
         let at = |position: f64| marks.snapped(&scale, length, position).unwrap_or_else(|| scale.snap(scale.at_position(position)));
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
-        let press_at = |cx: &Cx<'_, Self>, x: f32| pick.press(&[along.x(scale.position(current(cx)))], x);
+        let press_at = |cx: &Cx<'_, Self>, x: f32| pick.press(&[along.at(scale.position(current(cx)))], x);
+        let coordinate = |pos: Pos2| if self.axis == Axis::X { pos.x } else { pos.y };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
         // can still begin from the reset value through the existing DragStart handling.
         let follow_track_on_down = self.track_press == TrackPress::OnPress
@@ -299,7 +326,8 @@ impl Component for Slider<'_> {
                     // The pending wheel End must close the old run before follow_press starts the press gesture.
                     cx.commit();
                 }
-                let absolute = craft_behavior::ValueDrag::absolute(travel.track.clone(), travel.units.clone());
+                let track = if self.axis == Axis::Y { travel.track.end..travel.track.start } else { travel.track.clone() };
+                let absolute = craft_behavior::ValueDrag::absolute(track, travel.units.clone()).axis(self.axis);
                 if matches!(press.phase, PressPhase::Down { .. })
                     && let Some(position) = absolute.at(start.origin, rtl)
                 {
@@ -325,7 +353,7 @@ impl Component for Slider<'_> {
             let press = cx.part(key).press;
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
-                    let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, start.origin.x) };
+                    let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, coordinate(start.origin)) };
                     *cx.memory::<Held>() = held;
                     cx.begin();
                 }
@@ -344,7 +372,7 @@ impl Component for Slider<'_> {
                         cx.commit();
                     } else if click
                         && start.clicks < 2
-                        && let Some(jump @ Press::Jump(_)) = press_at(&*cx, start.origin.x)
+                        && let Some(jump @ Press::Jump(_)) = press_at(&*cx, coordinate(start.origin))
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
                         // A press on the track jumps to the pointer; a click on the thumb changes nothing. A second
@@ -423,9 +451,10 @@ impl Component for Slider<'_> {
             None => false,
         };
         let draw = ui.draw();
-        let centre = Pos2::new(along.x(scale.position(value.unwrap_or_else(|| scale.place(f64::NAN)))), along.area.center().y);
+        let at = along.at(scale.position(value.unwrap_or_else(|| scale.place(f64::NAN))));
+        let centre = if self.axis == Axis::X { Pos2::new(at, along.area.center().y) } else { Pos2::new(along.area.center().x, at) };
         if !faced {
-            let reach = (centre.x - flow.start_x()).abs();
+            let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };
             let fill = value.filter(|_| self.fill).map(|_| Fill { color: cx.resolve(&style.track.filled), from: 0.0, to: reach });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
@@ -436,7 +465,9 @@ impl Component for Slider<'_> {
         }
         // A press anywhere on the slider moves the thumb, so hovering anywhere on it lights the thumb.
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);
-        let hovered = [Self::THUMB, TRACK].into_iter().find_map(|part| cx.hover_pos(part)).and_then(|at| along.pick(false).press(&[centre.x], at.x));
+        let hovered = [Self::THUMB, TRACK].into_iter().find_map(|part| cx.hover_pos(part)).and_then(|at| {
+            along.pick(false).press(&[if self.axis == Axis::X { centre.x } else { centre.y }], if self.axis == Axis::X { at.x } else { at.y })
+        });
         let state = cx.core.part_state_lit(Self::THUMB.into(), track::lit(running, hovered, 0));
         let (knob, ring) = (state.resolve(&style.knob), state.resolve(&style.ring.color));
         match self.thumb {
@@ -447,13 +478,36 @@ impl Component for Slider<'_> {
             }
             SliderThumb::Triangle => {
                 // The pointer starts under the band it points at: the colour face, or the plain groove.
-                let band = if faced { self.face_rect(style, along) } else { track::groove_rect(&style.track, along.area) };
-                let (half, top, x) = (style.thumb.x / 2.0, band.bottom(), centre.x);
-                let points = vec![Pos2::new(x, top), Pos2::new(x + half, top + half), Pos2::new(x - half, top + half)];
+                let band = if faced { self.face_rect(style, along) } else { track::groove_rect(&style.track, along.area, self.axis) };
+                let points = if self.axis == Axis::X {
+                    let (half, top, x) = (style.thumb.x / 2.0, band.bottom(), centre.x);
+                    vec![Pos2::new(x, top), Pos2::new(x + half, top + half), Pos2::new(x - half, top + half)]
+                } else {
+                    let half = style.thumb.y / 2.0;
+                    let edge = if flow.is_rtl() { band.right() } else { band.left() };
+                    let outer = if flow.is_rtl() { edge + half } else { edge - half };
+                    vec![Pos2::new(edge, centre.y), Pos2::new(outer, centre.y - half), Pos2::new(outer, centre.y + half)]
+                };
                 style.ring.paint_pointer(&draw, &points, ring);
                 track::paint_pointer(&draw, points, &knob);
             }
-            SliderThumb::Cap => todo!("au.C4"),
+            SliderThumb::Cap => {
+                let rect = Rect::from_center_size(centre, style.thumb);
+                style.ring.paint_round(&draw, rect, knob.radius, ring);
+                let face = state.resolve(&style.cap);
+                draw.surface_styled(rect, &face);
+                let points = if self.axis == Axis::X {
+                    vec![Pos2::new(centre.x, rect.top()), Pos2::new(centre.x, rect.bottom())]
+                } else {
+                    vec![Pos2::new(rect.left(), centre.y), Pos2::new(rect.right(), centre.y)]
+                };
+                let edge = match face.edge {
+                    crate::style::SurfaceEdge::Border(stroke) => stroke.color,
+                    crate::style::SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
+                    _ => face.fill,
+                };
+                draw.stroke(&crate::primitives::PaintShape::Path(points), crate::primitives::StrokeWidth::Thin, StyleColor(edge));
+            }
         }
     }
 

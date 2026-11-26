@@ -53,7 +53,7 @@ pub struct SliderFieldStyle {
 /// The step moves the slider's keys and wheel and the field's keys, wheel and scrub; typed values snap to it unless
 /// `typed_decimals` sets their independent precision. Without a step the field steps by a hundredth on a range 10 wide
 /// or less and by 1 on a longer one, and by default rounds typed values to the places that step needs. The field and
-/// then the slider are Tab stops. A log or power scale curves the
+/// then the slider are Tab stops. A log, power or table scale curves the
 /// slider's track only: the field, typing and steps stay linear.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct SliderField<'a> {
@@ -108,7 +108,6 @@ pub struct SliderField<'a> {
     /// The number field accepts and clamps to this range while the slider spans `range`; a value outside `range` pins
     /// the thumb.
     #[prop]
-    #[allow(dead_code)] // P3(audio-w1): au.C10
     typed_range: Option<RangeInclusive<f64>>,
     /// The number field selects its whole value when it takes focus, so typing replaces it
     /// ([`NumberField::select_on_focus`]): a click on the value selects it, a drag across it keeps the range.
@@ -199,6 +198,7 @@ impl<'a> SliderField<'a> {
         Look {
             track_press: self.track_press,
             range: self.range.clone(),
+            typed_range: self.typed_range.clone(),
             scale: self.scale,
             step: self.step,
             typed_decimals: self.typed_decimals,
@@ -229,6 +229,7 @@ enum FieldMarks {
 struct Look {
     track_press: TrackPress,
     range: RangeInclusive<f64>,
+    typed_range: Option<RangeInclusive<f64>>,
     scale: SliderScale,
     step: Option<f64>,
     typed_decimals: Option<usize>,
@@ -255,7 +256,8 @@ impl Look {
     }
 
     fn field_step(&self) -> f64 {
-        self.set_step().unwrap_or(if (self.range.end() - self.range.start()).abs() <= SHORT_RANGE { SHORT_STEP } else { LONG_STEP })
+        let range = self.typed_range.as_ref().unwrap_or(&self.range);
+        self.set_step().unwrap_or(if (range.end() - range.start()).abs() <= SHORT_RANGE { SHORT_STEP } else { LONG_STEP })
     }
 
     /// The slider showing `shown`. Its check is the composite's, so a value the composite refuses or warns about
@@ -310,7 +312,7 @@ impl Look {
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
-            .range(self.range.clone())
+            .range(self.typed_range.clone().unwrap_or_else(|| self.range.clone()))
             .step(step)
             .snap_typed(typed_decimals.is_none() && self.set_step().is_some())
             .commit_decimals(typed_decimals.unwrap_or_else(|| decimals_for_step(step)))

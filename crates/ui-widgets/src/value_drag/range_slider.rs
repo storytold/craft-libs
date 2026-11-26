@@ -152,7 +152,12 @@ impl<'a> RangeSlider<'a> {
 
     /// The track in `rect` for thumbs of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &RangeSliderStyle, flow: Flow) -> Along {
-        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb_width, axis: craft_behavior::flow::Axis::X }
+        Along {
+            area: self.marks.area(rect, &style.track, craft_behavior::Axis::X, flow.is_rtl()),
+            flow,
+            thumb: style.thumb_width,
+            axis: craft_behavior::Axis::X,
+        }
     }
 
     /// The ends the next interaction starts from: the binding's, each mixed or not; both mixed without one.
@@ -192,7 +197,7 @@ impl Component for RangeSlider<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
-        Vec2::new(cx.style.length, cx.icon() + self.marks.below(&cx.style.track))
+        Vec2::new(cx.style.length, cx.icon() + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
     }
 
     /// No wheel bits: as a value control the row takes the vertical wheel only while focused or armed, and no scope
@@ -234,11 +239,11 @@ impl Component for RangeSlider<'_> {
         let marks = &self.marks;
         let snap = |position: f64| marks.snapped(&scale, length, position);
         // Thumbs follow the pointer's position along the track, in positions 0 to 1.
-        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl };
+        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl, axis: craft_behavior::Axis::X };
         let pick = along.pick(true);
         let thumbs_at = |pair: &Pair| {
             let (lower, upper) = placed(&scale, pair);
-            [lower, upper].map(|value| along.x(scale.position(value)))
+            [lower, upper].map(|value| along.at(scale.position(value)))
         };
         let press_at = |pair: &Pair, x: f32| pick.press(&thumbs_at(pair), x);
         // The ends a press gives: the thumb it moves, kept between the other thumb and the end of the range, or both
@@ -401,7 +406,7 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-            .map(|(key, value, end)| (key, Pos2::new(along.x(scale.position(value)), along.area.center().y), end.same().is_some()));
+            .map(|(key, value, end)| (key, Pos2::new(along.at(scale.position(value)), along.area.center().y), end.same().is_some()));
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;

@@ -108,6 +108,14 @@ pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, 
 pub use pages::Pages;
 pub use paint_ui::PaintUi;
 pub use props::{Common, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+
+impl Common {
+    /// The fill axis requested by the caller's sizing.
+    pub fn sizing_fill_axis(&self) -> Option<craft_behavior::Axis> {
+        matches!(self.sizing, Some(Sizing::FillWidth | Sizing::Fill)).then_some(craft_behavior::Axis::X)
+    }
+}
+
 #[doc(hidden)]
 pub use registry::{CollectionEntry, ContainerEntry, Exemption, LeafEntry, PatternKind, PatternProbe, Probe, Registration, ShowEntry};
 pub use sampler::{CanvasGesture, Sampler};
@@ -457,7 +465,7 @@ pub trait Component: Meta + Sized {
     /// before a count) or `Sizing::Fill` (which takes the height as well). A component that fills by what it is
     /// overrides it: a vertical rule fills its row's height.
     fn fills(&self) -> Option<craft_behavior::Axis> {
-        matches!(self.common(Internal::new()).sizing, Some(Sizing::FillWidth | Sizing::Fill)).then_some(craft_behavior::Axis::X)
+        self.common(Internal::new()).sizing_fill_axis()
     }
 
     /// Whether the content is made to be cut where it does not fit: an elided line or a path. In a row too short for
