@@ -460,6 +460,23 @@ fn rows_resize_from_their_height_and_video_rows_grow_upward() {
     assert!((got.last().map_or(0.0, |(_, height)| *height) - (v2.height() + RESIZE_TRAVEL)).abs() < SLACK, "{got:?} from {}", v2.height());
 }
 
+/// The bottom edge of the last audio row grabs from either side of its line: a press just below the row resizes it too.
+#[trial]
+fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
+    let heights_after = |at: fn(Rect) -> Pos2, by: f32| {
+        let mut panel = panel();
+        let a1 = panel.row("A1");
+        panel.fixture.drag_at(at(a1), Vec2::new(0.0, by));
+        let got = panel.heights();
+        (a1.height(), got.last().copied())
+    };
+    let (from, below) = heights_after(|row| Pos2::new(row.center().x, row.bottom() + 1.0), RESIZE_TRAVEL);
+    assert_eq!(below.map(|(track, _)| track), Some(A1), "a press below the line resizes the last audio row");
+    assert!(below.is_some_and(|(_, height)| height > from + SLACK), "dragging down from below the line makes it taller: {below:?} from {from}");
+    let (from, inside) = heights_after(|row| Pos2::new(row.center().x, row.bottom() - 1.0), -RESIZE_TRAVEL);
+    assert!(inside.is_some_and(|(_, height)| height < from - SLACK), "dragging up from inside the line makes it shorter: {inside:?} from {from}");
+}
+
 /// The distance a height edge is dragged in the resize trial.
 const RESIZE_TRAVEL: f32 = 10.0;
 

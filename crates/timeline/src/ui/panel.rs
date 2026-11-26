@@ -568,12 +568,16 @@ impl Outcome for LayerOutput {
     }
 }
 
-/// The empty part of the header column below the rows of a pane `pane` showed, `extent` wide; `None` when the rows
-/// fill the pane.
+/// The empty part of the header column of a pane `pane` showed, `extent` wide: below its rows, or above them where they
+/// sit against the bottom (the video pane), whichever is larger; `None` when the rows fill the pane.
 fn header_room(pane: Rect, shown: &[ShownRow<TrackId>], extent: f32) -> Option<Rect> {
-    let top = shown.iter().map(|row| row.rect.bottom()).fold(pane.top(), f32::max);
-    let room = Rect::from_min_max(Pos2::new(pane.left(), top), Pos2::new(pane.left() + extent, pane.bottom()));
-    room.is_positive().then_some(room)
+    let first_top = shown.iter().map(|row| row.rect.top()).fold(pane.bottom(), f32::min);
+    let last_bottom = shown.iter().map(|row| row.rect.bottom()).fold(pane.top(), f32::max);
+    let room = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(pane.left(), top), Pos2::new(pane.left() + extent, bottom));
+    [room(pane.top(), first_top), room(last_bottom, pane.bottom())]
+        .into_iter()
+        .filter(|room| room.is_positive())
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
 }
 
 /// What the panel keeps between passes, in its root container's slot.
