@@ -268,6 +268,8 @@ impl State {
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
             self.arrived = Some((self.frame, stop.key(), origin));
+            // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
+            self.own_arrival = matches!(origin, FocusOrigin::Request | FocusOrigin::Open).then(|| stop.key());
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);

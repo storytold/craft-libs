@@ -58,6 +58,8 @@ pub struct StyleCx<'a> {
     pub os: Os,
     /// Whether the window is active, so selection and focus looks dim in an inactive window.
     pub active: bool,
+    /// The inherited surface ink, for controls that read against their containing surface.
+    pub surface_ink: Ink,
     /// The key of everything above that the style cache depends on.
     pub key: EnvKey,
     /// The glyph role of the scope; the key folds it in when it is not `Control`.
@@ -165,6 +167,7 @@ impl<'a> StyleCx<'a> {
             scale,
             os,
             active,
+            surface_ink: Ink::default(),
             key,
             glyphs: GlyphRole::Control,
             host: None,
@@ -175,6 +178,12 @@ impl<'a> StyleCx<'a> {
             owner: None,
             measuring: None,
         }
+    }
+
+    /// Supplies the inherited surface ink and includes it in the style cache key.
+    pub fn surface_ink(self, ink: Ink) -> Self {
+        let key = self.key.folded(ink as u64);
+        StyleCx { surface_ink: ink, key, ..self }
     }
 
     /// The style context of the scope `env` describes, in the secondary variant: for code outside a style function

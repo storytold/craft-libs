@@ -135,7 +135,8 @@ impl PaintUi<'_> {
             env.active,
             env.key,
             env.line_ratio,
-        );
+        )
+        .surface_ink(env.ink);
         f(&cx)
     }
 
