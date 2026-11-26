@@ -1,4 +1,4 @@
-//! Transitions over cuts: [`TransitionSpans`], the one span part of [`ClipLane`](super::ClipLane) and
+//! Transitions over cuts: [`TransitionSpans`], the one span part of [`ClipLane`] and
 //! [`TransitionLane`], and the [`TransitionLane`] that shows one transition with the clips on both sides.
 
 #[cfg(feature = "suite")]
@@ -164,7 +164,7 @@ pub struct TransitionSpanEvents {
     pub context: Option<(u64, egui::Rect, Option<egui::Pos2>)>,
 }
 
-/// The one span part for [`ClipLane`](super::ClipLane) and [`TransitionLane`], drawn below the row's top inset: end
+/// The one span part for [`ClipLane`] and [`TransitionLane`], drawn below the row's top inset: end
 /// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`].
 pub struct TransitionSpans<'a> {
     transitions: &'a [TransitionInfo],

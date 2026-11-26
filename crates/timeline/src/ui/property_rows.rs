@@ -221,9 +221,9 @@ pub enum Cell {
     DetailLane,
 }
 
-/// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`](super::TimelineView): the `LIST`
+/// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`]: the `LIST`
 /// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
-/// [`KeyGroup`](super::KeyGroup) and the marquee is resolved after the rows.
+/// [`KeyGroup`] and the marquee is resolved after the rows.
 #[derive(craft_ui::contract::Pattern)]
 pub struct PropertyRows<'a> {
     label: Label,
@@ -334,10 +334,12 @@ impl<'a> PropertyRows<'a> {
                             None => lane_view,
                         };
                         let out = lane_view.show_at(ui, lane);
-                        if let Some(event) = &out.delta {
-                            write_drag(&mut key_drag, event, row.label.as_str());
+                        if row.enabled {
+                            if let Some(event) = &out.delta {
+                                write_drag(&mut key_drag, event, row.label.as_str());
+                            }
+                            gathered.take(out);
                         }
-                        gathered.take(out);
                     }
                 }
             });
