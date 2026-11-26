@@ -8,6 +8,7 @@ use crate::buttons::Button;
 use crate::contract::{Politeness, Show as _, clicked};
 use crate::display::{Shade, Text};
 use crate::primitives::IconSpec;
+use crate::runtime::commands::{CommandState, CommandStates};
 use crate::runtime::env::{Label, WindowKey};
 use crate::runtime::toast;
 use crate::testing::{Drive, StoryData, StoryOutput, stage, story};
@@ -75,6 +76,29 @@ fn notice_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// The command shown unavailable in the notice story.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
+#[command(prefix = "noticeStory", story)]
+#[non_exhaustive]
+pub(crate) enum NoticeStoryCommand {
+    /// Generates content for an open document.
+    #[command(label = "Generate")]
+    Generate,
+}
+
+fn notice_command_states(states: &mut CommandStates) {
+    states.set(NoticeStoryCommand::Generate, CommandState::new().enabled(false).hint("Open a document first"));
+}
+
+#[story(Notice<'static>, covers = [], drive = Drive::Never, commands = notice_command_states)]
+fn notice_command_action_disabled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Notice::new(Tone::Neutral, "Generate content for the document.")
+        .layout(NoticeLayout::Centred)
+        .action(NoticeAction::command(NoticeStoryCommand::Generate))
+        .show(ui)
+        .into()
+}
+
 /// An app's start screen: the brand title with its byline, a description, two actions, a drop hint and a footer.
 #[story(Notice<'static>, covers = [], drive = Drive::Never)]
 fn notice_brand(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -115,6 +139,23 @@ fn notice_center(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         let _ = center.post(&ctx, &warning.dismiss_key("profile-mismatch".to_owned()).sticky(), &[]);
         let error = PostedNotice::new("Couldn't save the document").lines(vec!["The disk is full.".to_owned()]).tone(Tone::Bad);
         let _ = center.post(&ctx, &error.sticky(), &[]);
+    }
+    let area = stage(ui);
+    ToastStack::show(ui, &window, area);
+    NoticeCenter::new().window(window).show(ui).into()
+}
+
+#[story(NoticeCenter, covers = [], drive = Drive::Never)]
+fn notice_center_keyed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let window = WindowKey::new("notice-center-keyed-story");
+    if toast::cards(&ctx, &window).is_empty() {
+        let notice = PostedNotice::new("Settings restored")
+            .action("Review")
+            .automation_key("settings.notice")
+            .action_key("review")
+            .sticky();
+        let _ = NoticeCenter::new().window(window.clone()).post(&ctx, &notice, &[]);
     }
     let area = stage(ui);
     ToastStack::show(ui, &window, area);

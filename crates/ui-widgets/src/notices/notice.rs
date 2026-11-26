@@ -16,6 +16,7 @@ use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, Proposal, Roving,
 use craft_i18n::Format;
 use craft_theme::{Rgba, Stateful, States, Variant, variant::Tone};
 use egui::{Align, Pos2, Rect, Response, Vec2};
+use std::sync::Arc;
 
 /// Where a notice sits and how much room it takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -63,7 +64,6 @@ pub struct NoticeAction {
     command: Option<CommandRef>,
     default: bool,
     /// The name of the action's part in the notice's automation key.
-    #[allow(dead_code)] // P3(panels-w4): pn.K18
     part: Option<&'static str>,
 }
 
@@ -82,7 +82,6 @@ impl NoticeAction {
     /// name.
     #[must_use]
     pub fn part(mut self, name: &'static str) -> Self {
-        // owed by panels-w4: pn.K18 (the pilot app batch calls it; the owning set keeps or replaces this body and keys the button)
         self.part = Some(name);
         self
     }
@@ -248,9 +247,16 @@ struct Placed {
     more: Option<Rect>,
     actions: Vec<Rect>,
     content: Vec<Rect>,
-    /// The actions' labels, with commands resolved.
-    labels: Vec<Label>,
+    /// The actions' resolved presentation and availability.
+    labels: Vec<ResolvedAction>,
     dismiss: Option<Rect>,
+}
+
+#[derive(Clone)]
+struct ResolvedAction {
+    label: Label,
+    enabled: bool,
+    hint: Option<Arc<str>>,
 }
 
 /// Sizes of the elements for one width.
@@ -361,12 +367,15 @@ impl<'a> Notice<'a> {
         }
     }
 
-    fn action_labels(&self, cx: &MeasureCx<'_, Self>) -> Vec<Label> {
+    fn action_labels(&self, cx: &MeasureCx<'_, Self>) -> Vec<ResolvedAction> {
         self.actions
             .iter()
             .map(|action| match &action.command {
-                Some(command) => cx.resolve_command(command.clone()).map_or(Label::Empty, |resolved| Label::from(resolved.label.clone())),
-                None => action.label.clone(),
+                Some(command) => cx.resolve_command(command.clone()).map_or(
+                    ResolvedAction { label: Label::Empty, enabled: false, hint: None },
+                    |resolved| ResolvedAction { label: Label::from(resolved.label.clone()), enabled: resolved.enabled, hint: resolved.hint.clone() },
+                ),
+                None => ResolvedAction { label: action.label.clone(), enabled: true, hint: None },
             })
             .collect()
     }
@@ -402,12 +411,11 @@ impl<'a> Notice<'a> {
     }
 
     /// The sizes of the actions' faces; a centred notice's buttons all take the widest one's width.
-    fn action_sizes(&self, cx: &MeasureCx<'_, Self>) -> Vec<Vec2> {
-        let labels = self.action_labels(cx);
+    fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction]) -> Vec<Vec2> {
         if self.row() && self.layout != NoticeLayout::Bar {
-            return labels.into_iter().map(|label| cx.face(Self::link(cx.style.message.role, label))).collect();
+            return labels.iter().map(|action| cx.face(Self::link(cx.style.message.role, action.label.clone()))).collect();
         }
-        let sizes: Vec<Vec2> = labels.into_iter().enumerate().map(|(at, label)| cx.face(Self::button(at, label))).collect();
+        let sizes: Vec<Vec2> = labels.iter().enumerate().map(|(at, action)| cx.face(Self::button(at, action.label.clone()))).collect();
         if self.layout == NoticeLayout::Bar {
             return sizes;
         }
@@ -416,13 +424,13 @@ impl<'a> Notice<'a> {
     }
 
     /// Sizes every element for `width`, which is infinite to find the natural width.
-    fn plan(&self, cx: &MeasureCx<'_, Self>, texts: &Texts<'_>, width: f32) -> Plan {
+    fn plan(&self, cx: &MeasureCx<'_, Self>, texts: &Texts<'_>, labels: &[ResolvedAction], width: f32) -> Plan {
         let gap = cx.gap();
         let words = cx.words::<NoticeWords>();
         let row = self.row();
         let icon = self.icon_spec().map(|_| cx.style.icon.side);
         let dismiss = (self.dismiss && row).then(|| cx.face(IconButton::new(IconId::new(DISMISS_ICON)).label(words.dismiss.clone())));
-        let actions = self.action_sizes(cx);
+        let actions = self.action_sizes(cx, labels);
         let icon_width = if row { icon.map_or(0.0, |side| side + gap) } else { 0.0 };
         let dismiss_width = dismiss.map_or(0.0, |size| size.x + gap);
         let actions_width = actions.iter().map(|size| size.x).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
@@ -614,8 +622,9 @@ impl Component for Notice<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.measure_content(cx);
+        let labels = self.action_labels(cx);
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
-        let natural = self.plan(cx, &texts, f32::INFINITY).needs;
+        let natural = self.plan(cx, &texts, &labels, f32::INFINITY).needs;
         let width = match (self.layout, cx.room) {
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
             // that hosts content (a progress bar) has no text width of its own and takes the card width.
@@ -631,7 +640,7 @@ impl Component for Notice<'_> {
             // the column's room: in a container that sets a line length, its paragraphs' wrap width.
             (_, None) => cx.column_room().map_or(natural, |column| natural.min(column)),
         };
-        Vec2::new(width, self.plan(cx, &texts, self.wrap_width(cx, width)).height)
+        Vec2::new(width, self.plan(cx, &texts, &labels, self.wrap_width(cx, width)).height)
     }
 
     fn sense(&self) -> Sense {
@@ -651,8 +660,9 @@ impl Component for Notice<'_> {
         } else {
             rect
         };
-        let plan = self.plan(cx, &texts, rect.width());
-        let mut placed = Placed { labels: self.action_labels(cx), ..Placed::default() };
+        let labels = self.action_labels(cx);
+        let plan = self.plan(cx, &texts, &labels, rect.width());
+        let mut placed = Placed { labels, ..Placed::default() };
         if self.row() {
             let stack = cx.style.stack;
             // Each item of the head line is centred on it.
@@ -775,9 +785,16 @@ impl Component for Notice<'_> {
         }
         let default = self.actions.iter().rposition(|action| action.default);
         for (at, rect) in placed.actions.iter().enumerate() {
-            let part = cx.part(ACTION.at(at as u64), *rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
-            if default == Some(at) {
-                part.default_stop();
+            let action = &placed.labels[at];
+            if action.enabled {
+                let part = cx.part(ACTION.at(at as u64), *rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+                if default == Some(at) {
+                    part.default_stop();
+                }
+            } else if let Some(hint) = &action.hint {
+                cx.part(ACTION.at(at as u64), *rect).tooltip(hint.to_string());
+            } else {
+                cx.part(ACTION.at(at as u64), *rect);
             }
         }
         if let Some(rect) = placed.dismiss {
@@ -804,6 +821,13 @@ impl Component for Notice<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if let Some(placed) = &self.placed {
+            for (at, (action, resolved)) in self.actions.iter().zip(&placed.labels).enumerate() {
+                let node = access.node(ACTION.at(at as u64), Role::BUTTON);
+                node.name = Name::Text(cx.env.resolve(&resolved.label).as_str().to_owned());
+                node.automation_key(&action.part.map_or_else(|| format!("action.{at}"), str::to_owned));
+            }
+        }
         match (self.announce, self.tone) {
             (None, _) => {
                 access.role(Role::LABEL);
@@ -838,12 +862,12 @@ impl Component for Notice<'_> {
         for (at, (item, rect)) in std::mem::take(&mut self.content).into_iter().zip(&placed.content).enumerate() {
             item.show(ui, (CONTENT, at), *rect);
         }
-        for (at, label) in placed.labels.iter().cloned().enumerate() {
+        for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
             if self.row() && self.layout != NoticeLayout::Bar {
-                ui.face(part, Self::link(cx.style.message.role, label));
+                ui.face(part, Self::link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
             } else {
-                ui.face(part, Self::button(at, label));
+                ui.face(part, Self::button(at, action.label.clone()).enabled(action.enabled));
             }
         }
         if placed.dismiss.is_some() {

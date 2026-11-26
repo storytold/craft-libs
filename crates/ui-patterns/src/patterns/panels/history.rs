@@ -366,6 +366,9 @@ impl<'a> HistoryPanel<'a> {
             let out = list.show_items(ui, &items, &mut |_, icx| {
                 let row = &rows[icx.at];
                 let mut item = ListRow::new(row.label.clone()).cells(icx.cells()).state(icx.row.clone());
+                if let Some(key) = &row.automation_key {
+                    item = item.automation_key(key.clone());
+                }
                 if let Some(icon) = row.icon.clone() {
                     item = item.icon(IconSpec::svg(icon));
                 }

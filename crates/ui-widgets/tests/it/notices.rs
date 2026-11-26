@@ -2,12 +2,68 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Politeness, Props as _, Show as _};
+use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft_ui::runtime::commands::{CommandState, Commands as _};
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "noticeTrial")]
+#[non_exhaustive]
+enum NoticeCommand {
+    #[command(label = "Generate")]
+    Generate,
+}
+
+#[trial]
+fn a_disabled_command_action_takes_no_press() {
+    const HINT: &str = "Open a document first";
+    let actions = Rc::new(Cell::new((0_usize, 0_usize)));
+    let fired = Rc::new(Cell::new(0_usize));
+    let (seen, commands) = (actions.clone(), fired.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().show(ui, |ui, cx| {
+            let out = Notice::new(Tone::Neutral, "Generate content")
+                .layout(NoticeLayout::Centred)
+                .automation_key("notice")
+                .action(NoticeAction::command(NoticeCommand::Generate).part("generate"))
+                .action(NoticeAction::new("Browse"))
+                .show(ui);
+            let (disabled, enabled) = seen.get();
+            seen.set((disabled + usize::from(out.action == Some(0)), enabled + usize::from(out.action == Some(1))));
+            while cx.take_command::<NoticeCommand>().is_some() {
+                commands.set(commands.get() + 1);
+            }
+        });
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the frame twice");
+        }
+    });
+    fixture.command_state(NoticeCommand::Generate, CommandState::new().enabled(false).hint(HINT));
+    fixture.settle();
+    let disabled = fixture.by_label("Generate").expect("the command action");
+    assert_eq!(fixture.tree().find_key("notice.generate"), vec![disabled.node]);
+    assert!(fixture.tree().is_disabled_key(disabled.node));
+    assert!(!fixture.tree().declares_key(disabled.node, Declared::Click));
+    fixture.frame(vec![pointer::moved(disabled.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == HINT), "the disabled reason is shown");
+    fixture.click(&disabled).settle();
+    fixture.key(egui::Key::Space, egui::Modifiers::NONE);
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(actions.get().0, 0, "the disabled action reports no press");
+    assert_eq!(fired.get(), 0, "the disabled command does not fire");
+    let enabled = fixture.by_label("Browse").expect("the enabled action");
+    assert_eq!(fixture.tree().find_key("notice.action.1"), vec![enabled.node]);
+    fixture.click(&enabled).settle();
+    assert_eq!(actions.get().1, 1, "the enabled neighbour reports its press once");
+}
 
 /// An announced notice is a live region whose name follows its message, so a message that changes while it shows is
 /// announced again.
