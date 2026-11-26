@@ -1303,6 +1303,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 // The pointer is over a row the move may not reach: the move's updates and drop are refused.
                 let mut move_refused = false;
+                if std::thread::current().name().is_some_and(|n| n.contains("existing_video_clip_drag_above_tracks_adds_a_track")) {
+                    eprintln!(
+                        "DIAG existing_video_clip_drag_above_tracks_adds_a_track: drag={:?} edits={:?} moving={:?}",
+                        reports.drag, edits, memory.moving
+                    );
+                }
                 if let Some((dragged, pointer)) = reports.drag {
                     let bounds = pane_rects
                         .iter()
