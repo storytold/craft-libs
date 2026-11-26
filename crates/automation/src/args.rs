@@ -20,7 +20,7 @@ use crate::security::AutomationError;
 
 #[cfg(test)]
 #[path = "args_tests.rs"]
-mod args_tests;
+pub(crate) mod args_tests;
 
 /// The exit status of a bad control configuration (usage errors, clap's convention).
 pub const USAGE_EXIT_CODE: i32 = 2;

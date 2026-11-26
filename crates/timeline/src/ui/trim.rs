@@ -7,7 +7,7 @@ use craft_behavior::{IconId, Metrics, PartKey, PointerButton, PressPhase, Sense}
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Name, Outcome, PaintUi, PartsCx, Pattern, Pointer as _, Props, Role, Show as _, ShowContainer as _,
+    Access, Common, Component, Cx, Name, Outcome, PaintUi, PartsCx, Pattern, Pointer as _, Props, Remember as _, Role, Show as _, ShowContainer as _,
     WordSetCx as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
@@ -228,11 +228,11 @@ impl<'a> TrimMonitor<'a> {
                 .enumerate()
                 {
                     Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                        for (part, text) in values {
-                            let is_shift = part == "outShift" || part == "inShift";
+                        for (part, text) in &values {
+                            let is_shift = *part == "outShift" || *part == "inShift";
                             let moving =
                                 side == TrimSide::Both || (index == 0 && side == TrimSide::Outgoing) || (index == 1 && side == TrimSide::Incoming);
-                            let mut value = Text::new(text);
+                            let mut value = Text::new(text.clone());
                             if is_shift {
                                 value = if moving { value.tone(tone) } else { value.shade(Shade::Muted) };
                             }

@@ -59,6 +59,8 @@ craft_ui::words! {
         parade: "scopes.parade" = "Parade";
         /// The description of a plot whose axis is in cd/m².
         nits_axis: "scopes.nitsAxis" = "HDR levels (cd/m²)";
+        /// The unit shown at the top of a plot whose axis is in cd/m² (production's axis caption).
+        nits_unit: "scopes.nitsUnit" = "cd/m²";
         /// The vectorscope's accessible name.
         vectorscope: "scopes.vectorscope" = "Vectorscope";
         /// The YUV vectorscope cell.

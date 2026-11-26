@@ -33,7 +33,7 @@ fn strip(ui: &mut Ui, label: &'static str, name: &'static str, kind: StripKind, 
                 Fader::new("Volume", Bind::given(0.0), -96.0..=12.0).show(ui);
             },
             move |ui| {
-                MeterBridge::new(channels).show(ui);
+                MeterBridge::new("Meters", channels).show(ui);
             },
         ))
         .value(|ui, _| {

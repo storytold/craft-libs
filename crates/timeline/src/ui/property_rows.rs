@@ -224,6 +224,7 @@ pub enum Cell {
 /// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`](super::TimelineView): the `LIST`
 /// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
 /// [`KeyGroup`](super::KeyGroup) and the marquee is resolved after the rows.
+#[derive(craft_ui::contract::Pattern)]
 pub struct PropertyRows<'a> {
     label: Label,
     rows: &'a [PropertyRowInfo<'a>],

@@ -96,21 +96,21 @@ impl<'a> ChannelStrip<'a> {
     pub fn show(mut self, ui: &mut Ui) -> Response {
         let name = self.name.clone();
         let label = self.label.clone();
-        let footer = move |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            if let Some(value) = self.value.as_mut() {
-                value(ui, cx);
-            }
-            Divider::horizontal().show(ui);
-            Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                Text::new(label.clone()).show(ui);
-                Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
-            });
-        };
         Row::new()
             .sizing(Sizing::FillHeight)
             .gap(Gap::None)
             .show(ui, |ui, _| {
-                Stack::new().label(self.label).sizing(Sizing::FillHeight).surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(
+                let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+                    if let Some(value) = self.value.as_mut() {
+                        value(ui, cx);
+                    }
+                    Divider::horizontal().show(ui);
+                    Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        Text::new(label.clone()).show(ui);
+                        Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
+                    });
+                };
+                Stack::new().label(self.label.clone()).sizing(Sizing::FillHeight).surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(
                     ui,
                     |ui, cx| {
                         if self.kind == StripKind::Track {
