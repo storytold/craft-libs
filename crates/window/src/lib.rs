@@ -51,6 +51,7 @@
 //!
 //! [`native_menu`] makes the platform's own menu bar (macOS, feature `appkit`) from a plain
 //! description of the menus and reports the chosen items by id. On other platforms it does nothing.
+//! [`color_panel`] manages sessions on the system colour panel where supported.
 //!
 //! # Window restore
 //!

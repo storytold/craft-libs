@@ -18,6 +18,102 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
+use craft_color_ui::ui::{PanelSession, SystemPanel};
+use craft_window::color_panel::SystemPanelState;
+
+struct ScriptedPanel(Rc<RefCell<Result<SystemPanelState, String>>>);
+
+impl PanelSession for ScriptedPanel {
+    fn poll(&self) -> Result<SystemPanelState, String> {
+        self.0.borrow().clone()
+    }
+    fn set(&self, _: [u8; 3]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[trial]
+fn a_hidden_system_panel_keeps_its_draft_until_the_session_ends() {
+    let reading = Rc::new(RefCell::new(Ok(SystemPanelState { color: Some([30, 60, 90]), open: true })));
+    let source = reading.clone();
+    let opens = Rc::new(std::cell::Cell::new(0));
+    let counted = opens.clone();
+    let slot = Rc::new(RefCell::new(SystemPanel::with(move |_| {
+        counted.set(counted.get() + 1);
+        Ok(Box::new(ScriptedPanel(source.clone())))
+    })));
+    let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+    let shown_value = value.clone();
+    let shown_slot = slot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown_value.borrow_mut();
+        let mut slot = shown_slot.borrow_mut();
+        let _ = ColorPicker::new("Color", Bind::bound(&mut *value)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs a second pass");
+        }
+    });
+    fixture.room(vec2(700.0, 500.0)).idle(2);
+    let button = fixture.by_label("Choose Color…").expect("the panel button");
+    fixture.click(&button).idle(1);
+    fixture.frame(vec![egui::Event::WindowFocused(false)]);
+    *reading.borrow_mut() = Ok(SystemPanelState { color: Some([30, 60, 90]), open: false });
+    fixture.idle(1);
+    assert_eq!(opens.get(), 1, "a click opens once even when the frame has two passes");
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[30, 60, 90]);
+    assert!(slot.borrow().is_open(), "a hidden panel with a draft stays owned");
+    fixture.frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.idle(1);
+    assert!(!slot.borrow().is_open(), "the end reading closes the session");
+}
+
+#[trial]
+fn a_failing_system_panel_falls_back_to_the_in_app_picker() {
+    for fail_open in [true, false] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut slot = SystemPanel::with(move |_| {
+            if fail_open { Err("Panel failed".into()) } else { Ok(Box::new(ScriptedPanel(Rc::new(RefCell::new(Err("Panel failed".into())))))) }
+        });
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut()))
+                .layout(ColorPickerLayout::SystemPanel)
+                .system_panel(&mut slot)
+                .show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        let button = fixture.by_label("Choose Color…").expect("the panel button");
+        fixture.click(&button).idle(2);
+        assert!(fixture.by_label("Panel failed").is_some(), "the failure is shown");
+        type_into(&mut fixture, "Hex color", "336699");
+        assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99], "the fallback remains editable");
+        assert!(fixture.by_label("Choose Color…").is_some(), "the fallback offers a retry");
+    }
+}
+
+#[trial]
+fn a_hex_field_keeps_a_partial_entry_and_the_last_colour() {
+    let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0).with_alpha(0.5))));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(vec2(700.0, 500.0)).idle(2);
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+    for digit in ["3", "3", "6", "6", "9"] {
+        fixture.type_text(digit);
+    }
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    assert_eq!(fixture.tree().value_of(field.node), Some("33669"), "the incomplete draft stays in the field");
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0, 0, 0]);
+    fixture.type_text("9");
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99]);
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99]);
+    assert_eq!(value.borrow().color.to_rgba().0[3], 128);
+}
+
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the picker shows a {label} field"));
     fixture.click(&field);

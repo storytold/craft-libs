@@ -12,22 +12,22 @@ pub trait PanelSession {
 
 impl PanelSession for ColorPanel {
     fn poll(&self) -> Result<SystemPanelState, String> {
-        todo!("pf.C10d")
+        ColorPanel::poll(self).map_err(|error| error.to_string())
     }
 
     fn set(&self, color: [u8; 3]) -> Result<(), String> {
-        let _ = color;
-        todo!("pf.C10d")
+        ColorPanel::set(self, color).map_err(|error| error.to_string())
     }
 }
 
 type Opener = Box<dyn FnMut([u8; 3]) -> Result<Box<dyn PanelSession>, String>>;
 
 /// The host-held session slot: the open panel, if any, and what opens one.
-#[allow(dead_code)] // P3(platform-w5): pf.C10d
 pub struct SystemPanel {
     open: Opener,
     session: Option<Box<dyn PanelSession>>,
+    pub(super) error: Option<String>,
+    pub(super) scripted: bool,
 }
 
 impl Default for SystemPanel {
@@ -39,39 +39,40 @@ impl Default for SystemPanel {
 impl SystemPanel {
     /// A slot whose sessions are the system's own `craft_window::color_panel` sessions.
     pub fn new() -> Self {
-        todo!("pf.C10d")
+        Self { open: Box::new(|color| craft_window::color_panel::open(color).map(|panel| Box::new(panel) as Box<dyn PanelSession>).map_err(|error| error.to_string())), session: None, error: None, scripted: false }
     }
 
     /// A slot that opens sessions through `open`, for a scripted stand-in.
     pub fn with(open: impl FnMut([u8; 3]) -> Result<Box<dyn PanelSession>, String> + 'static) -> Self {
-        SystemPanel { open: Box::new(open), session: None }
+        SystemPanel { open: Box::new(open), session: None, error: None, scripted: true }
     }
 
     /// Opens a session showing `color`.
     pub fn open(&mut self, color: [u8; 3]) -> Result<(), String> {
-        let _ = color;
-        todo!("pf.C10d")
+        match (self.open)(color) {
+            Ok(session) => { self.session = Some(session); self.error = None; Ok(()) }
+            Err(error) => { self.error = Some(error.clone()); Err(error) }
+        }
     }
 
     /// Shows `color` in the open session.
     pub fn set(&self, color: [u8; 3]) -> Result<(), String> {
-        let _ = color;
-        todo!("pf.C10d")
+        match &self.session { Some(session) => session.set(color), None => Ok(()) }
     }
 
     /// The open session's state: the colour the user chose and whether the panel is still open; `None` with no open
     /// session.
     pub fn poll(&self) -> Option<Result<SystemPanelState, String>> {
-        todo!("pf.C10d")
+        self.session.as_ref().map(|session| session.poll())
     }
 
     /// Whether a session is open.
     pub fn is_open(&self) -> bool {
-        todo!("pf.C10d")
+        self.session.is_some()
     }
 
     /// Ends the session, ordering the panel out.
     pub fn close(&mut self) {
-        todo!("pf.C10d")
+        self.session = None;
     }
 }

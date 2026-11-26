@@ -12,7 +12,8 @@ use egui::Ui;
 
 use super::channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
 use super::screen_pick::ScreenPickButton;
-use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor};
+use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, SystemPanel};
+use craft_window::color_panel::SystemPanelState;
 use crate::ui::{AreaMode, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerTab, ColorWarning, PickerLibrary, PickerSwatches};
 
 type StandardColors = (Vec<(Label, Srgba)>, Vec<(Label, Srgba)>);
@@ -111,6 +112,38 @@ fn with_readout(data: &mut StoryData, shown: ColorPickerOutput) -> StoryOutput {
 
 fn start() -> PickedColor {
     PickedColor::rgb(Srgba::rgb(0.2, 0.5, 0.8))
+}
+
+struct StoryPanel(std::cell::Cell<[u8; 3]>);
+
+impl PanelSession for StoryPanel {
+    fn poll(&self) -> Result<SystemPanelState, String> {
+        Ok(SystemPanelState { color: Some(self.0.get()), open: true })
+    }
+    fn set(&self, color: [u8; 3]) -> Result<(), String> {
+        self.0.set(color);
+        Ok(())
+    }
+}
+
+/// The system-panel row with a stand-in session.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_system_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut slot = data.note("panel", Some(SystemPanel::with(|color| Ok(Box::new(StoryPanel(std::cell::Cell::new(color))))))).take().unwrap_or_default();
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
+    *data.note("panel", None::<SystemPanel>) = Some(slot);
+    with_readout(data, shown)
+}
+
+/// The compact fallback after a panel error.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_system_panel_failed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut slot = SystemPanel::with(|_| Err("Panel unavailable".into()));
+    let _ = slot.open([0, 0, 0]);
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
+    with_readout(data, shown)
 }
 
 /// The compact popup's picker: the default models and the screen-pick button.

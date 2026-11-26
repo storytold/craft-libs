@@ -8,6 +8,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ScreenPickGesture};
 
@@ -40,6 +41,9 @@ struct Session {
 pub struct ColorPopover<'a> {
     label: Label,
     value: Bind<'a, PickedColor>,
+    /// A stable script name for the well.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
     setup: Option<Setup<'a>>,
     anchor: Option<(Response, Bind<'a, bool>)>,
 }
@@ -75,7 +79,7 @@ impl Outcome for ColorPopoverOutput {
 impl<'a> ColorPopover<'a> {
     /// A well named `label` (its accessible name, translated: "Fill colour") over `value`, opening a picker.
     pub fn new(label: impl Into<Label>, value: Bind<'a, PickedColor>) -> Self {
-        ColorPopover { label: label.into(), value, setup: None, anchor: None }
+        ColorPopover { label: label.into(), value, automation_key: None, setup: None, anchor: None }
     }
 
     /// Sets up the picker in the popover (alpha, eyedropper, constraint, models): `setup` gets the Compact picker the
@@ -94,14 +98,18 @@ impl<'a> ColorPopover<'a> {
 
     /// Shows the well and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ColorPopoverOutput {
-        let ColorPopover { label, mut value, setup, anchor } = self;
+        let ColorPopover { label, mut value, automation_key, setup, anchor } = self;
         if let Some((opener, mut open)) = anchor {
             let (events, screen_pick, shown) = popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed());
             return ColorPopoverOutput { response: opener, events, screen_pick, open: shown };
         }
         let shown = Stack::new().show(ui, |ui, cx| {
             let color = value.reborrow().read(cx).and_then(|held| held.same().map(|picked| picked.color)).unwrap_or(Srgba::rgb(0.0, 0.0, 0.0));
-            let well = Swatch::new(label.clone(), color).show(ui);
+            let mut well = Swatch::new(label.clone(), color);
+            if let Some(key) = &automation_key {
+                well = well.automation_key(key.clone());
+            }
+            let well = well.show(ui);
             let state = cx.memory::<Session>();
             if well.clicked {
                 state.open = !state.open;
