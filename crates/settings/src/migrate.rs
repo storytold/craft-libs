@@ -48,18 +48,18 @@ pub fn upgrade<T: Settings>(doc: &mut DocumentMut) -> Result<Upgrade, MigrateErr
     Ok(Upgrade::Migrated { from: file })
 }
 
-/// An older settings file an application used before `config.toml`.
+/// One import from the older settings files an application used before `config.toml`.
 ///
 /// The application parses it with its own code, so this crate needs no JSON or RON support.
-/// The file is read, never renamed or removed, so an older build keeps working after a rollback.
+/// The files are read, never renamed or removed, so an older build keeps working after a rollback.
 pub struct LegacyFile<T> {
     /// Where the old files live on this platform; the import applies when one of them reads.
     pub paths: Vec<PathBuf>,
-    /// Parses the file's bytes into the current settings type. The list names the values the
+    /// Parses one slot per path, in declaration order, into the current settings type. The list names the values the
     /// parse replaced with defaults (`section` holds the key path, e.g. `interface.uiScale`); the
     /// store reports them in [`LoadReport::section_errors`](crate::LoadReport::section_errors), the
-    /// same place a `config.toml` load puts its own. An `Err` means the file is unusable and the
-    /// next legacy file is tried.
+    /// same place a `config.toml` load puts its own. An `Err` means the import is unusable and the
+    /// next legacy import is tried.
     pub parse: ParseLegacy<T>,
 }
 
@@ -79,14 +79,39 @@ impl<T> std::fmt::Debug for LegacyFile<T> {
     }
 }
 
-/// Tries each legacy file in order, read through `files` (the store's, so a browser store reads its old
-/// localStorage item), and returns the first one that parses, with the values it reset and its path.
+/// Tries each legacy import in order through the store's `files`, using literal supplied paths
+/// (including browser keys). Every path keeps its slot, even on absence or read failure.
+/// Returns the first import that parses and has a successful read, with its section diagnostics
+/// and first readable path. Failed entries append diagnostics to `errors`, even if none imports.
+/// Legacy files are read, never renamed or removed.
 pub fn import_legacy<T>(files: &dyn SettingsFiles, legacy: &[LegacyFile<T>], errors: &mut Vec<SectionError>) -> Option<Imported<T>> {
-    let _ = errors; // P3(shell-w1): sh.F3
-    legacy.iter().find_map(|f| {
-        let path = f.paths.first()?; // P3(shell-w1): sh.F3
-        let text = files.read(path).ok()??; // P3(shell-w1): sh.F3
-        // P3(shell-w1): sh.F2
-        (f.parse)(&[Ok(Some(text.as_bytes()))]).ok().map(|(v, errors)| (v, errors, path.clone())) // P3(shell-w1): sh.F3
-    })
+    for entry in legacy {
+        let reads: Vec<_> = entry.paths.iter().map(|path| files.read_bytes(path)).collect();
+        if reads.iter().all(|read| matches!(read, Ok(None))) {
+            continue;
+        }
+        let inputs: Vec<LegacyInput<'_>> = reads.iter().map(|read| read.as_ref().map(|bytes| bytes.as_deref())).collect();
+        let first_read = reads.iter().position(|read| matches!(read, Ok(Some(_))));
+        match (entry.parse)(&inputs) {
+            Ok((value, sections)) => {
+                if let Some(index) = first_read {
+                    return Some((value, sections, entry.paths[index].clone()));
+                }
+                errors.extend(sections);
+            }
+            Err(message) => {
+                // A parser-wide failure has no section key; a readable or failed path
+                // identifies the import without attributing damage to an absent sibling.
+                if let Some(index) = first_read.or_else(|| reads.iter().position(Result::is_err)) {
+                    errors.push(SectionError { section: entry.paths[index].display().to_string(), message });
+                }
+            }
+        }
+        for (path, read) in entry.paths.iter().zip(&reads) {
+            if let Err(error) = read {
+                errors.push(SectionError { section: path.display().to_string(), message: error.to_string() });
+            }
+        }
+    }
+    None
 }

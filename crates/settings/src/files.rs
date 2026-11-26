@@ -19,13 +19,14 @@ use std::path::{Path, PathBuf};
 /// for the operations.
 pub trait SettingsFiles: Send + Sync {
     /// Reads raw bytes, preserving missing paths and I/O failures.
-    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        let _ = path;
-        todo!("sh.F17")
-    }
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
 
-    /// The file's text; `Ok(None)` when it doesn't exist.
-    fn read(&self, path: &Path) -> io::Result<Option<String>>;
+    /// The file's text; `Ok(None)` when it doesn't exist and `InvalidData` for invalid UTF-8.
+    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        self.read_bytes(path)?
+            .map(|bytes| String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)))
+            .transpose()
+    }
     /// Replaces the file atomically; a new file is owner-only.
     fn write(&self, path: &Path, text: &str) -> io::Result<()>;
     /// Renames a damaged file aside and returns the new path
@@ -58,13 +59,8 @@ pub struct DiskFiles;
 #[cfg(not(target_arch = "wasm32"))]
 impl SettingsFiles for DiskFiles {
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        let _ = path;
-        todo!("sh.F17")
-    }
-
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Ok(Some(text)),
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }

@@ -59,14 +59,9 @@ fn get(storage: &web_sys::Storage, key: &str) -> io::Result<Option<String>> {
 
 impl SettingsFiles for LocalStorageFiles {
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        let _ = path;
-        todo!("sh.F17")
-    }
-
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
         let text = get(&storage()?, &key(path))?;
         // An oversized item is ignored rather than reported as damaged: the next save replaces it.
-        Ok(text.filter(|text| text.len() <= self.cap))
+        Ok(text.filter(|text| text.len() <= self.cap).map(String::into_bytes))
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
