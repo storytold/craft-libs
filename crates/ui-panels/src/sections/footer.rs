@@ -484,7 +484,7 @@ impl FooterButton {
 
     /// The key part set with `key`, the button's identity for `Dialog::on_pick`; `None` for an unkeyed button.
     pub fn part(&self) -> Option<&str> {
-        todo!("pj.P34")
+        self.key.as_deref()
     }
 
     /// The meaning of the button.
@@ -516,9 +516,10 @@ impl FooterButton {
     /// The button's key is its `part` under its owner's key (`<owner>.<part>`); the caller names the part, never a full
     /// key. A literal part stays borrowed, a runtime id is owned.
     #[must_use]
-    pub fn key(self, part: impl Into<std::borrow::Cow<'static, str>>) -> Self {
-        let _ = part;
-        todo!("pj.P34")
+    pub fn key(mut self, part: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        // owed by project-w2: pj.P34 (the pilot app batch calls it; project-w2 keeps or replaces these bodies and keys the button)
+        self.key = Some(part.into());
+        self
     }
 
     /// The letter that activates the button while its dialog holds focus and no text part owns the keys. On Windows
