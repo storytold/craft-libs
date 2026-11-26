@@ -1051,13 +1051,16 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
     }
     if config.close_menu_items {
-        group.extend([command(DockCommands::ClosePanel), command(DockCommands::CloseGroup)]);
+        if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
+            group.push(command(DockCommands::ClosePanel));
+        }
+        group.push(command(DockCommands::CloseGroup));
     }
     if config.group_order_items && matches!(scene.layout.place(panel), Some(PanelPlace::Dock { .. })) {
         group.extend([command(DockCommands::ToggleMinimized), command(DockCommands::StepGroupUp), command(DockCommands::StepGroupDown)]);
     }
     group.push(command(DockCommands::FloatGroup));
-    if config.close_others_item {
+    if config.close_others_item && panels.show_dock_menu_command(panel, DockCommands::CloseOthers) {
         group.push(command(DockCommands::CloseOthers));
     }
     if config.maximize_item {

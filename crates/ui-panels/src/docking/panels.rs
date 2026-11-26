@@ -139,6 +139,12 @@ pub trait DockPanels<P> {
     fn panel_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }
+
+    /// Whether the dock includes a command in this panel's menu. A host that supplies its own
+    /// equivalent row can suppress the dock's row for that panel.
+    fn show_dock_menu_command(&self, _panel: &P, _command: super::DockCommands) -> bool {
+        true
+    }
 }
 
 /// Where the host's header items sit in a group's header.
