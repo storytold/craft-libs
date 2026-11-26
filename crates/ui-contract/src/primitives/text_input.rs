@@ -59,16 +59,16 @@ pub struct TextOptions {
     pub placeholder: Option<Label>,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
+    /// The maximum number of rows a growing field shows before scrolling.
+    pub max_lines: Option<usize>,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
     /// Characters show as dots.
     pub mask: bool,
     /// A parsable draft applies as typed whatever the codec says.
     pub live: bool,
-    /// Escape clears the text and commits the empty text while text shows, and goes on to the host once it is empty.
-    pub clear_on_escape: bool,
     /// Escape keeps the text: an open typing run commits once, editing ends by leaving focus, and the same Escape
-    /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `clear_on_escape`, and on a
+    /// goes on to the enclosing scope. A live filter keeps its query this way. Ignored with `EscapeRule::Clear`, and on a
     /// disabled or read-only part.
     pub keep_on_escape: bool,
     /// Monospace text.
@@ -161,10 +161,10 @@ impl Default for TextOptions {
         TextOptions {
             placeholder: None,
             lines: None,
+            max_lines: None,
             limit: None,
             mask: false,
             live: false,
-            clear_on_escape: false,
             keep_on_escape: false,
             mono: false,
             role: TypeRole::Body,
@@ -206,7 +206,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.lines.is_some_and(|lines| lines > 1)
+        self.lines.is_some_and(|lines| lines > 1) || self.max_lines.is_some_and(|lines| lines > 1)
     }
 }
 

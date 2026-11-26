@@ -7,7 +7,7 @@ use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{click, drag};
 use craft_ui::testing::{Frames, trial};
-use craft_ui::text::{NumberField, NumberPick};
+use craft_ui::text::{FieldLook, NumberField, NumberPick};
 use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -653,6 +653,55 @@ fn arrow_keys_step_from_a_typed_sum() {
     fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(10.0), "Arrow Down steps back");
     assert!(fixture.focused_stop().is_some_and(|(stop, _)| stop == id.get()), "the field keeps focus");
+
+    let mut rig = Rig::new(3.0, None);
+    rig.focus();
+    rig.key(Key::A, Modifiers::COMMAND);
+    rig.frame(vec![Event::Text("abc".into())]);
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(3.0), "an invalid draft cannot be stepped");
+    assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
+}
+
+#[trial]
+fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_enter() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(10.0)));
+    let rerun = Rc::new(Cell::new(false));
+    let (held, asks) = (value.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Size", Bind::bound(&mut now)).look(FieldLook::Inline).show(ui);
+        held.set(now);
+        if asks.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the step's frame runs twice");
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the inline field");
+    fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
+    let scrubbed = value.get().expect("a value");
+    assert!(scrubbed > 10.0, "a drag scrubs the idle field");
+    assert!(fixture.focused_stop().is_none(), "scrubbing does not enter edit");
+    let field = fixture.by_label("Size").expect("the scrubbed field");
+    fixture.advance(1.0).click(&field).settle();
+    fixture.type_text("2+3").settle();
+    assert_eq!(value.get(), Some(scrubbed), "typing replaces the selected value without applying the draft");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(5.0), "Enter applies the replacement");
+    rerun.set(true);
+    fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
+    assert_eq!(fixture.passes(), 2, "the step's frame ran twice");
+    rerun.set(false);
+    fixture.settle();
+    assert_eq!(value.get(), Some(6.0), "an arrow applies its step immediately");
+    fixture.type_text("7").settle();
+    assert_eq!(value.get(), Some(6.0), "a typed number waits for Enter");
+    fixture.type_text("+1").settle();
+    assert_eq!(value.get(), Some(6.0), "the typed sum waits for Enter");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(8.0), "typing replaced the selected stepped value");
 }
 
 /// A drag on the popup slider of a field whose app applies each update, as the Layers panel's Opacity does, runs each

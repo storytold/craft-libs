@@ -18,6 +18,167 @@ const SNAP: f32 = 0.5;
 /// The room a filling field is shown in.
 const ROOM: Vec2 = Vec2::new(320.0, 240.0);
 
+#[derive(Clone, Debug, Default, PartialEq, craft_ui::style::ComponentStyle)]
+struct DialogTrialStyle {
+    #[style(metrics)]
+    metrics: craft_behavior::Metrics,
+}
+
+#[derive(craft_ui::contract::Component)]
+#[component(overlay, sample = KeepingDialog::sample)]
+struct KeepingDialog {
+    #[common]
+    common: craft_ui::contract::Common,
+    text: Rc<RefCell<String>>,
+    open: bool,
+    keeps: bool,
+}
+
+impl KeepingDialog {
+    fn sample() -> Self {
+        Self { common: craft_ui::contract::Common::new(), text: Rc::new(RefCell::new(String::new())), open: false, keeps: false }
+    }
+}
+
+impl craft_ui::contract::Component for KeepingDialog {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::BUTTON;
+    type Style = DialogTrialStyle;
+    type Output = egui::Response;
+
+    fn style(cx: &craft_ui::style::StyleCx<'_>, _: KeepingDialogStyleKey) -> Self::Style {
+        let control = cx.control();
+        DialogTrialStyle { metrics: craft_behavior::Metrics::new().min_size(Vec2::new(control.field, control.height)) }
+    }
+
+    fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        cx.style.metrics.min_size
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::CLICK | craft_behavior::Sense::FOCUS
+    }
+
+    fn update(&mut self, cx: &mut craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::contract::Overlays as _;
+        let popup = cx.popup("dialog");
+        popup.trigger(craft_ui::contract::Trigger::Manual, cx);
+        if self.open {
+            popup.open(cx);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut craft_ui::contract::OverlayUi<'_>, cx: &mut craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::contract::Overlays as _;
+        let popup = cx.popup("dialog");
+        let text = &self.text;
+        let _ = ui.show(popup, craft_ui::contract::Overlay::dialog(), |ui, _| {
+            let mut value = text.borrow_mut();
+            let field = TextField::new("Name", Bind::bound(&mut *value));
+            if self.keeps {
+                field.escape_keeps().show(ui);
+            } else {
+                field.show(ui);
+            }
+        });
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> Self::Output {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_drag_into_a_select_on_focus_field_keeps_its_drag_selection() {
+    let text = Rc::new(RefCell::new("Lisbon Portugal Europe Atlantic Ocean".to_owned()));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("City", Bind::bound(&mut *shown.borrow_mut())).select_on_focus().show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("City").expect("the field").rect;
+    let from = field.center();
+    let to = egui::pos2(field.right() + 40.0, field.center().y);
+    fixture.drag_at(from, to - from).settle();
+    fixture.type_text("X").settle();
+    let result = text.borrow();
+    assert!(result.starts_with("Lisbon") && result.ends_with('X') && *result != "X", "typing replaced the drag selection: {result:?}");
+}
+
+#[trial]
+fn a_one_row_field_with_max_lines_grows_with_its_text_to_the_cap() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let rect = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, seen) = (text.clone(), rect.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(TextField::new("Notes", Bind::bound(&mut *shown.borrow_mut())).lines(1).max_lines(3).show(ui).response.rect);
+    });
+    fixture.settle();
+    let initial = rect.get().height();
+    fixture.key(Key::Tab, Modifiers::NONE).type_text("one");
+    fixture.key(Key::Enter, Modifiers::NONE).type_text("two").settle();
+    let grown = rect.get().height();
+    fixture.key(Key::Enter, Modifiers::NONE).type_text("three").settle();
+    let cap = rect.get().height();
+    fixture.key(Key::Enter, Modifiers::NONE).type_text("four").settle();
+    assert!(grown > initial && cap > grown);
+    assert!((rect.get().height() - cap).abs() <= SNAP);
+
+    let wrapped = Rc::new(RefCell::new(String::new()));
+    let wrapped_rect = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, seen) = (wrapped.clone(), wrapped_rect.clone());
+    let mut narrow = Fixture::new(move |ui| {
+        seen.set(TextField::new("Notes", Bind::bound(&mut *shown.borrow_mut())).lines(1).max_lines(3).show(ui).response.rect);
+    });
+    narrow.room(Vec2::new(140.0, 240.0)).settle();
+    let empty = wrapped_rect.get().height();
+    narrow.key(Key::Tab, Modifiers::NONE).type_text("A line of words long enough to wrap over several rows in this narrow field.").settle();
+    assert!(wrapped_rect.get().height() > empty, "wrapped text grows a one-row field");
+    assert!(wrapped_rect.get().height() <= cap + SNAP, "wrapping stays within the line cap");
+}
+
+#[trial]
+fn escape_keeps_the_typing_in_a_keeping_field() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *shown.borrow_mut())).escape_keeps().show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).type_text("draft").settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*text.borrow(), "draft", "Escape commits the draft");
+    assert!(fixture.focused_stop().is_none(), "Escape leaves the field");
+
+    let plain_text = Rc::new(RefCell::new(String::new()));
+    let plain_open = Rc::new(Cell::new(false));
+    let (shown, request) = (plain_text.clone(), plain_open.clone());
+    let mut plain = Fixture::new(move |ui| {
+        KeepingDialog { common: craft_ui::contract::Common::new(), text: shown.clone(), open: request.replace(false), keeps: false }.show(ui);
+    });
+    plain.settle();
+    plain_open.set(true);
+    plain.idle(30);
+    assert!(plain.by_label("Name").is_some(), "the plain dialog opened");
+    plain.key(Key::Escape, Modifiers::NONE).idle(30);
+    assert!(plain.by_label("Name").is_none(), "Escape closes the dialog with a plain field");
+
+    let text = Rc::new(RefCell::new(String::new()));
+    let open = Rc::new(Cell::new(false));
+    let (shown, request) = (text.clone(), open.clone());
+    let mut dialog = Fixture::new(move |ui| {
+        KeepingDialog { common: craft_ui::contract::Common::new(), text: shown.clone(), open: request.replace(false), keeps: true }.show(ui);
+    });
+    dialog.settle();
+    open.set(true);
+    dialog.idle(30);
+    assert!(dialog.by_label("Name").is_some(), "the dialog opened with its field");
+    assert!(dialog.focused_stop().is_some(), "the dialog focused its field");
+    dialog.type_text("dialog draft").settle();
+    dialog.key(Key::Escape, Modifiers::NONE).idle(30);
+    assert_eq!(*text.borrow(), "dialog draft", "the dialog's Escape keeps this field's typing");
+    assert!(dialog.by_label("Name").is_none(), "Escape closed the dialog and left the field");
+}
+
 /// Where a field's text is painted, found by a piece of it no label holds: the whole text, scrolled past the field's
 /// edges when it is taller.
 fn run_with(fixture: &Fixture, piece: &str) -> Rect {

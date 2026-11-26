@@ -32,14 +32,14 @@ use crate::contract::Bind;
 use crate::primitives::TextKey;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
-use craft_theme::{ControlSize, Stateful, States};
+use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
 use egui::Vec2;
 
 /// How a text-like field shows itself at rest.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FieldLook {
-    /// The field with its surface, as before.
+    /// A field with its surface.
     #[default]
     Framed,
     /// No field surface until the field is in edit; the value sits on the panel as text.
@@ -91,9 +91,21 @@ impl FieldStyle {
     /// The style for `look`: `Inline` makes the surface fill and edge transparent off focus and brings them back
     /// while the field has focus; `Framed` returns `self`. It sets no sizing.
     #[must_use]
-    pub fn look(self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
-        let _ = (self, cx, look);
-        todo!("wd.C2")
+    pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
+        if look == FieldLook::Inline {
+            let clear = cx.color(Rgba::TRANSPARENT);
+            let fill = &mut self.surface.fill;
+            fill.when.push((Flags::FOCUSED.into(), fill.off.rest));
+            fill.off.rest = clear;
+            fill.off.hover = clear;
+            fill.off.pressed = clear;
+            if let Some(border) = &mut self.surface.border {
+                border.off.rest = clear;
+                border.off.hover = clear;
+                border.off.pressed = clear;
+            }
+        }
+        self
     }
 
     /// The style of a field whose `measure` gives its whole width (its widest value or time): the look, padding and

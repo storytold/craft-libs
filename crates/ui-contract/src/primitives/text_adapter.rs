@@ -9,7 +9,7 @@ use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, 
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
 use crate::runtime::{commands, ime, wheel};
-use craft_behavior::{EditCommand, EditorInput, Intent, PartKey, TextPos};
+use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, PartKey, TextPos};
 use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui};
 use std::any::Any;
@@ -172,6 +172,8 @@ pub(crate) struct AdapterIn<'a> {
     pub caret_visible: bool,
     /// The width of the preedit underline.
     pub underline: f32,
+    /// Underline an inline scrub field while hovered or scrubbing, outside edit.
+    pub inline_underline: bool,
     pub now: f64,
     /// The app placed the caret this pass ([`place_caret`]): a multi-line part scrolls it into view.
     pub caret_placed: bool,
@@ -496,30 +498,32 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // the typing with it (Word, and the old apps). Outside dialogs Escape reverts the draft first. In any modal dialog
     // a draft leaves Escape to the dialog's Cancel, which discards it with the dialog's other edits. A field that keeps
     // its text on Escape takes every Escape while editable and hands it on after committing (`keep_on_escape`).
-    let keep_on_escape = input.options.keep_on_escape && !input.options.clear_on_escape && input.enabled && !input.read_only;
+    let clear = input.options.escape == EscapeRule::Clear;
+    let keep = input.options.escape == EscapeRule::Keep;
+    let keep_on_escape = input.options.keep_on_escape && !clear && input.enabled && !input.read_only;
     let closes_dialog = focused_before
         && !keep_on_escape
         && state.preedit.is_none()
-        && !input.options.clear_on_escape
+        && !clear
         && input.intents.untaken(&Intent::Cancel)
         && crate::runtime::focus::escape_closes_dialog(ctx);
     let dialog_escape = closes_dialog && state.draft.is_some();
     if dialog_escape {
         // The draft ends as for Escape (its typing is dropped), and the Escape stays for the dialog. A dialog that keeps
         // typing on Escape (`FocusPolicy::escape_keeps_typing`) commits the draft as leaving the field does.
-        state.end = Some(if crate::runtime::focus::escape_keeps_typing(ctx) { End::Blur } else { End::Escape });
+        state.end = Some(if keep || crate::runtime::focus::escape_keeps_typing(ctx) { End::Blur } else { End::Escape });
     }
     let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
     // in a dialog that Escape closes, the Escape stays the dialog's.
-    let leaves = !input.options.clear_on_escape && !closes_dialog && crate::runtime::env::Env::of(input.ui).escape_leaves_fields;
-    let takes_escape = keep_on_escape
-        || if input.options.clear_on_escape { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
-    let list_first = input.list_open && !input.options.clear_on_escape;
+    let leaves = !clear && !closes_dialog && (keep || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    let takes_escape =
+        keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
+    let list_first = input.list_open && !clear;
     if focused_before && takes_escape && !state.completions.open && !list_first && input.intents.take(Intent::Cancel) {
         // Escape over a composition alone ends the composition and leaves the text.
         if state.draft.is_some() || state.preedit.is_none() {
-            state.end = Some(End::Escape);
+            state.end = Some(if keep { End::Blur } else { End::Escape });
             if leaves {
                 crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
             }
@@ -573,6 +577,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         password: input.options.mask,
         hint: input.placeholder,
         mono: input.options.mono,
+        tabular: input.options.tabular,
+        inline_underline: input.inline_underline,
         role: input.options.role,
         ink: input.ink,
         filter,
@@ -710,6 +716,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             password: false,
             hint: None,
             mono: false,
+            tabular: false,
+            inline_underline: false,
             role: run.role,
             ink,
             filter: egui_focus::event_filter(keep, false),

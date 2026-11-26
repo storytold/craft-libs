@@ -19,6 +19,16 @@ const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 /// The range of the Invalid rows: the value 7 lies inside it.
 const COLUMNS: std::ops::RangeInclusive<f64> = 1.0..=12.0;
 
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Distance", data.bind("distance", Some(SIZE)))
+        .unit("px")
+        .look(crate::text::FieldLook::Inline)
+        .show(ui)
+        .edit
+        .into()
+}
+
 /// A row of the states story, in the group's form rows.
 fn row(label: &'static str) -> Field {
     Field::new(label).id_salt(label)

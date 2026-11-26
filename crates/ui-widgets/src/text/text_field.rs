@@ -82,8 +82,6 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// writes its offset back.
     #[prop]
     caret: Option<Bind<'a, usize>>,
-    /// The most lines a multi-line field grows to before its text scrolls inside it.
-    max_lines: Option<usize>,
     /// The width the field asks for, in characters ([`width_chars`](Self::width_chars)); `None` asks for the field
     /// length (`size.length.field`).
     #[style_key]
@@ -102,7 +100,7 @@ impl<'a> TextField<'a, PlainText> {
     #[must_use]
     pub fn keeps_on_escape(mut self) -> Self {
         self.options.keep_on_escape = true;
-        self.options.clear_on_escape = false;
+        self.options.escape = craft_behavior::EscapeRule::Restore;
         self
     }
 
@@ -117,7 +115,7 @@ impl<'a> TextField<'a, PlainText> {
     /// clears the text and commits it; Escape on an empty field goes on to the host.
     pub fn search(label: impl Into<Label>, value: Bind<'a, String>) -> Self {
         let mut field = TextField::new(label, value).leading(IconSpec::svg(IconId::new("search")));
-        field.options.clear_on_escape = true;
+        field.options.escape = craft_behavior::EscapeRule::Clear;
         field.search = true;
         field
     }
@@ -139,7 +137,6 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             arrow: false,
             drives: None,
             caret: None,
-            max_lines: None,
             width_chars: None,
             look: super::FieldLook::default(),
         }
@@ -216,7 +213,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
-    /// The field shows `lines` lines and wraps its text; 1 is a single-line field.
+    /// The field starts at `lines` rows. One row is single-line unless `max_lines` permits growth.
     #[must_use]
     pub fn lines(mut self, lines: usize) -> Self {
         self.options.lines = Some(lines);
@@ -227,14 +224,15 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     /// fewer lines than [`lines`](Self::lines) shows. A field sized `Sizing::Fill` takes its whole room instead.
     #[must_use]
     pub fn max_lines(mut self, lines: usize) -> Self {
-        self.max_lines = Some(lines.max(1));
+        self.options.max_lines = Some(lines.max(1));
         self
     }
 
     /// For a field whose host applies each change as typed: Escape keeps the text and leaves the field.
     #[must_use]
-    pub fn escape_keeps(self) -> Self {
-        todo!("pn.K17")
+    pub fn escape_keeps(mut self) -> Self {
+        self.options.escape = craft_behavior::EscapeRule::Keep;
+        self
     }
 
     /// The field asks for the width of `chars` characters instead of the field length (`size.length.field`): `chars`
@@ -372,7 +370,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
 
     /// The field's shortest width (`size.length.short`) is `measure`'s, so a content-sized field can go without it.
     fn style(cx: &crate::style::StyleCx<'_>, key: TextFieldStyleKey<C>) -> FieldStyle {
-        let mut style = FieldStyle::at(cx);
+        let mut style = FieldStyle::at(cx).look(cx, key.look);
         if let Some(chars) = key.width_chars {
             style = style.held_at(FieldStyle::chars_width(cx, chars));
         }
@@ -397,14 +395,15 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         // to `max_lines`; past that its text scrolls inside it (the text part is its scroll owner). The rows are the
         // field's own text wrapped as the editor wraps it, not the codec's width sample, which a plain field leaves
         // empty.
-        if let Some(lines) = self.options.lines.filter(|_| self.options.multiline()) {
+        if self.options.multiline() {
+            let lines = self.options.lines.unwrap_or(1);
             let line = self.line(cx);
             let height = |lines: usize| 2.0 * lines_inset(&cx.style.metrics, line) + line * lines as f32;
             let shown = cx.value().map(|value| self.codec.format(value)).unwrap_or_default();
             let tall = cx.layout(&self.run(shown).wrap(Wrap::Wrap)).size().y;
             let rows = if line > 0.0 { (tall / line).round() as usize } else { 1 };
             size.y = size.y.max(height(lines.max(rows)));
-            if let Some(most) = self.max_lines {
+            if let Some(most) = self.options.max_lines {
                 size.y = size.y.min(height(most.max(lines)));
             }
         }
@@ -459,7 +458,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 Some(Mixed::Same(at)) => Some(at),
                 _ => None,
             });
-            let options = TextOptions { mixed: value.is_none(), limit, caret, ..self.options.clone() };
+            let options = TextOptions { mixed: value.is_none(), limit, caret, inline: self.look == super::FieldLook::Inline, ..self.options.clone() };
             cx.text(text_part::<C::Value>(), placed.text, &self.codec, start, &options);
         }
     }

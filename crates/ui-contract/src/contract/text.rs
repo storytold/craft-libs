@@ -177,15 +177,12 @@ type Resolve<V> = Box<dyn FnOnce(&mut TextState, Option<&V>, bool, bool) -> Reso
 /// this pass: the option alone is not enough, since a part that went read-only or disabled mid-run takes Escape as a
 /// plain field does.
 fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: Rect, fallback: K::Value) -> Resolve<K::Value> {
-    let (live, limit, clear_on_escape) = (options.live, options.limit, options.clear_on_escape);
+    let (live, limit, escape) = (options.live, options.limit, options.escape);
     Box::new(move |state, value, commit_now, keep_on_escape| {
         let value = value.unwrap_or(&fallback);
-        let mut typing = TypingRun::new(codec).live(live);
+        let mut typing = TypingRun::new(codec).live(live).escape_rule(escape);
         if let Some(limit) = limit {
             typing = typing.limit(limit);
-        }
-        if clear_on_escape {
-            typing = typing.escape_rule(EscapeRule::Clear);
         }
         let started = state.start.as_ref().and_then(|start| start.downcast_ref::<K::Value>()).cloned();
         let mut run = EditRun::new(started.unwrap_or_else(|| value.clone()));
@@ -230,7 +227,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             }
             Some(End::Escape) => {
                 escaped = true;
-                if clear_on_escape && !run.is_open() {
+                if escape == EscapeRule::Clear && !run.is_open() {
                     let start = run.start.clone();
                     typing.open(&mut run, &start);
                 }
@@ -495,6 +492,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     if arrived_before {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
+    let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
     let out = adapter::run(
         state,
         adapter::AdapterIn {
@@ -520,6 +518,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             placeholder: decl.options.placeholder.as_ref().map(|label| label.as_str()),
             caret_visible,
             underline,
+            inline_underline,
             now,
             caret_placed,
         },
@@ -622,7 +621,7 @@ pub(crate) fn run<C: Component>(
             state.end = Some(End::Rewrite { refuses: false });
         }
     }
-    let keeps_escape = part.options.keep_on_escape && !part.options.clear_on_escape && !read_only && cx.core.resolved.enabled && part.options.enabled;
+    let keeps_escape = part.options.keep_on_escape && part.options.escape != EscapeRule::Clear && !read_only && cx.core.resolved.enabled && part.options.enabled;
     let resolved = resolve(&mut state, cx.value(), commit_now, keeps_escape);
     if resolved.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field
@@ -638,6 +637,18 @@ pub(crate) fn run<C: Component>(
         adapter::select(&ctx, widget, 0, len);
         crate::runtime::egui::repaint::request(&ctx);
     }
+    // The value step follows this text step, so select its displayed result on the next pass. The key reader sees
+    // only this pass's events: a second pass in the same frame does not schedule the selection again.
+    if part.options.inline
+        && part.options.steps_value
+        && out.focused
+        && !read_only
+        && !state.invalid
+        && crate::runtime::egui::input::step_key_pressed(&ctx)
+    {
+        state.select_all = true;
+        crate::runtime::egui::repaint::request(&ctx);
+    }
     if let Some(baseline) = out.baseline {
         cx.core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
@@ -646,7 +657,7 @@ pub(crate) fn run<C: Component>(
     cx.core.text_invalid = state.invalid;
     cx.core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
     cx.core.escape_to_list = state.completions.open || list_open;
-    if state.draft.is_some() || (part.options.clear_on_escape && !out.layout.full().is_empty()) || (keeps_escape && out.focused) {
+    if state.draft.is_some() || (part.options.escape == EscapeRule::Clear && !out.layout.full().is_empty()) || (keeps_escape && out.focused) {
         keys::hold_escape(&ctx, id);
     }
     let completions = state.completions.items.clone();

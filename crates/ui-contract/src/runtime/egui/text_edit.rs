@@ -24,6 +24,9 @@ pub(crate) struct Edit<'a> {
     pub password: bool,
     pub hint: Option<&'a str>,
     pub mono: bool,
+    pub tabular: bool,
+    /// Underline an inline scrub field while hovered or scrubbing, outside edit.
+    pub inline_underline: bool,
     pub role: TypeRole,
     pub ink: Color32,
     pub filter: EventFilter,
@@ -85,6 +88,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         password,
         hint,
         mono,
+        tabular,
+        inline_underline,
         role,
         ink,
         filter,
@@ -125,6 +130,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let mut job = LayoutJob::default();
         job.wrap.max_width = if multiline { wrap_width } else { f32::INFINITY };
         let mut plain = TextFormat::simple(font_id.clone(), ink);
+        if tabular {
+            plain.font_features = crate::style::text_measure::tabular_features();
+        }
         if let Some(size) = optical_size {
             plain.coords.push(*b"opsz", size);
         }
@@ -153,6 +161,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     } else {
         let probe = {
             let mut format = TextFormat::simple(font_id.clone(), ink);
+            if tabular {
+                format.font_features = crate::style::text_measure::tabular_features();
+            }
             if let Some(size) = optical_size {
                 format.coords.push(*b"opsz", size);
             }
@@ -243,6 +254,10 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    if inline_underline && !output.galley.rows.is_empty() {
+        let bounds = output.galley.rect.translate(output.galley_pos.to_vec2());
+        ui.painter().line_segment([bounds.left_bottom(), bounds.right_bottom()], egui::Stroke::new(tokens.stroke.thin, ink));
+    }
     // A multi-line text taller than its part scrolls inside it: the part is the view, and the text, which the clip
     // above cuts to the view, the content (S-L186: the text adapter owns the offset).
     if multiline && galley.is_none() && output.response.rect.height() > rect.height() {

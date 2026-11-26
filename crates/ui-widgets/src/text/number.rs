@@ -18,7 +18,7 @@ use crate::contract::{
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps};
 use craft_behavior::{
     Codec, ColumnKey, Granularity, HitLevel, HitPriority, HoldRepeat, Metrics, MoveMods, NavMove, NumberCodec, PartKey, PressPhase, Sense, ValueDrag,
@@ -390,7 +390,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// Reads the scope's look and precision and a length field's scale from stored to shown from the env. The status bar's zoom
     /// well keeps its own look.
     fn settle(&mut self, env: &EnvView<'_>) {
-        self.look = if self.status_zoom { NumberLook::Centred } else { env.get() };
+        self.look = if self.status_zoom {
+            NumberLook::Centred
+        } else if self.field_look == super::FieldLook::Inline {
+            NumberLook::Inline
+        } else {
+            env.get()
+        };
+        let centred = self.look == NumberLook::Centred;
+        self.options.centred = centred && !self.is_percent();
+        self.options.end_aligned = centred && self.is_percent();
+        self.options.mono = centred;
+        if !centred {
+            self.options.role = self.value_role();
+        }
+        let inline = self.field_look == super::FieldLook::Inline;
+        self.options.tabular = inline;
+        self.options.ink = inline.then_some(Ink::Accent);
+        self.options.inline = inline;
+        self.options.arrows_from_end = inline;
+        self.options.select_on_focus |= inline;
         self.precision = env.get();
         if let Some(lengths) = self.lengths {
             self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
@@ -687,7 +706,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     type Output = NumberOutput<V>;
 
     fn style(cx: &StyleCx<'_>, key: NumberFieldStyleKey<V>) -> NumberStyle {
-        let field = FieldStyle::at(cx);
+        let field = FieldStyle::at(cx).look(cx, key.field_look);
         let mut surface = field.surface.clone();
         if key.status_zoom {
             surface.kind = None;
@@ -729,7 +748,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // inside it. The inside label and the chevrons take their own room beside it, each as `place` gives it. The
         // field is never narrower than a cell, so a column of short fields ends at one edge. A content-sized field
         // takes its whole value and has no floor; in a column group its value area is the group's widest.
-        let content = content_sized(cx);
+        let content = content_sized(cx) || self.field_look == super::FieldLook::Inline;
         // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let shown = cx.value();
@@ -743,7 +762,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         } else {
             (codec.sample(shown.unwrap_or(&blank)), self.value_role())
         };
-        let mut text = cx.field_text(&TextRun::new(sample.as_ref()).role(role));
+        let span = Span::new(sample.as_ref());
+        let span = if self.options.tabular { span.tabular() } else { span };
+        let mut text = cx.field_text(&TextRun::spans(vec![span]).role(role));
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
@@ -771,7 +792,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.ruled(&cx.env, false, names).format(value);
-            cx.field_text(&TextRun::new(&text).role(self.value_role())).x
+            let span = Span::new(text.as_str());
+            let span = if self.options.tabular { span.tabular() } else { span };
+            cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if let Some((_, slot)) = self.leading_at(&placed, false) {
@@ -785,13 +808,6 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
         // run starts at the field's start.
-        let centred = self.look == NumberLook::Centred;
-        self.options.centred = centred && !self.is_percent();
-        self.options.end_aligned = centred && self.is_percent();
-        self.options.mono = centred;
-        if !centred {
-            self.options.role = self.value_role();
-        }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         let shown = cx.value();
         if self.options.placeholder.is_none() {
@@ -895,6 +911,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
         while let Some((mv, mods)) = cx.intents().take_move() {
+            if cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid) {
+                continue;
+            }
             let (notches, scale) = match mv {
                 NavMove::Up => (1, key_scale(mods, fine_shows)),
                 NavMove::Down => (-1, key_scale(mods, fine_shows)),

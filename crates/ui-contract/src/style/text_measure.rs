@@ -12,6 +12,10 @@ use egui::epaint::text::TextDirection;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, Context};
 
+pub(crate) fn tabular_features() -> egui::epaint::text::FontFeatures {
+    egui::epaint::text::FontFeatures::new([(*b"tnum", 1)])
+}
+
 /// The format of `span` in `role`: its font at the role's size (mono, semibold or italic as the span is), with the
 /// optical size axis where the face has one and tabular figures (`tnum`) for a tabular span. The span's text and
 /// colour flags are not read.
@@ -23,7 +27,7 @@ pub(crate) fn span_format(tokens: &UiTokens, fonts: StackFacts, role: TypeRole, 
         format.coords.push(*b"opsz", size);
     }
     if span.tabular {
-        format.font_features = egui::epaint::text::FontFeatures::new([(*b"tnum", 1)]);
+        format.font_features = tabular_features();
     }
     format
 }
