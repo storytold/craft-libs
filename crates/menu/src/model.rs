@@ -394,9 +394,10 @@ impl Item {
     }
 
     /// Mark the row with `color` in the in-window bar's mark column.
-    pub fn swatch(self, color: impl Into<Srgba>) -> Item {
-        let _ = (self, color);
-        todo!("sh.C13b")
+    pub fn swatch(mut self, color: impl Into<Srgba>) -> Item {
+        // owed by platform-w4: sh.C13b (the pilot app batch calls it; platform-w4 keeps or replaces this body)
+        self.swatch = Some(color.into());
+        self
     }
 
     /// Give the row an automation key in the in-window bar.
@@ -706,9 +707,10 @@ impl Row {
     }
 
     /// Mark the row with `color` in the in-window bar's mark column.
-    pub fn swatch(self, color: impl Into<Srgba>) -> Row {
-        let _ = (self, color);
-        todo!("sh.C13b")
+    pub fn swatch(mut self, color: impl Into<Srgba>) -> Row {
+        // owed by platform-w4: sh.C13b (the pilot app batch calls it; platform-w4 keeps or replaces this body)
+        self.swatch = Some(color.into());
+        self
     }
 
     /// Set the label's English name.
