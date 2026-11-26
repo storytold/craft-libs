@@ -11,7 +11,7 @@ use craft_timeline::ui::{
     DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerStrip, MarkerWords, RangeGrab, RulerLook,
     SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
-use craft_timeline::{FrameRate, Marker, MarkerId, Tick, TimeFormat, TimeRange, TimeView};
+use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::runtime::open::OpenRequest;
@@ -150,6 +150,8 @@ struct Setup {
     in_out: (Option<Tick>, Option<Tick>),
     work_area: Option<TimeRange>,
     playhead: Tick,
+    /// A time the scrub snaps to, with Snap on.
+    snap: Option<Tick>,
 }
 
 /// What the ruler reported, in the order of the passes.
@@ -176,7 +178,12 @@ fn ruler_with(setup: Setup) -> Ruler {
         let mut playhead = bound.borrow_mut();
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+            let mut targets = SnapTargets::new();
+            // the playhead is one of the app's targets, as the panel lists it
+            targets.push(*playhead);
+            targets.extend(setup.snap);
             let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(setup.look).in_out(setup.in_out);
+            let ruler = if setup.snap.is_some() { ruler.snap(Some(&targets)) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
                 None => ruler,
@@ -231,6 +238,23 @@ fn escape_during_a_scrub_gives_back_the_time_it_began_at() {
     assert_eq!(ruler.playhead(), began, "Escape gave back the time the scrub began at");
     ruler.fixture.release_at(from + vec2(100.0, 0.0));
     assert_eq!(ruler.playhead(), began, "the release after Escape scrubs nothing");
+}
+
+/// With Snap on, a scrub ends on a target it comes near, and moves freely where none is near, even with the
+/// playhead itself among the targets (it used to snap onto its own position and move only in jumps).
+#[trial]
+fn a_scrub_snaps_to_a_target_in_reach_and_moves_freely_away_from_it() {
+    let cut = secs(10.0);
+    let mut ruler = ruler_with(Setup { playhead: secs(5.0), snap: Some(cut), ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let from = ruler.at(secs(12.0), y);
+    ruler.fixture.drag_hold_at(from, ruler.at(cut, y) - from + vec2(3.0, 0.0));
+    ruler.fixture.release_at(ruler.at(cut, y) + vec2(3.0, 0.0));
+    assert_eq!(ruler.playhead(), cut, "a scrub that ends just past the target lands on it");
+    let from = ruler.at(secs(30.0), y);
+    ruler.fixture.drag_hold_at(from, vec2(-80.0, 0.0));
+    ruler.fixture.release_at(from + vec2(-80.0, 0.0));
+    assert!(ruler.playhead() < secs(30.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
 }
 
 /// A secondary click on the work-area bar reports the time under it for the ruler's menu, as one on the strip does; a
