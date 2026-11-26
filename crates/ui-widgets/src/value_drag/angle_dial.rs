@@ -122,7 +122,7 @@ pub struct AngleDial<'a> {
     drag: DialDrag,
     /// The range drawn as an arc of this sweep, in degrees, clockwise from 12 o’clock.
     /// The sweep uses clockwise orientation; pointing still follows `orientation`.
-    #[prop]
+    #[prop(quantity = "degrees")]
     sweep: Option<f64>,
     /// The value in the caller's words for assistive technology; without it the dial speaks degrees.
     #[prop(into)]

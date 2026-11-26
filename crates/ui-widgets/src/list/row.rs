@@ -501,7 +501,7 @@ pub struct ListRow<'a> {
     #[prop]
     pub(super) detail_tone: Tone,
     /// Scales the row thumbnail and the row's least height; 1 is the size without it.
-    #[prop]
+    #[prop(quantity = "scale factor")]
     pub(super) thumb_scale: f32,
     /// The type role of the leading text: `Caption` unless set.
     #[prop]
