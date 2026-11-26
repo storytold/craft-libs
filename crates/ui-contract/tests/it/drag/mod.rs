@@ -194,17 +194,33 @@ fn texts(shapes: &[Shape]) -> Vec<Rect> {
     shapes.iter().filter(|shape| matches!(shape, Shape::Text(_))).map(Shape::visual_bounding_rect).collect()
 }
 
-/// A drag that starts in one window and ends over a target in another: the session maps the pointer to desktop
-/// space, the other window's target takes the drop one frame after the release, and the source learns the
+/// A drag that starts in one window and ends over a target in another beside it: the session maps the pointer to
+/// desktop space, the other window's target takes the drop one frame after the release, and the source learns the
 /// operation in the frame after that.
 #[trial]
 fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
+    let seen = drag_to_other_window(Pos2::new(820.0, 100.0));
+    assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop once");
+    assert_eq!(seen.ended, vec![DropOperation::Move], "the source saw the operation once");
+}
+
+/// A window the source covers lies behind it, as the press brought the source to the front: its target takes no drop
+/// aimed at the source (a document window behind the main one took the main window's panel drops).
+#[trial]
+fn a_window_behind_the_source_takes_no_drop() {
+    let seen = drag_to_other_window(Pos2::new(100.0, 100.0));
+    assert!(seen.dropped.is_empty(), "the window behind the source took {:?}", seen.dropped);
+}
+
+/// What the targets saw of a drag from the chip of the source window (the root, 800 by 600 at the desktop's origin),
+/// released over the slot of an ordinary window whose top-left corner is at `other_at` on the desktop.
+fn drag_to_other_window(other_at: Pos2) -> Seen {
     let seen = RefCell::new(Seen::default());
     let windows = Windows::new();
     let other = ViewportId::from_hash_of("other");
     let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
     windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
-    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    windows.child_info(at(other_at, Vec2::new(400.0, 300.0)));
     let frame = |events: Vec<egui::Event>| {
         windows.frame(events, vec![], |ui| {
             Chip { common: Common::new(), seen: &seen, preview: DragPreview::Badge(Label::Static(BADGE)) }.id_salt("chip").show_at(ui, CHIP);
@@ -213,9 +229,9 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
             });
         });
     };
-    // The slot's centre in the other window is (250, 35); that window sits at (100, 100) on the desktop, so the
-    // source window's pointer is at (350, 135).
-    let over = Pos2::new(350.0, 135.0);
+    // The source window sits at the desktop's origin, so its pointer over the slot is the other window's corner plus
+    // the slot's centre in that window.
+    let over = other_at + SLOT.center().to_vec2();
     let from = CHIP.center();
     for _ in 0..2 {
         frame(vec![]);
@@ -231,9 +247,7 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     for _ in 0..3 {
         frame(vec![]);
     }
-    let seen = seen.borrow();
-    assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop once");
-    assert_eq!(seen.ended, vec![DropOperation::Move], "the source saw the operation once");
+    seen.into_inner()
 }
 
 /// Sb-9 (3): a drag out of an OS window whose window-wide target (a tab strip's tear-off) takes what no other target
