@@ -102,6 +102,10 @@ struct Seen {
 
 /// V2 over V1 over A1; alpha on V1 and beta on A1 (2 s to 6 s), gamma on V2 (9 s to 12 s).
 fn panel(locked: Vec<TrackId>, selection: Vec<ClipId>) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
+    panel_with_preview(locked, selection, false)
+}
+
+fn panel_with_preview(locked: Vec<TrackId>, selection: Vec<ClipId>, preview: bool) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
     let model = Rc::new(RefCell::new(Model {
         clips: vec![(ALPHA, V1, span(2.0, 6.0), "alpha"), (BETA, A1, span(2.0, 6.0), "beta"), (GAMMA, V2, span(9.0, 12.0), "gamma")],
         view: TimeView::new(Tick::ZERO, POINTS_PER_SECOND),
@@ -121,9 +125,19 @@ fn panel(locked: Vec<TrackId>, selection: Vec<ClipId>) -> (Fixture, Rc<RefCell<M
         let out = timeline.show(ui);
         for edit in &out.edits {
             match edit {
-                TimelineEdit::Select { change: SelectionChange::Set(clips), .. } => model.selection = clips.clone(),
+                TimelineEdit::Select { change: SelectionChange::Set(clips), .. } => {
+                    model.selection = clips.clone();
+                    if preview && clips.contains(&ALPHA) {
+                        model.selection.push(BETA);
+                    }
+                }
                 TimelineEdit::Select { change: SelectionChange::Clear, .. } => model.selection.clear(),
                 TimelineEdit::Divider(event) => seen.divider = event.value().copied().or(seen.divider),
+                TimelineEdit::Clip(EditEvent::Update { value: ClipEdit::Move { track_delta, .. }, .. }) if preview => {
+                    if let Some(clip) = model.clips.iter_mut().find(|clip| clip.0 == ALPHA) {
+                        clip.1 = if *track_delta == 1 { V2 } else { V1 };
+                    }
+                }
                 _ => {}
             }
         }
@@ -132,6 +146,31 @@ fn panel(locked: Vec<TrackId>, selection: Vec<ClipId>) -> (Fixture, Rc<RefCell<M
     fixture.room(vec2(900.0, 700.0));
     fixture.settle();
     (fixture, model, seen)
+}
+
+#[trial]
+fn a_move_continues_after_its_preview_changes_tracks() {
+    use craft_ui::testing::pointer::{press, release};
+    let (mut fixture, model, seen) = panel_with_preview(Vec::new(), Vec::new(), true);
+    let rows = rows(&fixture);
+    let start = clip_rect(&fixture, "alpha").center();
+    let middle = egui::pos2(start.x, rows[0].center().y);
+    let outside = egui::pos2(start.x, rows[0].top() - NEW_TRACK_REACH);
+    fixture.frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![moved(middle)]).idle(2);
+    assert_eq!(model.borrow().clips.iter().find(|clip| clip.0 == ALPHA).unwrap().1, V2, "the preview moved the clip to the other row");
+    fixture.frame(vec![moved(outside)]).idle(2);
+    assert!(
+        clip_events(&seen.borrow()).iter().any(|event| matches!(event, EditEvent::Update { value, .. } if track_fields(value) == Some((0, true)))),
+        "the move keeps reporting after the preview moved it"
+    );
+    fixture.frame(vec![release(outside)]).idle(2);
+    assert_eq!(committed(&seen.borrow()).map(|(_, new_track)| new_track), Some(true), "the move commits after leaving its original row");
+    assert!(
+        clip_events(&seen.borrow()).iter().any(
+            |event| matches!(event, EditEvent::Commit { after: ClipEdit::Move { clips, .. }, .. } if clips.contains(&ALPHA) && clips.contains(&BETA))
+        ),
+        "the move carries the host's linked selection"
+    );
 }
 
 /// The rects of the track rows by name: V2, V1, A1.

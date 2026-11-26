@@ -397,6 +397,7 @@ impl ClipLook {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ClipLaneEvents {
+    pub(super) move_start: Option<MoveStart>,
     /// A click's, a keyboard activation's or a drag start's selection change.
     pub select: Option<SelectionChange<ClipId>>,
     /// The linked partners stay out of the pick: Cmd/Ctrl on a click, Alt on a marquee.
@@ -473,7 +474,7 @@ impl Grab {
 }
 
 /// A primary press under way: kept from the press to the release.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Pressed {
     grab: Grab,
     /// The time under the pointer at the press.
@@ -488,11 +489,37 @@ struct Pressed {
 }
 
 /// A clip of the lane as it stood when the press began.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Held {
     id: ClipId,
     range: TimeRange,
     source: Option<TimeRange>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MoveStart {
+    pressed: Pressed,
+    pub origin: Pos2,
+    tool: TimelineTool,
+}
+
+impl MoveStart {
+    pub fn set_moving(&mut self, clips: &[ClipId]) {
+        self.pressed.moving = clips.to_vec();
+    }
+
+    pub fn edit(
+        &self,
+        axis: &TimeAxis,
+        lane: Rect,
+        look: &ClipLook,
+        snap: Option<&SnapTargets>,
+        x: f32,
+        mods: craft_keymap::Mods,
+    ) -> Option<(ClipEdit, Option<Tick>)> {
+        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap);
+        clip_lane.geometry(axis, lane, look).edit(&self.pressed, x, mods)
+    }
 }
 
 impl Default for Pressed {
@@ -983,6 +1010,9 @@ impl<'a> ClipLane<'a> {
         }
         match phase {
             PressPhase::DragStart { .. } => {
+                if matches!(rest, ClipEdit::Move { .. }) {
+                    events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool });
+                }
                 if let Grab::Body(clip) = pressed.grab
                     && !self.selection.contains(&clip)
                 {
