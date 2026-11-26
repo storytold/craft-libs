@@ -1487,11 +1487,8 @@ impl Lane<'_> {
     fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods) -> Option<(ClipEdit, Option<Tick>)> {
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
-        let diag = std::thread::current().name().and_then(|n| {
-            ["an_edge_dragged_past_the_media_stops_at_its_end"]
-                .into_iter()
-                .find(|t| n.contains(t))
-        });
+        let diag =
+            std::thread::current().name().and_then(|n| ["an_edge_dragged_past_the_media_stops_at_its_end"].into_iter().find(|t| n.contains(t)));
         if let Some(name) = diag {
             eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
         }
