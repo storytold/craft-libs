@@ -482,11 +482,22 @@ struct Pressed {
     moving: Vec<ClipId>,
     /// Linked partners trim along (false when Alt was held at the press).
     linked: bool,
+    /// The lane's clips as they stood at the press. The clips shown while the drag runs carry its preview, so a
+    /// limit measured from them would shrink as the drag went on.
+    held: Vec<Held>,
+}
+
+/// A clip of the lane as it stood when the press began.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    id: ClipId,
+    range: TimeRange,
+    source: Option<TimeRange>,
 }
 
 impl Default for Pressed {
     fn default() -> Self {
-        Pressed { grab: Grab::Empty, from: Tick::ZERO, moving: Vec::new(), linked: true }
+        Pressed { grab: Grab::Empty, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new() }
     }
 }
 
@@ -930,7 +941,8 @@ impl<'a> ClipLane<'a> {
                 Grab::Body(clip) => vec![clip],
                 _ => Vec::new(),
             };
-            *cx.press_slot::<Pressed>() = Some(Pressed { grab, from, moving, linked: !mods.alt });
+            let held = geometry.clips.iter().map(|info| Held { id: info.id, range: info.range, source: info.source }).collect();
+            *cx.press_slot::<Pressed>() = Some(Pressed { grab, from, moving, linked: !mods.alt, held });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
         let Some(rest) = geometry.rest(&pressed) else { return };
@@ -1470,6 +1482,15 @@ impl Lane<'_> {
             eprintln!("DIAG {name}: x {x} left {} from {:?} here {here:?} moved {moved:?} view {:?}", self.lane.left(), pressed.from, self.axis.view);
         }
         let frame = self.axis.frame();
+        // A clip as it stood at the press: the edit's deltas are from there, whatever the preview shows now.
+        let held = |id: ClipId| {
+            pressed
+                .held
+                .iter()
+                .find(|h| h.id == id)
+                .copied()
+                .or_else(|| self.info(id).map(|info| Held { id, range: info.range, source: info.source }))
+        };
         match pressed.grab {
             Grab::Empty => None,
             Grab::Track => {
@@ -1478,7 +1499,7 @@ impl Lane<'_> {
             }
             Grab::Body(clip) => match self.tool {
                 TimelineTool::Slip => {
-                    let info = self.info(clip)?;
+                    let info = held(clip)?;
                     let mut delta = -self.rate_snap(moved);
                     if let Some(source) = info.source {
                         delta = delta.clamp(info.range.end() - source.end(), info.range.start - source.start);
@@ -1487,7 +1508,7 @@ impl Lane<'_> {
                 }
                 TimelineTool::Slide => Some((ClipEdit::Slide { clip, delta: self.rate_snap(moved) }, None)),
                 tool if tool.moves() => {
-                    let dragged: Vec<_> = self.clips.iter().filter(|info| pressed.moving.contains(&info.id)).collect();
+                    let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
                     let raw = self.rate_snap(moved);
@@ -1506,7 +1527,7 @@ impl Lane<'_> {
                 _ => None,
             },
             Grab::Edge { clip, edge, kind: TrimKind::Roll, partner: Some(other) } => {
-                let (left, right) = if edge == ClipEdge::Out { (self.info(clip)?, self.info(other)?) } else { (self.info(other)?, self.info(clip)?) };
+                let (left, right) = if edge == ClipEdge::Out { (held(clip)?, held(other)?) } else { (held(other)?, held(clip)?) };
                 let cut = left.range.end();
                 let (target, hit) = self.snapped(self.rate_snap(cut + moved), &[left.id, right.id]);
                 let mut lowest = -(left.range.duration - frame);
@@ -1528,7 +1549,7 @@ impl Lane<'_> {
                 Some((ClipEdit::Roll { left: left.id, right: right.id, delta }, hit))
             }
             Grab::Edge { clip, edge, kind, .. } => {
-                let info = self.info(clip)?;
+                let info = held(clip)?;
                 let base = match edge {
                     ClipEdge::In => info.range.start,
                     ClipEdge::Out => info.range.end(),
