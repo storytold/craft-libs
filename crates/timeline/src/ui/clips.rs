@@ -671,6 +671,7 @@ impl<'a> ClipLane<'a> {
             tool: self.tool,
             snap: self.snap,
             tolerance: look.snap_reach,
+            name_band: look.name_band,
         }
     }
 
@@ -681,8 +682,12 @@ impl<'a> ClipLane<'a> {
             return geometry.track.map(|track| vec![(LineOwner::Track(track), info.clone(), geometry.lane)]).unwrap_or_default();
         }
         let Some(line_of) = self.clip_line else { return Vec::new() };
-        // A line measures its times from its band's left, so a clip's band is the lane's width over the clip's height.
-        let band = |body: Rect| Rect::from_x_y_ranges(geometry.lane.x_range(), body.y_range());
+        // A line measures its times from its band's left, so a clip's band is the lane's width over the clip's height
+        // under its name (the whole height on a body too short for both), so a press on the name is the clip's.
+        let band = |body: Rect| {
+            let top = if body.height() >= 2.0 * geometry.name_band { body.top() + geometry.name_band } else { body.top() };
+            Rect::from_min_max(pos2(geometry.lane.left(), top), pos2(geometry.lane.right(), body.bottom()))
+        };
         self.clips.iter().filter_map(|clip| Some((LineOwner::Clip(clip.id), line_of(clip.id)?, band(geometry.body(clip)?)))).collect()
     }
 
@@ -1299,6 +1304,8 @@ struct Lane<'a> {
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
     tolerance: f32,
+    /// The height of the band a clip's name takes at its top.
+    name_band: f32,
 }
 
 impl Lane<'_> {
