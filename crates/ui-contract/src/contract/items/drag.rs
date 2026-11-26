@@ -755,8 +755,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let phase = cx.core.press.phase;
         if props.reorder.is_some()
             && std::thread::current().name().is_some_and(|n| n.contains("a_tab_dragged"))
-            && matches!(phase, PressPhase::DragStart { .. } | PressPhase::Release { .. }) {
-            eprintln!("DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: reorder collection {phase:?} grabbed={}", self.drags.grabbed.is_some());
+            && matches!(phase, PressPhase::DragStart { .. } | PressPhase::Release { .. })
+        {
+            eprintln!(
+                "DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: reorder collection {phase:?} grabbed={}",
+                self.drags.grabbed.is_some()
+            );
         }
         if phase.is_press() && !matches!(phase, PressPhase::Cancel { .. }) {
             self.sweep_to(cx, layout, Placement { rect, offset, rtl }, phase);
