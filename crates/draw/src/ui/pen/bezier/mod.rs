@@ -1325,7 +1325,7 @@ impl Component for BezierOverlay<'_> {
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
             let part = if press { part.sense(PRESS) } else { part };
             let part = if keyboard {
-                part.focusable()
+                part.focusable().deletes()
             } else if press {
                 part.pointer_only("Page Down and Page Up pick the anchors, the arrows move them and Delete removes them")
             } else {

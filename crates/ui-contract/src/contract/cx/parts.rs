@@ -86,6 +86,7 @@ pub(crate) struct PartExtras {
     pub selected: bool,
     pub default_stop: bool,
     pub nudges: bool,
+    pub deletes: bool,
     pub toggles: Option<crate::contract::overlay::ToggleDecl>,
     /// A header part at the end edge: its stop registers after the header's children.
     pub after_header: bool,
@@ -165,6 +166,12 @@ impl PartBuilder<'_> {
     /// wherever it sits: in a collection item too.
     pub fn nudges(self) -> Self {
         self.declared.nudges = true;
+        self
+    }
+
+    /// The focused part takes Delete and Backspace as deletion intents.
+    pub fn deletes(self) -> Self {
+        self.declared.deletes = true;
         self
     }
 

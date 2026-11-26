@@ -818,7 +818,7 @@ impl Component for GraphEditor<'_> {
             Button::ALL.iter().map(|button| button.name(&words).to_owned()).collect()
         };
         for (at, _, cell) in Self::bar_cells(bar, cx.style) {
-            cx.part(BAR.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(Label::from(names[at].clone()));
+            cx.part(BAR.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().deletes().tooltip(Label::from(names[at].clone()));
         }
         cx.roving(Roving::new(NavShape::Flat));
     }

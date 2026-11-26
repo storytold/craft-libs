@@ -78,3 +78,59 @@ fn a_part_asked_for_in_the_pass_it_appears_takes_the_focus_not_a_sibling() {
     let middle: PartRef = CELL.at(1);
     assert_eq!(fixture.focused_stop(), Some((id, Some(middle))), "the cell asked for takes the focus, not the first cell");
 }
+
+/// A row can offer deletion on one part while leaving another part's Delete to its enclosing command scope.
+#[derive(craft_ui::contract::Component)]
+struct DeleteRow {
+    #[common]
+    common: Common,
+    deleted: Rc<Cell<bool>>,
+}
+
+impl Component for DeleteRow {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn keys(&self) -> KeyUse {
+        KeyUse::of(Input::Pointer).with_deletes()
+    }
+    fn style(_: &StyleCx<'_>, _: DeleteRowStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(150.0, 30.0)
+    }
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.part(CELL.at(0), rect).focusable();
+        cx.part(CELL.at(1), rect).focusable().deletes();
+    }
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.intents().take_exact(&craft_behavior::Intent::delete(true, craft_behavior::Granularity::Unit)) {
+            self.deleted.set(true);
+        }
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn delete_is_claimed_only_by_the_part_that_declares_it() {
+    let deleted = Rc::new(Cell::new(false));
+    let root = Rc::new(Cell::new(Id::NULL));
+    let (seen, flag) = (Rc::clone(&root), Rc::clone(&deleted));
+    let mut fixture = Fixture::new(move |ui| {
+        let response = DeleteRow { common: Common::new(), deleted: Rc::clone(&flag) }.label("Row").show(ui);
+        seen.set(response.id);
+    });
+    fixture.settle();
+    request(fixture.ctx(), FocusTarget::Part(root.get(), CELL.at(0)));
+    fixture.settle();
+    fixture.key(egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(!deleted.get(), "the undeclared part leaves Delete to the command scope");
+    request(fixture.ctx(), FocusTarget::Part(root.get(), CELL.at(1)));
+    fixture.settle();
+    fixture.key(egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(deleted.get(), "the declaring part receives Delete");
+}

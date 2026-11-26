@@ -325,7 +325,8 @@ impl<'a> ValueLine<'a> {
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(KEY_PRIORITY)
                 .cursor(CursorIcon::Move)
-                .focusable();
+                .focusable()
+                .deletes();
         }
     }
 
