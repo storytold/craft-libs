@@ -2232,10 +2232,13 @@ pub(crate) fn begin(ctx: &Context) {
                 .is_some_and(|chord| TypingRule::CommandKeysOnly.fires(chord, keys.keymap.platform()));
         shortcuts.typing && !shortcut.canvas && !command_key
     };
-    // A momentary or tool command's key stays down for its release, which the dispatcher reads; any other command's
-    // press leaves egui's input once it runs (`keys::withdraw_fired`).
-    let holds = |command: &CommandRef| {
-        with(ctx, |board| board.def(command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. })))
+    // Momentary and tool keys stay for their release. Edit keys remain available to host widgets that handle raw
+    // clipboard and editing shortcuts; framework text components take their own keys in the earlier routing step.
+    let keeps_press = |command: &CommandRef| {
+        with(ctx, |board| {
+            board.registry.edit_of(&command.id).is_some()
+                || board.def(command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. }))
+        })
     };
     let mut ran_presses: Vec<(usize, Option<craft_keymap::Key>)> = Vec::new();
     let (mut fired, mut dimmed) = (Vec::new(), Vec::new());
@@ -2268,7 +2271,7 @@ pub(crate) fn begin(ctx: &Context) {
                 let repeated = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place)));
                 if let Some(ran) = &repeated
                     && let Some(place) = shortcut.egui_press
-                    && !holds(&ran.command)
+                    && !keeps_press(&ran.command)
                 {
                     ran_presses.push((place, key));
                 }
@@ -2288,7 +2291,7 @@ pub(crate) fn begin(ctx: &Context) {
                         let ran = press(tap, key, time, Some(shortcut.place));
                         if let Some(ran) = &ran
                             && let Some(place) = shortcut.egui_press
-                            && !holds(&ran.command)
+                            && !keeps_press(&ran.command)
                         {
                             ran_presses.push((place, key));
                         }
