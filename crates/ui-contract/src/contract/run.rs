@@ -1067,9 +1067,10 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, e
     }
     // The node exists before any child `Ui` runs, so the children find their parent (12.2). A member has no egui
     // widget, so it first registers the `Ui` it sits in as its parent.
-    let node = create_node(&ctx, ui, id, member.is_some(), facts.role);
+    let role = facts.role.keyed(resolved.automation_key.is_some());
+    let node = create_node(&ctx, ui, id, member.is_some(), role);
     // A root with no node whose egui widget senses still gets a node from egui, with actions nobody writes.
-    if facts.role == Role::None && !root_sense.is_empty() {
+    if role == Role::None && !root_sense.is_empty() {
         access::hide(&ctx, id);
     }
     let session = member.filter(|_| e.keys().session);

@@ -109,7 +109,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     *core.value_text.borrow_mut() = value_text;
-    let role = access.role.unwrap_or(facts.role);
+    let role = access.role.unwrap_or(facts.role).keyed(core.resolved.automation_key.is_some());
     debug_assert!(access.role.is_none_or(|alt| facts.alt_roles.contains(&alt)), "`Access::role` picks one of `ALT_ROLES`");
     let flags = core.state.flags;
     let resolved = core.resolved;

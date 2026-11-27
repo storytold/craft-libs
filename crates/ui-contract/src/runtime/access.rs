@@ -84,6 +84,15 @@ pub enum Role {
 }
 
 impl Role {
+    /// The role a component of this role reports when it is `keyed` (has an automation key): a component with no node
+    /// gets a plain group node to carry the key, so no key is silently dropped.
+    pub(crate) const fn keyed(self, keyed: bool) -> Role {
+        match self {
+            Role::None if keyed => Role::GROUP,
+            role => role,
+        }
+    }
+
     /// The role of a message of `tone`: status for the neutral tones, alert for a warning or a failure.
     pub const fn of_tone(tone: Tone) -> Role {
         match tone {
