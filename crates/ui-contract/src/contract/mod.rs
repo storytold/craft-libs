@@ -847,6 +847,28 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         run::measure_container(self, ui, proposal, &mut body)
     }
 
+    /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
+    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`].
+    fn measure_with_env<R>(
+        &mut self,
+        ctx: &egui::Context,
+        env: &crate::runtime::env::Env,
+        proposal: Proposal,
+        mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    ) -> Vec2 {
+        let room = match proposal {
+            Proposal::Size(size) => size,
+            Proposal::Width(width) => Vec2::new(width, f32::INFINITY),
+            _ => Vec2::INFINITY,
+        };
+        let mut ui = Ui::new(
+            ctx.clone(),
+            egui::Id::unique("craft_ui::container_measure"),
+            egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)).sizing_pass().invisible(),
+        );
+        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body))
+    }
+
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
         run::show_container(&mut Some(self), ui, ShowAt::Flow, &mut body, Some(Box::new(tip)))

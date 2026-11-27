@@ -1136,6 +1136,28 @@ fn rename_input(
 /// each one it does not have.
 pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: f32) -> f32 {
     let rows = usize::from(rows);
+    match layout.nav() {
+        craft_behavior::NavShape::WrappedGrid { columns, .. } | craft_behavior::NavShape::BoundedGrid { columns, .. } => {
+            let count = rows.saturating_mul(columns.max(1)).min(len);
+            return if count == 0 { 0.0 } else { layout.rect(count - 1, ScrollPos::default()).bottom() };
+        }
+        craft_behavior::NavShape::RaggedGrid => {
+            let (mut at, mut shown, mut bottom) = (0, 0, 0.0_f32);
+            let mut index = 0;
+            while at < len && shown < rows {
+                let Some(count) = layout.row_len(index).filter(|count| *count > 0) else { break };
+                let end = at.saturating_add(count).min(len);
+                if let Some(first) = (at..end).find(|&at| layout.shown(at)) {
+                    bottom = bottom.max(layout.rect(first, ScrollPos::default()).bottom());
+                    shown += 1;
+                }
+                at = end;
+                index += 1;
+            }
+            return bottom;
+        }
+        _ => {}
+    }
     let laid = rows.min(len);
     let top = if len == 0 { 0.0 } else { layout.rect(0, ScrollPos::default()).min.y };
     let built = if laid == 0 { 0.0 } else { layout.rect(laid - 1, ScrollPos::default()).max.y - top };
