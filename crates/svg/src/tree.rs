@@ -199,7 +199,22 @@ impl Preflight<'_> {
     /// The root `<svg>`'s element children in document order (text and comments skipped): `class` attribute, byte
     /// span, and `shared` for `defs` and `style`.
     pub fn top_level_parts(&self) -> Vec<TopLevelPart<'_>> {
-        todo!("wg.F13")
+        self.xml
+            .root_element()
+            .children()
+            .filter(roxmltree::Node::is_element)
+            .map(|part| TopLevelPart {
+                class: part.attribute("class"),
+                span: part.range(),
+                shared: matches!(part.tag_name().name(), "defs" | "style"),
+                descendant_classes: part
+                    .descendants()
+                    .filter(|node| *node != part && node.is_element())
+                    .filter(|node| !node.ancestors().any(|ancestor| ancestor.is_element() && matches!(ancestor.tag_name().name(), "defs" | "style")))
+                    .filter_map(|node| node.attribute("class"))
+                    .collect(),
+            })
+            .collect()
     }
 
     /// The deepest stack of open source elements, before references are followed; a
