@@ -55,7 +55,7 @@ pub(super) fn named(pattern: &Label, row: &str) -> String {
 impl Component for ListRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
     const OVERLAYS: bool = false;
-    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION];
+    const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::None];
     type Style = ListRowStyle;
     type Output = RowOutput;
 
