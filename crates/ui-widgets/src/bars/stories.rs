@@ -1,13 +1,17 @@
 //! Stories of the bars.
 
-use super::{Bar, BarHome, BarItem, BarItems, BarKind, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
+use super::{
+    Bar, BarBackgroundPress, BarHome, BarItem, BarItems, BarKind, BarLook, BarTool, ItemDisplay, StatusItem, StatusMessage, StatusProgress,
+    StatusReadout, StatusValues,
+};
 use crate::buttons::{Button, Link};
 use crate::choice::{Checkbox, Segmented};
 use crate::contract::{Bind, Entry, Props as _};
 use crate::contract::{Show as _, ShowContainer as _};
-use crate::display::{Divider, Shade, Text};
+use crate::display::{Divider, Picture, PictureSize, Shade, Text};
 use crate::form::Field;
 use crate::layout_components::Row;
+use crate::list::{ThumbAspect, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::pickers::Select;
 use crate::runtime::commands::EditCommands;
@@ -45,6 +49,48 @@ fn bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             BarItems::new(items()).show(ui);
         })
         .into()
+}
+
+/// The pill scrim and its ghost members remain legible over both light and dark picture content.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn over_picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let stage = Picture::painter("Checker stage", ThumbAspect::new(16, 9), |cx, rect| cx.checker(rect))
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .show(ui)
+        .rect;
+    let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(stage));
+    Bar::new("Picture tools", BarKind::Tool)
+        .look(BarLook::OverPicture)
+        .show(&mut overlay, |ui, _| {
+            BarItems::new(items()).show(ui);
+        })
+        .into()
+}
+
+/// Empty bar space owns the press while the member still activates; the stage remains a separate target.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_background_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut stage_clicks = *data.value("stage clicks", 0usize);
+    let mut member_clicks = *data.value("member clicks", 0usize);
+    let stage = Picture::painter("Press stage", ThumbAspect::new(16, 9), |cx, rect| cx.checker(rect))
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .show(ui)
+        .rect;
+    if Button::new("Stage").show_at(ui, stage).clicked() {
+        stage_clicks += 1;
+    }
+    let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(stage));
+    let shown = Bar::new("Absorbing bar", BarKind::Tool)
+        .look(BarLook::OverPicture)
+        .background_press(BarBackgroundPress::Absorb)
+        .show(&mut overlay, |ui, _| {
+            if Button::new("Member").show(ui).clicked() {
+                member_clicks += 1;
+            }
+        });
+    *data.value("stage clicks", 0usize) = stage_clicks;
+    *data.value("member clicks", 0usize) = member_clicks;
+    StoryOutput::from(shown).readout(format!("Stage activations: {stage_clicks}; member activations: {member_clicks}"))
 }
 
 /// A bar made to wrap: its members continue on a new line in a narrow stage instead of scrolling.
