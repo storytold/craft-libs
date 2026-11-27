@@ -35,16 +35,7 @@ use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Flags, Rgba, Stateful, States};
 use egui::Vec2;
 
-/// How a text-like field shows itself at rest.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum FieldLook {
-    /// A field with its surface.
-    #[default]
-    Framed,
-    /// No field surface until the field is in edit; the value sits on the panel as text.
-    Inline,
-}
+pub use craft_ui_contract::style::FieldLook;
 
 /// The style of a text field: padding and minimum size from the control metrics, and the sizes of the adornments
 /// a field draws beside its text (`adorn::place`).

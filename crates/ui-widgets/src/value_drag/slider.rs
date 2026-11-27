@@ -184,7 +184,8 @@ impl<'a> Slider<'a> {
     }
 
     /// [`Slider::marks`] at the values, each with a caption centred under its mark and kept inside the slider. The
-    /// slider is taller by one caption line. The captions are drawing only: assistive technology gets the value.
+    /// slider is taller by one caption line, and at least as wide as the captions need to sit apart with a gap between
+    /// them. The captions are drawing only: assistive technology gets the value.
     pub fn marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
         self.marks.set_labelled(marks);
         self
@@ -275,7 +276,8 @@ impl Component for Slider<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
-        let along = if cx.proposal == Proposal::Min { 0.0 } else { cx.style.length };
+        let labels = if self.axis == Axis::X { self.marks.least_width(&self.track_scale()) } else { 0.0 };
+        let along = if cx.proposal == Proposal::Min { labels } else { cx.style.length.max(labels) };
         let across =
             cx.icon().max(if self.axis == Axis::X { cx.style.thumb.y } else { cx.style.thumb.x }) + self.marks.below(&cx.style.track, self.axis);
         if self.axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }

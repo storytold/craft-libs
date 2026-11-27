@@ -11,7 +11,7 @@ use crate::contract::{
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvView, Label};
-use crate::style::{ComponentStyle, IconLook, Insets, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Insets, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
 use craft_i18n::Format;
 use craft_theme::{Rgba, Stateful, States, Variant, variant::Tone};
@@ -146,6 +146,8 @@ pub struct NoticeStyle {
     surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The title's role and colour.
     #[style(text)]
     title: TextLook,
@@ -406,15 +408,16 @@ impl<'a> Notice<'a> {
         Button::new(label).variant(if at == 0 { Variant::PRIMARY } else { Variant::SECONDARY })
     }
 
-    /// The face of an inline or card notice's action.
-    fn link(role: TypeRole, label: Label) -> Link {
-        Link::new(label).role(role)
+    /// The face of an inline or card notice's action; a toast's reads in the card's text color.
+    fn link(&self, role: TypeRole, label: Label) -> Link {
+        let link = Link::new(label).role(role);
+        if self.layout == NoticeLayout::Toast { link.on_inverse() } else { link }
     }
 
     /// The sizes of the actions' faces; a centred notice's buttons all take the widest one's width.
     fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction]) -> Vec<Vec2> {
         if self.row() && self.layout != NoticeLayout::Bar {
-            return labels.iter().map(|action| cx.face(Self::link(cx.style.message.role, action.label.clone()))).collect();
+            return labels.iter().map(|action| cx.face(self.link(cx.style.message.role, action.label.clone()))).collect();
         }
         let sizes: Vec<Vec2> = labels.iter().enumerate().map(|(at, action)| cx.face(Self::button(at, action.label.clone()))).collect();
         if self.layout == NoticeLayout::Bar {
@@ -660,6 +663,7 @@ impl Component for Notice<'_> {
         NoticeStyle {
             surface,
             metrics: Metrics::new().padding(padding).gap(control.gap),
+            focus: cx.focus_look(),
             title,
             brand,
             byline,
@@ -872,7 +876,7 @@ impl Component for Notice<'_> {
         for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
             if self.row() && self.layout != NoticeLayout::Bar {
-                ui.face(part, Self::link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
+                ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
             } else {
                 ui.face(part, Self::button(at, action.label.clone()).enabled(action.enabled));
             }

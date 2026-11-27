@@ -16,6 +16,8 @@ craft_ui::words! {
         empty_page: "preferences.emptyPage" = "These settings aren't available yet.";
         apply: "preferences.apply" = "Apply";
         help: "preferences.help" = "Help";
+        prev: "preferences.prev" = "Prev";
+        next: "preferences.next" = "Next";
         reset_section: "preferences.resetSection" = "Reset Section";
         hex_label: "preferences.hexLabel" = "Hex color";
         default_hint: "preferences.defaultHint" = "Default";
