@@ -1,6 +1,6 @@
 //! Stories of `ResponsePlot`: a parametric equaliser's plot, a graphic equaliser's and a transfer plot.
 
-use super::{NODE, PlotAxis, PlotNode, ResponsePlot};
+use super::{NODE, PlotAxis, PlotCurve, PlotNode, ResponsePlot};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
@@ -41,13 +41,13 @@ fn response_parametric_eq(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             if FIXED.contains(&i) { node.fixed_y() } else { node }
         })
         .collect();
-    ResponsePlot::new("Parametric equaliser", PlotAxis::LogFrequency, -30.0..=30.0).y_step(12.0).curve(bump).nodes(nodes).show(ui).into()
+    ResponsePlot::new("Parametric equaliser", PlotAxis::LogFrequency, -30.0..=30.0).y_step(12.0).curve(PlotCurve::new(bump, 0)).nodes(nodes).show(ui).into()
 }
 
 /// The curve alone, over a plot of ±24 dB.
 #[story(ResponsePlot<'static>, covers = [], drive = Drive::Never)]
 fn response_graphic_eq(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
-    ResponsePlot::new("Graphic equaliser", PlotAxis::LogFrequency, -24.0..=24.0).y_step(12.0).curve(bump).show(ui).into()
+    ResponsePlot::new("Graphic equaliser", PlotAxis::LogFrequency, -24.0..=24.0).y_step(12.0).curve(PlotCurve::new(bump, 0)).show(ui).into()
 }
 
 /// The transfer plot of a compressor: a square over −60 to 0 dB on both axes, with its diagonal and corner captions.
@@ -61,7 +61,7 @@ fn response_transfer(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         .diagonal(true)
         .series(1)
         .corner_labels(("out".into(), "in".into()))
-        .curve(knee)
+        .curve(PlotCurve::new(knee, 0))
         .show(ui)
         .into()
 }

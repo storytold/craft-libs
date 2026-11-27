@@ -47,12 +47,15 @@ craft_ui::words! {
 }
 
 /// The curve of a plot: the y value at an x value, or `None` where it has none.
-pub struct PlotCurve<'a>(Box<dyn Fn(f64) -> Option<f64> + 'a>);
+pub struct PlotCurve<'a> {
+    curve: Box<dyn Fn(f64) -> Option<f64> + 'a>,
+    revision: u64,
+}
 
 impl<'a> PlotCurve<'a> {
-    /// The curve that samples `curve`.
-    pub fn new(curve: impl Fn(f64) -> Option<f64> + 'a) -> Self {
-        PlotCurve(Box::new(curve))
+    /// The curve and its revision, advanced whenever the sampled values change.
+    pub fn new(curve: impl Fn(f64) -> Option<f64> + 'a, revision: u64) -> Self {
+        Self { curve: Box::new(curve), revision }
     }
 }
 
@@ -98,7 +101,7 @@ pub struct ResponsePlot<'a> {
     #[prop]
     y_labels: bool,
     /// The curve, sampled per device column.
-    #[prop(func = "Fn(f64) -> Option<f64>")]
+    #[prop]
     curve: Option<PlotCurve<'a>>,
     /// The `data.series` entry (0 to 7) the curve paints with.
     #[prop]
@@ -330,7 +333,7 @@ impl ResponsePlot<'_> {
 
     /// The curve as runs of points, one per device pixel column, split where the curve has no value.
     fn curve_runs(&self, map: &Mapper, pixel: f32) -> Vec<Vec<Pos2>> {
-        let Some(PlotCurve(curve)) = &self.curve else { return Vec::new() };
+        let Some(curve) = &self.curve else { return Vec::new() };
         let width = map.area.width();
         if !(width > 0.0 && pixel > 0.0) {
             return Vec::new();
@@ -340,7 +343,7 @@ impl ResponsePlot<'_> {
         let mut run = Vec::new();
         for column in 0..columns {
             let x = map.area.left() + (column as f32 + 0.5) * width / columns as f32;
-            match curve(map.x_value(x)).filter(|y| y.is_finite()) {
+            match (curve.curve)(map.x_value(x)).filter(|y| y.is_finite()) {
                 Some(y) => run.push(pos2(x, map.y_at(y))),
                 None => {
                     if run.len() > 1 {
@@ -400,8 +403,14 @@ impl Component for ResponsePlot<'_> {
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
             self.paint_grid(&draw, cx, &map);
             let color = style.series[usize::from(self.series.min(7))];
-            for run in self.curve_runs(&map, draw.width(StrokeWidth::Hairline)) {
-                draw.stroke(&PaintShape::Path(run), StrokeWidth::Medium, color);
+            if let Some(curve) = &self.curve {
+                let pixel = draw.width(StrokeWidth::Hairline);
+                let x = map.x.range();
+                let key = (curve.revision, [map.area.min.x.to_bits(), map.area.min.y.to_bits(), map.area.max.x.to_bits(), map.area.max.y.to_bits(), pixel.to_bits()], [x.start().to_bits(), x.end().to_bits(), map.y.start().to_bits(), map.y.end().to_bits(), u64::from(matches!(map.x, PlotAxis::LogFrequency))]);
+                let runs = craft_ui::runtime::derived::derived(&cx.ctx, cx.id, &key, || self.curve_runs(&map, pixel));
+                for run in runs.iter() {
+                    draw.stroke(&PaintShape::Path(run.clone()), StrokeWidth::Medium, color);
+                }
             }
         }
         let ink = cx.resolve(&style.caption.color);

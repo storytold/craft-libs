@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use craft_audio::ui::response::{PlotAxis, PlotNode, ResponsePlot};
+use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -186,16 +186,18 @@ fn a_double_click_toggles_a_node_without_moving_it_and_the_wheel_over_it_counts_
 fn the_curve_is_sampled_once_per_device_pixel_column() {
     let calls = Rc::new(Cell::new(0_usize));
     let counted = calls.clone();
+    let revision = Rc::new(Cell::new(0_u64));
+    let shown_revision = revision.clone();
     let mut fixture = Fixture::new(move |ui| {
         let counted = counted.clone();
         let nodes = (0..3)
             .map(|i| PlotNode::new(format!("node{i}"), format!("Node {i}"), Bind::given(Mixed::each([200.0 * f64::from(i + 1), 0.0]))))
             .collect();
         let _ = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0)
-            .curve(move |_| {
+            .curve(PlotCurve::new(move |_| {
                 counted.set(counted.get() + 1);
                 Some(0.0)
-            })
+            }, shown_revision.get()))
             .nodes(nodes)
             .show(ui);
     });
@@ -213,4 +215,12 @@ fn the_curve_is_sampled_once_per_device_pixel_column() {
     calls.set(0);
     fixture.frame(Vec::new());
     assert_eq!(calls.get(), 0, "a settled plot replays its paint without sampling");
+    revision.set(1);
+    fixture.frame(Vec::new());
+    assert!(calls.get() > 0, "a changed revision resamples");
+    fixture.settle();
+    calls.set(0);
+    fixture.pixels_per_point(2.0);
+    fixture.frame(Vec::new());
+    assert!(calls.get() > 0, "a changed pixel scale resamples");
 }
