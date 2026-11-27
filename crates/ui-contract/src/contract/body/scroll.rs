@@ -86,6 +86,16 @@ pub(super) fn queued_jump(ctx: &Context, id: Id) -> Option<ScrollPos> {
     pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.iter().find(|(owner, ..)| *owner == id).map(|(_, offset, _)| *offset))
 }
 
+/// The scrolling body `owner`'s position, including a pending jump before its next layout pass. A body that has
+/// never shown reads zero. Reading the position consumes no input or jump, so repeated passes read the same state
+/// until a pass's own input or layout moves it.
+pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
+    queued_jump(ctx, owner).unwrap_or_else(|| {
+        let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll"));
+        ScrollPos { x: state.offset.0, y: state.offset.1 }
+    })
+}
+
 /// Queues `offset` for step 4 of the body `id`'s next pass, in place of one queued before, and repeats the pass to show
 /// it.
 pub(super) fn queue_jump(ctx: &Context, id: Id, offset: ScrollPos) {

@@ -152,6 +152,24 @@ fn number_field_step_arrows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("arrows", Some(SIZE))).step_arrows(StepArrows::Leading).show(ui).edit.into()
 }
 
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_step_arrows_trailing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberLook::Inline);
+        },
+        |ui| {
+            NumberField::new("Size", data.bind("trailing_arrows", Some(SIZE)))
+                .max_decimals(2)
+                .step_arrows(StepArrows::Trailing)
+                .show(ui)
+                .edit
+                .into()
+        },
+    )
+}
+
 /// Presses the up arrow and keeps it down, short of the repeat delay: one step, then the held arrow. The repeat is
 /// the step-arrow trial's: every repeated step is an edit of its own, and a drive ends its edit once.
 fn hold_up(fixture: &mut Fixture) {

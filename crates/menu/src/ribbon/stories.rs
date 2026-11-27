@@ -3,23 +3,48 @@
 use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button};
-use craft_ui::contract::{Bind, BodyCx, Show as _};
+use craft_ui::contract::{Bind, BodyCx, Show as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
 use craft_ui::runtime::env::{Direction, Env, with_env};
 use craft_ui::tabs::StripEnd;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::{Event, Modifiers, PointerButton, Ui};
 
-use super::{Ribbon, RibbonGroup, RibbonLook, RibbonMenuRequest, RibbonRow, RibbonTab};
+use super::{Ribbon, RibbonBody, RibbonGroup, RibbonLook, RibbonMenuRequest, RibbonRow, RibbonTab};
 
 #[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
-fn ribbon_card(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("rb.F1")
+fn ribbon_card(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ribbon_look(ui, data, RibbonLook::new(30, 17).row(22).body(RibbonBody::Card))
 }
 
 #[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
-fn ribbon_untitled(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("wg.F6")
+fn ribbon_untitled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ribbon_look(ui, data, RibbonLook::new(30, 17).row(22).one_line(8).untitled())
+}
+
+/// Two groups expose the surface and title options without changing the arrangement between themes.
+fn ribbon_look(ui: &mut Ui, data: &mut StoryData, look: RibbonLook) -> StoryOutput {
+    let shown = data.value("look_tab", 0_usize);
+    let tabs = [RibbonTab::new(0_usize, "Home")];
+    Stack::new()
+        .show(ui, |ui, _| {
+            let out = Ribbon::new("Ribbon", &tabs, Bind::given(*shown)).look(look).show(ui, |row, _| {
+                for (key, title) in ["Clipboard", "Paragraph"].into_iter().enumerate() {
+                    let group = RibbonGroup::new(key, title, IconId::new("list").into());
+                    let group = if key == 1 { group.launcher(CommandRef::new("ribbon.paragraph")) } else { group };
+                    row.group(group, |ui| {
+                        for label in BUTTONS {
+                            Button::new(label).icon(IconId::new("list")).arrangement(Arrangement::Stacked).show(ui);
+                        }
+                    });
+                }
+            });
+            if let Some(next) = out.shown {
+                *shown = next;
+            }
+        })
+        .into()
 }
 
 /// The group titles of each tab.
@@ -94,9 +119,8 @@ fn show(ui: &mut Ui, data: &mut StoryData, setup: Setup) -> StoryOutput {
         ribbon = ribbon.context_menu(&mut rows);
     }
     if setup.app_icons {
-        // P3(widgets-w2): rb.F2
         ribbon =
-            ribbon.look(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(super::RibbonBody::Band)).launcher_icon(IconId::new("chevron_down"));
+            ribbon.look(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(RibbonBody::Band)).launcher_icon(IconId::new("chevron_down"));
     }
     let direction = if setup.rtl { Direction::Rtl } else { Env::of(ui).direction };
     let out = with_env(

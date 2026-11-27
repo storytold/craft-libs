@@ -20,7 +20,8 @@ use super::{GroupLevel, RibbonLook, RibbonRow};
 
 craft_ui::words! {
     /// The words of a ribbon group.
-    struct GroupWords {
+    pub struct GroupWords {
+        /// The launcher name, qualified by its group's title.
         launcher: template "ribbon.launcher" = "{title} settings";
     }
 }
@@ -60,12 +61,26 @@ impl<'a> RibbonGroup<'a> {
     /// sits at the foot of the row.
     fn open(&self, ui: &mut Ui, add: &mut dyn FnMut(&mut Ui), room: &TitleRoom) {
         let line = if room.line.is_finite() { room.line.max(0.0) } else { 0.0 };
-        let side = if self.launcher.is_some() { line } else { 0.0 };
+        let side = match (self.launcher.is_some(), room.icons.untitled) {
+            (false, _) => 0.0,
+            (true, true) => room.launcher_side,
+            (true, false) => line,
+        };
         let mut title = Rect::NOTHING;
         let shown = Stack::new().gap(Gap::None).sizing(Sizing::FillHeight).show(ui, |ui, _| {
             // A look that sets the row height (`RibbonLook::row`) packs its columns as close as its rows: a tight gap
             // apart, as the old ribbon packed them.
             let columns = if room.icons.row > 0 { Gap::Tight } else { Gap::Row };
+            if room.icons.untitled {
+                Row::new().gap(Gap::None).sizing(Sizing::FillHeight).show(ui, |ui, _| {
+                    Row::new().gap(columns).sizing(Sizing::FillHeight).show(ui, |ui, _| add(ui));
+                    // The strip participates in measurement as well as placement, keeping full-height controls clear.
+                    if side > 0.0 {
+                        craft_ui::layout::place_in_flow(ui, Vec2::new(side, side));
+                    }
+                });
+                return;
+            }
             Row::new().gap(columns).show(ui, |ui, _| add(ui));
             // The room between the content and the title.
             Stack::new().sizing(Sizing::FillHeight).show(ui, |_, _| {});
@@ -85,15 +100,16 @@ impl<'a> RibbonGroup<'a> {
                 .rect;
         });
         let group = shown.output.rect;
-        // The dialog launcher: a square as high as the title line, at the group's end edge on that line, as the old
-        // ribbon placed it. It shows at its place, not in the flow, so it never makes its group's title line taller.
+        // The launcher shares the title metric without increasing the title line. Without titles, its reserved strip
+        // keeps the bottom square free of content.
         if let Some(command) = &self.launcher
             && group.is_finite()
-            && title.is_finite()
+            && (room.icons.untitled || title.is_finite())
         {
             let rtl = Env::of(ui).direction.is_rtl();
             let x = if rtl { group.min.x } else { group.max.x - side };
-            let at = Rect::from_min_size(Pos2::new(x, title.center().y - side / 2.0), Vec2::splat(side));
+            let y = if room.icons.untitled { group.max.y - side } else { title.center().y - side / 2.0 };
+            let at = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(side));
             let words = Env::of(ui).words::<GroupWords>();
             let name = words.launcher.fill(&[("title", self.title.as_str())]);
             // The launcher keeps the framework's glyph side: the ribbon's icon sides are its buttons', not this square's.
@@ -160,6 +176,8 @@ impl<'a> RibbonGroup<'a> {
 #[derive(Clone, Debug)]
 struct TitleRoom {
     line: f32,
+    /// The caption metric supplies the launcher square even without a title line.
+    launcher_side: f32,
     /// The icon sides the group's buttons take.
     icons: RibbonLook,
     /// The dialog launcher's icon (`Ribbon::launcher_icon`).
@@ -177,7 +195,7 @@ impl RibbonRow<'_> {
     pub fn group(&mut self, group: RibbonGroup<'_>, mut add: impl FnMut(&mut Ui)) -> &mut Self {
         let id = self.base.with(("ribbon.group", group.key));
         let mut shown = None;
-        let room = TitleRoom { line: self.title_line, icons: self.icons, launcher: self.launcher.clone() };
+        let room = TitleRoom { line: self.title_line, launcher_side: self.launcher_side, icons: self.icons, launcher: self.launcher.clone() };
         levelled_unit(self.ui, id, LEVELS.len(), |ui, at| {
             let level = LEVELS.get(at).copied().unwrap_or(GroupLevel::Collapsed);
             // A ribbon's controls take the ribbon's look: flat buttons, fields as long as the ribbon's.

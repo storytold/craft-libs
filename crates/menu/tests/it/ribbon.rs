@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, MotionMode};
 use craft_keymap::CommandRef;
+use craft_menu::ribbon::{GroupWords, RibbonLook, RibbonWords};
 use craft_menu::{GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan};
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
-use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
-use craft_ui::runtime::env::{Direction, Env};
+use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, trial};
@@ -372,6 +373,131 @@ fn a_groups_title_sits_under_its_body_and_the_group_ends_with_it() {
     {
         assert!(group.rect.bottom() <= foot + 2.0, "the group {:?} ends with its title (at {foot}), not further down the room", group.rect);
     }
+}
+
+/// Omitting painted titles frees their line while retaining group names. A launcher has its own end strip, so it
+/// cannot cover even the last full-height control, in either reading direction.
+#[trial]
+fn an_untitled_ribbon_draws_no_group_titles_and_keeps_their_names() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let untitled = Rc::new(Cell::new(false));
+        let flag = untitled.clone();
+        let title_line = Rc::new(Cell::new(0.0_f32));
+        let metric = title_line.clone();
+        let launcher_name = Rc::new(RefCell::new(Label::Empty));
+        let name = launcher_name.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let env = Env::of(ui);
+            metric.set(env.tokens.typography.caption.line_height);
+            *name.borrow_mut() = Label::from(env.words::<GroupWords>().launcher.fill(&[("title", "Launched")]));
+            let tabs = [RibbonTab::new(0_usize, "Home")];
+            let look = RibbonLook::new(30, 17).row(22);
+            let look = if flag.get() { look.untitled() } else { look };
+            Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+                row.group(RibbonGroup::new("plain", "Plain", IconId::new("list").into()), |ui| {
+                    Button::new("First action").show(ui);
+                });
+                row.group(RibbonGroup::new("launched", "Launched", IconId::new("list").into()).launcher(CommandRef::new("group.dialog")), |ui| {
+                    Button::new("Final action").sizing(Sizing::FillHeight).show(ui);
+                });
+            });
+        });
+        fixture.direction(direction).room(vec2(900.0, 700.0)).motion(MotionMode::Reduced).settle();
+        let titled = fixture.by_label("Plain").expect("the titled group").rect;
+        untitled.set(true);
+        fixture.settle();
+        let plain = fixture.by_label("Plain").expect("the untitled group retains its name").rect;
+        let group = fixture.by_label("Launched").expect("the launcher group retains its name").rect;
+        assert!(titled.height() > plain.height(), "omitting titles frees their line");
+        assert!(
+            (titled.height() - plain.height() - title_line.get()).abs() < 0.5,
+            "the freed height is the title line, rather than content height"
+        );
+        assert!(fixture.texts().iter().all(|run| run.text != "Plain" && run.text != "Launched"), "group titles are not painted");
+        let launcher = fixture.by_label(launcher_name.borrow().as_str()).expect("the named launcher").rect;
+        let control = fixture.by_label("Final action").expect("the final full-height control").rect;
+        assert!(group.contains_rect(launcher), "the launcher stays within the group");
+        assert!(control.height() > launcher.height(), "the final control occupies the content height");
+        let overlap = control.intersect(launcher);
+        assert!(overlap.width() <= 0.0 || overlap.height() <= 0.0, "the reserved strip prevents overlap");
+        assert!((launcher.bottom() - group.bottom()).abs() < 0.5, "the launcher sits at the foot");
+        if direction.is_rtl() {
+            assert!(launcher.right() <= control.left(), "the launcher strip is at the left under right-to-left");
+            assert!(launcher.center().x < group.center().x, "the launcher occupies the end corner");
+        } else {
+            assert!(launcher.left() >= control.right(), "the launcher strip follows the final control");
+            assert!(launcher.center().x > group.center().x, "the launcher occupies the end corner");
+        }
+    }
+}
+
+/// Each tab keeps its own offset, including while hidden. The query includes a pending chevron jump before
+/// layout applies it, and rerunning the input frame does not apply the click again.
+#[trial]
+fn a_tab_keeps_its_own_group_row_scroll_offset_when_it_is_picked_again() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Tab {
+        One,
+        Two,
+    }
+
+    let selected = Rc::new(Cell::new(Tab::One));
+    let shown = selected.clone();
+    let pending = Rc::new(Cell::new(0.0_f64));
+    let seen = pending.clone();
+    let rerun = Rc::new(Cell::new(false));
+    let discard = rerun.clone();
+    let forward_name = Rc::new(RefCell::new(Label::Empty));
+    let name = forward_name.clone();
+    let id = Id::new("ribbon.scroll_trial");
+    let mut fixture = Fixture::new(move |ui| {
+        if discard.take() {
+            ui.ctx().request_discard("the ribbon input frame runs twice");
+        }
+        *name.borrow_mut() = Env::of(ui).words::<RibbonWords>().scroll_right.clone();
+        let tab = shown.get();
+        let before = Ribbon::<Tab>::scroll_position(ui.ctx(), id, &tab);
+        let tabs = [RibbonTab::new(Tab::One, "One"), RibbonTab::new(Tab::Two, "Two")];
+        let out = Ribbon::new("Ribbon", &tabs, Bind::given(tab)).id(id).show(ui, |row, _| {
+            for (key, title) in ["First group", "Second group", "Third group", "Fourth group", "Fifth group", "Sixth group"].into_iter().enumerate() {
+                row.group(RibbonGroup::new(key, title, IconId::new("list").into()), |ui| {
+                    for label in WIDE {
+                        Button::new(label).arrangement(Arrangement::Stacked).show(ui);
+                    }
+                });
+            }
+        });
+        let after = Ribbon::<Tab>::scroll_position(ui.ctx(), id, &tab);
+        seen.set(seen.get().max(after.x - before.x));
+        if let Some(next) = out.shown {
+            shown.set(next);
+        }
+    });
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), craft_behavior::ScrollPos::default(), "an unshown row has no offset");
+    fixture.room(vec2(300.0, 300.0)).motion(MotionMode::Reduced).settle();
+    let start = fixture.by_label("First group").expect("the first tab's first group").rect.left();
+    let zero = Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One);
+    let forward = fixture.by_label(forward_name.borrow().as_str()).expect("overflow exposes the forward chevron");
+    rerun.set(true);
+    fixture.click(&forward).settle();
+    let scrolled = fixture.by_label("First group").expect("the scrolled first group").rect.left();
+    let offset = Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One);
+    assert!(scrolled < start, "the chevron moves the first row");
+    assert!(offset.x > zero.x, "the query follows the actual scroll state");
+    assert!(pending.get() > 0.0, "the query includes a jump before the next pass places the row");
+
+    let second = fixture.by_label("Two").expect("the second tab");
+    fixture.click(&second).settle();
+    let second_start = fixture.by_label("First group").expect("the second tab's first group").rect.left();
+    assert!((second_start - start).abs() < 0.5, "the second tab starts independently of the first");
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::Two), zero, "the second tab owns an untouched offset");
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), offset, "the query retains a hidden tab's offset");
+
+    let first = fixture.by_label("One").expect("the first tab");
+    fixture.click(&first).settle();
+    let restored = fixture.by_label("First group").expect("the restored first group").rect.left();
+    assert!((restored - scrolled).abs() < 0.5, "returning to the first tab restores its position");
+    assert_eq!(Ribbon::<Tab>::scroll_position(fixture.ctx(), id, &Tab::One), offset, "the query follows the restored tab");
 }
 
 /// Presses and releases the secondary button at `at`, a frame each.
