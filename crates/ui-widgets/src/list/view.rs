@@ -117,6 +117,14 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
+    /// Binds the keyboard lead (the opt-in collection lead input, L-60).
+    // P3(panels-w12): owed by panels-w12. Until it lands the binding is ignored and the list keeps its own lead,
+    // the behaviour before the input existed.
+    pub fn keyboard_lead(self, lead: Bind<'_, Option<K>>) -> Self {
+        let _ = lead;
+        self
+    }
+
     /// A list named `label`, with multiple selection.
     pub fn new(label: impl Into<Label>) -> Self {
         List {
