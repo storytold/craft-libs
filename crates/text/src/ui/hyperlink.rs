@@ -322,6 +322,7 @@ const REMOVE: usize = 2;
 /// - Keys: Enter is OK unless a field owns it, Escape is Cancel. Remove Link shows while a link is edited.
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::Pattern)]
 pub struct HyperlinkDialog {
+    key: Option<String>,
     given: Given,
     form: Form,
     open: bool,
@@ -393,11 +394,19 @@ impl HyperlinkParts {
 }
 
 impl HyperlinkDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// The dialog over what the selection holds; `text` is the selected text shown in Text to display (`None` hides
     /// the field: a shape's click action).
     pub fn new(current: CurrentLink, text: Option<String>) -> Self {
         let form = Form::of(&current, text.as_deref());
         HyperlinkDialog {
+            key: None,
             given: Given { current, text, groups: Vec::new(), highlight: false, seed: form.clone() },
             form,
             open: true,
@@ -431,7 +440,7 @@ impl HyperlinkDialog {
 
     /// Shows the dialog.
     pub fn show(&mut self, ui: &mut Ui) -> HyperlinkOutput {
-        let HyperlinkDialog { given, form, open, parts, hold, held } = self;
+        let HyperlinkDialog { given, form, open, parts, hold, held, .. } = self;
         let env = Env::of(ui);
         let words = env.words::<HyperlinkWords>();
         let common = env.words::<CommonWords>();
@@ -669,6 +678,10 @@ impl HyperlinkDialog {
 
 impl StackDialog for HyperlinkDialog {
     type Result = HyperlinkAnswer;
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     /// The dialog's visible fields for automation.
     fn json_fields(&self) -> Option<serde_json::Value> {

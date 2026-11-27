@@ -261,6 +261,7 @@ struct FindFields {
 ///   ("All done. We made 3 replacements.").
 #[derive(Debug, craft_ui::contract::Pattern)]
 pub struct FindReplaceDialog {
+    key: Option<String>,
     query: String,
     with: String,
     options: FindOptions,
@@ -286,9 +287,17 @@ pub struct FindReplaceDialog {
 }
 
 impl FindReplaceDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// A dialog opened on `tab` with `query` in Find what.
     pub fn new(query: impl Into<String>, tab: FindTab) -> Self {
         FindReplaceDialog {
+            key: None,
             query: query.into(),
             with: String::new(),
             options: FindOptions::default(),
@@ -432,6 +441,10 @@ impl FindReplaceDialog {
 
 impl StackDialog for FindReplaceDialog {
     type Result = ();
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     fn id(&self) -> DialogId {
         dialog_id("find-replace")
