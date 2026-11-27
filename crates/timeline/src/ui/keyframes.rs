@@ -651,12 +651,13 @@ pub struct KeyframeNavigator {
     has_previous: bool,
     has_next: bool,
     at_key: bool,
+    key: Option<Arc<str>>,
 }
 
 impl KeyframeNavigator {
     /// A navigator named `label`. `has_previous` / `has_next`: a key before / after the playhead; `at_key`: one at it.
     pub fn new(label: impl Into<Label>, has_previous: bool, has_next: bool, at_key: bool) -> Self {
-        KeyframeNavigator { label: label.into(), animated: true, has_previous, has_next, at_key }
+        KeyframeNavigator { label: label.into(), animated: true, has_previous, has_next, at_key, key: None }
     }
 
     /// Without animation only the diamond shows (it turns animation on).
@@ -665,24 +666,44 @@ impl KeyframeNavigator {
         self
     }
 
+    /// Names the navigator's previous, toggle and next controls for automation.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the navigator and reports the button pressed.
     // filmcraft: crates/ui-egui/src/panels/effect_controls.rs:487 `keyframe_nav`.
     pub fn show(self, ui: &mut egui::Ui) -> KeyframeNavigatorOutput {
-        let KeyframeNavigator { label, animated, has_previous, has_next, at_key } = self;
-        let words = craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>();
+        let KeyframeNavigator { label, animated, has_previous, has_next, at_key, key } = self;
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let words = env.words::<KeyframeWords>();
+        let context = env.view().resolve(&label).as_str().to_owned();
         let mut out = KeyframeNavigatorOutput::default();
-        let shown = Row::new().label(label).gap(Gap::Tight).show(ui, |ui, _| {
+        let shown = Row::new().label(label.clone()).gap(Gap::Tight).show(ui, |ui, _| {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
                 let previous = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
-                let step = IconButton::new(previous).label(words.previous.clone()).enabled(has_previous).show(ui);
+                let mut button = IconButton::new(previous).label(format!("{}: {}", context, words.previous.as_str())).enabled(has_previous);
+                if let Some(key) = &key {
+                    button = button.automation_key(craft_ui::runtime::access::part_key(key, "prevKeyframe"));
+                }
+                let step = button.show(ui);
                 out.previous = clicked(&step);
             }
             let diamond = IconId::new(if at_key { "key_linear_filled" } else { "diamond" });
-            out.toggle = clicked(&IconButton::new(diamond).label(words.add_remove.clone()).show(ui));
+            let mut button = IconButton::new(diamond).label(format!("{}: {}", context, words.add_remove.as_str()));
+            if let Some(key) = &key {
+                button = button.automation_key(craft_ui::runtime::access::part_key(key, "addKeyframe"));
+            }
+            out.toggle = clicked(&button.show(ui));
             if animated {
                 let next = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
-                out.next = clicked(&IconButton::new(next).label(words.next.clone()).enabled(has_next).show(ui));
+                let mut button = IconButton::new(next).label(format!("{}: {}", context, words.next.as_str())).enabled(has_next);
+                if let Some(key) = &key {
+                    button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));
+                }
+                out.next = clicked(&button.show(ui));
             }
         });
         out.response = Some(shown.output);

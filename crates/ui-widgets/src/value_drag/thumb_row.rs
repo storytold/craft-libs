@@ -27,6 +27,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Rgba, Stateful, States};
 use egui::{CornerRadius, Pos2, Rangef, Rect, Vec2, pos2};
+use std::cell::Cell;
 use std::ops::RangeInclusive;
 
 /// How far a thumb's width runs past the standard handle side, in small handle sides (the old levels thumb: 8 + 6 / 2).
@@ -849,6 +850,8 @@ pub struct ThumbHold {
 pub struct ThumbRowOutput<const N: usize> {
     /// The row's edit.
     pub edit: EditResponse<[Mixed<f64>; N]>,
+    /// Thumbs targeted by this pass's edit, including every thumb of a span gesture.
+    pub affected: Vec<usize>,
     /// The drag in progress: its thumb and the modifiers held, so an editor can show what Alt means on a thumb that
     /// asked for [`Thumb::alt_reports`]. `None` when no drag runs.
     pub held: Option<ThumbHold>,
@@ -928,6 +931,7 @@ pub struct ThumbRow<'a, const N: usize> {
     /// the thumbs point up at it.
     #[prop]
     track_face: Option<TrackFace<'a>>,
+    affected: Cell<Option<Press>>,
 }
 
 /// The values of a row whose binding is mixed as a whole: every part is mixed.
@@ -966,6 +970,7 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             scale: SliderScale::Linear,
             value_texts: None,
             track_face: None,
+            affected: Cell::new(None),
         }
     }
 
@@ -1103,6 +1108,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                     let layout = Layout::new(rules, rect, size, rtl, reach, press.mods.alt, off);
                     if let Some(picked) = layout.press(&rules.placed(&row), start.origin.x) {
                         let thumb = picked.thumb(start.origin.x, pos.x);
+                        self.affected.set(Some(thumb.map_or(picked, Press::Grab)));
                         *cx.memory::<Held>() = Held { anchor: row.to_vec(), press: Some(picked), thumb, mods: press.mods };
                         if let Some(thumb) = thumb {
                             cx.focus_part(Thumb::PART.at(thumb as u64));
@@ -1114,6 +1120,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 PressPhase::Drag { start, pos, .. } => {
                     let held = cx.memory::<Held>().clone();
                     if let Some(picked) = held.press {
+                        self.affected.set(Some(picked.thumb(start.origin.x, pos.x).map_or(picked, Press::Grab)));
                         let now = cx.memory::<Held>();
                         now.thumb = picked.thumb(start.origin.x, pos.x);
                         now.mods = press.mods;
@@ -1126,6 +1133,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 PressPhase::Release { start, click, .. } => {
                     if cx.gesture().is_some() {
                         let held = cx.memory::<Held>().clone();
+                        self.affected.set(held.thumb.map(Press::Grab).or(held.press));
                         if let (Some(picked), Ok(anchor)) = (held.press, <[Mixed<f64>; N]>::try_from(held.anchor)) {
                             let layout = Layout::new(rules, rect, size, rtl, reach, press.mods.alt, off);
                             cx.propose(layout.moved(&anchor, picked, &press, false));
@@ -1136,6 +1144,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                         // a tap on a thumb moves none. A second click is the reset, which the pipeline applies.
                         let layout = Layout::new(rules, rect, size, rtl, reach, false, off);
                         if let Some(picked @ Press::Jump(thumb)) = layout.press(&rules.placed(&row), start.origin.x) {
+                            self.affected.set(Some(picked));
                             if off == OffThumbs::Jump
                                 && let Some(&target) = layout.moved(&row, picked, &press, true)[thumb].same()
                             {
@@ -1144,6 +1153,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                             cx.focus_part(Thumb::PART.at(thumb as u64));
                         }
                     }
+                }
+                PressPhase::Cancel { .. } => {
+                    let held = cx.memory::<Held>();
+                    self.affected.set(held.thumb.map(Press::Grab).or(held.press));
                 }
                 _ => {}
             }
@@ -1154,12 +1167,14 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             && let Some(value) = rules.thumbs[thumb].reset
         {
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+            self.affected.set(Some(Press::Grab(thumb)));
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
         for thumb in 0..N {
             if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running) {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
+                self.affected.set(Some(Press::Grab(thumb)));
             }
         }
         let focused = cx.active_part().filter(|part| part.key == Thumb::PART).and_then(|part| part.index).map(|i| i as usize).filter(|i| *i < N);
@@ -1169,12 +1184,14 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         while let Some((mv, mods)) = cx.intents().take_move() {
             if !running {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Move(direction(mv), mods)), &current(&*cx)));
+                self.affected.set(Some(Press::Grab(thumb)));
             }
         }
         if let Some(wheel) = cx.take_wheel().filter(|_| !running) {
             // A falling thumb moves the way the wheel points, so its value goes the other way.
             let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
+            self.affected.set(Some(Press::Grab(thumb)));
         }
     }
 
@@ -1293,6 +1310,12 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
-        ThumbRowOutput { edit: cx.edit_response(), held, travel }
+        let edit = cx.edit_response();
+        let affected = if edit.events.is_empty() {
+            Vec::new()
+        } else {
+            self.affected.get().map_or_else(Vec::new, |press| (0..N).filter(|&i| press.moves(i)).collect())
+        };
+        ThumbRowOutput { edit, affected, held, travel }
     }
 }

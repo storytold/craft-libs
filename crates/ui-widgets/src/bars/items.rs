@@ -57,12 +57,16 @@ pub struct BarItem {
     pub display: ItemDisplay,
     /// Whether the item may overflow.
     pub keep: FitKeep,
+    /// The item's own automation key.
+    pub automation_key: Option<std::sync::Arc<str>>,
+    /// Whether this item can run its command.
+    pub enabled: bool,
 }
 
 impl BarItem {
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
-        BarItem { command: command.into(), section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free }
+        BarItem { command: command.into(), section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free, automation_key: None, enabled: true }
     }
 
     /// Puts the item in `section`.
@@ -83,6 +87,20 @@ impl BarItem {
     #[must_use]
     pub const fn keep(mut self, keep: FitKeep) -> Self {
         self.keep = keep;
+        self
+    }
+
+    /// Names this item for automation.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Enables or disables this item independently of its command.
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
 }
@@ -180,13 +198,19 @@ fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
     let toggle = resolved.checked.is_some();
     match (display_of(present), icon) {
         (ItemDisplay::Icon, Some(icon)) if toggle => {
-            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs)))
+            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs).enabled(item.enabled)))
         }
-        (ItemDisplay::Icon, Some(icon)) => Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs))),
-        (ItemDisplay::IconText, Some(icon)) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon))),
-        (ItemDisplay::IconText, Some(icon)) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon))),
-        (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()))),
-        (_, _) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST))),
+        (ItemDisplay::Icon, Some(icon)) => {
+            Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs).enabled(item.enabled)))
+        }
+        (ItemDisplay::IconText, Some(icon)) if toggle => {
+            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).enabled(item.enabled)))
+        }
+        (ItemDisplay::IconText, Some(icon)) => {
+            Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon).enabled(item.enabled)))
+        }
+        (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).enabled(item.enabled))),
+        (_, _) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).enabled(item.enabled))),
     }
 }
 
@@ -390,8 +414,16 @@ impl Component for BarItems {
         });
         for &(index, cell) in &shown {
             // An edit command's item keeps the focus where it is, so the edit reaches the focused component.
-            let sense = if present[index].resolved.edit { Sense::CLICK | Sense::FOCUS | Sense::KEEP_FOCUS } else { Sense::CLICK | Sense::FOCUS };
-            let part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
+            let enabled = present[index].item.enabled && present[index].resolved.enabled;
+            let sense = if !enabled {
+                Sense::HOVER
+            } else if present[index].resolved.edit {
+                Sense::CLICK | Sense::FOCUS | Sense::KEEP_FOCUS
+            } else {
+                Sense::CLICK | Sense::FOCUS
+            };
+            let part = cx.part(ITEM.at(index as u64), cell).sense(sense).inactive(!enabled);
+            let part = if enabled { part.focusable() } else { part };
             if display_of(&present[index]) == ItemDisplay::Icon {
                 let resolved = &present[index].resolved;
                 part.tooltip(match &resolved.chord {
@@ -412,7 +444,9 @@ impl Component for BarItems {
         cx.join_roving();
         let Some(laid) = &self.laid else { return };
         for &(index, _) in &laid.shown {
-            if let Some(source) = cx.part_activated(ITEM.at(index as u64)) {
+            if laid.present[index].item.enabled
+                && let Some(source) = cx.part_activated(ITEM.at(index as u64))
+            {
                 cx.fire(laid.present[index].item.command.clone(), source);
             }
         }
@@ -432,7 +466,13 @@ impl Component for BarItems {
                     if previous.is_some_and(|section| section != item.section) {
                         Divider::horizontal().show(ui);
                     }
-                    MenuItem::command(item.command.clone()).show(ui);
+                    let mut row = MenuItem::command(item.command.clone()).enabled(item.enabled);
+                    if !laid.shown.iter().any(|(shown, _)| *shown == index)
+                        && let Some(key) = &item.automation_key
+                    {
+                        row = row.automation_key(key.clone());
+                    }
+                    row.show(ui);
                     previous = Some(item.section);
                 }
             });
@@ -446,6 +486,13 @@ impl Component for BarItems {
         }
         if self.laid.as_ref().is_some_and(|laid| laid.more.is_some()) {
             access.node(MORE, Role::BUTTON).name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+        }
+        if let Some(laid) = &self.laid {
+            for &(index, _) in &laid.shown {
+                if let Some(key) = &laid.present[index].item.automation_key {
+                    access.node(ITEM.at(index as u64), Role::BUTTON).full_key(key.clone());
+                }
+            }
         }
     }
 

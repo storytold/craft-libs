@@ -2328,3 +2328,23 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     assert!(tight_height < roomy_height, "the tight row ({tight_height}) is lower than the roomy one ({roomy_height})");
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }
+
+#[trial]
+fn keyed_rows_expose_their_thumbnail_trailing_and_leading_parts() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::{ThumbSize, ThumbTarget, TrailingFace, TrailingPart};
+    let mut fixture = Fixture::new(|ui| {
+        ListRow::new("Picture")
+            .automation_key("picture")
+            .thumb(ThumbSize::Small, |_, _| {})
+            .thumb_automation_key(ThumbTarget::First, "preview")
+            .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Expand")
+            .trailing_automation_key(TrailingPart::new(2), "expand")
+            .show(ui);
+        ListRow::new("Track").automation_key("track").lead_text("V1", "V10").show(ui);
+    });
+    fixture.settle();
+    for key in ["picture.preview", "picture.expand", "track.lead"] {
+        assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
+    }
+}

@@ -814,6 +814,7 @@ impl Component for TimelineView<'_> {
         let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
         let position = (span.visible.start - span.content.start).clamp(0.0, room);
         let node = access.node(BAR, Role::SCROLL_BAR);
+        node.automation_key("scrollBar");
         node.name = Name::Text(cx.words::<TimelineWords>().scroll_time.as_str().to_owned());
         node.numeric = Some(Numeric::new(position, 0.0..=room));
     }

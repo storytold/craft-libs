@@ -56,6 +56,7 @@ fn rig(setup: Setup) -> Rig {
         let pane = Rect::from_min_size(room.min, vec2(room.width(), room.height() / 2.0));
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         let out = TimelineView::new(AREA, Bind::bound(&mut *view), format, setup.end)
+            .automation_key("time")
             .wheel_scroll(setup.wheel)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
@@ -72,6 +73,12 @@ fn rig(setup: Setup) -> Rig {
     fixture.room(setup.room);
     fixture.settle();
     Rig { fixture, view, playhead, id }
+}
+
+#[trial]
+fn a_keyed_timeline_view_exposes_its_scroll_bar() {
+    let rig = rig(Setup::new(60.0, 40.0));
+    assert_eq!(rig.fixture.tree().find_key("time.scrollBar").len(), 1);
 }
 
 impl Rig {

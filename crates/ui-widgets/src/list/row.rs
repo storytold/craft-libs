@@ -325,6 +325,8 @@ impl From<f32> for RowProgress {
 pub struct ListRow<'a> {
     #[common]
     pub(super) common: Common,
+    pub(super) thumb_keys: Vec<(ThumbTarget, Arc<str>)>,
+    pub(super) trailing_keys: Vec<(TrailingPart, Arc<str>)>,
     /// The label in the strong weight (`body_strong`), for a row that heads the others.
     #[style_key]
     #[prop]
@@ -597,6 +599,8 @@ impl<'a> ListRow<'a> {
             striped: false,
             role: None,
             rows: RowHeight::Control,
+            thumb_keys: Vec::new(),
+            trailing_keys: Vec::new(),
             sub_row: false,
             sub_steps: 0,
             divider_below: true,
@@ -832,6 +836,22 @@ impl<'a> ListRow<'a> {
         self.thumb = size;
         self.thumb_aspect = ThumbAspect::SQUARE;
         self.first = Some(Box::new(paint));
+        self
+    }
+
+    /// Sets a thumbnail's automation suffix under the row's key.
+    #[must_use]
+    pub fn thumb_automation_key(mut self, target: ThumbTarget, suffix: impl Into<Arc<str>>) -> Self {
+        self.thumb_keys.retain(|(held, _)| *held != target);
+        self.thumb_keys.push((target, suffix.into()));
+        self
+    }
+
+    /// Sets a trailing part's automation suffix under the row's key.
+    #[must_use]
+    pub fn trailing_automation_key(mut self, part: TrailingPart, suffix: impl Into<Arc<str>>) -> Self {
+        self.trailing_keys.retain(|(held, _)| *held != part);
+        self.trailing_keys.push((part, suffix.into()));
         self
     }
 

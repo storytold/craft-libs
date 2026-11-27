@@ -73,6 +73,7 @@ struct Config {
     /// Whether Enter and Escape from the canvas session are the box's.
     session_commit: bool,
     placement: HandlePlacement,
+    snapshot: u64,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -94,6 +95,7 @@ struct Host {
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
     turns: Vec<Option<f64>>,
+    snapshots: Vec<u64>,
 }
 
 struct Harness {
@@ -129,6 +131,7 @@ fn defaults() -> Config {
         reach: TransformReach::Box,
         session_commit: true,
         placement: HandlePlacement::Document,
+        snapshot: 1,
     }
 }
 
@@ -159,6 +162,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         snapped: 0,
         line_ends: Vec::new(),
         turns: Vec::new(),
+        snapshots: Vec::new(),
     }));
     let shown_host = Rc::clone(&host);
     let mut guides = vec![Guide::new(GuideKey::new(1), craft_behavior::Axis::Y, 300.0)];
@@ -223,7 +227,12 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
             if let Some(line) = config.line {
                 control = control.line(line);
             }
-            control = control.reach(config.reach).session_commit(config.session_commit).handle_placement(config.placement);
+            control = control
+                .reach(config.reach)
+                .session_commit(config.session_commit)
+                .handle_placement(config.placement)
+                .press_data(config.snapshot)
+                .automation_key("transform");
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -247,6 +256,9 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
 /// Takes what a pass reported into the host: the snap lines, a free line end's drag, the apply and discard counts, the
 /// part the keys act on and the part under the pointer, and each edit event into the box the host keeps.
 fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
+    if let Some(snapshot) = output.press_data.as_ref().and_then(|data| data.downcast_ref::<u64>()) {
+        host.snapshots.push(*snapshot);
+    }
     host.turns.push(output.turn);
     host.snapped = output.snapped.len();
     if let Some(drag) = output.line_end {
@@ -308,6 +320,32 @@ const SNAP_XS: [f64; 2] = [160.0, 310.0];
 /// A screen displacement.
 fn by(x: f32, y: f32) -> Vec2 {
     Vec2::new(x, y)
+}
+
+#[trial]
+fn transform_gesture_keeps_the_host_snapshot_from_the_press() {
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.twice = true);
+    let from = h.screen(Point::new(150.0, 120.0));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    assert!(h.host.borrow().snapshots.len() >= 2, "both press passes carry the snapshot");
+    h.config.borrow_mut().snapshot = 2;
+    frame(&mut h, vec![pointer::moved(from + by(20.0, 0.0))]);
+    frame(&mut h, vec![pointer::release(from + by(20.0, 0.0))]);
+    let count = h.host.borrow().snapshots.len();
+    frame(&mut h, Vec::new());
+    assert_eq!(h.host.borrow().snapshots.len(), count, "release clears the press snapshot");
+    let snapshots = &h.host.borrow().snapshots;
+    assert!(snapshots.len() >= 2, "the press data is reported beyond the first pass");
+    assert!(snapshots.iter().all(|snapshot| *snapshot == 1));
+}
+
+#[trial]
+fn transform_parts_have_distinct_stable_automation_keys() {
+    let h = upright();
+    for key in ["transform.box", "transform.corner.0", "transform.corner.1", "transform.edge.0", "transform.pivot"] {
+        assert_eq!(h.fixture.tree().find_key(key).len(), 1, "{key}");
+    }
 }
 
 #[trial]
@@ -1539,6 +1577,7 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         snapped: 0,
         line_ends: Vec::new(),
         turns: Vec::new(),
+        snapshots: Vec::new(),
     };
     let pad = Rc::new(RefCell::new(Pad { host, closed: None }));
     let shown = Rc::clone(&pad);

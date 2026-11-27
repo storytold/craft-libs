@@ -102,3 +102,13 @@ fn an_inspector_keeps_a_draft_with_its_target() {
     assert!(rig.fixture.texts().iter().all(|run| !run.text.contains("77")), "a's field never shows b's value");
     assert_eq!(rig.values.borrow().b, 77.0);
 }
+
+#[trial]
+fn keyed_inspector_exposes_its_header_and_empty_state() {
+    let mut fixture = Fixture::new(|ui| {
+        Inspector::new("Properties").automation_key("inspector").show(ui, |_, _| {});
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().find_key("inspector.header").len(), 1);
+    assert_eq!(fixture.tree().find_key("inspector.empty").len(), 1);
+}

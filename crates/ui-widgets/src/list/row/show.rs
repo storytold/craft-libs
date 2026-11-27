@@ -498,6 +498,30 @@ impl Component for ListRow<'_> {
             node.name = Name::Text(label.to_owned());
             node.automation_key("icon");
         }
+        if cx.resolved.automation_key.is_some() && cx.part_if_declared(LEAD).is_some() {
+            let node = access.node(LEAD, Role::LABEL);
+            let lead = self.lead.as_ref().and_then(|column| {
+                column.lines.iter().find_map(|line| match line {
+                    LeadLine::Text(text) => Some(cx.env.resolve(text).as_str().to_owned()),
+                    LeadLine::Field(_) => None,
+                })
+            });
+            node.name = Name::Text(lead.unwrap_or_else(|| label.to_owned()));
+            node.automation_key("lead");
+        }
+        for at in 0..=self.extras.len() {
+            if cx.resolved.automation_key.is_some() && cx.part_if_declared(THUMB.at(at as u64)).is_some() {
+                let node = access.node(THUMB.at(at as u64), Role::IMAGE);
+                node.name = Name::Text(label.to_owned());
+                let target = target_at(at);
+                let key = self
+                    .thumb_keys
+                    .iter()
+                    .find(|(held, _)| *held == target)
+                    .map_or_else(|| if at == 0 { "thumbnail".to_owned() } else { format!("thumbnail.{at}") }, |(_, suffix)| suffix.to_string());
+                node.automation_key(&key);
+            }
+        }
         if let Some((_, name)) = &self.label_chip {
             access.node(CHIP, Role::IMAGE).name = Name::Text(name.as_str().to_owned());
         }
@@ -577,7 +601,13 @@ impl Component for ListRow<'_> {
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
                 TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Part { part, .. } if handle(part) => {}
+                TrailingItem::Part { part, name, .. } if handle(part) => {
+                    if let Some((_, suffix)) = self.trailing_keys.iter().find(|(held, _)| held == part) {
+                        let node = access.node(part.part(), Role::BUTTON);
+                        node.name = Name::Text(name.as_str().to_owned());
+                        node.automation_key(suffix);
+                    }
+                }
                 TrailingItem::Icon { name, .. } => {
                     access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
                 }
@@ -586,6 +616,12 @@ impl Component for ListRow<'_> {
                     let name = self.part_name(*part, name, &words, label);
                     let node = access.node(part.part(), Role::BUTTON);
                     node.name = Name::Text(name.as_str().to_owned());
+                    let suffix = self
+                        .trailing_keys
+                        .iter()
+                        .find(|(held, _)| held == part)
+                        .map_or_else(|| format!("trailing.{}", part.0), |(_, suffix)| suffix.to_string());
+                    node.automation_key(&suffix);
                     if let TrailingFace::Disclosure { open } = face {
                         node.expanded(*open);
                     }

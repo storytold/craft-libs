@@ -162,6 +162,7 @@ struct Report {
     span: Option<EditEvent<MarkerSpan>>,
     edits: Vec<MarkerEdit>,
     context: Option<MarkerId>,
+    context_held: Option<MarkerId>,
 }
 
 /// A row of markers in the rect it is shown at (the ruler's marker band, a clip or layer bar): a flag pointing down
@@ -334,6 +335,15 @@ impl Component for MarkerStrip<'_> {
             let part = MARKER.at(marker.id.0);
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
+            match press.phase {
+                PressPhase::Down { start, .. } if start.button == PointerButton::Secondary => {
+                    *cx.press_slot::<MarkerId>() = Some(marker.id);
+                }
+                PressPhase::Release { start, .. } | PressPhase::Cancel { start, .. } if start.button == PointerButton::Secondary => {
+                    cx.press_slot::<MarkerId>().take();
+                }
+                _ => {}
+            }
             // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The
             // second press of a double click seeks again, then opens the dialog below.
             if let PressPhase::Down { start, .. } = press.phase
@@ -427,6 +437,7 @@ impl Component for MarkerStrip<'_> {
         }
         pulled.dragged = cx.press_slot::<Grab>().as_ref().map(|grab| MarkerSpan::new(grab.marker, grab.now.0, grab.now.1));
         *cx.memory::<Pulled>() = pulled;
+        report.context_held = *cx.press_slot::<MarkerId>();
         self.report = report;
     }
 
@@ -511,8 +522,8 @@ impl Component for MarkerStrip<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> MarkerStripOutput {
-        let Report { span, edits, context } = self.report;
-        MarkerStripOutput { response: cx.response.clone(), span, edits, context }
+        let Report { span, edits, context, context_held } = self.report;
+        MarkerStripOutput { response: cx.response.clone(), span, edits, context, context_held }
     }
 }
 
@@ -528,6 +539,8 @@ pub struct MarkerStripOutput {
     pub edits: Vec<MarkerEdit>,
     /// The marker that asked for its menu; the app opens it.
     pub context: Option<MarkerId>,
+    /// The marker under a held secondary press, including input-free passes.
+    pub context_held: Option<MarkerId>,
 }
 
 impl Outcome for MarkerStripOutput {

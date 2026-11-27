@@ -12,7 +12,7 @@ use craft_timeline::ui::{
     SplitMarks, TimeAxis, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -182,7 +182,7 @@ fn ruler_with(setup: Setup) -> Ruler {
             // the playhead is one of the app's targets, as the panel lists it
             targets.push(*playhead);
             targets.extend(setup.snap);
-            let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(setup.look).in_out(setup.in_out);
+            let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(setup.look).in_out(setup.in_out).automation_key("ruler");
             let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
@@ -198,6 +198,14 @@ fn ruler_with(setup: Setup) -> Ruler {
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
     Ruler { fixture, playhead, seen }
+}
+
+#[trial]
+fn a_keyed_ruler_exposes_the_work_area_parts() {
+    let rig = ruler_with(Setup { work_area: Some(TimeRange::from_bounds(secs(2.0), secs(6.0))), ..Setup::default() });
+    for key in ["ruler.workBar", "ruler.workStart", "ruler.workEnd"] {
+        assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{key}");
+    }
 }
 
 impl Ruler {
@@ -346,12 +354,14 @@ struct Strip {
     fixture: Fixture,
     edits: Rc<RefCell<Vec<MarkerEdit>>>,
     rerun: Rc<Cell<bool>>,
+    context_held: Rc<RefCell<Vec<Option<MarkerId>>>>,
 }
 
 fn strip(markers: Vec<Marker>) -> Strip {
     let edits = Rc::new(RefCell::new(Vec::new()));
     let rerun = Rc::new(Cell::new(false));
-    let (kept, again) = (edits.clone(), rerun.clone());
+    let context_held = Rc::new(RefCell::new(Vec::new()));
+    let (kept, again, contexts) = (edits.clone(), rerun.clone(), context_held.clone());
     let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
     let mut fixture = Fixture::new(move |ui| {
         if again.get() && ui.ctx().current_pass_index() == 0 {
@@ -360,12 +370,28 @@ fn strip(markers: Vec<Marker>) -> Strip {
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
             let out = MarkerStrip::new("Markers", &markers).show(ui);
+            contexts.borrow_mut().push(out.context_held);
             kept.borrow_mut().extend(out.edits);
         });
     });
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
-    Strip { fixture, edits, rerun }
+    Strip { fixture, edits, rerun, context_held }
+}
+
+#[trial]
+fn a_secondary_press_reports_its_marker_on_each_held_pass() {
+    let marker = Marker { id: MarkerId(9), start: secs(3.0), name: "Marker".into(), ..Marker::default() };
+    let mut strip = strip(vec![marker]);
+    let rect = strip.fixture.by_label("Markers").expect("strip").rect;
+    let at = pos2(rect.left() + 3.0 * POINTS_PER_SECOND as f32, rect.center().y);
+    strip.fixture.frame(vec![pointer::moved(at)]);
+    strip.context_held.borrow_mut().clear();
+    strip.rerun.set(true);
+    strip.fixture.frame(vec![pointer::secondary(at, true)]);
+    assert!(strip.context_held.borrow().iter().all(|target| *target == Some(MarkerId(9))));
+    assert_eq!(strip.context_held.borrow().len(), 2);
+    strip.fixture.frame(vec![pointer::secondary(at, false)]);
 }
 
 impl Strip {

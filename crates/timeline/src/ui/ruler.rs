@@ -928,6 +928,14 @@ impl Component for TimelineRuler<'_> {
             ];
             for (part, name, value, highest, text) in parts {
                 let node = access.node(part, Role::SLIDER);
+                let suffix = if part == WORK_BAR {
+                    "workBar"
+                } else if part == WORK_START {
+                    "workStart"
+                } else {
+                    "workEnd"
+                };
+                node.automation_key(suffix);
                 if part == WORK_BAR
                     && let Some(key) = &self.work_area_key
                 {
@@ -961,6 +969,14 @@ impl Component for TimelineRuler<'_> {
             ];
             for (part, _, name, value, highest, text) in parts.into_iter().filter(|part| part.1) {
                 let node = access.node(part, Role::SLIDER);
+                let suffix = if part == IN_OUT_BAND {
+                    "inOutBand"
+                } else if part == IN_END {
+                    "inEnd"
+                } else {
+                    "outEnd"
+                };
+                node.automation_key(suffix);
                 node.name = Name::Text(name.as_str().to_owned());
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }

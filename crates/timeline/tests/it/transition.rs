@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use craft_behavior::EditEvent;
 use craft_timeline::clips::SnapTargets;
 use craft_timeline::ui::{TimelineView, TransitionEdit, TransitionEnds, TransitionInfo, TransitionLane};
 use craft_timeline::{ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TrackId};
@@ -14,9 +15,11 @@ fn seconds(value: f64) -> Tick {
     Tick::from_seconds_f64(value)
 }
 
-fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<TransitionEdit>>>) {
+fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<TransitionEdit>>>, Rc<RefCell<Vec<EditEvent<TransitionEdit>>>>) {
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let phase_sink = phases.clone();
     let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 80.0)));
     let mut fixture = Fixture::new(move |ui| {
         if ui.ctx().current_pass_index() == 0 {
@@ -46,12 +49,17 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<Trans
             })
             .inner;
         if let Some(out) = out {
-            seen.borrow_mut().extend(out.edit);
+            if let Some(event) = out.edit {
+                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = &event {
+                    seen.borrow_mut().push(after.clone());
+                }
+                phase_sink.borrow_mut().push(event);
+            }
         }
     });
     fixture.room(vec2(900.0, 160.0));
     fixture.settle();
-    (fixture, events)
+    (fixture, events, phases)
 }
 
 fn committed(events: &[TransitionEdit]) -> Option<TransitionEdit> {
@@ -60,11 +68,13 @@ fn committed(events: &[TransitionEdit]) -> Option<TransitionEdit> {
 
 #[trial]
 fn span_drags_slide_resize_from_an_end_and_roll_the_cut() {
-    let (mut fixture, events) = lane(SnapTargets::new(), false);
+    let (mut fixture, events, phases) = lane(SnapTargets::new(), false);
     let rect = fixture.by_label("Dissolve").expect("the transition is visible").rect;
     fixture.click_at(pos2(rect.left() + 1.0, rect.center().y));
     assert!(events.borrow().is_empty(), "a click without a drag changes nothing");
     fixture.drag_at(pos2(rect.left() + 1.0, rect.center().y), vec2(-24.0, 0.0));
+    assert!(phases.borrow().iter().any(|event| matches!(event, EditEvent::Begin { .. })));
+    assert!(phases.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })));
     match committed(&events.borrow()) {
         Some(TransitionEdit::Span { span, .. }) => {
             assert!(span.start < seconds(4.0) && span.end() == seconds(6.0));
@@ -81,12 +91,14 @@ fn span_drags_slide_resize_from_an_end_and_roll_the_cut() {
     fixture.drag_at(rect.center(), vec2(80.0, 0.0));
     assert!(matches!(committed(&events.borrow()), Some(TransitionEdit::Roll { delta, .. }) if delta > Tick::ZERO && delta <= seconds(0.25)));
     events.borrow_mut().clear();
+    phases.borrow_mut().clear();
     fixture.drag_hold_at(pos2(rect.left() + 1.0, rect.center().y), vec2(-20.0, 0.0));
     fixture.key(Key::Escape, Modifiers::NONE);
     fixture.release_at(pos2(rect.left() - 19.0, rect.center().y));
     assert!(committed(&events.borrow()).is_none());
+    assert!(phases.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })));
 
-    let (mut fixture, events) = lane(SnapTargets::new(), true);
+    let (mut fixture, events, _) = lane(SnapTargets::new(), true);
     let rect = fixture.by_label("Dissolve").expect("the transition is visible").rect;
     fixture.drag_at(rect.center(), vec2(40.0, 0.0));
     assert!(!events.borrow().iter().any(|event| matches!(event, TransitionEdit::Roll { .. })));
@@ -98,7 +110,7 @@ fn a_dragged_span_snaps_to_the_nearest_target_it_can_reach() {
     let reachable = FrameRate::FPS_24.tick_of(167);
     targets.push(FrameRate::FPS_24.tick_of(169));
     targets.push(reachable);
-    let (mut fixture, events) = lane(targets, false);
+    let (mut fixture, events, _) = lane(targets, false);
     let rect = fixture.by_label("Dissolve").expect("the transition is visible").rect;
     fixture.drag_at(pos2(rect.right() - 1.0, rect.center().y), vec2(84.0, 0.0));
     assert!(
@@ -107,4 +119,32 @@ fn a_dragged_span_snaps_to_the_nearest_target_it_can_reach() {
         events.borrow()
     );
     assert_eq!(events.borrow().len(), 1, "a second pass cannot repeat a release");
+}
+
+#[trial]
+fn standalone_clip_lane_reports_a_clip_selection() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let captured = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let clip = ClipInfo {
+            id: ClipId(4),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
+            name: "Standalone",
+            label: None,
+            enabled: true,
+            source: None,
+        };
+        TimelineView::new("Timeline", Bind::given(TimeView::new(Tick::ZERO, 80.0)), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+            .strip()
+            .show(ui, |ui, _| {
+                let out = craft_timeline::ui::ClipLaneHost::new("Lane", craft_timeline::ui::ClipLane::new(std::slice::from_ref(&clip)), Bind::kept())
+                    .show(ui);
+                captured.borrow_mut().extend(out.events.select);
+            });
+    });
+    fixture.room(vec2(900.0, 160.0)).settle();
+    let clip = fixture.by_label("Standalone").expect("clip");
+    fixture.click(&clip).settle();
+    assert!(!seen.borrow().is_empty());
 }

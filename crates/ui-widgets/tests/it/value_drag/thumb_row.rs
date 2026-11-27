@@ -247,3 +247,38 @@ fn a_span_caption_is_dropped_when_it_does_not_fit_and_a_span_may_start_at_the_ro
     assert!(text_rect(&shapes, "Start band").is_some());
     assert!(text_rect(&shapes, "End band").is_none());
 }
+
+#[trial]
+fn keyed_thumb_row_names_each_thumb_separately() {
+    let mut fixture = Fixture::new(|ui| {
+        ThumbRow::new(Bind::given(Mixed::each([0.2, 0.8])), 0.0..=1.0)
+            .thumbs([Thumb::new("Low"), Thumb::new("High")])
+            .automation_key("levels")
+            .show(ui);
+    });
+    fixture.settle();
+    let low = fixture.tree().find_key("levels.thumb.0");
+    let high = fixture.tree().find_key("levels.thumb.1");
+    assert_eq!(low.len(), 1);
+    assert_eq!(high.len(), 1);
+    assert_ne!(low, high);
+}
+
+#[trial]
+fn thumb_edits_report_the_thumb_that_was_moved() {
+    let values = Rc::new(RefCell::new(Mixed::each([0.2, 0.8])));
+    let affected = Rc::new(RefCell::new(Vec::new()));
+    let (shown, captured) = (values.clone(), affected.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ThumbRow::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=1.0).thumbs([Thumb::new("Low"), Thumb::new("High")]).show_at(ui, FIELD);
+        if !out.edit.events.is_empty() {
+            captured.borrow_mut().push(out.affected);
+        }
+    });
+    fixture.settle();
+    let high = fixture.by_label("High").expect("high thumb");
+    drag(&mut fixture, high.center(), -20.0, false);
+    let affected = affected.borrow();
+    assert!(!affected.is_empty());
+    assert!(affected.iter().all(|indices| indices == &[1]));
+}
