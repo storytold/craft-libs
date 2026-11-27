@@ -231,9 +231,7 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
 }
 
 fn prefer_x11() -> bool {
-    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
-        && std::env::var_os("DISPLAY").is_some()
-        && std::env::var_os("CRAFT_WAYLAND").is_none()
+    craft_host::target::prefer_x11()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -243,19 +241,7 @@ fn event_loop_hook(spec: &AppSpec) -> Option<eframe::EventLoopBuilderHook> {
     if !automated && !prefer_x11 {
         return None;
     }
-    Some(Box::new(move |builder| {
-        #[cfg(target_os = "macos")]
-        if automated {
-            use winit::platform::macos::EventLoopBuilderExtMacOS;
-            builder.with_activate_ignoring_other_apps(false);
-        }
-        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-        if prefer_x11 {
-            use winit::platform::x11::EventLoopBuilderExtX11;
-            builder.with_x11();
-        }
-        let _ = (builder, automated, prefer_x11);
-    }))
+    Some(Box::new(move |builder| craft_host::target::configure_event_loop(builder, automated, prefer_x11)))
 }
 
 /// Installs the runtime on eframe's context, then builds the app with `make`. An install error (two style

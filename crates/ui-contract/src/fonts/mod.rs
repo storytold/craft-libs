@@ -148,3 +148,5 @@ pub(crate) mod facts_tests {
         assert_eq!(font(&ctx).family, FontFamily::Proportional, "without either family a tab title draws in the proportional one");
     }
 }
+
+pub(crate) use stack::descent;

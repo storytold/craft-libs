@@ -43,13 +43,10 @@ pub fn request_open(ctx: &Context, request: OpenRequest) {
 pub fn run(ctx: &Context, request: &OpenRequest) -> Result<(), String> {
     match request {
         OpenRequest::Url { url, new_tab } => {
-            #[cfg(target_arch = "wasm32")]
-            if !new_tab {
-                ctx.open_url(egui::OpenUrl::same_tab(url));
+            if craft_host::target::Runtime::current() == craft_host::target::Runtime::Web && !new_tab {
+                crate::runtime::egui::output::open_same_tab(ctx, url);
                 return Ok(());
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (ctx, new_tab);
             craft_platform::open::open_external(url)
         }
         OpenRequest::File(path) => {

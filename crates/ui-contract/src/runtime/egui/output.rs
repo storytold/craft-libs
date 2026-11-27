@@ -55,3 +55,8 @@ fn egui_icon(icon: CursorIcon) -> egui::CursorIcon {
         _ => E::Default,
     }
 }
+
+/// Opens a URL in the current browser tab through egui's platform output.
+pub(crate) fn open_same_tab(ctx: &egui::Context, url: &str) {
+    ctx.open_url(egui::OpenUrl::same_tab(url));
+}

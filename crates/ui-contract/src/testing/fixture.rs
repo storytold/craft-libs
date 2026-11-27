@@ -193,6 +193,7 @@ impl Fixture {
         let mut fixture = Fixture::new(move |ui| {
             let number = shared_pass.get() + 1;
             shared_pass.set(number);
+            shared_data.borrow_mut().sync_commands(ui.ctx());
             // What fired before the story's code ran (a shortcut the input hook took) is not the story's.
             crate::runtime::commands::observe_fired(ui.ctx());
             let mut output = if shared_probed.get() {

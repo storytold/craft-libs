@@ -22,7 +22,7 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, Rc<RefCell<Vec<Rect>>>, Rc
                 if !is_measuring(ui.ctx()) {
                     called.set(called.get() + 1);
                 }
-                let response = ChannelStrip::new("A", "Audio channel")
+                let response = ChannelStrip::new("A", "Audio channel for dialogue and narration")
                     .kind(StripKind::Clip)
                     .switches(|ui, _| {
                         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
@@ -42,17 +42,43 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, Rc<RefCell<Vec<Rect>>>, Rc
 
 #[trial]
 fn a_shared_strip_row_narrows_strips_to_their_least_width_then_scrolls() {
-    let (_wide, wide_rects, _) = row_fixture(8, 1600.0);
-    let (_narrow, narrow_rects, _) = row_fixture(8, 800.0);
-    let wide = wide_rects.borrow();
-    let narrow = narrow_rects.borrow();
+    let (mut row, rects, _) = row_fixture(8, 5000.0);
+    let (_least, least_rects, _) = row_fixture(1, 1.0);
+    let wide = rects.borrow().clone();
+    let ideal = wide[0].width();
+    let least = least_rects.borrow()[0].width();
+    assert!(least > 0.0 && least < ideal, "the strip's least content must be narrower than its full content: {least} vs {ideal}");
+    let gap = wide[1].left() - wide[0].right();
+    let room = 8.0 * (ideal + least) / 2.0 + 7.0 * gap;
+    row.room(Vec2::new(room, 240.0)).settle();
+    let narrow = rects.borrow();
     assert!(narrow[0].width() < wide[0].width(), "strips narrow as their room shrinks");
     assert!(narrow.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "strips do not overlap: {narrow:?}");
-    assert!(narrow[7].right() <= 800.0, "eight strips fit before scrolling: {narrow:?}");
+    assert!(narrow[7].right() <= room, "eight strips fit before scrolling: {narrow:?}");
     drop(narrow);
-    drop(wide);
+    let switches: Vec<_> = ["M", "S", "R"].into_iter().map(|label| row.by_label(label).expect("a switch is accessible").rect).collect();
+    assert!(switches.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().intersects(pair[1].y_range())), "the switches remain side by side: {switches:?}");
+    let (_cold, cold_rects, _) = row_fixture(8, room);
+    let cold = cold_rects.borrow();
+    assert!(cold.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "fresh strips do not overlap: {cold:?}");
+    assert!(cold[7].right() <= room, "fresh strips also fit before scrolling: {cold:?}");
+    drop(cold);
+    let before = rects.borrow()[0];
+    row.frame(vec![
+        pointer::moved(Pos2::new(room / 2.0, 120.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(-10000.0, 0.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ])
+    .settle();
+    assert!((rects.borrow()[0].left() - before.left()).abs() < 1.0, "the fitting row has no horizontal scroll range");
 
-    let (mut many, rects, _) = row_fixture(30, 800.0);
+    assert!(30.0 * least + 29.0 * gap > room, "thirty least-width strips exceed the room");
+    let (mut many, rects, _) = row_fixture(30, room);
     assert_eq!(rects.borrow()[29], Rect::NOTHING, "the last strip starts out of view");
     many.frame(vec![
         pointer::moved(Pos2::new(300.0, 120.0)),

@@ -286,7 +286,7 @@ impl Outcome for TransportItemsOutput {
 }
 
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-#[component(unregistered)]
+#[component(unregistered, overlay)]
 struct TransportItems {
     #[common]
     common: Common,

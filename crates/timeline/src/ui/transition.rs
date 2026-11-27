@@ -500,6 +500,8 @@ pub struct TransitionLane<'a> {
     transition: &'a TransitionInfo,
     a: Option<&'a ClipInfo<'a>>,
     b: Option<&'a ClipInfo<'a>>,
+    /// Snap span drags to the reachable targets.
+    #[prop(optional)]
     snap: Option<&'a SnapTargets>,
     event: Option<EditEvent<TransitionEdit>>,
 }
@@ -509,12 +511,6 @@ impl<'a> TransitionLane<'a> {
     pub fn new(label: impl Into<Label>, transition: &'a TransitionInfo, a: Option<&'a ClipInfo<'a>>, b: Option<&'a ClipInfo<'a>>) -> Self {
         use craft_ui::contract::Props as _;
         Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label).ltr_axis()
-    }
-
-    /// Snap span drags to the reachable targets.
-    pub fn snap(mut self, targets: Option<&'a SnapTargets>) -> Self {
-        self.snap = targets;
-        self
     }
 
     fn rows(rect: Rect, style: &TransitionLaneStyle) -> [Rect; 3] {

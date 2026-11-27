@@ -3004,6 +3004,7 @@ dependencies = [
  "serde",
  "toml",
  "web-time",
+ "winit",
 ]
 
 [[package]]
@@ -4649,7 +4650,6 @@ dependencies = [
  "serde",
  "serde_json",
  "web-time",
- "winit",
 ]
 
 [[package]]
