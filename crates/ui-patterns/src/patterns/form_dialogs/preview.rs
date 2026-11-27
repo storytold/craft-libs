@@ -6,7 +6,7 @@ use crate::contract::{
     Bind, Common, Component, Cx, DisabledLook, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     Show as _, ShowContainer as _,
 };
-use crate::display::{Progress, Text};
+use crate::display::{Progress, Shade, Text};
 use crate::layout_components::Row;
 use crate::primitives::ContentPainterCx;
 use crate::runtime::access::Access;
@@ -91,6 +91,9 @@ pub enum PreviewState {
     Ready(SizedTexture),
     /// The render failed: the well with this message. The label is resolved when the pane is drawn.
     Failed(Label),
+    /// No picture to show (nothing picked yet, a source without pictures): the well with this placeholder in the muted
+    /// shade, and no progress line. The label is resolved when the pane is drawn.
+    Empty(Label),
 }
 
 /// The view of a preview pane, the one value a caller keeps per pane and passes to the pane and to its
@@ -618,7 +621,7 @@ impl Component for PreviewPane<'_> {
                     }
                 }
                 PreviewState::Pending(_) => painter.checker(inside),
-                PreviewState::Failed(_) => {}
+                PreviewState::Failed(_) | PreviewState::Empty(_) => {}
             }
             inside
         };
@@ -635,6 +638,9 @@ impl Component for PreviewPane<'_> {
             }
             PreviewState::Failed(message) => {
                 ui.child(MESSAGE, inside.shrink(gap), Text::new(message.clone()));
+            }
+            PreviewState::Empty(placeholder) => {
+                ui.child(MESSAGE, inside.shrink(gap), Text::new(placeholder.clone()).shade(Shade::Muted));
             }
             PreviewState::Ready(_) => {}
         }

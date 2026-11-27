@@ -279,13 +279,30 @@ pub struct EyedropperTool<'a> {
     picked: Option<EyedropperPick>,
     dismissed: bool,
     foreground: Srgba,
+    crosshair: bool,
 }
 
 impl<'a> EyedropperTool<'a> {
     /// A tool sampling through `sample` with the document point, the sample size and the source (`None` outside the
     /// document).
     pub fn new(options: EyedropperOptions, sample: impl FnMut([f64; 2], SampleSize, SampleSource) -> Option<Srgba> + 'a) -> Self {
-        EyedropperTool { options, sample: Box::new(sample), held: None, picked: None, dismissed: false, foreground: Srgba::rgb(0.0, 0.0, 0.0) }
+        EyedropperTool {
+            options,
+            sample: Box::new(sample),
+            held: None,
+            picked: None,
+            dismissed: false,
+            foreground: Srgba::rgb(0.0, 0.0, 0.0),
+            crosshair: false,
+        }
+    }
+
+    /// Shows the crosshair over the canvas in place of the pipette, whatever the precise-cursor setting: a host whose
+    /// sampler points at a pixel grid (a video monitor) asks for it.
+    #[must_use]
+    pub fn crosshair(mut self) -> Self {
+        self.crosshair = true;
+        self
     }
 
     /// The current foreground colour: the lower half of the sampling ring.
@@ -384,9 +401,10 @@ impl CanvasTool for EyedropperTool<'_> {
         draw.stroke(&ring(inner), StrokeWidth::Hairline, style.color(tokens.color.overlay.halo));
     }
 
-    /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box).
+    /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box); the crosshair with
+    /// precise cursors or [`EyedropperTool::crosshair`].
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        if cx.precise() {
+        if self.crosshair || cx.precise() {
             return PaintedCursor::Crosshair.into();
         }
         PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()

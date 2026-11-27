@@ -1116,6 +1116,10 @@ impl<'p> Pass<'p> {
             }
             entries.push(option_entry(line.param, id, label));
         }
+        if !options.iter().any(|(id, _)| id == &value) {
+            let label = Env::of(ui).words::<ParamWords>().missing.fill(&[("name", value.as_str())]);
+            entries.push(Entry::new(value.clone(), label).enabled(false));
+        }
         let searchable = row.searchable();
         let default = line.param.default_value().and_then(text_of);
         line.show(ui, |ui| {
@@ -1531,6 +1535,9 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
+                    }
+                    if !line.param.browse_takes_input() {
+                        row = row.browse_reason(Env::of(ui).words::<ParamWords>().browse_unavailable.clone());
                     }
                     let shown = row.show(ui);
                     if shown.browse {

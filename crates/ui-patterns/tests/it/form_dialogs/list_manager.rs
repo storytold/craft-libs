@@ -43,6 +43,25 @@ fn enabled(fixture: &Fixture, label: &str) -> bool {
     !fixture.tree().is_disabled_key(button.node)
 }
 
+/// A keyed manager names each row by its position, each action by its id and its closing button `close`, all under
+/// the host's key, and each key names its own control.
+#[trial]
+fn a_keyed_manager_names_its_rows_actions_and_close_under_its_key() {
+    let mut fixture = Fixture::new(|ui| {
+        let actions = vec![ListManagerAction::new("add", "Add", ActionEnabled::OnNewName).keeps_open()];
+        let entries = vec![ListManagerEntry::new("a", "Alpha"), ListManagerEntry::new("b", "Beta")];
+        let _ = ListManager::new("Marks", "Name:", entries, actions).automation_key("marks").show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let pairs = [("marks.row.0", "Alpha"), ("marks.row.1", "Beta"), ("marks.add", "Add"), ("marks.close", "Cancel")];
+    for (key, label) in pairs {
+        let found = fixture.tree().find_key(key);
+        assert_eq!(found.len(), 1, "{key} names one node");
+        let named = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control"));
+        assert_eq!(found[0], named.node, "{key} names {label}");
+    }
+}
+
 // `OnValidName` follows the name check even for a name an entry has, where `OnNewName` refuses it; `Never` stays off
 // with its reason; `cancel_label` replaces Cancel; the `under_list` content is above the description.
 #[trial]
@@ -306,4 +325,41 @@ fn a_hosted_list_manager_hands_over_kept_open_choices_and_answers_with_the_closi
     press(&mut fixture, "Run");
     let answered = host.borrow_mut().take::<HostedListManager>();
     assert!(matches!(&answered, Some(DialogResult::Ok(run)) if run.action == "run" && run.entry.as_deref() == Some("a")), "{answered:?}");
+}
+
+// With its own selection the list keeps the selected entry while the name box is typed in: a host's `select` and a
+// click put the entry's edit name in the box, and the entry actions act on the selected entry, not on the typed name.
+#[trial]
+fn an_independent_selection_keeps_its_entry_while_the_name_is_typed() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 700.0));
+    let words = ListManagerWords::default();
+    let actions = vec![ListManagerAction::run(&words), ListManagerAction::delete(&words)];
+    let entries = vec![ListManagerEntry::new("p1", "1. Preset").edit_name("Preset"), ListManagerEntry::new("p2", "(empty)").edit_name("")];
+    let mut list = HostedListManager::new("presets", "Presets", "Preset name:", actions).entries(entries).independent_selection();
+    list.select("p1");
+    host.borrow_mut().open(list);
+    fixture.idle(6);
+    let take = |host: &Rc<RefCell<DialogHost>>| host.borrow_mut().get_mut::<HostedListManager>().and_then(HostedListManager::take_choice);
+    let name = fixture.by_label("Preset name:").expect("the name box");
+    assert_eq!(fixture.tree().value_of(name.node), Some("Preset"), "the host's selection puts its edit name in the box");
+
+    fixture.click(&name).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+    fixture.type_text("Renamed").idle(4);
+    assert!(enabled(&fixture, "Delete"), "a typed name leaves the selected entry selected");
+    let delete = fixture.by_label("Delete").expect("the Delete button");
+    fixture.click(&delete).idle(4);
+    let deleted = take(&host).expect("Delete reports");
+    assert_eq!((deleted.entry.as_deref(), deleted.name.as_str()), (Some("p1"), "Renamed"), "the selected entry, with the typed name");
+
+    let empty = fixture.by_label("(empty)").expect("the second row");
+    fixture.click(&empty).idle(4);
+    let name = fixture.by_label("Preset name:").expect("the name box");
+    assert_ne!(fixture.tree().value_of(name.node), Some("Renamed"), "a click puts the entry's edit name in the box");
+    let delete = fixture.by_label("Delete").expect("the Delete button");
+    fixture.click(&delete).idle(4);
+    assert_eq!(take(&host).and_then(|choice| choice.entry), Some("p2".to_owned()), "the clicked row is the selected entry");
 }

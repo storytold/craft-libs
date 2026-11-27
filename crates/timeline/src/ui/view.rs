@@ -34,6 +34,8 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct TimelineWords {
         panel: "timeline.panel" = "Timeline";
+        /// The name of a clip lane shown on its own (`ClipLane::show`).
+        clip_lane: "timeline.clipLane" = "Clips";
         snap: "timeline.snap" = "Snap in Timeline (S)";
         linked_selection: "timeline.linkedSelection" = "Linked Selection";
         add_marker: "timeline.addMarker" = "Add Marker (M)";
@@ -187,6 +189,10 @@ const TIME_COMMANDS: [TimeCommand; 3] = [TimeCommand::ZoomIn, TimeCommand::ZoomO
 
 const BAR: PartKey = PartKey::new("bar");
 const DROP_BAND: PartKey = PartKey::new("drop_band");
+/// The time area's access node, keyed only when the host names it.
+const TRACKS: PartKey = PartKey::new("tracks");
+/// The bar's thumb's access node, keyed only when the host names it ([`TimelineView::bar_keys`]).
+const BAR_THUMB: PartKey = PartKey::new("barThumb");
 
 /// What the view keeps between passes: the time held under one x while a zoom eases, and the follow's state.
 #[derive(Clone, Copy, Debug, Default)]
@@ -334,7 +340,33 @@ pub struct TimelineView<'a> {
     fitted: Option<Bind<'a, bool>>,
     /// `TimeCommand::Fit` ran this pass.
     fit_asked: bool,
+    /// Where an exact fit starts ([`fit_origin`](Self::fit_origin)).
+    fit_origin: Option<Tick>,
+    /// The time area's whole automation key (a host's `timeline.tracks`).
+    track_key: Option<Arc<str>>,
+    /// The bar's thumb and track whole keys ([`bar_keys`](Self::bar_keys)).
+    bar_keys: Option<(Arc<str>, Arc<str>)>,
+    /// What the view shows while a gesture runs ([`press_view`](Self::press_view)).
+    press_view: PressView,
+    /// Under [`PressView::Held`], the view this pass shows in place of the bound one.
+    held_view: Option<TimeView>,
 }
+
+/// What a [`TimelineView`] shows while a gesture a descendant holds in its time area runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PressView {
+    /// The bound view, each pass: a host that refits it mid-gesture moves the axis under the pointer.
+    #[default]
+    Follow,
+    /// From the press until its release or cancel, the view shown at the press: changes to the bound value wait, and
+    /// the view does not auto-scroll, so a drag measures against an axis that keeps still.
+    Held,
+}
+
+/// The view a [`PressView::Held`] view showed at the press it holds.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeldAtPress(Option<TimeView>);
 
 /// What a plain wheel over the time area scrolls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -383,8 +415,37 @@ impl<'a> TimelineView<'a> {
             bar: false,
             fitted: None,
             fit_asked: false,
+            fit_origin: None,
+            track_key: None,
+            bar_keys: None,
+            press_view: PressView::Follow,
+            held_view: None,
         }
         .label(label)
+    }
+
+    /// Names the bar for automation with whole keys the host supplies: its thumb its own node keyed `thumb` (the
+    /// thumb's bounds), and the bar's track keyed `track` in place of the relative `scrollBar`.
+    #[must_use]
+    pub fn bar_keys(mut self, thumb: impl Into<Arc<str>>, track: impl Into<Arc<str>>) -> Self {
+        self.bar_keys = Some((thumb.into(), track.into()));
+        self
+    }
+
+    /// What the view shows while a gesture a descendant holds in its time area runs (a lane drag, a ruler scrub):
+    /// [`PressView::Follow`] (the default) the bound view, [`PressView::Held`] the view it showed at the press.
+    #[must_use]
+    pub fn press_view(mut self, hold: PressView) -> Self {
+        self.press_view = hold;
+        self
+    }
+
+    /// Names the time area, where the tracks' lanes lie right of the headers and above the bar, for automation with
+    /// `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn track_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.track_key = Some(key.into());
+        self
     }
 
     /// The full panel owns clip-move captures even when embedded in another arena.
@@ -436,9 +497,21 @@ impl<'a> TimelineView<'a> {
     /// `next` fitted to the whole sequence, with the room the fit leaves past its end: the one fit of
     /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view.
     fn fit_all(&mut self, next: &mut TimeView, width: f32) {
-        let margin = width * FIT_MARGIN_SHARE;
-        *next = TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, margin);
+        *next = match self.fit_origin {
+            // A monitor's strip shows exactly its span, from its origin to its end.
+            Some(origin) => TimeView::fit(TimeRange::from_bounds(origin, self.end.max(origin)), width, 0.0),
+            None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * FIT_MARGIN_SHARE),
+        };
         self.anim.anchor = None;
+    }
+
+    /// The fit ([`TimeCommand::Fit`] and a [`fitted`](Self::fitted) view) shows exactly `origin` to the end, with no
+    /// room past it: a monitor's strip, whose time starts at its source's origin. Without it the fit shows the whole
+    /// sequence from zero with room past its end.
+    #[must_use]
+    pub fn fit_origin(mut self, origin: Tick) -> Self {
+        self.fit_origin = Some(origin);
+        self
     }
 
     /// The time area while a gesture a descendant holds (a lane drag, a marquee, a ruler scrub) runs near one of its
@@ -500,6 +573,9 @@ impl<'a> TimelineView<'a> {
 
     /// The view the user sees: the bound view with its zoom eased.
     fn shown(&self, cx: &Cx<'_, Self>) -> TimeView {
+        if let Some(held) = self.held_view {
+            return held;
+        }
         let Some(target) = cx.value().copied() else { return TimeView::default() };
         if !(target.points_per_second > 0.0 && target.points_per_second.is_finite()) {
             return target;
@@ -670,6 +746,21 @@ impl Component for TimelineView<'_> {
         if !valid {
             return;
         }
+        if self.press_view == PressView::Held {
+            // A press held in the time area, off the bar, keeps the view it showed at the press until it ends.
+            let span = cx.flow.span(self.inset(), width);
+            let area = Rect::from_x_y_ranges(span.left()..=span.right(), cx.rect.y_range());
+            let bar = self.shows_bar().then(|| self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow));
+            let held = craft_ui::runtime::pointer::held_press_in(&cx.ctx, cx.id)
+                .is_some_and(|held| area.contains(held.origin) && !bar.is_some_and(|bar| bar.contains(held.origin)));
+            let slot = cx.memory::<HeldAtPress>();
+            slot.0 = if held { Some(slot.0.unwrap_or(target)) } else { None };
+            self.held_view = slot.0;
+            if self.held_view.is_some() {
+                *cx.memory::<Anim>() = self.anim;
+                return;
+            }
+        }
         let mut next = target;
         let fitted = self.is_fitted(cx);
         if fitted {
@@ -802,6 +893,14 @@ impl Component for TimelineView<'_> {
                 node.name = Name::Text(part.to_string());
             }
         }
+        if let Some(key) = &self.track_key {
+            let span = cx.flow.span(self.inset(), self.width(cx.rect));
+            let bottom = if self.shows_bar() { Self::bar_row(cx.rect, cx.style).top() } else { cx.rect.bottom() };
+            let node = access.node(TRACKS, Role::GROUP);
+            node.full_key(key.clone());
+            node.bounds(Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), bottom.max(cx.rect.top()))));
+            node.name = Name::Text(cx.resolved.label.to_owned());
+        }
         if !self.shows_bar() {
             return;
         }
@@ -813,9 +912,25 @@ impl Component for TimelineView<'_> {
         let span = self.span(&view, width);
         let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
         let position = (span.visible.start - span.content.start).clamp(0.0, room);
+        let name = cx.words::<TimelineWords>().scroll_time.as_str().to_owned();
         let node = access.node(BAR, Role::SCROLL_BAR);
-        node.name = Name::Text(cx.words::<TimelineWords>().scroll_time.as_str().to_owned());
+        match &self.bar_keys {
+            Some((_, track)) => {
+                node.full_key(track.clone());
+            }
+            None => {
+                node.automation_key("scrollBar");
+            }
+        }
+        node.name = Name::Text(name.clone());
         node.numeric = Some(Numeric::new(position, 0.0..=room));
+        if let Some((thumb, _)) = &self.bar_keys {
+            let track = self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow);
+            let node = access.node(BAR_THUMB, Role::GROUP);
+            node.full_key(thumb.clone());
+            node.bounds(craft_ui::primitives::ScrollBar::thumb(cx.style.look.min_thumb, track, Axis::X, cx.flow.is_rtl(), &span));
+            node.name = Name::Text(name);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TimelineViewOutput {

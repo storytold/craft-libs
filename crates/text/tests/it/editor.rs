@@ -120,6 +120,8 @@ struct Session {
     contexts: Rc<RefCell<Vec<egui::Pos2>>>,
     /// The next pass asks egui for a second pass of its frame.
     discard: Rc<Cell<bool>>,
+    /// The `Update` events the editor reported.
+    updates: Rc<Cell<u32>>,
 }
 
 fn session(text: &str, quotes: Option<QuoteStyle>) -> Session {
@@ -139,6 +141,8 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
     let shown_ends = Rc::clone(&ends);
     let contexts = Rc::new(RefCell::new(Vec::new()));
     let shown_contexts = Rc::clone(&contexts);
+    let updates = Rc::new(Cell::new(0));
+    let shown_updates = Rc::clone(&updates);
     let mut other = (Host { text: "xyz".to_owned(), ..Host::default() }, TextSelection::caret_at(0));
     let mut fixture = Fixture::new(move |ui| {
         if shown_discard.take() {
@@ -158,6 +162,8 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
             shown_commits.set(shown_commits.get() + commits);
             let cancels = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Cancel { .. })).count() as u32;
             shown_cancels.set(shown_cancels.get() + cancels);
+            let updates = output.edit.events.iter().filter(|event| matches!(event, craft_behavior::EditEvent::Update { .. })).count() as u32;
+            shown_updates.set(shown_updates.get() + updates);
             shown_contexts.borrow_mut().extend(output.context);
             shown_ends.borrow_mut().extend(output.ended);
             if beside {
@@ -167,7 +173,7 @@ fn session_on(host: Host, quotes: Option<QuoteStyle>, beside: bool, mode: Editor
         });
     });
     fixture.settle();
-    Session { fixture, host, selection, commits, cancels, ends, contexts, discard }
+    Session { fixture, host, selection, commits, cancels, ends, contexts, discard, updates }
 }
 
 impl Session {
@@ -180,6 +186,20 @@ impl Session {
     fn text(&self) -> String {
         self.host.borrow().text.clone()
     }
+}
+
+/// A composition that replaces its marked text with text of the same length changes the text and leaves the selection
+/// where it was: the editor still reports the change as an `Update` of the running gesture.
+#[trial]
+fn a_text_change_under_an_unmoved_selection_is_an_update() {
+    let mut editor = session("abc", None);
+    editor.focus();
+    editor.fixture.frame(vec![preedit("kz")]).settle();
+    let (text, selection, updates) = (editor.text(), *editor.selection.borrow(), editor.updates.get());
+    editor.fixture.frame(vec![preedit("qy")]).settle();
+    assert_ne!(editor.text(), text, "the marked text changed");
+    assert_eq!(*editor.selection.borrow(), selection, "the selection stayed");
+    assert!(editor.updates.get() > updates, "the change is reported as an Update");
 }
 
 #[trial]

@@ -30,6 +30,21 @@ fn an_svg_picture_without_an_aspect_takes_its_view_box_aspect() {
     assert!((square.width() - square.height()).abs() < 0.05, "an explicit aspect wins: {square:?}");
 }
 
+/// A placeholder paints centred inside the picture, over its content, and is read as the image's description.
+#[trial]
+fn a_placeholder_paints_centred_in_the_picture_and_describes_it() {
+    let mut fixture = Fixture::new(|ui| {
+        Picture::painter("Preview", ThumbAspect::new(16, 9), |_, _| {}).extent(PictureSize::Fill).placeholder("Audio only").show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let picture = fixture.by_label("Preview").expect("the picture's node");
+    assert_eq!(fixture.tree().description_of(picture.node), Some("Audio only"), "the placeholder is the image's description");
+    let caption = fixture.texts().iter().find(|painted| painted.text == "Audio only").map(|painted| painted.rect).expect("the caption is painted");
+    assert!(picture.rect.contains_rect(caption), "the caption ({caption:?}) lies in the picture ({:?})", picture.rect);
+    let (off_x, off_y) = ((caption.center().x - picture.rect.center().x).abs(), (caption.center().y - picture.rect.center().y).abs());
+    assert!(off_x < caption.width() && off_y < caption.height(), "the caption is centred: {caption:?} in {:?}", picture.rect);
+}
+
 /// The rects textured shapes cover in one painted frame; a picture with square corners paints a textured mesh.
 fn pictures(shapes: &[Shape]) -> Vec<Rect> {
     shapes

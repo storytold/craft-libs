@@ -163,3 +163,15 @@ fn an_open_picker_with_nothing_changing_runs_no_list_row() {
     let replayed = last_frame_memo_runs(fixture.ctx()).into_iter().any(|(name, _, run)| name.contains("ListProps") && run == MemoRun::Replayed);
     assert!(replayed, "the list view replays");
 }
+
+#[trial]
+fn keyed_picker_keeps_its_key_when_reborrowed() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(1u32, "Alpha", 0)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut picker = PresetPicker::new("Preset", Bind::given(Some(1)), &rows, Bind::bound(&mut state)).automation_key("preset");
+        let _ = picker.reborrowed().show(ui);
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().find_key("preset").len(), 1);
+}

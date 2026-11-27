@@ -27,6 +27,7 @@
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
 
 pub mod angles;
+pub mod clip_lane_host;
 pub mod clips;
 pub mod drops;
 pub mod graph;
@@ -49,6 +50,7 @@ pub mod view;
 pub mod waveform;
 
 pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleWords};
+pub use clip_lane_host::{ClipLaneHost, ClipLaneHostOutput, ClipLaneHostStyle};
 pub use clips::{
     ClipContent, ClipFace, ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LineOwner, ThumbnailMode, TimelineTool, eased_thumbnail_tiles,
     edge_trim, thumbnail_tiles,
@@ -92,7 +94,7 @@ pub use transition::{
 pub use transport::{MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportWords};
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook};
-pub use view::{TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
+pub use view::{PressView, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
 
 use craft_ui::runtime::env::{EnvValue, EnvView};

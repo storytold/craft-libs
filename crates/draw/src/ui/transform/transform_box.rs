@@ -23,6 +23,8 @@ use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use std::any::Any;
+use std::sync::Arc;
 
 use crate::ui::corner::{CornerStyle, paint_widget};
 
@@ -78,6 +80,22 @@ const ROTATE_BY_KEY: &str = "the angle field in the options bar";
 
 /// The rotate handle of [`RotateZone::Handle`]: the zone's one rotating part, a knob on a stem off the middle of side 0.
 const ROTATE_HANDLE: PartKey = PartKey::new("rotateHandle");
+
+/// The part name of the box's rotating part (its knob, its rotate handle or the outside) under the box's key.
+const ROTATE_KEY: &str = "rotate";
+
+/// The part name of a keyboard part under the box's key: `handle.<compass point>` for a corner or an edge (corner 0
+/// is the top left, edge 0 the top side, clockwise), `anchor` for the reference point and `body` for the inside.
+fn part_key_of(part: BoxPart) -> String {
+    const CORNERS: [&str; 4] = ["nw", "ne", "se", "sw"];
+    const EDGES: [&str; 4] = ["n", "e", "s", "w"];
+    match part {
+        BoxPart::Corner(at) => format!("handle.{}", CORNERS[usize::from(at % 4)]),
+        BoxPart::Edge(at) => format!("handle.{}", EDGES[usize::from(at % 4)]),
+        BoxPart::Pivot => "anchor".to_owned(),
+        _ => "body".to_owned(),
+    }
+}
 
 /// The length of the rotate handle's stem, from the side to the knob's centre, in standard handle sides.
 const STEM_IN_HANDLES: f32 = 3.0;
@@ -376,6 +394,25 @@ struct Report {
     snapped: Vec<SnapLine>,
     line_end: Option<LineEndDrag>,
     turn: Option<f64>,
+    at_press: Option<AtPress>,
+}
+
+/// A host's value given with [`TransformBox::press_data`], kept at its own type.
+#[derive(Clone)]
+struct PressData(Arc<dyn Any + Send + Sync>);
+
+impl std::fmt::Debug for PressData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PressData(..)")
+    }
+}
+
+/// What the box keeps from a primary press to its release, in the press slot: the box and the host's value at the
+/// press, so the host keeps no slot of its own across the gesture's passes.
+#[derive(Clone, Debug, Default)]
+struct AtPress {
+    state: Option<BoxState>,
+    data: Option<PressData>,
 }
 
 /// The press the box is dragging a part with, kept from the press to its release.
@@ -458,7 +495,8 @@ fn slop_sense(part: BoxPart) -> Sense {
 ///   moves the reference point there and drags it, whether it shows or not.
 /// - Snapping is the canvas's ([`canvas_snap`]): a dragged handle snaps through [`Snap::point`] and a box moved from
 ///   inside snaps its bounds through [`Snap::rect_of`]; the lines the result reaches are
-///   [`TransformBoxOutput::snapped`] for the host's one drawing site. Without a canvas snap nothing snaps but the
+///   [`TransformBoxOutput::snapped`], which the canvas draws over its body ([`CanvasSpace::add_snapped`]); no host
+///   draws them. Without a canvas snap nothing snaps but the
 ///   reference point, which snaps to the box's nine points only. In Distort only the corners snap, to guides. A pass
 ///   reports the lines of its own drag events only.
 /// - The box is one Tab stop with one part group, whose arrival is the picked part. Page Down and Page Up pick the
@@ -486,6 +524,7 @@ pub struct TransformBox<'a> {
     state: Bind<'a, BoxState>,
     start: DocRect,
     skew_v: f64,
+    press_data: Option<PressData>,
     /// The mode, scaling rule, aspect link, what the content allows and the rotate step.
     #[prop]
     rules: BoxRules,
@@ -545,6 +584,8 @@ pub struct TransformBox<'a> {
     pivot_held: bool,
     /// Whether this pass holds a drag that began, so a live line's box shows as it scales.
     dragging: bool,
+    /// A tool shows the box and hands its snapped lines to the tool host, which draws them: the canvas does not.
+    snapped_by_tool: bool,
     report: Report,
 }
 
@@ -557,6 +598,7 @@ impl<'a> TransformBox<'a> {
             state,
             start,
             skew_v,
+            press_data: None,
             rules: BoxRules::default(),
             reference_point: true,
             rotate_zone: RotateZone::Outside,
@@ -574,9 +616,25 @@ impl<'a> TransformBox<'a> {
             handle_placement: HandlePlacement::Document,
             pivot_held: false,
             dragging: false,
+            snapped_by_tool: false,
             report: Report::default(),
         }
         .label(label)
+    }
+
+    /// The box of a tool's session, whose tool hands the snapped lines to the tool host (`ToolContext::add_snapped`).
+    pub(crate) fn snapped_by_tool(mut self) -> Self {
+        self.snapped_by_tool = true;
+        self
+    }
+
+    /// The host's value of this pass (a placement and its matrix), which a primary press keeps: every pass of the
+    /// gesture, release and cancel included, hands back the value given at the press through
+    /// [`TransformBoxOutput::press_data`].
+    #[must_use]
+    pub fn press_data<T: Clone + Send + Sync + 'static>(mut self, data: T) -> Self {
+        self.press_data = Some(PressData(Arc::new(data)));
+        self
     }
 
     /// Where the handle at document point `at` stands on screen: pulled to the view's edge under
@@ -882,6 +940,9 @@ impl<'a> TransformBox<'a> {
                 // Past a border zone's reach the outside keeps the press and does nothing with it.
                 PressPhase::Down { start, .. } if part == BoxPart::Outside && !self.rotate_zone.rotates_at(&screen.quad, start.origin) => {}
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                    let at_press = AtPress { state: Some(*shown), data: self.press_data.clone() };
+                    *cx.press_slot::<AtPress>() = Some(at_press.clone());
+                    self.report.at_press = Some(at_press);
                     let from = space.view.to_doc(start.origin);
                     // The move reach only moves: an Alt press there is a move too. The knob and the rotate handle are
                     // handles, so an Alt press on one turns the box rather than moving the reference point onto it.
@@ -933,6 +994,10 @@ impl<'a> TransformBox<'a> {
                     held = Some(grip);
                 }
                 PressPhase::Release { start, click, .. } => {
+                    // The release pass still reports the press's box and value; the slot ends with the press.
+                    if let Some(at_press) = cx.press_slot::<AtPress>().take() {
+                        self.report.at_press = Some(at_press);
+                    }
                     // A double click inside applies, whether or not the first press of the release was seen.
                     if click && start.clicks >= 2 && start.button == PointerButton::Primary && part == BoxPart::Inside && self.move_only().is_none() {
                         self.report.apply = Some(ApplyBy::DoubleClick);
@@ -960,7 +1025,12 @@ impl<'a> TransformBox<'a> {
                         cx.set(grip.start);
                     }
                 }
-                PressPhase::Cancel { .. } => held = None,
+                PressPhase::Cancel { .. } => {
+                    if let Some(at_press) = cx.press_slot::<AtPress>().take() {
+                        self.report.at_press = Some(at_press);
+                    }
+                    held = None;
+                }
                 _ => {}
             }
         }
@@ -1439,6 +1509,10 @@ impl Component for TransformBox<'_> {
         }
         let held = cx.press_slot::<Grip>().is_some() || cx.press_slot::<EndGrip>().is_some();
         self.run_pointer(cx, &space, &shown);
+        // A pass of the gesture with no event of the press (a value rerun, a still pointer) still reports it.
+        if self.report.at_press.is_none() {
+            self.report.at_press = cx.press_slot::<AtPress>().clone();
+        }
         // A free end's drag goes to the host, past the box's value, so a read-only box takes none.
         if let Some(line) = self.line.filter(|line| line.ends == LineEnds::Free && !cx.resolved.read_only) {
             self.run_line_ends(cx, &space, &line);
@@ -1504,19 +1578,50 @@ impl Component for TransformBox<'_> {
         for part in self.keyboard_parts() {
             let node = access.node(BOX.at(part.index()), Role::BUTTON);
             node.name = Name::Text(words.name_of(part).to_owned());
+            node.automation_key(&part_key_of(part));
             if let Some(at) = self.part_point(state, part) {
                 node.description = Some(format!("{}, {}", across_x.format_value(&units, at.x, zero_x), across_y.format_value(&units, at.y, zero_y)));
             }
         }
         // The knob is pointer-only, so it is not among the keyboard parts; its node names it for assistive tools.
         if self.has_knob() {
-            access.node(KNOB.at(0), Role::BUTTON).name = Name::Text(words.rotate_knob.as_str().to_owned());
+            let node = access.node(KNOB.at(0), Role::BUTTON);
+            node.name = Name::Text(words.rotate_knob.as_str().to_owned());
+            node.automation_key(ROTATE_KEY);
+        } else if cx.resolved.automation_key.is_some() {
+            // Without a knob the box turns from its rotate handle or from the outside: the handle, else the outside
+            // by the top right corner, is `<key>.rotate`, a node only when the box is keyed.
+            if let Some(part) = [ROTATE_HANDLE.at(0), OUTSIDE.at(1)].into_iter().find(|part| cx.part_if_declared(*part).is_some()) {
+                let node = access.node(part, Role::BUTTON);
+                node.name = Name::Text(words.rotate_knob.as_str().to_owned());
+                node.automation_key(ROTATE_KEY);
+            }
         }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TransformBoxOutput {
-        let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end, turn } = self.report;
-        TransformBoxOutput { edit: cx.edit_response(), apply, discard, picked, hovered, held, snapped, clicked, line_end, turn }
+        let Report { apply, clicked, discard, hovered, picked, held, snapped, line_end, turn, at_press } = self.report;
+        let AtPress { state: press_state, data: press_data } = at_press.unwrap_or_default();
+        // The canvas draws the lines the box snapped to over its body, unless a tool hands them to its host.
+        if !self.snapped_by_tool
+            && let Some(space) = canvas_space(&cx.env)
+        {
+            space.add_snapped(&cx.response.ctx, snapped.iter().cloned());
+        }
+        TransformBoxOutput {
+            edit: cx.edit_response(),
+            apply,
+            discard,
+            picked,
+            hovered,
+            held,
+            snapped,
+            clicked,
+            line_end,
+            turn,
+            press_state,
+            press_data,
+        }
     }
 }
 
@@ -1524,6 +1629,11 @@ impl Component for TransformBox<'_> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TransformBoxOutput {
+    /// The box at the press, on every pass of a primary press from its `Down` to its release or cancel, whatever the
+    /// edit's phase: the host maps a drag from it, with no slot of its own.
+    pub press_state: Option<BoxState>,
+    /// The host's value given with [`TransformBox::press_data`] at the press, over the same passes as `press_state`.
+    press_data: Option<PressData>,
     /// The part and press point in document units of a primary click on the box or a grip, including a release within click slop.
     pub clicked: Option<(BoxPart, Point)>,
     /// A drag (`Begin` on the first move, `Update`, `Commit` on the release; Escape cancels it) or an arrow key's
@@ -1546,6 +1656,14 @@ pub struct TransformBoxOutput {
     /// The rotation summed since the drag's `Begin`, in degrees and unwrapped: `Some` from `Begin` to `Commit` of a
     /// rotate drag, `None` otherwise.
     pub turn: Option<f64>,
+}
+
+impl TransformBoxOutput {
+    /// The host's value [`TransformBox::press_data`] gave at the press, on every pass of the press; `None` with no
+    /// press held, no value given or a value of another type.
+    pub fn press_data<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+        self.press_data.as_ref()?.0.downcast_ref::<T>().cloned()
+    }
 }
 
 impl Outcome for TransformBoxOutput {

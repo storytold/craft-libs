@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craft_behavior::{
     Arrows, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, Input, Intent, Metrics, Mixed, NavShape, PartKey, PointerButton,
-    PressPhase, Roving, Sense,
+    PressPhase, PressState, Roving, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
@@ -63,6 +63,8 @@ craft_ui::words! {
         add_color: "markerDialog.addColor" = "Add Color";
         /// The Review title: `{time}` is the marker's start in the dialog's format.
         title_at: template "markerDialog.titleAt" = "Marker at {time}";
+        /// The end of a marker with a length, which a drag moves: `{name}` is the marker's name.
+        end_of: template "markerStrip.endOf" = "End of {name}";
     }
 }
 
@@ -84,7 +86,8 @@ pub enum MarkerEdit {
     Pressed(MarkerId),
 }
 
-/// A dragged marker's place: the strip's value. A drag moves `start`; an Alt-drag sets `duration`.
+/// A dragged marker's place: the strip's value. A drag moves `start`; an Alt-drag, or a drag of a marker's end, sets
+/// `duration`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MarkerSpan {
@@ -106,6 +109,8 @@ impl MarkerSpan {
 /// The part of marker `MARKER.at(id)`, and the marker bin.
 const MARKER: PartKey = PartKey::new("marker");
 const BIN: PartKey = PartKey::new("bin");
+/// The end of a marker with a length, `MARKER_END.at(id)`: a drag sets the length.
+const MARKER_END: PartKey = PartKey::new("markerEnd");
 
 /// The style of the marker strip.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -222,6 +227,41 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
+    /// What a press on marker `id`'s flag asks for besides a drag: a seek, the dialog, the menu, and the marker held
+    /// under a secondary press, which `MarkerStripOutput::context_held` reports each pass until the release.
+    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, report: &mut Report) {
+        let part = MARKER.at(id.0);
+        match press.phase {
+            PressPhase::Down { start, .. } if start.button == PointerButton::Secondary => *cx.press_slot::<MarkerId>() = Some(id),
+            PressPhase::Release { start, .. } | PressPhase::Cancel { start, .. } if start.button == PointerButton::Secondary => {
+                cx.press_slot::<MarkerId>().take();
+            }
+            _ => {}
+        }
+        // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The second
+        // press of a double click seeks again, then opens the dialog below.
+        if let PressPhase::Down { start, .. } = press.phase
+            && start.button == PointerButton::Primary
+            && !press.mods.cmd
+        {
+            report.edits.push(MarkerEdit::Pressed(id));
+        }
+        if press.double_pressed() {
+            report.edits.push(MarkerEdit::Open(id));
+        }
+        if context_menu(cx, part).is_some() {
+            report.context = Some(id);
+        }
+        if cx.part_activated(part) == Some(craft_ui::runtime::commands::FireSource::Key) {
+            report.edits.push(MarkerEdit::Open(id));
+        }
+    }
+
+    /// Where the end of `marker` stands in a strip starting at `left`; `None` for a marker without a length.
+    fn end_x(axis: &TimeAxis, marker: &Marker, left: f32) -> Option<f32> {
+        (marker.duration > Tick::ZERO).then(|| axis.x_of(marker.start + marker.duration, left))
+    }
+
     /// The bin's rect at the right end of `rect`.
     fn bin_rect(rect: Rect, height: f32) -> Rect {
         Rect::from_min_size(pos2(rect.right() - height, rect.top()), Vec2::splat(height))
@@ -311,6 +351,14 @@ impl Component for MarkerStrip<'_> {
                 part.tooltip(tip);
             }
             any = true;
+            if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| (rect.left() - half..=rect.right() + half).contains(end)) {
+                let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.top() + height));
+                cx.part(MARKER_END.at(marker.id.0), hit)
+                    .sense(Sense::DRAG)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .cursor(CursorIcon::ResizeHorizontal)
+                    .pointer_only("the marker's flag takes the keys; Alt on its drag sets the length too");
+            }
         }
         if any {
             cx.roving(Roving::new(NavShape::Flat).arrows(Arrows::Horizontal));
@@ -331,73 +379,61 @@ impl Component for MarkerStrip<'_> {
         let (reach, strip) = (cx.style.reach, cx.rect);
         let mut report = Report::default();
         for marker in self.sorted() {
-            let part = MARKER.at(marker.id.0);
-            let Some(result) = cx.part_if_declared(part) else { continue };
-            let press = result.press;
-            // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The
-            // second press of a double click seeks again, then opens the dialog below.
-            if let PressPhase::Down { start, .. } = press.phase
-                && start.button == PointerButton::Primary
-                && !press.mods.cmd
-            {
-                report.edits.push(MarkerEdit::Pressed(marker.id));
-            }
-            if press.double_pressed() {
-                report.edits.push(MarkerEdit::Open(marker.id));
-            }
-            if context_menu(cx, part).is_some() {
-                report.context = Some(marker.id);
-            }
-            if cx.part_activated(part) == Some(craft_ui::runtime::commands::FireSource::Key) {
-                report.edits.push(MarkerEdit::Open(marker.id));
-            }
-            if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
-                continue;
-            }
-            match press.phase {
-                PressPhase::DragStart { .. } => {
-                    let id = next_gesture_id(&cx.response.ctx);
-                    let grab = Grab {
-                        id,
-                        marker: marker.id,
-                        length_drag: press.mods.alt,
-                        start: marker.start,
-                        length: marker.duration,
-                        now: (marker.start, marker.duration),
-                    };
-                    *cx.press_slot::<Grab>() = Some(grab);
-                    let before = MarkerSpan::new(marker.id, marker.start, marker.duration);
-                    report.span = Some(EditEvent::begin(id, Mixed::Same(before), Arc::from(cx.resolved.label.to_owned()), None));
+            // The flag, and the end of a marker with a length: a drag of the end sets the length, as Alt on the flag.
+            for (part, end) in [(MARKER.at(marker.id.0), false), (MARKER_END.at(marker.id.0), true)] {
+                let Some(result) = cx.part_if_declared(part) else { continue };
+                let press = result.press;
+                if !end {
+                    Self::flag_press(cx, marker.id, press, &mut report);
                 }
-                PressPhase::Drag { pos, .. } => {
-                    if let Some(grab) = *cx.press_slot::<Grab>() {
-                        let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), Some(grab.start));
-                        let span = if grab.length_drag {
-                            MarkerSpan::new(marker.id, grab.start, at.max(grab.start) - grab.start)
-                        } else {
-                            MarkerSpan::new(marker.id, at, grab.length)
+                if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+                    continue;
+                }
+                match press.phase {
+                    PressPhase::DragStart { .. } => {
+                        let id = next_gesture_id(&cx.response.ctx);
+                        let grab = Grab {
+                            id,
+                            marker: marker.id,
+                            length_drag: end || press.mods.alt,
+                            start: marker.start,
+                            length: marker.duration,
+                            now: (marker.start, marker.duration),
                         };
-                        if let Some(held) = cx.press_slot::<Grab>().as_mut() {
-                            held.now = (span.start, span.duration);
+                        *cx.press_slot::<Grab>() = Some(grab);
+                        let before = MarkerSpan::new(marker.id, marker.start, marker.duration);
+                        report.span = Some(EditEvent::begin(id, Mixed::Same(before), Arc::from(cx.resolved.label.to_owned()), None));
+                    }
+                    PressPhase::Drag { pos, .. } => {
+                        if let Some(grab) = *cx.press_slot::<Grab>() {
+                            let at = self.settle(&axis, reach, axis.tick_at(pos.x, strip.left()), Some(grab.start));
+                            let span = if grab.length_drag {
+                                MarkerSpan::new(marker.id, grab.start, at.max(grab.start) - grab.start)
+                            } else {
+                                MarkerSpan::new(marker.id, at, grab.length)
+                            };
+                            if let Some(held) = cx.press_slot::<Grab>().as_mut() {
+                                held.now = (span.start, span.duration);
+                            }
+                            report.span = Some(EditEvent::update(grab.id, span));
                         }
-                        report.span = Some(EditEvent::update(grab.id, span));
                     }
-                }
-                PressPhase::Release { click: false, .. } => {
-                    if let Some(grab) = cx.press_slot::<Grab>().take() {
-                        let before = MarkerSpan::new(marker.id, grab.start, grab.length);
-                        let after = MarkerSpan::new(marker.id, grab.now.0, grab.now.1);
-                        report.span = Some(EditEvent::commit(grab.id, Mixed::Same(before), after));
+                    PressPhase::Release { click: false, .. } => {
+                        if let Some(grab) = cx.press_slot::<Grab>().take() {
+                            let before = MarkerSpan::new(marker.id, grab.start, grab.length);
+                            let after = MarkerSpan::new(marker.id, grab.now.0, grab.now.1);
+                            report.span = Some(EditEvent::commit(grab.id, Mixed::Same(before), after));
+                        }
                     }
-                }
-                PressPhase::Cancel { reason, .. } => {
-                    if let Some(grab) = cx.press_slot::<Grab>().take() {
-                        let before = MarkerSpan::new(marker.id, grab.start, grab.length);
-                        report.span = Some(EditEvent::cancel(grab.id, reason.into(), Some(Mixed::Same(before))));
+                    PressPhase::Cancel { reason, .. } => {
+                        if let Some(grab) = cx.press_slot::<Grab>().take() {
+                            let before = MarkerSpan::new(marker.id, grab.start, grab.length);
+                            report.span = Some(EditEvent::cancel(grab.id, reason.into(), Some(Mixed::Same(before))));
+                        }
                     }
+                    PressPhase::Release { click: true, .. } if !end && press.mods.cmd => report.edits.push(MarkerEdit::Delete(marker.id)),
+                    _ => {}
                 }
-                PressPhase::Release { click: true, .. } if press.mods.cmd => report.edits.push(MarkerEdit::Delete(marker.id)),
-                _ => {}
             }
         }
         // Delete and Backspace delete the focused marker.
@@ -504,15 +540,22 @@ impl Component for MarkerStrip<'_> {
             node.name = Name::Text(format!("{}, {}", marker.name, format_time(marker.start, &axis.format)));
             node.position = Some(SetPosition::new(at).of(sorted.len()));
             node.automation_key(&format!("marker.{}", marker.id.0));
+            if cx.part_if_declared(MARKER_END.at(marker.id.0)).is_some() {
+                let node = access.node(MARKER_END.at(marker.id.0), Role::SLIDER);
+                node.name = Name::Text(cx.words::<MarkerWords>().end_of.fill(&[("name", marker.name.as_str())]));
+                node.automation_key(&format!("markerEnd.{}", marker.id.0));
+            }
         }
         if self.bin {
             access.node(BIN, Role::BUTTON).name = Name::Text(cx.words::<MarkerWords>().bin.as_str().to_owned());
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> MarkerStripOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> MarkerStripOutput {
         let Report { span, edits, context } = self.report;
-        MarkerStripOutput { response: cx.response.clone(), span, edits, context }
+        // Read from the press slot here, not in `update`, so a pass that runs no update still reports the held marker.
+        let context_held = *cx.press_slot::<MarkerId>();
+        MarkerStripOutput { response: cx.response.clone(), span, edits, context, context_held }
     }
 }
 
@@ -528,6 +571,8 @@ pub struct MarkerStripOutput {
     pub edits: Vec<MarkerEdit>,
     /// The marker that asked for its menu; the app opens it.
     pub context: Option<MarkerId>,
+    /// The marker under a held secondary press, including input-free passes.
+    pub context_held: Option<MarkerId>,
 }
 
 impl Outcome for MarkerStripOutput {

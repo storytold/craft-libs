@@ -277,7 +277,7 @@ impl Arranged {
 
 /// Measures `words` in the run's role and flows them into `room`. At the least proposal the room is the widest word,
 /// so each word keeps its whole text.
-fn arrange<K: Value + Ord>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
+fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
     let role = cx.style.text.role;
     let sizes: Vec<Vec2> = words.iter().map(|word| cx.layout_at(&word_text(word, role), f32::INFINITY).size()).collect();
     let pad_total = cx.style.pad_total;
@@ -287,7 +287,7 @@ fn arrange<K: Value + Ord>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<
     Arranged { placement: place(&wants, room, cx.gap()), wants, line }
 }
 
-impl<K: Value + Ord + 'static> Component for WordRun<'_, K> {
+impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> {
     const ROLE: Role = Role::LIST_BOX;
     const OVERLAYS: bool = false;
     const SINGLE_VALUE: bool = true;
@@ -416,11 +416,13 @@ impl<K: Value + Ord + 'static> Component for WordRun<'_, K> {
         }
     }
 
-    /// Each word is an option named by its text, at its place in the run; the picked one is selected.
+    /// Each word is an option named by its text, at its place in the run; the picked one is selected. Under the run's
+    /// automation key a word is `<run key>.word.<word key>`.
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         let count = self.words.len();
         for (at, word) in self.words.iter().enumerate() {
             let node = access.node(Self::part(at), Role::LIST_BOX_OPTION);
+            node.automation_key(&format!("word.{}", word.key));
             node.name = Name::Text(word.text.clone());
             node.position = Some(SetPosition::new(at).of(count));
         }

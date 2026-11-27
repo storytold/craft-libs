@@ -13,6 +13,7 @@ pub(crate) mod focus;
 pub(crate) mod frame;
 pub(crate) mod latch;
 pub(crate) mod memory;
+pub(crate) mod param_commands;
 pub(crate) mod part_request;
 pub(crate) mod paste;
 pub(crate) mod pen;

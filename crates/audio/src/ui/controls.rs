@@ -22,6 +22,7 @@ pub struct Fader<'a> {
     label: Label,
     value: Bind<'a, f64>,
     range: RangeInclusive<f64>,
+    key: Option<std::sync::Arc<str>>,
     /// The slider's scale.
     #[prop]
     scale: SliderScale,
@@ -46,12 +47,19 @@ impl<'a> Fader<'a> {
             label: label.into(),
             value,
             range,
+            key: None,
             scale: SliderScale::Linear,
             marks: Vec::new(),
             thin_marks: Vec::new(),
             floor_text: None,
             reset: None,
         }
+    }
+
+    /// Names the slider for automation.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Draws the fader and reports the edit.
@@ -79,6 +87,9 @@ impl<'a> Fader<'a> {
             .sizing(Sizing::FillHeight)
             .marks_labelled(marks)
             .label(self.label);
+        if let Some(key) = self.key {
+            slider = slider.automation_key(key);
+        }
         if !fallback.is_empty() {
             slider = slider.fallback_marks_labelled(fallback);
         }
@@ -96,6 +107,7 @@ impl<'a> Fader<'a> {
 pub struct PanKnob<'a> {
     label: Label,
     value: Bind<'a, f64>,
+    key: Option<std::sync::Arc<str>>,
     /// The pan range.
     #[prop]
     range: RangeInclusive<f64>,
@@ -110,7 +122,13 @@ pub struct PanKnob<'a> {
 impl<'a> PanKnob<'a> {
     /// A knob named `label` editing `value`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>) -> Self {
-        Self { label: label.into(), value, range: -100.0..=100.0, captions: ("L".into(), "R".into()), value_field: true }
+        Self { label: label.into(), value, key: None, range: -100.0..=100.0, captions: ("L".into(), "R".into()), value_field: true }
+    }
+
+    /// Names the dial for automation.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Draws the knob.
@@ -127,6 +145,9 @@ impl<'a> PanKnob<'a> {
                     .range(self.range.clone())
                     .drag(DialDrag::Relative)
                     .sweep(135.0);
+                if let Some(key) = &self.key {
+                    dial = dial.automation_key(key.clone());
+                }
                 if let Some(word) = &word {
                     dial = dial.value_text(word.clone());
                 }

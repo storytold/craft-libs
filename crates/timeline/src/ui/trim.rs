@@ -21,7 +21,7 @@ use egui::{Rect, Response, TextureId, Ui, Vec2, pos2};
 use std::sync::Arc;
 
 use super::DragEvent;
-use super::preview::FramePreview;
+use super::preview::{FramePreview, PictureProvider};
 use crate::clips::TrimKind;
 
 /// The side of the cut a trim drag grabbed.
@@ -153,7 +153,8 @@ pub struct TrimMonitor<'a> {
     /// The monitor's script name; each child is keyed under it.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
-    _lifetime: std::marker::PhantomData<&'a ()>,
+    /// The host's frame of each picture at its laid-out size, asked in place of the pictures' own.
+    provider: Option<PictureProvider<'a>>,
 }
 
 impl<'a> TrimMonitor<'a> {
@@ -170,13 +171,22 @@ impl<'a> TrimMonitor<'a> {
             dynamic: None,
             playing_around: false,
             automation_key: None,
-            _lifetime: std::marker::PhantomData,
+            provider: None,
         }
+    }
+
+    /// Asks `provider` for each picture's frame, with the picture's index (0 outgoing, 1 incoming) and its size in
+    /// points as this pass lays it out, so the host decodes at the size shown; an answer takes the place of that
+    /// picture's [`TrimPicture::frame`].
+    #[must_use]
+    pub fn frame_provider(mut self, provider: impl FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a) -> Self {
+        self.provider = Some(Box::new(provider));
+        self
     }
 
     /// Shows the monitor.
     pub fn show(self, ui: &mut Ui) -> TrimMonitorOutput {
-        let Self { label, outgoing, incoming, side, kind, counters, step, dynamic, playing_around, automation_key, .. } = self;
+        let Self { label, outgoing, incoming, side, kind, counters, step, dynamic, playing_around, automation_key, mut provider } = self;
         let words = Env::of(ui).words::<TrimWords>();
         let tone = if kind == TrimKind::Ripple { Tone::Bad } else { Tone::Warn };
         let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
@@ -190,6 +200,9 @@ impl<'a> TrimMonitor<'a> {
                     Stack::new().fill().show(ui, |ui, _| {
                         Text::new(picture.header.clone()).role(craft_ui::style::TypeRole::Caption).shade(Shade::Muted).show(ui);
                         let mut preview = FramePreview::new(picture.header.clone(), picture.frame);
+                        if let Some(provider) = provider.as_mut() {
+                            preview = preview.frame_provider(|size| provider(index, size));
+                        }
                         if moving {
                             preview = preview.outline(tone);
                         }

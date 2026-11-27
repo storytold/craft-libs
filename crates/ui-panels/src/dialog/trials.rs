@@ -785,3 +785,12 @@ fn a_recovery_offer_shows_its_note_and_location_and_escape_answers_nothing() {
         assert!(matches!(host.borrow_mut().take::<RecoveryDialog>(), Some(DialogResult::Ok(answer)) if answer.answer == expected));
     }
 }
+
+#[trial]
+fn unsaved_dialog_exposes_its_stable_automation_key() {
+    let mut fixture = Fixture::new(|ui| {
+        UnsavedChangesDialog::new(CloseScope::Close, "Document").automation_key("unsaved").show(ui);
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
+}

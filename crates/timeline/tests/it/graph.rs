@@ -8,7 +8,7 @@ use craft_timeline::ui::{
     GraphCurve, GraphEditor, GraphKey, GraphKeyMove, GraphLayout, GraphRange, HandleMove, KeyframeId, KeyframeInterpolation, TimelineView,
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Modifiers, Rect, vec2};
@@ -55,7 +55,9 @@ fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>
         let selection = Selection::single(KeyframeId::new(1));
         let area = Rect::from_min_size(ui.max_rect().min, vec2(600.0, 180.0));
         let out = TimelineView::new("Timeline", Bind::bound(view), format(), secs(10.0))
-            .show(ui, |ui, _| GraphEditor::new("Graph", Bind::bound(range), curves, &selection).layout(layout).show_at(ui, area))
+            .show(ui, |ui, _| {
+                GraphEditor::new("Graph", Bind::bound(range), curves, &selection).layout(layout).automation_key("graph").show_at(ui, area)
+            })
             .inner;
         if let Some(out) = out {
             let mut seen = captured.borrow_mut();
@@ -88,8 +90,10 @@ fn an_inline_key_drag_keeps_its_time_and_a_handle_drag_keeps_its_value() {
         model.borrow_mut().twice = true;
         fixture.hold(modifiers);
         let key = target(&fixture, "");
+        assert_eq!(fixture.tree().find_key("graph.key.1.1"), vec![key.node]);
         fixture.drag(&key, vec2(80.0, -20.0));
         let value = *seen.borrow().keys.last().expect("key drag");
+        assert_eq!(value.curve, model.borrow().curves[0].id);
         assert_eq!(value.delta_time, Tick::ZERO);
         assert_ne!(value.delta_value, 0.0);
     }
@@ -148,4 +152,33 @@ fn an_inline_range_widens_and_holds_while_shown() {
     assert_eq!(fixture.passes(), 2);
     assert_eq!(model.borrow().range, widened);
     assert_eq!(seen.borrow().range_events, events);
+}
+
+#[trial]
+fn animation_toggle_exposes_its_automation_key() {
+    let mut fixture = Fixture::new(|ui| {
+        craft_timeline::ui::AnimationToggle::new(Bind::given(true)).automation_key("animation").show(ui);
+    });
+    fixture.settle();
+    assert_eq!(fixture.tree().find_key("animation").len(), 1);
+}
+
+#[trial]
+fn two_navigators_name_their_buttons_by_their_property() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = craft_timeline::ui::KeyframeNavigator::new("Opacity", true, true, false).automation_key("opacity").show(ui);
+        let _ = craft_timeline::ui::KeyframeNavigator::new("Scale", true, true, false).automation_key("scale").show(ui);
+    });
+    fixture.settle();
+    for part in ["prevKeyframe", "addKeyframe", "nextKeyframe"] {
+        let names: Vec<String> = ["opacity", "scale"]
+            .iter()
+            .map(|owner| {
+                let nodes = fixture.tree().find_key(&format!("{owner}.{part}"));
+                assert_eq!(nodes.len(), 1, "{owner}.{part}");
+                fixture.tree().name_of(nodes[0]).unwrap_or_default().to_owned()
+            })
+            .collect();
+        assert!(names[0].contains("Opacity") && names[1].contains("Scale"), "each {part} names its property: {names:?}");
+    }
 }

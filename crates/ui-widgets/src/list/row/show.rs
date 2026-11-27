@@ -498,6 +498,7 @@ impl Component for ListRow<'_> {
             node.name = Name::Text(label.to_owned());
             node.automation_key("icon");
         }
+        self.keyed_part_nodes(access, cx, label);
         if let Some((_, name)) = &self.label_chip {
             access.node(CHIP, Role::IMAGE).name = Name::Text(name.as_str().to_owned());
         }
@@ -574,24 +575,7 @@ impl Component for ListRow<'_> {
                 access.node(LINK.at(at as u64), Role::BUTTON).name = Name::Text(named(name, label));
             }
         }
-        for (at, trailing) in self.trailing.iter().enumerate() {
-            match &trailing.item {
-                TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Part { part, .. } if handle(part) => {}
-                TrailingItem::Icon { name, .. } => {
-                    access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
-                }
-                TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
-                    let name = self.part_name(*part, name, &words, label);
-                    let node = access.node(part.part(), Role::BUTTON);
-                    node.name = Name::Text(name.as_str().to_owned());
-                    if let TrailingFace::Disclosure { open } = face {
-                        node.expanded(*open);
-                    }
-                }
-            }
-        }
+        self.trailing_nodes(access, cx, &words, label, selected);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -850,6 +834,63 @@ impl ListRow<'_> {
                 let ideal = item.measure(cx, cell_key(at), Proposal::Ideal);
                 let least = item.measure(cx, cell_key(at), Proposal::Min).x;
                 field.size = Some(HostedSize { ideal, least });
+            }
+        }
+    }
+
+    /// The nodes of the lead column and the thumbnails, which are pointer targets with no node of their own until a
+    /// host keys them: each keyed with the host's whole key and named by its text, else the row's `label`.
+    fn keyed_part_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, label: &str) {
+        if let Some(key) = &self.lead_key
+            && cx.part_if_declared(LEAD).is_some()
+        {
+            let lead = self.lead.as_ref().and_then(|column| {
+                column.lines.iter().find_map(|line| match line {
+                    LeadLine::Text(text) => Some(cx.env.resolve(text).as_str().to_owned()),
+                    LeadLine::Field(_) => None,
+                })
+            });
+            let node = access.node(LEAD, Role::LABEL);
+            node.name = Name::Text(lead.unwrap_or_else(|| label.to_owned()));
+            node.full_key(key.clone());
+        }
+        for (at, key) in &self.thumb_keys {
+            let part = target_at(*at).part();
+            if cx.part_if_declared(part).is_some() {
+                let node = access.node(part, Role::IMAGE);
+                node.name = Name::Text(label.to_owned());
+                node.full_key(key.clone());
+            }
+        }
+    }
+
+    /// The nodes of the trailing icons and of the trailing parts shown (a drag handle has none: it is part of the
+    /// row's description), each with the whole key the host gave its place.
+    fn trailing_nodes(&self, access: &mut Access, cx: &Cx<'_, Self>, words: &ListWords, label: &str, selected: bool) {
+        let trailing_key = |at: usize| self.trailing_keys.iter().find(|(held, _)| *held == at).map(|(_, key)| key.clone());
+        for (at, trailing) in self.trailing.iter().enumerate() {
+            match &trailing.item {
+                TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Part { part, .. } if self.drag_at(RowDragSpot::Trailing(*part)).is_some() => {}
+                TrailingItem::Icon { name, .. } => {
+                    let node = access.node(TRAILING_ICON.at(at as u64), Role::IMAGE);
+                    node.name = Name::Text(name.as_str().to_owned());
+                    if let Some(key) = trailing_key(at) {
+                        node.full_key(key);
+                    }
+                }
+                TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
+                TrailingItem::Part { part, face, name, .. } => {
+                    let name = self.part_name(*part, name, words, label);
+                    let node = access.node(part.part(), Role::BUTTON);
+                    node.name = Name::Text(name.as_str().to_owned());
+                    if let Some(key) = trailing_key(at) {
+                        node.full_key(key);
+                    }
+                    if let TrailingFace::Disclosure { open } = face {
+                        node.expanded(*open);
+                    }
+                }
             }
         }
     }

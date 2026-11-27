@@ -1,15 +1,14 @@
 //! What the path overlay draws besides outlines: the selected segment's look ([`SegmentMark`]), whether anchors show
 //! ([`AnchorsShown`]), and the hover look of the part a press would take ([`HitMark`]).
 
-use craft_behavior::CanvasView;
 use craft_theme::Srgba;
-use craft_ui::canvas_controls::path_runs;
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
 
 use super::{BezierHit, BezierStyle, EditPath};
+use crate::ui::object_view::ObjectView;
 
 /// How a clicked segment ([`PathSelection::segment`](super::PathSelection::segment)) shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -107,8 +106,8 @@ pub(super) fn segment_path(curve: kurbo::CubicBez) -> BezPath {
 
 /// The screen points of `path` under `view` as the open or closed runs `path_runs` flattens it to, each as a
 /// `PaintShape::Path` (a closed run repeats its first point).
-pub(super) fn run_shapes(view: &CanvasView, path: &BezPath) -> Vec<PaintShape> {
-    path_runs(view, path)
+pub(super) fn run_shapes(view: &ObjectView, path: &BezPath) -> Vec<PaintShape> {
+    view.runs(path)
         .into_iter()
         .map(|(mut points, closed)| {
             if closed {
@@ -120,7 +119,7 @@ pub(super) fn run_shapes(view: &CanvasView, path: &BezPath) -> Vec<PaintShape> {
 }
 
 /// Draws the hover mark of `mark` over `view` with `style`.
-pub(crate) fn paint_mark(draw: &Draw<'_>, view: &CanvasView, mark: HitMark<'_>, style: &BezierStyle) {
+pub(crate) fn paint_mark(draw: &Draw<'_>, view: &ObjectView, mark: HitMark<'_>, style: &BezierStyle) {
     // pc: crates/ui-egui/src/tools/anchor_tools.rs:171-188 `draw_hit` (segment, then `draw_anchor` at `t`).
     let HitMark { path, hit } = mark;
     if hit.path() != path.key {

@@ -27,7 +27,12 @@ fn rig(style: NamedPresetStyle, current: u32) -> Rig {
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
         let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
-        let out = NamedPresetRow::new("Contour preset", picker).style(style).suggest_name("Contour 3").built_in(|key| *key == LINEAR).show(ui);
+        let out = NamedPresetRow::new("Contour preset", picker)
+            .style(style)
+            .suggest_name("Contour 3")
+            .built_in(|key| *key == LINEAR)
+            .automation_key("contour")
+            .show(ui);
         seen.borrow_mut().extend(out.events);
     });
     fixture.settle();
@@ -56,6 +61,25 @@ fn f2_on_the_picker_renames_a_user_preset_and_enter_reports_the_name() {
         events.iter().any(|event| matches!(event, NamedPresetEvent::Rename { key: MINE, text, .. } if text == "Ridge")),
         "Enter renamed the preset: {events:?}"
     );
+}
+
+/// Every style keys Save and Delete the same way, and the prompt's field and OK appear under the row's key once open.
+#[trial]
+fn a_keyed_row_names_save_delete_and_the_prompt_parts_in_every_style() {
+    for style in [NamedPresetStyle::Buttons, NamedPresetStyle::Menu, NamedPresetStyle::Icons] {
+        let mut rig = rig(style, MINE);
+        assert!(rig.fixture.tree().find_key("contour.name").is_empty(), "{style:?}: no prompt before it opens");
+        if style == NamedPresetStyle::Icons {
+            for key in ["contour.save", "contour.delete"] {
+                assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key}");
+            }
+        }
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        rig.fixture.key(Key::F2, Modifiers::NONE).settle();
+        for key in ["contour.name", "contour.ok"] {
+            assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key} once the prompt is open");
+        }
+    }
 }
 
 #[trial]

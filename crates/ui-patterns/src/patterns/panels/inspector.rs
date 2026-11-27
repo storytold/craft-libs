@@ -37,6 +37,8 @@ pub struct Inspector<'a> {
     strength: HeaderStrength,
     actions: Vec<HeaderAction>,
     menu: Option<MenuRows<'a>>,
+    header_key: Option<std::sync::Arc<str>>,
+    empty_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> Inspector<'a> {
@@ -53,7 +55,24 @@ impl<'a> Inspector<'a> {
             strength: HeaderStrength::Section,
             actions: Vec::new(),
             menu: None,
+            header_key: None,
+            empty_key: None,
         }
+    }
+
+    /// Names the header's title row for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn header_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.header_key = Some(key.into());
+        self
+    }
+
+    /// Names the empty notice, shown while there is no target, for automation with `key`, a whole key the host
+    /// supplies.
+    #[must_use]
+    pub fn empty_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.empty_key = Some(key.into());
+        self
     }
 
     /// Inspects the target `target`: the body shows, and its ids follow the key.
@@ -121,10 +140,13 @@ impl<'a> Inspector<'a> {
 
     /// Shows the panel across the room offered and fills its body with `body`, or the empty notice.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> PanelOutput {
-        let Inspector { label, target, icon, name, kind, empty, empty_action, strength, actions, menu } = self;
+        let Inspector { label, target, icon, name, kind, empty, empty_action, strength, actions, menu, header_key, empty_key } = self;
         let shown = target.is_some();
         let title = if shown { name.unwrap_or(label) } else { label };
         let mut panel = Panel::new(title).titled().strength(strength).actions(actions).labels(LabelScheme::Inspector).pad(Pad::None);
+        if let Some(key) = header_key {
+            panel = panel.header_key(key);
+        }
         if shown {
             if let Some(icon) = icon {
                 panel = panel.icon(icon);
@@ -146,6 +168,9 @@ impl<'a> Inspector<'a> {
                     body(ui, cx);
                 } else {
                     let mut notice = Notice::new(Tone::Info, message.clone()).layout(NoticeLayout::Centred);
+                    if let Some(key) = &empty_key {
+                        notice = notice.automation_key(key.clone());
+                    }
                     if let Some(action) = &empty_action {
                         notice = notice.action(action.clone());
                     }

@@ -79,3 +79,23 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text("99").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
 }
+
+#[trial]
+fn audio_controls_expose_their_own_automation_nodes() {
+    use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(|ui| {
+        Fader::new("Volume", Bind::given(0.0), -96.0..=15.0).automation_key("volume").show(ui);
+        PanKnob::new("Pan", Bind::given(0.0)).automation_key("pan").show(ui);
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 0.0])))
+            .center(Bind::given(50.0))
+            .lfe(Bind::given(-20.0))
+            .automation_key("surround")
+            .show(ui);
+    });
+    fixture.settle();
+    for key in ["volume", "pan", "surround", "surround.center", "surround.lfe"] {
+        assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
+    }
+}

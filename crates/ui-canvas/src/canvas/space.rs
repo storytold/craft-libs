@@ -9,12 +9,24 @@ use super::PasteboardColor;
 use crate::contract::{Component, Cx, Focus as _, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
+use crate::runtime::memory::{sub, with_session};
 use craft_behavior::canvas::zoom;
+use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{Axis, CanvasView, Intent, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
 use craft_keymap::Mods;
 use egui::{Pos2, Vec2};
 use std::ops::RangeInclusive;
+
+/// The snap lines the canvas controls of a canvas's body snapped to in the running pass ([`CanvasSpace::add_snapped`]).
+#[derive(Clone, Debug, Default)]
+struct BodySnapped(Vec<SnapLine>);
+
+/// Takes the snap lines the body of the canvas `canvas` handed it so far in this pass: the canvas takes them before its
+/// body runs, and again when it paints them over the body.
+pub(crate) fn take_snapped(ctx: &egui::Context, canvas: egui::Id) -> Vec<SnapLine> {
+    with_session::<BodySnapped, _>(ctx, sub(canvas, "snapped"), |held| std::mem::take(&mut held.0))
+}
 
 /// How a canvas shows its document, as its body and its tool see it: the view, and the interface scale it is
 /// shown at.
@@ -171,6 +183,17 @@ impl CanvasSpace {
     pub fn paint_picture(&self, ctx: &egui::Context, shapes: Vec<egui::Shape>) {
         if let Some(slot) = self.picture {
             slot.extend(ctx, shapes);
+        }
+    }
+
+    /// Hands the canvas the snap lines a canvas control of its body snapped to in this pass: the canvas paints their
+    /// smart kinds over its body while its snap shows smart guides, as the tool host paints a tool's, so no host draws
+    /// them. Outside a canvas it does nothing.
+    pub fn add_snapped(&self, ctx: &egui::Context, lines: impl IntoIterator<Item = SnapLine>) {
+        let Some(canvas) = self.canvas else { return };
+        let lines: Vec<SnapLine> = lines.into_iter().collect();
+        if !lines.is_empty() {
+            with_session::<BodySnapped, _>(ctx, sub(canvas, "snapped"), |held| held.0.extend(lines));
         }
     }
 

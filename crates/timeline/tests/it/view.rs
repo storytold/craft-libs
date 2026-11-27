@@ -56,6 +56,8 @@ fn rig(setup: Setup) -> Rig {
         let pane = Rect::from_min_size(room.min, vec2(room.width(), room.height() / 2.0));
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         let out = TimelineView::new(AREA, Bind::bound(&mut *view), format, setup.end)
+            .automation_key("time")
+            .track_key("timeline.tracks")
             .wheel_scroll(setup.wheel)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
@@ -72,6 +74,80 @@ fn rig(setup: Setup) -> Rig {
     fixture.room(setup.room);
     fixture.settle();
     Rig { fixture, view, playhead, id }
+}
+
+#[trial]
+fn a_keyed_view_names_its_time_area_above_its_scroll_bar() {
+    let rig = rig(Setup::new(60.0, 40.0));
+    let tree = rig.fixture.tree();
+    let (tracks, bar) = (tree.find_key("timeline.tracks"), tree.find_key("time.scrollBar"));
+    assert_eq!((tracks.len(), bar.len()), (1, 1), "the time area takes the host's key, the bar its part key");
+    let (tracks, bar) = (tree.bounds_of(tracks[0]).expect("tracks bounds"), tree.bounds_of(bar[0]).expect("bar bounds"));
+    assert!(tracks.bottom() <= bar.top(), "the time area ({tracks:?}) stands above the bar ({bar:?})");
+}
+
+/// With bar keys the bar's track takes the host's whole key in place of its part key, and its thumb is its own node
+/// inside the track, narrower than it while only part of the sequence shows.
+#[trial]
+fn bar_keys_name_the_bars_track_and_its_thumb_inside_it() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let _ = TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(60.0))
+            .automation_key("program")
+            .bar_keys("program.zoomBar", "program.zoomBar.track")
+            .show(ui, |_, _| {});
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let tree = fixture.tree();
+    let (thumb, track) = (tree.find_key("program.zoomBar"), tree.find_key("program.zoomBar.track"));
+    assert_eq!((thumb.len(), track.len()), (1, 1), "each key names one node");
+    assert!(tree.find_key("program.scrollBar").is_empty(), "the track's part key gives way to the host's");
+    let (thumb, track) = (tree.bounds_of(thumb[0]).expect("thumb bounds"), tree.bounds_of(track[0]).expect("track bounds"));
+    assert!(track.expand(0.5).contains_rect(thumb), "the thumb ({thumb:?}) lies in the track ({track:?})");
+    assert!(thumb.width() < track.width(), "a part of the sequence in view gives a thumb narrower than the track");
+}
+
+/// A held view keeps the axis it showed at a press in its time area while the host rebinds another view, and takes
+/// the bound view again at the release; a following view takes the host's view at once.
+#[trial]
+fn a_held_view_keeps_its_press_time_axis_until_the_release() {
+    for hold in [craft_timeline::ui::PressView::Held, craft_timeline::ui::PressView::Follow] {
+        let zoom = Rc::new(Cell::new(80.0));
+        let bound = zoom.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = |id, start: f64, end: f64, name| craft_timeline::ClipInfo {
+                id: craft_timeline::ClipId(id),
+                track: craft_timeline::TrackId(1),
+                range: craft_timeline::TimeRange::from_bounds(seconds(start), seconds(end)),
+                name,
+                label: None,
+                enabled: true,
+                source: None,
+            };
+            let clips = [clip(1, 0.5, 1.5, "Dragged"), clip(2, 2.0, 3.0, "Other")];
+            let view = Bind::given(TimeView::new(Tick::ZERO, bound.get()));
+            TimelineView::new(AREA, view, TimeFormat::timecode(FrameRate::FPS_30), seconds(20.0)).strip().press_view(hold).show(ui, |ui, _| {
+                let _ = craft_timeline::ui::ClipLane::new(&clips).tool(craft_timeline::ui::TimelineTool::Selection).show(ui);
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let other = |fixture: &Fixture| fixture.by_label("Other").expect("the other clip").rect;
+        let before = other(&fixture);
+        let dragged = fixture.by_label("Dragged").expect("the dragged clip").rect.center();
+        fixture.drag_hold_at(dragged, vec2(12.0, 0.0));
+        zoom.set(160.0);
+        fixture.idle(3);
+        let during = other(&fixture);
+        fixture.release_at(dragged + vec2(12.0, 0.0)).settle();
+        let after = other(&fixture);
+        match hold {
+            craft_timeline::ui::PressView::Held => assert_eq!(during, before, "the held axis keeps still under the drag"),
+            _ => assert!(during.width() > before.width(), "a following view takes the host's zoom at once"),
+        }
+        assert!(after.width() > before.width(), "{hold:?}: after the release the view shows the host's zoom");
+    }
 }
 
 impl Rig {
@@ -354,4 +430,43 @@ fn the_zoom_bar_shows_the_resize_cursor_over_its_thumb_ends_and_keeps_it_through
         assert!(!resizes(rig.fixture.cursor_icon()), "a middle drag shows no resize cursor");
     }
     rig.fixture.frame(vec![pointer::middle(at + vec2(24.0, 0.0), false)]);
+}
+
+/// The view a fitted strip over a 10 s to 30 s source settles at, and the strip's width; with `origin` the fit starts
+/// there.
+fn fitted_strip(origin: Option<Tick>) -> (TimeView, f32) {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 100.0)));
+    let width = Rc::new(Cell::new(0.0));
+    let (kept, seen) = (view.clone(), width.clone());
+    let mut fitted = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = kept.borrow_mut();
+        let strip = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(30.0))
+            .strip()
+            .fitted(Bind::bound(&mut fitted));
+        let strip = match origin {
+            Some(origin) => strip.fit_origin(origin),
+            None => strip,
+        };
+        let out = strip.show(ui, |ui, _| {
+            ui.allocate_space(vec2(ui.available_width(), 20.0));
+        });
+        seen.set(out.output.view.response.rect.width());
+    });
+    fixture.room(vec2(600.0, 80.0)).settle();
+    let settled = *view.borrow();
+    (settled, width.get())
+}
+
+/// A fitted strip given its source's origin shows exactly the origin to the end, with no room past it; without one it
+/// shows the whole sequence from zero.
+#[trial]
+fn a_fitted_strip_from_an_origin_shows_exactly_its_span() {
+    let (exact, width) = fitted_strip(Some(seconds(10.0)));
+    assert_eq!(exact.start, seconds(10.0), "the fit starts at the origin");
+    let shown = f64::from(width) / exact.points_per_second;
+    assert!((shown - 20.0).abs() < 0.05, "the strip's width holds exactly the 20 s span: {shown}");
+    let (whole, _) = fitted_strip(None);
+    assert_eq!(whole.start, Tick::ZERO, "the plain fit starts at zero");
+    assert!(whole.points_per_second < exact.points_per_second, "the plain fit shows more time");
 }

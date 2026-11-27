@@ -100,6 +100,7 @@ pub struct Panel<'a> {
     pickable: bool,
     framed: bool,
     strength: HeaderStrength,
+    header_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> Panel<'a> {
@@ -128,6 +129,7 @@ impl<'a> Panel<'a> {
             pickable: false,
             framed: false,
             strength: HeaderStrength::Strong,
+            header_key: None,
         }
         .label(title)
     }
@@ -139,6 +141,13 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn titled(mut self) -> Self {
         self.props.header = Some(HeaderRegion::new().rule(self.strength.ruled()).heads(true));
+        self
+    }
+
+    /// Names the title row for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn header_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.header_key = Some(key.into());
         self
     }
 
@@ -262,6 +271,9 @@ impl Container for Panel<'_> {
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut row = TitleRow::new(cx.label()).strength(self.strength).actions(self.actions.iter().copied()).commands(self.commands.iter().cloned());
+        if let Some(key) = &self.header_key {
+            row = row.automation_key(key.clone());
+        }
         if let Some(note) = self.note.clone() {
             row = row.note(note);
         }

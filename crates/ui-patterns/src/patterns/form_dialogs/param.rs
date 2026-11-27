@@ -347,9 +347,8 @@ impl ParamKind {
                 number(v).is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m))
             }
             (ParamKind::Bool { .. }, FieldValue::Bool(_)) => true,
-            (ParamKind::Choice { options, .. } | ParamKind::Radio { options, .. }, FieldValue::Text(id)) => {
-                options.iter().any(|(option, _)| option == id)
-            }
+            (ParamKind::Choice { .. }, FieldValue::Text(_)) => true,
+            (ParamKind::Radio { options, .. }, FieldValue::Text(id)) => options.iter().any(|(option, _)| option == id),
             (ParamKind::Color { alpha: None, .. }, FieldValue::Color(c)) => c.iter().all(|v| v.is_finite()),
             (ParamKind::Color { alpha: Some(_), .. }, FieldValue::Rgba([r, g, b, a])) => {
                 [r, g, b].iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(a)
@@ -603,6 +602,10 @@ pub(crate) struct RowOptions {
     /// The option of the radio row before this one that the row stands under ([`Param::under_option`]).
     under_option: Option<String>,
     not_remembered: bool,
+    /// A free-text row's text is remembered ([`Param::remembered_text`]).
+    remembered_text: bool,
+    /// Whether a Browse button takes input ([`Param::browse_enabled`]); `None` takes it.
+    browse_enabled: Option<bool>,
     /// The lines a multi-line text row shows.
     lines: Option<usize>,
     /// The most characters a text row takes ([`Param::max_chars`]).
@@ -1375,6 +1378,30 @@ impl Param {
     pub fn not_remembered(mut self) -> Self {
         self.options.get_or_insert_default().not_remembered = true;
         self
+    }
+
+    /// Remembers a [`ParamKind::Text`] row's text with the form, which free text otherwise is not: a name the user
+    /// types again each time (a file name pattern) opens with the last one.
+    #[must_use]
+    pub fn remembered_text(mut self) -> Self {
+        self.options.get_or_insert_default().remembered_text = true;
+        self
+    }
+
+    pub(super) fn remembers_text(&self) -> bool {
+        self.options.as_deref().is_some_and(|options| options.remembered_text)
+    }
+
+    /// Whether the row's Browse button ([`Param::browse`]) takes input: off, it shows disabled, as when the host has no
+    /// file picker to open.
+    #[must_use]
+    pub fn browse_enabled(mut self, enabled: bool) -> Self {
+        self.options.get_or_insert_default().browse_enabled = Some(enabled);
+        self
+    }
+
+    pub(super) fn browse_takes_input(&self) -> bool {
+        self.options.as_deref().and_then(|options| options.browse_enabled).unwrap_or(true)
     }
 
     /// Pairs this field with the next one in its section, wrapping when they cannot fit together.

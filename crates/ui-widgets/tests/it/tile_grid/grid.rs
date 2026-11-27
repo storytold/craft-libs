@@ -65,6 +65,37 @@ fn escape_mid_drag_puts_the_thumbnail_slider_back() {
     assert!(cancelled.get(), "the edit reports cancellation");
 }
 
+/// With a given value the host writes only at the commit, the slider shows the drag's latest value while the press is
+/// held: the in-flight value is the gesture's, not the host's.
+#[craft_ui::testing::trial]
+fn a_given_thumbnail_slider_shows_its_drag_value_while_held() {
+    let committed = Rc::new(Cell::new(1.0));
+    let held = committed.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = craft_ui::tile_grid::ThumbnailSlider::new("Size", Bind::given(held.get()), TileZoom::Ladder).show(ui);
+        for event in &out.events {
+            if let craft_behavior::EditEvent::Commit { after, .. } = event {
+                held.set(*after);
+            }
+        }
+    });
+    fixture.settle();
+    let slider = *fixture.by_role(craft_ui::contract::Role::SLIDER).first().expect("slider");
+    let before = fixture.tree().value_of(slider.node).map(str::to_owned);
+    let from = slider.rect.center();
+    let to = egui::pos2(slider.rect.right() - slider.rect.width() * 0.1, from.y);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.idle(2);
+    let during = fixture.tree().value_of(slider.node).map(str::to_owned);
+    assert_eq!(committed.get(), 1.0, "nothing is committed while the press is held");
+    assert_ne!(during, before, "the held slider shows the drag's value");
+    fixture.frame(vec![pointer::release(to)]).settle();
+    assert_ne!(committed.get(), 1.0, "the release commits the dragged value");
+    assert_eq!(fixture.tree().value_of(slider.node).map(str::to_owned), during, "the committed value is the one shown");
+}
+
 const WIDTH: f32 = 400.0;
 const ROW: f32 = 100.0;
 const GAP: f32 = 8.0;

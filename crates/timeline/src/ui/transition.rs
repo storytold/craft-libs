@@ -478,8 +478,8 @@ pub struct TransitionLaneStyle {
 pub struct TransitionLaneOutput {
     /// The lane's response.
     pub response: Response,
-    /// The edit committed by a completed drag.
-    pub edit: Option<TransitionEdit>,
+    /// The transition edit, including begin, update, commit and cancellation.
+    pub edit: Option<EditEvent<TransitionEdit>>,
 }
 
 impl Outcome for TransitionLaneOutput {
@@ -644,10 +644,6 @@ impl Component for TransitionLane<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TransitionLaneOutput {
-        let edit = match self.event {
-            Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after),
-            _ => None,
-        };
-        TransitionLaneOutput { response: cx.response.clone(), edit }
+        TransitionLaneOutput { response: cx.response.clone(), edit: self.event }
     }
 }

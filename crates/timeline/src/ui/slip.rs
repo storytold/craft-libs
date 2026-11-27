@@ -12,7 +12,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, TextureId, Vec2, pos2, vec2};
 
-use super::preview::FramePreview;
+use super::preview::{FramePreview, PictureProvider};
 
 // Neighbour frames show context without competing with the two edited frames.
 const SMALL: f32 = 0.5;
@@ -105,20 +105,23 @@ pub struct SlipMonitor<'a> {
     /// Whether the slip is at its limit.
     #[prop]
     at_limit: bool,
-    _lifetime: std::marker::PhantomData<&'a ()>,
+    /// The host's frame of each picture at its laid-out size, asked in place of the frames' own.
+    provider: Option<PictureProvider<'a>>,
 }
 
 impl<'a> SlipMonitor<'a> {
     /// A monitor named `label` of the neighbour before, the new In, the new Out and the neighbour after.
     pub fn new(label: impl Into<Label>, before: SlipFrame, new_in: SlipFrame, new_out: SlipFrame, after: SlipFrame) -> Self {
-        Self {
-            common: Common::new(),
-            frames: [before, new_in, new_out, after],
-            offset: ("".into(), 0),
-            at_limit: false,
-            _lifetime: std::marker::PhantomData,
-        }
-        .label(label)
+        Self { common: Common::new(), frames: [before, new_in, new_out, after], offset: ("".into(), 0), at_limit: false, provider: None }.label(label)
+    }
+
+    /// Asks `provider` for each picture's frame, with the picture's index (0 before, 1 the new In, 2 the new Out, 3
+    /// after) and its size in points as this pass lays it out, so the host decodes at the size shown; an answer takes
+    /// the place of that picture's [`SlipFrame::frame`]. The layout keeps the aspect of the frames given to `new`.
+    #[must_use]
+    pub fn frame_provider(mut self, provider: impl FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a) -> Self {
+        self.provider = Some(Box::new(provider));
+        self
     }
 }
 
@@ -157,12 +160,16 @@ impl Component for SlipMonitor<'_> {
         let key = cx.resolved.automation_key.map(str::to_owned);
         for (i, frame) in self.frames.iter().enumerate() {
             let caption = frame.placeholder.as_ref().unwrap_or(&words.gap);
-            let mut preview = FramePreview::new(frame.name.clone(), frame.frame);
+            let shown = match self.provider.as_mut() {
+                Some(provider) => provider(i, slots[i].size()),
+                None => frame.frame,
+            };
+            let mut preview = FramePreview::new(frame.name.clone(), shown);
             if let Some(key) = &key {
                 preview = preview.automation_key(craft_ui::runtime::access::part_key(key, FRAME_KEYS[i]));
             }
             ui.child(FRAME_KEYS[i], slots[i], preview);
-            if frame.frame.is_none() {
+            if shown.is_none() {
                 let draw = ui.draw();
                 draw.stroke(&PaintShape::Rect(slots[i], CornerRadius::ZERO), StrokeWidth::Thin, cx.style.edge);
                 let run = TextRun::new(caption.as_str()).role(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)).elide();

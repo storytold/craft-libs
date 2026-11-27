@@ -1223,3 +1223,56 @@ fn a_short_slider_row_is_as_wide_as_its_content() {
     assert!(short < 120.0 && short > 40.0, "a short slider is about a short field long: {short}");
     assert!(narrow <= wide, "the short row's number field ({narrow}) is no wider than the unmarked one's ({wide})");
 }
+
+#[trial]
+fn a_missing_choice_stays_visible_until_an_available_option_is_picked() {
+    let params = vec![Param::new("device", "Device", ParamKind::choice(vec![("live".into(), "Available".into())], None))];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("device", FieldValue::Text("Disconnected".into()));
+    let restored = ParamDialog::remembered(&params, &values.borrow());
+    assert_eq!(restored.text("device"), Some("Disconnected"));
+    let mut fixture = rows(params, &values);
+    fixture.settle();
+    assert_eq!(values.borrow().text("device"), Some("Disconnected"));
+    assert!(fixture.texts().iter().any(|text| text.text.contains("Disconnected") && text.text.contains("missing")));
+    let field = fixture.by_label("Device").expect("choice");
+    fixture.click(&field).settle();
+    let available = fixture.by_label("Available").expect("available option");
+    fixture.click(&available).settle();
+    assert_eq!(values.borrow().text("device"), Some("live"));
+}
+
+/// Free text is left out of the remembered values unless its row opts in.
+#[trial]
+fn a_text_row_is_remembered_only_when_it_opts_in() {
+    let params = vec![Param::new("pattern", "Pattern", ParamKind::text("")).remembered_text(), Param::new("note", "Note", ParamKind::text(""))];
+    let mut fields = DialogFields::new();
+    fields.set("pattern", "Shot {n}");
+    fields.set("note", "draft");
+    let kept = ParamDialog::remembered(&params, &fields);
+    assert_eq!(kept.text("pattern"), Some("Shot {n}"), "the opted-in row is remembered");
+    assert_eq!(kept.text("note"), None, "a plain text row is not");
+}
+
+/// A Browse button the host turns off shows disabled; the field before it still takes text.
+#[trial]
+fn a_browse_turned_off_is_disabled_and_its_field_still_edits() {
+    use craft_ui::runtime::requests::PathKind;
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let params = vec![
+        Param::new("on", "Source", ParamKind::text("")).browse(PathKind::Folder),
+        Param::new("off", "Target", ParamKind::text("")).browse(PathKind::Folder).browse_enabled(false),
+    ];
+    let fixture = rows(params, &values);
+    let buttons: Vec<_> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .map(|target| target.node)
+        .filter(|node| fixture.tree().name_of(*node).is_some_and(|name| name.starts_with("Browse")))
+        .collect();
+    assert_eq!(buttons.len(), 2, "each row shows its Browse button");
+    assert!(!fixture.tree().is_disabled_key(buttons[0]), "the first row's Browse takes input");
+    assert!(fixture.tree().is_disabled_key(buttons[1]), "the turned-off Browse is disabled");
+    let target = fixture.by_label("Target").expect("the turned-off row's field");
+    assert!(!fixture.tree().is_disabled_key(target.node), "its field still edits");
+}

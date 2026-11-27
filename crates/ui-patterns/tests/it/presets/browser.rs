@@ -530,3 +530,15 @@ fn a_press_on_a_mark_reports_it_and_picks_nothing() {
     fixture.click_at(pos2(mark.center().x, beta.center().y));
     assert!(!events.borrow().iter().any(|event| matches!(event, PresetEvent::Mark { .. })));
 }
+
+/// The toolbar's search field takes the host's whole key.
+#[trial]
+fn the_search_field_takes_the_hosts_key() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).toolbar(true).search_key("presets.search").show(ui);
+    });
+    fixture.room(vec2(300.0, 300.0)).settle();
+    assert_eq!(fixture.tree().find_key("presets.search").len(), 1, "the field is keyed with the host's key alone");
+}

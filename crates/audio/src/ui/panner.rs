@@ -22,6 +22,7 @@ pub(crate) mod stories;
 pub struct SurroundPanner<'a> {
     label: Label,
     point: Bind<'a, [Mixed<f64>; 2]>,
+    key: Option<std::sync::Arc<str>>,
     /// The Center level, edited in an inline field.
     #[prop]
     center: Option<Bind<'a, f64>>,
@@ -36,7 +37,13 @@ pub struct SurroundPanner<'a> {
 impl<'a> SurroundPanner<'a> {
     /// A panner named `label` editing `point`.
     pub fn new(label: impl Into<Label>, point: Bind<'a, [Mixed<f64>; 2]>) -> Self {
-        Self { label: label.into(), point, center: None, lfe: None, lfe_range: -96.0..=15.0 }
+        Self { label: label.into(), point, key: None, center: None, lfe: None, lfe_range: -96.0..=15.0 }
+    }
+
+    /// Names the picker for automation; its fields use `<key>.center` and `<key>.lfe`.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Draws the panner.
@@ -45,7 +52,7 @@ impl<'a> SurroundPanner<'a> {
         let mut center = self.center;
         let mut lfe = self.lfe;
         let row = Row::new().ltr_axis().show(ui, |ui, _| {
-            let point = PointPicker::new(point.reborrowed().reset(Mixed::each([0.0, 100.0])), -100.0..=100.0, 100.0..=-100.0)
+            let mut picker = PointPicker::new(point.reborrowed().reset(Mixed::each([0.0, 100.0])), -100.0..=100.0, 100.0..=-100.0)
                 .label(self.label.clone())
                 .ltr_axis()
                 .aspect(1.0)
@@ -64,39 +71,40 @@ impl<'a> SurroundPanner<'a> {
                             )
                         });
                     }
-                })
-                .show(ui);
+                });
+            if let Some(key) = &self.key {
+                picker = picker.automation_key(key.clone());
+            }
+            let point = picker.show(ui);
             let fields = Stack::new().show(ui, |ui, _| {
                 let center = center.as_mut().and_then(|bind| {
                     Text::new("Center").show(ui);
-                    NumberField::named("Center", bind.reborrowed())
+                    let mut field = NumberField::named("Center", bind.reborrowed())
                         .range(0.0..=100.0)
                         .unit("%")
                         .look(FieldLook::Inline)
                         .step(1.0)
                         .commit_decimals(0)
-                        .max_decimals(0)
-                        .show(ui)
-                        .edit
-                        .events
-                        .committed()
-                        .copied()
+                        .max_decimals(0);
+                    if let Some(key) = &self.key {
+                        field = field.automation_key(craft_ui::runtime::access::part_key(key, "center"));
+                    }
+                    field.show(ui).edit.events.committed().copied()
                 });
                 let lfe = lfe.as_mut().and_then(|bind| {
                     Text::new("LFE").show(ui);
-                    NumberField::named("LFE", bind.reborrowed())
+                    let mut field = NumberField::named("LFE", bind.reborrowed())
                         .floor_text("−∞")
                         .range(self.lfe_range.clone())
                         .unit("dB")
                         .look(FieldLook::Inline)
                         .step(1.0)
                         .commit_decimals(0)
-                        .max_decimals(0)
-                        .show(ui)
-                        .edit
-                        .events
-                        .committed()
-                        .copied()
+                        .max_decimals(0);
+                    if let Some(key) = &self.key {
+                        field = field.automation_key(craft_ui::runtime::access::part_key(key, "lfe"));
+                    }
+                    field.show(ui).edit.events.committed().copied()
                 });
                 (center, lfe)
             });

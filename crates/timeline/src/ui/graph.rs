@@ -188,6 +188,9 @@ impl Default for GraphRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct GraphKeyMove {
+    /// The id of the curve whose key the move started on: the pressed key's curve, or for an arrow key the curve of
+    /// the first selected key.
+    pub curve: u64,
     /// The shift in time.
     pub delta_time: Tick,
     /// The shift in value, in the curve's own units.
@@ -570,8 +573,8 @@ impl<'a> GraphEditor<'a> {
 
     /// The keys: a click picks, a drag moves the selected keys.
     fn press_keys(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
-        let keys: Vec<(usize, KeyframeId)> = self.keys_in_order().map(|(n, key)| (n, key.id)).collect();
-        for (n, id) in keys {
+        let keys: Vec<(usize, u64, KeyframeId)> = self.keys_of_curves().map(|(n, curve, key)| (n, curve.id, key.id)).collect();
+        for (n, curve, id) in keys {
             if context_menu(cx, KEY.at(n as u64)).is_some() {
                 self.context = Some(id);
             }
@@ -587,7 +590,7 @@ impl<'a> GraphEditor<'a> {
                         self.picked = Some(if additive { SelectionChange::Toggle(id) } else { SelectionChange::Set(vec![id]) });
                     }
                     *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range });
-                    self.keys = Some(DragEvent::Begin(GraphKeyMove::default()));
+                    self.keys = Some(DragEvent::Begin(GraphKeyMove { curve, ..GraphKeyMove::default() }));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
                     let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
@@ -597,7 +600,7 @@ impl<'a> GraphEditor<'a> {
                     };
                     let delta_time = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let delta_value = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
-                    let moved = GraphKeyMove { delta_time, delta_value };
+                    let moved = GraphKeyMove { curve, delta_time, delta_value };
                     self.keys =
                         Some(if matches!(press.phase, PressPhase::Release { .. }) { DragEvent::Commit(moved) } else { DragEvent::Update(moved) });
                 }
@@ -984,7 +987,10 @@ impl Component for GraphEditor<'_> {
             && !self.shown.items.is_empty()
         {
             let delta_time = if direction.x == 0.0 { Tick::ZERO } else { Tick(axis.frame().0 * if direction.x < 0.0 { -1 } else { 1 }) };
-            self.keys = Some(DragEvent::Set(GraphKeyMove { delta_time, delta_value: -f64::from(direction.y) * step }));
+            let curve = self.keys_of_curves().find(|(_, _, key)| self.shown.contains(&key.id)).map(|(_, curve, _)| curve.id);
+            if let Some(curve) = curve {
+                self.keys = Some(DragEvent::Set(GraphKeyMove { curve, delta_time, delta_value: -f64::from(direction.y) * step }));
+            }
         }
         for (chord, action) in
             [(EASY_EASE_OUT, GraphAction::EasyEaseOut), (EASY_EASE_IN, GraphAction::EasyEaseIn), (EASY_EASE, GraphAction::EasyEase)]
@@ -1128,7 +1134,9 @@ impl Component for GraphEditor<'_> {
         for (n, curve, key) in self.keys_of_curves() {
             let name = format!("{} {}", curve.name, format_time(key.time, &axis.format));
             if cx.part_if_declared(KEY.at(n as u64)).is_some() {
-                access.node(KEY.at(n as u64), Role::GRAPHICS_OBJECT).name = Name::Text(name.clone());
+                let node = access.node(KEY.at(n as u64), Role::GRAPHICS_OBJECT);
+                node.name = Name::Text(name.clone());
+                node.automation_key(&format!("key.{}.{}", curve.id, key.id.get()));
             }
             for (side, handle_word) in [(0, &words.handle_in), (1, &words.handle_out)] {
                 if cx.part_if_declared(HANDLE.at(handle_index(n, side))).is_some() {

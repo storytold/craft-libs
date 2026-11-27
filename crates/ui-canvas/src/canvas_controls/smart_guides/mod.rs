@@ -4,7 +4,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::canvas::{CanvasRulers, canvas_space};
+use crate::canvas::{CanvasRulers, CanvasSpace, canvas_space};
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
 use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, StrokeWidth, TextRun};
 use crate::runtime::env::Units;
@@ -134,12 +134,20 @@ pub struct SmartGuides<'a> {
     /// The document bounds of the object being moved, drawn as an outline under the lines.
     #[prop]
     bounds: Option<DocRect>,
+    /// The space of the canvas that shows the guides over its body from outside it (its body's snapped lines).
+    space: Option<CanvasSpace>,
 }
 
 impl<'a> SmartGuides<'a> {
     /// Shows `lines` and `measures`; both are in document coordinates.
     pub fn new(lines: &'a [SmartLine], measures: &'a [Measure]) -> Self {
-        SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None }
+        SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None, space: None }
+    }
+
+    /// The guides of the canvas that publishes `space`, shown by the canvas itself over its body.
+    pub(crate) fn on_canvas(mut self, space: CanvasSpace) -> Self {
+        self.space = Some(space);
+        self
     }
 }
 
@@ -205,7 +213,7 @@ impl Component for SmartGuides<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(space) = canvas_space(&cx.env) else { return };
+        let Some(space) = self.space.or_else(|| canvas_space(&cx.env)) else { return };
         let view = &space.view;
         let style = &cx.style;
         let fill = self.color.map_or(style.smart.egui(), |color| color.0);

@@ -107,6 +107,9 @@ craft_ui::words! {
         next: "keyframes.next" = "Go to next keyframe";
         add_remove: "keyframes.addRemove" = "Add/Remove Keyframe";
         toggle_animation: "keyframes.toggleAnimation" = "Toggle animation";
+        previous_of: template "keyframes.previousOf" = "Go to previous keyframe of {name}";
+        next_of: template "keyframes.nextOf" = "Go to next keyframe of {name}";
+        add_remove_of: template "keyframes.addRemoveOf" = "Add/Remove Keyframe of {name}";
     }
 }
 
@@ -190,6 +193,10 @@ pub struct KeyframeLane<'a> {
     group: Option<&'a KeyGroup<'a>>,
     report: Report,
 }
+
+/// The key whose context menu is open, kept while the menu hung from the lane is.
+#[derive(Clone, Copy, Debug, Default)]
+struct MenuKey(Option<KeyframeId>);
 
 /// What the lane reports besides the delta.
 #[derive(Clone, Debug, Default)]
@@ -478,14 +485,27 @@ impl Component for KeyframeLane<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> KeyframeLaneOutput {
-        let Report { delta, select, double_clicked, context, delete, clicked, marquee, marquee_ended, snapped_at, places } = self.report;
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> KeyframeLaneOutput {
+        let context = self.report.context;
+        // The key whose menu is open: this pass's request, else the last one while a menu hung from the lane's response
+        // stays open. The menu a request asks for opens after the lane shows, so the request's own pass counts as open.
+        let open = craft_ui::contract::overlay::opened_from(&cx.response.ctx, cx.response.id);
+        let menu = &mut cx.memory::<MenuKey>().0;
+        if context.is_some() {
+            *menu = context;
+        } else if !open {
+            *menu = None;
+        }
+        let context_held = *menu;
+        let Report { delta, select, double_clicked, delete, clicked, marquee, marquee_ended, snapped_at, places, .. } =
+            std::mem::take(&mut self.report);
         KeyframeLaneOutput {
             response: cx.response.clone(),
             delta,
             select,
             double_clicked,
             context,
+            context_held,
             delete,
             clicked,
             marquee,
@@ -550,6 +570,9 @@ pub struct KeyframeLaneOutput {
     pub double_clicked: Option<KeyframeId>,
     /// The key that asked for its menu; the app opens it.
     pub context: Option<KeyframeId>,
+    /// The key whose menu is open: [`context`](Self::context) in the pass it asks, then every pass while a menu hung
+    /// from [`response`](Self::response) (`Menu::context`) stays open; `None` once it closes.
+    pub context_held: Option<KeyframeId>,
     /// Delete or Backspace was pressed with keys selected.
     pub delete: bool,
     /// A press and release on a key without a drag sets it; a drag never does.
@@ -651,12 +674,13 @@ pub struct KeyframeNavigator {
     has_previous: bool,
     has_next: bool,
     at_key: bool,
+    key: Option<Arc<str>>,
 }
 
 impl KeyframeNavigator {
     /// A navigator named `label`. `has_previous` / `has_next`: a key before / after the playhead; `at_key`: one at it.
     pub fn new(label: impl Into<Label>, has_previous: bool, has_next: bool, at_key: bool) -> Self {
-        KeyframeNavigator { label: label.into(), animated: true, has_previous, has_next, at_key }
+        KeyframeNavigator { label: label.into(), animated: true, has_previous, has_next, at_key, key: None }
     }
 
     /// Without animation only the diamond shows (it turns animation on).
@@ -665,24 +689,50 @@ impl KeyframeNavigator {
         self
     }
 
+    /// Names the navigator's previous, toggle and next controls for automation.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the navigator and reports the button pressed.
     // filmcraft: crates/ui-egui/src/panels/effect_controls.rs:487 `keyframe_nav`.
     pub fn show(self, ui: &mut egui::Ui) -> KeyframeNavigatorOutput {
-        let KeyframeNavigator { label, animated, has_previous, has_next, at_key } = self;
-        let words = craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>();
+        let KeyframeNavigator { label, animated, has_previous, has_next, at_key, key } = self;
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let words = env.words::<KeyframeWords>();
+        // Each button names the property it steps, so the navigators of a panel's rows are told apart; the tooltip
+        // keeps the plain word.
+        let context = env.view().resolve(&label).as_str().to_owned();
+        let named = |template: &craft_ui::runtime::env::WordTemplate, plain: &Label| {
+            if context.is_empty() { plain.as_str().to_owned() } else { template.fill(&[("name", &context)]) }
+        };
         let mut out = KeyframeNavigatorOutput::default();
-        let shown = Row::new().label(label).gap(Gap::Tight).show(ui, |ui, _| {
+        let shown = Row::new().label(label.clone()).gap(Gap::Tight).show(ui, |ui, _| {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
                 let previous = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
-                let step = IconButton::new(previous).label(words.previous.clone()).enabled(has_previous).show(ui);
+                let mut button =
+                    IconButton::new(previous).label(named(&words.previous_of, &words.previous)).tooltip(words.previous.clone()).enabled(has_previous);
+                if let Some(key) = &key {
+                    button = button.automation_key(craft_ui::runtime::access::part_key(key, "prevKeyframe"));
+                }
+                let step = button.show(ui);
                 out.previous = clicked(&step);
             }
             let diamond = IconId::new(if at_key { "key_linear_filled" } else { "diamond" });
-            out.toggle = clicked(&IconButton::new(diamond).label(words.add_remove.clone()).show(ui));
+            let mut button = IconButton::new(diamond).label(named(&words.add_remove_of, &words.add_remove)).tooltip(words.add_remove.clone());
+            if let Some(key) = &key {
+                button = button.automation_key(craft_ui::runtime::access::part_key(key, "addKeyframe"));
+            }
+            out.toggle = clicked(&button.show(ui));
             if animated {
                 let next = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
-                out.next = clicked(&IconButton::new(next).label(words.next.clone()).enabled(has_next).show(ui));
+                let mut button = IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
+                if let Some(key) = &key {
+                    button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));
+                }
+                out.next = clicked(&button.show(ui));
             }
         });
         out.response = Some(shown.output);
@@ -711,12 +761,13 @@ pub struct KeyframeNavigatorOutput {
 pub struct AnimationToggle<'a> {
     label: Option<Label>,
     on: Bind<'a, bool>,
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> AnimationToggle<'a> {
     /// A toggle for `on`, the property's animation state, named by the keyframe words unless `label` names it.
     pub fn new(on: Bind<'a, bool>) -> Self {
-        AnimationToggle { label: None, on }
+        AnimationToggle { label: None, on, key: None }
     }
 
     /// The toggle's accessible name.
@@ -725,11 +776,21 @@ impl<'a> AnimationToggle<'a> {
         self
     }
 
+    /// Names the toggle for automation.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the toggle; the response carries the new state when it changed.
     // effectcraft: crates/ui-egui/src/panels/timeline.rs:3922 `prop_stopwatch`.
     pub fn show(self, ui: &mut egui::Ui) -> EditResponse<bool> {
-        let AnimationToggle { label, on } = self;
+        let AnimationToggle { label, on, key } = self;
         let label = label.unwrap_or_else(|| craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>().toggle_animation.clone());
-        ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("stopwatch"))).icon_only().show(ui)
+        let mut toggle = ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("stopwatch"))).icon_only();
+        if let Some(key) = key {
+            toggle = toggle.automation_key(key);
+        }
+        toggle.show(ui)
     }
 }

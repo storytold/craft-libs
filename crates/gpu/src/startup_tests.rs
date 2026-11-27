@@ -402,6 +402,40 @@ fn software_rasterizers_are_detected() {
     }
 }
 
+/// The pre-spawn hook runs just before a relaunch is spawned, and not at all when no relaunch follows (every mode has
+/// failed), so what the app releases in it is released only for a process that takes it over.
+#[test]
+fn the_pre_spawn_hook_runs_before_a_relaunch_and_only_then() {
+    let dir = temp_dir("relaunch-hook");
+    let mut start = launch(&dir, ME, NOW);
+    let order = std::cell::RefCell::new(Vec::new());
+    let fail = || Err(std::io::Error::other("no spawn in a test"));
+    let relaunched = start.relaunch_with(
+        "panic",
+        || order.borrow_mut().push("hook"),
+        |_, _| {
+            order.borrow_mut().push("spawn");
+            fail()
+        },
+    );
+    assert_eq!(relaunched, None, "a spawn that fails relaunches nothing");
+    let expected: &[&str] = if LADDER.len() > 1 { &["hook", "spawn"] } else { &[] };
+    assert_eq!(*order.borrow(), expected, "the hook runs just before the spawn when a next mode is left");
+
+    order.borrow_mut().clear();
+    while start.step_down("test failure") {}
+    let _ = start.relaunch_with(
+        "panic",
+        || order.borrow_mut().push("hook"),
+        |_, _| {
+            order.borrow_mut().push("spawn");
+            fail()
+        },
+    );
+    assert!(order.borrow().is_empty(), "with every mode failed nothing is spawned and the hook does not run");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_relaunch_keeps_the_arguments_with_the_next_mode() {
     let args = |v: &[&str]| v.iter().copied().map(std::ffi::OsString::from).collect::<Vec<_>>();

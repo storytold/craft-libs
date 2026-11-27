@@ -60,6 +60,6 @@ impl PenTool {
             AutoEdit::Delete { knot } => BezierHit::Anchor { path: 0, knot: super::KnotRef::new(0, knot) },
         };
         let path = as_path(&self.shown);
-        paint_mark(draw, view, HitMark::new(&path, found), &BezierStyle::of(style));
+        paint_mark(draw, &crate::ui::object_view::ObjectView::plain(*view), HitMark::new(&path, found), &BezierStyle::of(style));
     }
 }

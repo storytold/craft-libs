@@ -79,6 +79,7 @@ pub struct UnsavedChangesDialog {
     /// The app's word for the Don't Save button, replacing the catalog's.
     dont_save: Option<Label>,
     save_blocked: Option<Label>,
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl UnsavedChangesDialog {
@@ -100,7 +101,15 @@ impl UnsavedChangesDialog {
             icon: None,
             dont_save: None,
             save_blocked: None,
+            automation_key: None,
         }
+    }
+
+    /// Names the dialog for automation.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Shows why the last save failed, in the bad tone under the message.
@@ -245,6 +254,9 @@ impl UnsavedChangesDialog {
         let title = self.title.clone().unwrap_or_else(|| words.unsaved_title.clone());
         let message = self.message.clone().unwrap_or_else(|| Label::from(message));
         let mut prompt = Prompt::new(title, message).alert().answers(buttons(&env, replies));
+        if let Some(key) = &self.automation_key {
+            prompt = prompt.automation_key(key.clone());
+        }
         if let Some(reason) = &self.reason {
             prompt = prompt.tone(Tone::Bad, reason.clone());
         }

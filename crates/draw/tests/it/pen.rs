@@ -204,6 +204,31 @@ fn a_closed_shape_pen_closes_and_submits_only_with_its_minimum_anchors() {
     }
 }
 
+/// A tool switch through the host ends the pen's open draft as the pen documents for a host change: a closed-shape
+/// draft with its minimum anchors is filed closed, and one short of them is dropped.
+#[trial]
+fn a_tool_switch_commits_a_closed_shape_draft_with_its_minimum_anchors() {
+    for count in [3, 2] {
+        let mut tool = PenTool::new();
+        tool.shape(PenShape::closed(3));
+        let mut p = pen_with(tool, view_of);
+        for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0)].into_iter().take(count) {
+            p.click_doc(x, y);
+        }
+        assert!(p.filed().is_none(), "the draft is still open before the switch");
+        let (ctx, id) = (p.fixture.fixture().ctx().clone(), p.fixture.canvas_id());
+        assert!(craft_ui::canvas::ToolHost::new().switch_from(&ctx, id, &mut *p.fixture.tool_mut()), "the canvas has run");
+        p.sync();
+        if count == 3 {
+            let filed = p.filed().expect("the switch files the draft");
+            assert!(filed.closed && filed.knots.len() == 3, "{filed:?}");
+        } else {
+            assert!(p.filed().is_none(), "a draft short of its anchors is not filed");
+        }
+        assert!(p.log.iter().any(|event| matches!(event, PenEvent::Finished(_))), "the draft is over: {:?}", p.kinds());
+    }
+}
+
 #[trial]
 fn a_corners_pen_drag_leaves_no_handles() {
     let mut tool = PenTool::new();

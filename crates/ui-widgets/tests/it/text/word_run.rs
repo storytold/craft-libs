@@ -1,6 +1,6 @@
 //! The word run's keys and picks.
 
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
@@ -41,6 +41,23 @@ fn run(start: Option<usize>) -> Run {
     fixture.room(Vec2::new(140.0, 400.0));
     fixture.settle();
     Run { fixture, picked, picks, discard }
+}
+
+/// A keyed run keys each word by the word's own key, not its place: the second run of a transcript, whose words are
+/// 3, 4 and 5, has `<key>.word.4` on its middle word.
+#[trial]
+fn a_keyed_run_keys_each_word_by_its_own_key() {
+    let mut fixture = Fixture::new(|ui| {
+        let words: Vec<RunWord<usize>> =
+            WORDS[3..6].iter().zip(3..).map(|(text, key)| RunWord { key, text: (*text).to_owned(), state: WordState::Normal }).collect();
+        let mut value = None;
+        let _ = WordRun::new("Recognised text", &words, Bind::bound(&mut value)).automation_key("transcript.run.1").show(ui);
+    });
+    fixture.settle();
+    let middle = fixture.tree().find_key("transcript.run.1.word.4");
+    assert_eq!(middle.len(), 1, "the middle word is keyed by its key");
+    assert_eq!(fixture.tree().name_of(middle[0]), Some("jumps"), "the key names the word with that key");
+    assert!(fixture.tree().find_key("transcript.run.1.word.1").is_empty(), "no word is keyed by its place");
 }
 
 /// The word that holds focus, by its position in the run.

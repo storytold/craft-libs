@@ -286,6 +286,39 @@ fn only_the_primary_button_resizes_a_column() {
     assert!(events.borrow().iter().any(|e| matches!(e, CollectionEvent::Column(ColumnEvent::Resized { .. }))));
 }
 
+/// A host that keeps only the settled widths, and rebuilds its columns from them every pass, gets the width the drag
+/// reached at the release, not the width it showed before the drag.
+#[trial]
+fn the_release_settles_the_width_the_drag_reached() {
+    let (rows, source) = (Rows::default(), Count(4));
+    let stored = std::cell::Cell::new(COL);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let props =
+                CollectionProps::new().columns(vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(stored.get())).resizable()]);
+            let out = Table::new(props).show_items(ui, &source, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+            for event in &out.events {
+                if let CollectionEvent::Column(ColumnEvent::Resized { width, settled: true, .. }) = event {
+                    stored.set(*width);
+                }
+            }
+        });
+    };
+    frames.idle(3, &mut show);
+    let edge = Pos2::new(ORIGIN.x + COL - 1.0, rows.header_y());
+    let end = edge + Vec2::new(40.0, 0.0);
+    frames.frame(vec![pointer::moved(edge)], &mut show);
+    frames.frame(vec![pointer::press(edge)], &mut show);
+    frames.frame(vec![pointer::moved(edge + Vec2::new(20.0, 0.0))], &mut show);
+    frames.frame(vec![pointer::moved(end)], &mut show);
+    frames.frame(vec![pointer::release(end)], &mut show);
+    assert!(stored.get() > COL + 30.0, "the stored width is the one the drag reached: {}", stored.get());
+}
+
 /// A resize reports intermediate widths separately from its final save point.
 #[trial]
 fn a_resize_drag_reports_settled_once_at_release() {

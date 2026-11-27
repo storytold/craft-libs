@@ -544,6 +544,24 @@ fn notes_and_the_ok_state_the_host_sets_show_in_the_next_pass() {
     assert!(!fixture.tree().is_disabled_key(ok.node), "`Ok` leaves OK to the build again");
 }
 
+/// A note the host keys carries the host's whole key, and the notes it does not key carry none of it.
+#[trial]
+fn a_keyed_note_carries_the_hosts_key() {
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    fixture.idle(4);
+    on_dialog(&host, |dialog| {
+        dialog.set_notes(vec![Label::from("Size: 1920 × 1080"), Label::from("Format: PNG"), Label::from("At 00:00:01:00")]);
+        dialog.set_note_key(2, "exportFrame.timecode");
+    });
+    fixture.idle(1);
+    let keyed = fixture.tree().find_key("exportFrame.timecode");
+    assert_eq!(keyed.len(), 1, "the keyed note is found by the host's key");
+    let timecode = fixture.by_label("At 00:00:01:00").expect("the third note");
+    assert_eq!(keyed[0], timecode.node, "the key names the third note");
+}
+
 /// A row label the host's job words.
 const PAGES_3_TO_5: &str = "Smooth pages 3–5";
 

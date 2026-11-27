@@ -295,9 +295,23 @@ struct TransportItems {
     overflow: Vec<usize>,
     more: Option<Rect>,
     pressed: Option<TransportButton>,
+    /// Keys the buttons `<prefix>.<id>` as whole keys ([`TransportBar::button_keys`]).
+    button_prefix: Option<std::sync::Arc<str>>,
 }
 
 impl TransportItems {
+    /// Keys the node of the button `id`: under the button prefix as a whole key, else relative to the items' key.
+    fn key_button(&self, node: &mut craft_ui::runtime::access::SubNode, id: &str) {
+        match &self.button_prefix {
+            Some(prefix) => {
+                node.full_key(part_key(prefix, id));
+            }
+            None => {
+                node.automation_key(id);
+            }
+        }
+    }
+
     fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
         let entry = &self.entries[at];
         if let Some(on) = entry.toggle {
@@ -404,12 +418,12 @@ impl Component for TransportItems {
             let entry = &self.entries[at];
             let node = access.node(TRANSPORT_ITEM.at(at as u64), Role::BUTTON);
             node.name = Name::Text(entry.label.clone());
-            node.automation_key(&entry.key);
+            self.key_button(node, &entry.key);
         }
         if self.more.is_some() {
             let node = access.node(TRANSPORT_MORE, Role::BUTTON);
             node.name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
-            node.automation_key("more");
+            self.key_button(node, "more");
             node.has_popup(PopupKind::Menu);
         }
     }
@@ -476,6 +490,8 @@ pub struct TransportBar<'a> {
     /// The bar's script name; each button is keyed under it.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
+    /// Keys only the buttons, `<prefix>.<id>` ([`button_keys`](TransportBar::button_keys)).
+    button_keys: Option<std::sync::Arc<str>>,
     /// A group filling the bar's start region.
     #[prop(boxed)]
     leading: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
@@ -499,9 +515,18 @@ impl<'a> TransportBar<'a> {
             reset_to: TransportBarSettings::default(),
             ids: &[],
             automation_key: None,
+            button_keys: None,
             leading: None,
             trailing: None,
         }
+    }
+
+    /// Keys only the buttons, each `<prefix>.<id>` (its [`id`](TransportButton::id) or its `ids` entry), and leaves the
+    /// bar's own node unkeyed: for a bar under a picture that already holds the host's key, so no two nodes share it.
+    #[must_use]
+    pub fn button_keys(mut self, prefix: impl Into<std::sync::Arc<str>>) -> Self {
+        self.button_keys = Some(prefix.into());
+        self
     }
 
     /// Shows the row and reports the button pressed.
@@ -518,6 +543,7 @@ impl<'a> TransportBar<'a> {
             reset_to,
             ids,
             automation_key,
+            button_keys,
             leading,
             mut trailing,
         } = self;
@@ -597,7 +623,15 @@ impl<'a> TransportBar<'a> {
                     TransportEntry { button: button.clone(), label: button.label(&words).to_owned(), key, toggle, icon: button.icon(playing) }
                 })
                 .collect();
-            let mut items = TransportItems { common: Common::new(), entries, shown: Vec::new(), overflow: Vec::new(), more: None, pressed: None };
+            let mut items = TransportItems {
+                common: Common::new(),
+                entries,
+                shown: Vec::new(),
+                overflow: Vec::new(),
+                more: None,
+                pressed: None,
+                button_prefix: button_keys.clone(),
+            };
             if let Some(key) = &automation_key {
                 items = items.automation_key(key.clone());
             }

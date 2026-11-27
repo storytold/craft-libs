@@ -450,15 +450,28 @@ impl Start {
         Arc::new(move || reset_saved(state.as_deref(), &reset))
     }
 
-    /// Finishes this start and relaunches once in the next mode after a graphics panic.
-    pub fn relaunch_once(&mut self, panic: &str) -> Option<i32> {
+    /// Finishes this start and relaunches once in the next mode after a graphics panic. `before_spawn` runs just
+    /// before the relaunch is spawned, and only then (the app releases what the next process takes over, such as a
+    /// single-instance lease); with no relaunch it does not run.
+    pub fn relaunch_once(&mut self, panic: &str, before_spawn: impl FnOnce()) -> Option<i32> {
+        self.relaunch_with(panic, before_spawn, |exe, args| std::process::Command::new(exe).args(args).env("CRAFT_GRAPHICS_RELAUNCHED", "1").status())
+    }
+
+    /// [`relaunch_once`](Self::relaunch_once) with the spawn given: `spawn` runs the executable with the arguments.
+    pub(crate) fn relaunch_with(
+        &mut self,
+        panic: &str,
+        before_spawn: impl FnOnce(),
+        spawn: impl FnOnce(PathBuf, Vec<OsString>) -> std::io::Result<std::process::ExitStatus>,
+    ) -> Option<i32> {
         if !self.step_down(panic) || std::env::var_os("CRAFT_GRAPHICS_RELAUNCHED").is_some() {
             return None;
         }
         self.finish();
         let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).map(Ok).unwrap_or_else(std::env::current_exe);
         match exe.and_then(|exe| {
-            std::process::Command::new(exe).args(relaunch_args(std::env::args_os().skip(1), self.mode)).env("CRAFT_GRAPHICS_RELAUNCHED", "1").status()
+            before_spawn();
+            spawn(exe, relaunch_args(std::env::args_os().skip(1), self.mode))
         }) {
             Ok(status) => Some(status.code().unwrap_or(1)),
             Err(e) => {

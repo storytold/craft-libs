@@ -1,6 +1,6 @@
 //! `ThumbRow` rules: the order thumbs keep, split halves, wrapping; and what a press on the row moves.
 
-use craft_behavior::{Mixed, MotionMode, MoveMods, NavMove};
+use craft_behavior::{EditEvent, Mixed, MotionMode, MoveMods, NavMove};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::value_drag::{Anchor, Neighbours, OffThumbs, Order, RowOp, SliderScale, SpanEnd, SpanInk, Thumb, ThumbOp, ThumbRow, ThumbSpan};
@@ -246,4 +246,39 @@ fn a_span_caption_is_dropped_when_it_does_not_fit_and_a_span_may_start_at_the_ro
     let shapes = fixture.frame_shapes();
     assert!(text_rect(&shapes, "Start band").is_some());
     assert!(text_rect(&shapes, "End band").is_none());
+}
+
+#[trial]
+fn keyed_thumb_row_names_each_thumb_separately() {
+    let mut fixture = Fixture::new(|ui| {
+        ThumbRow::new(Bind::given(Mixed::each([0.2, 0.8])), 0.0..=1.0)
+            .thumbs([Thumb::new("Low"), Thumb::new("High")])
+            .automation_key("levels")
+            .show(ui);
+    });
+    fixture.settle();
+    let low = fixture.tree().find_key("levels.thumb.0");
+    let high = fixture.tree().find_key("levels.thumb.1");
+    assert_eq!(low.len(), 1);
+    assert_eq!(high.len(), 1);
+    assert_ne!(low, high);
+}
+
+#[trial]
+fn a_thumb_drag_reports_its_own_gesture_for_the_thumb_moved() {
+    let values = Rc::new(RefCell::new(Mixed::each([0.2, 0.8])));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, captured) = (values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ThumbRow::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=1.0).thumbs([Thumb::new("Low"), Thumb::new("High")]).show_at(ui, FIELD);
+        captured.borrow_mut().extend(out.thumb_events);
+    });
+    fixture.settle();
+    let high = fixture.by_label("High").expect("high thumb");
+    drag(&mut fixture, high.center(), -20.0, false);
+    let events = events.borrow();
+    assert!(events.iter().all(|(thumb, _)| *thumb == 1), "only the dragged thumb is named: {events:?}");
+    assert!(matches!(events.first(), Some((_, EditEvent::Begin { .. }))), "the thumb's gesture begins: {events:?}");
+    let Some((_, EditEvent::Commit { after, .. })) = events.last() else { panic!("the thumb's gesture commits: {events:?}") };
+    assert!(*after < 0.8, "the committed value is the thumb's own, moved left: {after}");
 }

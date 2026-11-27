@@ -2328,3 +2328,33 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     assert!(tight_height < roomy_height, "the tight row ({tight_height}) is lower than the roomy one ({roomy_height})");
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }
+
+#[trial]
+fn a_row_keys_the_thumbnail_and_trailing_item_each_key_follows() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::list::{ThumbSize, TrailingFace, TrailingPart};
+    let mut fixture = Fixture::new(|ui| {
+        ListRow::new("Swatch")
+            .automation_key("palette.row")
+            .thumb(ThumbSize::Small, |_, _| {})
+            .thumb_key("palette.swatch.ff0000")
+            .extra_thumb(|_, _| {})
+            .thumb_key("palette.mask.ff0000")
+            .trailing_part(TrailingPart::new(1), TrailingFace::disclosure(false), "Edit")
+            .trailing_key("palette.edit.ff0000")
+            .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Remove")
+            .trailing_key("palette.remove.ff0000")
+            .show(ui);
+        // A thumbnail takes the leading slot, so the lead column is on a row of its own.
+        ListRow::new("Video 1").automation_key("track.row").lead_text("V1", "V10").lead_key("track.lead.v1").show(ui);
+    });
+    fixture.settle();
+    let keys = ["palette.swatch.ff0000", "palette.mask.ff0000", "palette.edit.ff0000", "palette.remove.ff0000", "track.lead.v1"];
+    let nodes: Vec<_> = keys.iter().map(|key| fixture.tree().find_key(key)).collect();
+    for (key, found) in keys.iter().zip(&nodes) {
+        assert_eq!(found.len(), 1, "{key} names one node, the host's whole key");
+    }
+    for (i, a) in nodes.iter().enumerate() {
+        assert!(nodes[i + 1..].iter().all(|b| a != b), "each key names its own part");
+    }
+}

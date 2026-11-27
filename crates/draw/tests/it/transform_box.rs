@@ -73,6 +73,7 @@ struct Config {
     /// Whether Enter and Escape from the canvas session are the box's.
     session_commit: bool,
     placement: HandlePlacement,
+    snapshot: u64,
 }
 
 /// What the host keeps of the box and what the passes reported.
@@ -94,6 +95,8 @@ struct Host {
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
     turns: Vec<Option<f64>>,
+    /// The host's value and the box the passes reported from a press.
+    snapshots: Vec<(u64, Option<BoxState>)>,
 }
 
 struct Harness {
@@ -129,6 +132,7 @@ fn defaults() -> Config {
         reach: TransformReach::Box,
         session_commit: true,
         placement: HandlePlacement::Document,
+        snapshot: 1,
     }
 }
 
@@ -159,6 +163,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         snapped: 0,
         line_ends: Vec::new(),
         turns: Vec::new(),
+        snapshots: Vec::new(),
     }));
     let shown_host = Rc::clone(&host);
     let mut guides = vec![Guide::new(GuideKey::new(1), craft_behavior::Axis::Y, 300.0)];
@@ -223,7 +228,12 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
             if let Some(line) = config.line {
                 control = control.line(line);
             }
-            control = control.reach(config.reach).session_commit(config.session_commit).handle_placement(config.placement);
+            control = control
+                .reach(config.reach)
+                .session_commit(config.session_commit)
+                .handle_placement(config.placement)
+                .press_data(config.snapshot)
+                .automation_key("transform");
             if config.hover_frame {
                 control = control.id(frame_id);
             }
@@ -247,6 +257,9 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
 /// Takes what a pass reported into the host: the snap lines, a free line end's drag, the apply and discard counts, the
 /// part the keys act on and the part under the pointer, and each edit event into the box the host keeps.
 fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
+    if let Some(snapshot) = output.press_data::<u64>() {
+        host.snapshots.push((snapshot, output.press_state));
+    }
     host.turns.push(output.turn);
     host.snapped = output.snapped.len();
     if let Some(drag) = output.line_end {
@@ -308,6 +321,41 @@ const SNAP_XS: [f64; 2] = [160.0, 310.0];
 /// A screen displacement.
 fn by(x: f32, y: f32) -> Vec2 {
     Vec2::new(x, y)
+}
+
+/// The host's value and the box at the press come back on every pass of the drag, the release included, though the
+/// host gives another value and the box moves meanwhile; after the release nothing is reported.
+#[trial]
+fn a_drag_hands_back_the_hosts_value_and_the_box_from_its_press() {
+    let start = BoxState::from_rect(RECT);
+    let mut h = harness(start, |config| config.twice = true);
+    let from = h.screen(Point::new(150.0, 120.0));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    h.config.borrow_mut().snapshot = 2;
+    frame(&mut h, vec![pointer::moved(from + by(20.0, 0.0))]);
+    frame(&mut h, vec![pointer::moved(from + by(40.0, 0.0))]);
+    frame(&mut h, vec![pointer::release(from + by(40.0, 0.0))]);
+    let during = h.host.borrow().snapshots.len();
+    assert_ne!(h.host.borrow().state, start, "the drag moved the box");
+    frame(&mut h, Vec::new());
+    let host = h.host.borrow();
+    assert_eq!(host.snapshots.len(), during, "nothing is reported once the press has ended");
+    assert!(host.snapshots.len() >= 4, "the press, both moves and the release report it: {:?}", host.snapshots);
+    assert!(host.snapshots.iter().all(|(value, state)| *value == 1 && *state == Some(start)), "the press's own value and box: {:?}", host.snapshots);
+}
+
+#[trial]
+fn a_keyed_box_names_its_handles_by_compass_point_and_its_anchor_and_body() {
+    let h = upright();
+    let keys = ["transform.body", "transform.anchor", "transform.handle.nw", "transform.handle.se", "transform.handle.n", "transform.handle.w"];
+    let nodes: Vec<_> = keys.iter().map(|key| h.fixture.tree().find_key(key)).collect();
+    for (key, found) in keys.iter().zip(&nodes) {
+        assert_eq!(found.len(), 1, "{key}");
+    }
+    let centre = |at: usize| h.fixture.tree().bounds_of(nodes[at][0]).expect("bounds").center();
+    assert!(centre(2).x < centre(3).x && centre(2).y < centre(3).y, "nw stands above and left of se");
+    assert!(centre(4).y < centre(3).y && centre(5).x < centre(3).x, "n is the top side, w the left side");
 }
 
 #[trial]
@@ -882,6 +930,50 @@ fn the_session_boxs_snap_lines_reach_the_tool_host() {
     assert!(step(vec![pointer::moved(from + by(7.0, 0.0))]) > 0, "the corner snapped to x 310: the host reports the line");
     step(vec![pointer::release(from + by(7.0, 0.0))]);
     assert_eq!(step(Vec::new()), 0, "the lines end with the drag");
+}
+
+/// The shapes of the frame in which a box shown straight in a canvas body has its corner dragged onto a layer edge at
+/// x 310, with the canvas's smart guides `smart` on or off; no host draws the lines.
+fn shapes_of_a_snapped_corner(smart: bool) -> usize {
+    let state = Rc::new(RefCell::new(BoxState::from_rect(RECT)));
+    let view = Rc::new(RefCell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+    let snapped = Rc::new(Cell::new(0));
+    let (shown_state, shown_view, seen) = (Rc::clone(&state), Rc::clone(&view), Rc::clone(&snapped));
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(craft_behavior::Axis::Y, 310.0, SnapKind::LayerEdge));
+    let mut options = SnapOptions::default();
+    options.smart_guides = smart;
+    let snap = Snap::new(Arc::new(targets), options);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let at = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        *shown_view.borrow_mut() = at;
+        let mut state = shown_state.borrow_mut();
+        let canvas = Canvas::new("Document")
+            .view(at)
+            .snap(snap.clone())
+            .show(ui, |ui, body| TransformBox::new("Box", Bind::bound(&mut *state), RECT, 0.0).show_at(ui, body.rect));
+        if let Some(out) = canvas.inner {
+            seen.set(seen.get().max(out.snapped.len()));
+        }
+    });
+    fixture.settle();
+    let from = view.borrow().to_screen(Point::new(300.0, 220.0));
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + by(4.0, 0.0))]);
+    snapped.set(0);
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(from + by(7.0, 0.0))]).len();
+    assert!(snapped.get() > 0, "the corner snapped to the layer edge");
+    fixture.frame(vec![pointer::release(from + by(7.0, 0.0))]);
+    shapes
+}
+
+/// A box shown straight in a canvas body hands the lines it snaps to to the canvas, which draws them over the body
+/// while its smart guides are on.
+#[trial]
+fn the_canvas_draws_the_lines_a_body_box_snaps_to() {
+    assert!(shapes_of_a_snapped_corner(true) > shapes_of_a_snapped_corner(false), "the smart line is drawn only with smart guides on");
 }
 
 /// The Ellipse tool's centre mark is drawn only: whatever a press at the middle of the box took without it, it takes
@@ -1539,6 +1631,7 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         snapped: 0,
         line_ends: Vec::new(),
         turns: Vec::new(),
+        snapshots: Vec::new(),
     };
     let pad = Rc::new(RefCell::new(Pad { host, closed: None }));
     let shown = Rc::clone(&pad);
