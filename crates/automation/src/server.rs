@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use crate::control::{ControlRequest, REPLY_DEADLINE};
 use crate::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use crate::security::{
-    AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ServerHandshake, configure_stream,
-    read_bounded_line, repeat_auth_reply,
+    AUTH_DEADLINE, AuthDeadlineStream, AuthStep, ConnectionLimiter, ConnectionPermit, LineRead, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ServerHandshake,
+    configure_stream, read_bounded_line, repeat_auth_reply,
 };
 
 /// Caps on authenticated request and reply lines, and the time a connection has to authenticate.
@@ -25,9 +25,9 @@ use crate::security::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ServerLimits {
-    /// The longest request line after authentication.
+    /// The longest request line after authentication, including its terminating newline.
     pub max_request: usize,
-    /// The longest reply line.
+    /// The longest reply line, including its terminating newline.
     pub max_response: usize,
     /// The time a connection has to authenticate.
     pub auth_deadline: Duration,
@@ -35,27 +35,24 @@ pub struct ServerLimits {
 
 impl Default for ServerLimits {
     fn default() -> Self {
-        todo!("pf.F1")
+        Self { max_request: MAX_REQUEST_BYTES, max_response: MAX_RESPONSE_BYTES, auth_deadline: AUTH_DEADLINE }
     }
 }
 
 impl ServerLimits {
-    /// Sets the longest authenticated request line.
+    /// Sets the longest authenticated request line, including its newline, without imposing a minimum.
     pub fn max_request(self, bytes: usize) -> Self {
-        let _ = bytes;
-        todo!("pf.F1")
+        Self { max_request: bytes, ..self }
     }
 
-    /// Sets the longest reply line.
+    /// Sets the longest reply line, including its terminating newline, without imposing a minimum.
     pub fn max_response(self, bytes: usize) -> Self {
-        let _ = bytes;
-        todo!("pf.F1")
+        Self { max_response: bytes, ..self }
     }
 
     /// Sets the time a connection has to authenticate.
     pub fn auth_deadline(self, d: Duration) -> Self {
-        let _ = d;
-        todo!("pf.F1")
+        Self { auth_deadline: d, ..self }
     }
 }
 
@@ -66,14 +63,80 @@ pub fn serve_with(
     host: WindowHost,
     limits: ServerLimits,
 ) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
-    let _ = (listener, token, host, limits);
-    todo!("pf.F2")
+    let (tx, rx) = channel::<ControlRequest>();
+    let addr = listener.local_addr()?;
+    // Inspection must work for the first request, before any connection has arrived.
+    host.keep_access_tree();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let accept = std::thread::Builder::new().name("control server".into()).spawn(move || {
+        let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);
+        let refusals = Refusals::new();
+        let token = Arc::new(token);
+        for mut stream in accepted(listener.incoming(), || std::thread::sleep(ACCEPT_RETRY)) {
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(permit) = limiter.try_acquire() else {
+                if configure_stream(&stream).is_err()
+                    || write_reply(
+                        &mut stream,
+                        &json!({"id": null, "ok": false, "error": "connection limit reached"}),
+                        limits.max_response,
+                    )
+                    .is_err()
+                    || stream.flush().is_err()
+                {
+                    continue;
+                }
+                if let Some(permit) = refusals.try_acquire() {
+                    // A silent refused peer must not hold the accept thread through the linger.
+                    // Spawn failure drops the closure, releasing its permit and socket.
+                    let _ = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
+                        let _permit = permit;
+                        close_after_reply(&stream);
+                    });
+                }
+                continue;
+            };
+            let tx = tx.clone();
+            let host = host.clone();
+            let token = Arc::clone(&token);
+            std::thread::spawn(move || {
+                serve_connection(stream, &token, &tx, &host, limits);
+                // The last client's held input needs releasing; other live clients keep theirs.
+                if permit.release() {
+                    host.end_injection();
+                }
+            });
+        }
+    })?;
+    Ok((rx, Listening { addr, stop, accept: Some(accept) }))
 }
 
 /// Binds `127.0.0.1:port` and serves it under the supplied limits.
 pub fn listen_with(port: u16, token: String, host: WindowHost, limits: ServerLimits) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
-    let _ = (port, token, host, limits);
-    todo!("pf.F3")
+    serve_with(TcpListener::bind(("127.0.0.1", port))?, token, host, limits)
+}
+
+// Exhausted file descriptors can make every accept fail; retrying immediately would spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+const MAX_REFUSING: usize = 16;
+
+fn accepted<T>(incoming: impl Iterator<Item = std::io::Result<T>>, mut wait: impl FnMut()) -> impl Iterator<Item = T> {
+    incoming.filter_map(move |stream| stream.map_err(|_| wait()).ok())
+}
+
+struct Refusals(ConnectionLimiter);
+
+impl Refusals {
+    fn new() -> Self {
+        Self(ConnectionLimiter::new(MAX_REFUSING))
+    }
+
+    fn try_acquire(&self) -> Option<ConnectionPermit> {
+        self.0.try_acquire()
+    }
 }
 
 /// A running control server. Dropping it stops accepting connections and returns once the port is
@@ -107,7 +170,7 @@ impl std::fmt::Debug for Listening {
 
 /// Binds `127.0.0.1:port` (0 lets the OS pick) and [`serve`]s it.
 pub fn listen(port: u16, token: String, host: WindowHost) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
-    serve(TcpListener::bind(("127.0.0.1", port))?, token, host)
+    listen_with(port, token, host, ServerLimits::default())
 }
 
 /// Serves a listener bound earlier (an app's `--control`, bound before its window opens) until the
@@ -116,78 +179,32 @@ pub fn listen(port: u16, token: String, host: WindowHost) -> std::io::Result<(Re
 /// ([`WindowHost::keep_access_tree`]) for [`crate::access`]. The app prints
 /// `control server listening on <addr>`.
 pub fn serve(listener: TcpListener, token: String, host: WindowHost) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
-    serve_with_deadline(listener, token, host, AUTH_DEADLINE)
+    serve_with(listener, token, host, ServerLimits::default())
 }
 
-/// [`serve`] with `auth_deadline` in place of [`AUTH_DEADLINE`], so a test sees a connection closed at the deadline
-/// without waiting the real one.
-#[doc(hidden)]
-pub fn serve_with_deadline(
-    listener: TcpListener,
-    token: String,
-    host: WindowHost,
-    auth_deadline: Duration,
-) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
-    let (tx, rx) = channel::<ControlRequest>();
-    let addr = listener.local_addr()?;
-    // `ui.inspect`, `ui.click {label}` and `ui.focus` read the kept tree of the last presented frame; it is kept
-    // from before the first connection, so the first request already finds it.
-    host.keep_access_tree();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stop);
-    let accept = std::thread::Builder::new().name("control server".into()).spawn(move || {
-        let limiter = ConnectionLimiter::new(MAX_CONNECTIONS);
-        let token = Arc::new(token);
-        for mut stream in listener.incoming().flatten() {
-            if stopped.load(Ordering::Acquire) {
-                break;
-            }
-            let Some(permit) = limiter.try_acquire() else {
-                let _ = configure_stream(&stream);
-                let _ = writeln!(stream, "{}", json!({"id": null, "ok": false, "error": "connection limit reached"}));
-                close_after_reply(&stream);
-                continue;
-            };
-            let tx = tx.clone();
-            let host = host.clone();
-            let token = Arc::clone(&token);
-            std::thread::spawn(move || {
-                serve_connection(stream, &token, &tx, &host, auth_deadline);
-                // What the last client held down would otherwise stay held with no one left to
-                // release it; while another connection is live, its input is left alone.
-                if permit.release() {
-                    host.end_injection();
-                }
-            });
-        }
-    })?;
-    Ok((rx, Listening { addr, stop, accept: Some(accept) }))
-}
-
-/// Serve one connection: it must authenticate ([`ServerHandshake`]) within `auth_deadline` of
+/// Serve one connection: it must authenticate ([`ServerHandshake`]) within `limits.auth_deadline` of
 /// connecting, however much it sends meanwhile; after that only the idle timeout applies.
-fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>, host: &WindowHost, auth_deadline: Duration) {
+fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>, host: &WindowHost, limits: ServerLimits) {
     if configure_stream(&stream).is_err() {
         return;
     }
     let Ok(read) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(AuthDeadlineStream::new(read, auth_deadline));
+    let mut reader = BufReader::new(AuthDeadlineStream::new(read, limits.auth_deadline));
     let mut out = stream;
     let mut line = String::new();
     let mut handshake = ServerHandshake::new();
     let mut authenticated = false;
     loop {
-        // P3(platform-w1): pf.F6
-        match read_bounded_line(&mut reader, &mut line, MAX_REQUEST_BYTES) {
+        let cap = if authenticated { limits.max_request } else { MAX_REQUEST_BYTES };
+        match read_bounded_line(&mut reader, &mut line, cap) {
             Ok(LineRead::Eof) | Err(_) => break,
             Ok(LineRead::TooLong) => {
                 let reply = json!({
                     "id": null,
                     "ok": false,
-                    "error": format!("request exceeds {MAX_REQUEST_BYTES} bytes"),
+                    "error": format!("request exceeds {cap} bytes"),
                 });
-                // P3(platform-w1): pf.F7
-                let _ = write_reply(&mut out, &reply, MAX_RESPONSE_BYTES);
+                let _ = write_reply(&mut out, &reply, limits.max_response);
                 let _ = out.flush();
                 break;
             }
@@ -200,15 +217,13 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             if authenticated && reader.get_mut().authenticated().is_err() {
                 break;
             }
-            // P3(platform-w1): pf.F7
-            if write_reply(&mut out, &reply, MAX_RESPONSE_BYTES).is_err() || out.flush().is_err() || step == AuthStep::Rejected {
+            if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() || step == AuthStep::Rejected {
                 break;
             }
             continue;
         }
         if let Some(reply) = repeat_auth_reply(&line) {
-            // P3(platform-w1): pf.F7
-            if write_reply(&mut out, &reply, MAX_RESPONSE_BYTES).is_err() || out.flush().is_err() {
+            if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() {
                 break;
             }
             continue;
@@ -236,8 +251,7 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             }
             Err(e) => json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}),
         };
-        // P3(platform-w1): pf.F7
-        if write_reply(&mut out, &reply, MAX_RESPONSE_BYTES).is_err() || out.flush().is_err() {
+        if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() {
             break;
         }
     }
@@ -265,3 +279,7 @@ fn close_after_reply(mut stream: &TcpStream) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+pub(crate) mod server_tests;
