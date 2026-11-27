@@ -387,6 +387,7 @@ pub struct UpdateCheckDialog {
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
     chosen: Option<CheckChoice>,
+    withdrawn: bool,
     open: bool,
     icon: IconCell,
     /// The words the app passed; the scope's [`UpdateWords`] when none.
@@ -406,6 +407,7 @@ impl UpdateCheckDialog {
             installing: false,
             message: None,
             chosen: None,
+            withdrawn: false,
             open: true,
             icon: IconCell::new(),
             words: None,
@@ -437,6 +439,11 @@ impl UpdateCheckDialog {
     /// [`status`](UpdateCheckDialog::set_status).
     pub fn set_available(&mut self, release: Option<Release>) {
         self.available = release;
+    }
+
+    /// Yields to the updater's release prompt unless this dialog presents an explicit release.
+    pub(crate) fn withdraw_for_offer(&mut self) {
+        self.withdrawn = true;
     }
 
     /// Disables the install buttons while the installer runs (`Updater::is_installing`).
@@ -606,6 +613,11 @@ impl StackDialog for UpdateCheckDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<CheckChoice>> {
+        // Cancellation precedes the body so Idle never flashes during the release handoff.
+
+        if self.withdrawn && self.available.is_none() {
+            return Some(DialogResult::Cancel);
+        }
         let (output, choices) = self.present(ui);
         output.closed?;
         Some(DialogResult::Ok(output.picked.and_then(|at| choices.get(at).copied()).unwrap_or(CheckChoice::Close)))
