@@ -360,15 +360,16 @@ impl<'a> Menu<'a> {
         Menu::submenu_row_with(ui, label.into(), None, enabled, None, body)
     }
 
-    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key`.
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key` and optional mnemonic.
     pub fn submenu_row_keyed(
         ui: &mut Ui,
         label: impl Into<Label>,
         key: impl Into<Arc<str>>,
         enabled: bool,
+        mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        Menu::submenu_row_with(ui, label.into(), Some(key.into()), enabled, None, body)
+        Menu::submenu_row_with(ui, label.into(), Some(key.into()), enabled, mnemonic, body)
     }
 
     /// [`submenu_row_enabled`](Menu::submenu_row_enabled) whose row takes `mnemonic` in place of the level's pick

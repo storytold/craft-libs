@@ -113,7 +113,7 @@ impl PanelMenu {
             }
             PanelRow::Submenu(label, rows) => match key {
                 Some(key) => {
-                    Menu::submenu_row_keyed(ui, label.clone(), key, true, |ui, _| Self::rows(ui, rows, picked));
+                    Menu::submenu_row_keyed(ui, label.clone(), key, true, None, |ui, _| Self::rows(ui, rows, picked));
                 }
                 None => {
                     Menu::submenu_row(ui, label.clone(), |ui, _| Self::rows(ui, rows, picked));

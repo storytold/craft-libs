@@ -373,7 +373,8 @@ impl<K: Value + Ord + 'static> Component for WordRun<'_, K> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some((at, source)) = (0..self.words.len()).find_map(|at| cx.part_activated(Self::part(at)).map(|source| (at, source))) {
             let key = self.words[at].key.clone();
-            let extend = matches!(source, crate::runtime::commands::FireSource::Pointer) && cx.part(Self::part(at)).press.mods.shift;
+            let extend = matches!(source, crate::runtime::commands::FireSource::Pointer)
+                && craft_behavior::keys::extends_selection(cx.part(Self::part(at)).press.mods);
             let range = if extend {
                 cx.value()
                     .and_then(Option::as_ref)
