@@ -86,10 +86,10 @@ fn show_bin(ui: &mut Ui, count: usize, scene: &Scene, region: Rect) {
         });
         *scene.moving.borrow_mut() = out.moving;
         for event in &out.response.events {
-            if let CollectionEvent::Move(edit) = event {
-                if let Some(phase) = edit.phase() {
-                    scene.phases.borrow_mut().push(phase);
-                }
+            if let CollectionEvent::Move(edit) = event
+                && let Some(phase) = edit.phase()
+            {
+                scene.phases.borrow_mut().push(phase);
             }
         }
         scene.moves.borrow_mut().extend(out.moved.iter().copied());

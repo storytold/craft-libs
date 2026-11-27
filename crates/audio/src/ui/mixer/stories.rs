@@ -3,7 +3,7 @@
 use super::{ChannelStrip, StripKind, StripRow, fader_meter};
 use crate::ui::controls::Fader;
 use crate::ui::meter::{ChannelLevel, MeterBridge};
-use craft_ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};

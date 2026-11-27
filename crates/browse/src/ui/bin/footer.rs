@@ -36,10 +36,10 @@ pub(super) fn footer<K: TextureKey>(
     columns: &[ColumnSpec],
     actions: &[FooterAction],
     words: &BinWords,
-    zoom: TileZoom,
-    list_thumb_zoom: bool,
+    zoom: (TileZoom, bool),
     prefix: Option<&str>,
 ) -> Vec<BinEvent<K>> {
+    let (zoom, list_thumb_zoom) = zoom;
     let mut events = Vec::new();
     let mut view = state.settings.view;
     let mut zoom_value = state.settings.zoom;

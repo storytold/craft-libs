@@ -94,7 +94,7 @@ fn the_bar_keeps_leading_first_and_trailing_before_the_editor_with_the_buttons_b
     for direction in [Direction::Ltr, Direction::Rtl] {
         let mut settings = TransportBarSettings::default();
         let mut fixture = Fixture::new(move |ui| {
-            TransportBar::new("Transport", &[TransportButton::PlayStop])
+            let _ = TransportBar::new("Transport", &[TransportButton::PlayStop])
                 .settings(Bind::bound(&mut settings))
                 .leading(|ui, _| {
                     Button::new("Leading").show(ui);

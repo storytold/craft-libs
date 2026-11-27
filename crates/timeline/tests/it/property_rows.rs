@@ -38,13 +38,15 @@ fn spec(key: u64, label: &'static str, keys: &[(u64, f64)]) -> Spec {
 }
 
 /// What a fixture's rows reported.
+type SeenRow = (RowKey, Rect, Vec<(ColumnKey, Rect)>);
+
 struct Seen {
     selection: Selection<KeyframeId>,
     key_drag: Tick,
     deltas: Vec<Tick>,
     gesture: Vec<EditEvent<Tick>>,
     events: Vec<(RowKey, RowEvent)>,
-    rows: Vec<(RowKey, Rect, Vec<(ColumnKey, Rect)>)>,
+    rows: Vec<SeenRow>,
 }
 
 impl Seen {
