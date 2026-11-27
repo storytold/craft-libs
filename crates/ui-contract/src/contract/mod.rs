@@ -436,6 +436,13 @@ pub trait Component: Meta + Sized {
         None
     }
 
+    /// Whether the bound command enables this component. A compound control may remain enabled for an
+    /// independently available action; its command action must still follow the command's own enabled state.
+    /// Instance and inherited disabled states always take precedence.
+    fn command_enabled(&self, command: &crate::runtime::commands::ResolvedCommand) -> bool {
+        command.enabled
+    }
+
     /// Pure function of the resolved context and the key.
     fn style(cx: &StyleCx<'_>, key: Self::StyleKey) -> Self::Style;
 
