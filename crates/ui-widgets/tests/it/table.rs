@@ -585,3 +585,21 @@ fn a_sorted_headers_label_ends_before_its_sort_mark() {
         }
     }
 }
+
+/// A field the host keys carries that whole key on its own row: the keyed node holds the field's name and value and
+/// lies below the other field's row.
+#[trial]
+fn a_keyed_metadata_field_names_its_own_row() {
+    let mut fixture = Fixture::new(|ui| {
+        let groups = vec![MetadataGroup::new("Camera", vec![MetadataRow::new("Make", "FUJIFILM"), MetadataRow::new("Model", "X100")])];
+        let _ = MetadataTable::new("Metadata", &groups).field_key(craft_ui::table::FieldKey::Field(0, 1), "metadata.camera.model").show(ui);
+    });
+    fixture.room(egui::Vec2::new(400.0, 300.0)).settle();
+    let found = fixture.tree().find_key("metadata.camera.model");
+    assert_eq!(found.len(), 1, "the key names one node");
+    let row = fixture.tree().bounds_of(found[0]).expect("the keyed row is laid out");
+    let model = fixture.by_label("X100").expect("the Model value");
+    let make = fixture.by_label("FUJIFILM").expect("the Make value");
+    assert!(row.contains(model.rect.center()), "the keyed row holds the Model field");
+    assert!(!row.contains(make.rect.center()), "the keyed row is not the Make field");
+}

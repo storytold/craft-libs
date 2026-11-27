@@ -142,6 +142,8 @@ pub struct MetadataTable<'a> {
     /// key and unchecking removes it. A locked field shows checked whatever the list holds.
     #[prop]
     choose: Option<Bind<'a, Vec<String>>>,
+    /// The whole keys the host gives field rows ([`MetadataTable::field_key`]).
+    field_keys: Vec<(FieldKey, Arc<str>)>,
 }
 
 /// The search field's text and whether it changed, which the header leaves for the body.
@@ -205,12 +207,24 @@ impl ItemSource<FieldKey> for Fields<'_> {
 impl<'a> MetadataTable<'a> {
     /// A table of `groups` named `label`, with no search field and no check column.
     pub fn new(label: impl Into<Label>, groups: &'a [MetadataGroup]) -> Self {
-        MetadataTable { label: label.into(), groups, filter: None, choose: None }
+        MetadataTable { label: label.into(), groups, filter: None, choose: None, field_keys: Vec::new() }
+    }
+
+    /// Keys the row of `field` (a [`FieldKey::Field`]) with the whole key `key`, as a host keys a list row's parts
+    /// (`ListRow::thumb_key`). A later key for the same field replaces the earlier one; a title row takes none.
+    #[must_use]
+    pub fn field_key(mut self, field: FieldKey, key: impl Into<Arc<str>>) -> Self {
+        let key = key.into();
+        match self.field_keys.iter_mut().find(|(at, _)| *at == field) {
+            Some((_, held)) => *held = key,
+            None => self.field_keys.push((field, key)),
+        }
+        self
     }
 
     /// Shows the table and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> MetadataTableOutput {
-        let MetadataTable { label, groups, mut filter, mut choose } = self;
+        let MetadataTable { label, groups, mut filter, mut choose, field_keys } = self;
         let env = Env::of(ui);
         let words = env.words::<MetadataWords>();
         let rows = ui.scope_id().with("rows");
@@ -284,6 +298,11 @@ impl<'a> MetadataTable<'a> {
                             .cell_muted(NAME)
                             .cell_lines(VALUE, row.value.clone())
                             .cell_selectable(VALUE);
+                        let field = source.keys[icx.at];
+                        let line = match field_keys.iter().find(|(at, _)| *at == field) {
+                            Some((_, key)) => line.automation_key(key.clone()),
+                            None => line,
+                        };
                         if checks {
                             line.toggle(ToggleCell::check(SHOW, ToggleState::of(source.toggled(icx.at, &SHOW)), words.show_field.clone()))
                         } else {
