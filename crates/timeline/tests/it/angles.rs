@@ -43,7 +43,8 @@ fn angle_grid_arrows_move_over_cells_and_enter_presses_the_focused_one() {
     fixture.key(Key::Enter, Modifiers::CTRL);
     assert_eq!(presses.borrow().len(), 1, "a rerun does not repeat activation");
     assert_eq!(presses.borrow()[0].0, 2);
-    assert!(presses.borrow()[0].1.ctrl);
+    let mods = presses.borrow()[0].1;
+    assert!(mods.ctrl || mods.cmd, "Control is represented as the platform command key off macOS");
     fixture.key(Key::Tab, Modifiers::NONE);
     assert_ne!(fixture.focused_stop().map(|stop| stop.0), Some(first.0), "the grid is one tab stop");
     let rect = fixture.node_of(first.0).expect("grid node").rect;

@@ -74,7 +74,7 @@ fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_th
             reported.borrow_mut().push(button);
         }
     });
-    fixture.room(vec2(150.0, 100.0)).settle();
+    fixture.room(vec2(100.0, 100.0)).settle();
     assert!(fixture.by_label("Toggle proxies").is_none(), "the last button leaves the row");
     let more = fixture.by_label("More").expect("overflow opens from More");
     fixture.click(&more).settle();

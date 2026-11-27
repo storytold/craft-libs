@@ -18,7 +18,7 @@ use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, TextureId, Ui, Vec2, pos2, vec2};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 /// One cell of an [`AngleGrid`].
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +123,8 @@ pub struct AngleGrid<'a> {
     /// The armed flag of the Record chip; without it no chip shows.
     #[prop]
     record: Option<Bind<'a, bool>>,
+    /// The grid's script name; its cells are keyed under it.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
@@ -143,12 +145,6 @@ impl<'a> AngleGrid<'a> {
         }
     }
 
-    /// The grid's script name; its cells are keyed under it.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
-    }
-
     /// Shows the grid.
     pub fn show(self, ui: &mut Ui) -> AngleGridOutput {
         let Self { label, cells, cols, rows, picture, active, recording, pager, record, automation_key } = self;
@@ -156,7 +152,7 @@ impl<'a> AngleGrid<'a> {
         let mut record = record;
         let shown = Stack::new().fill().show(ui, |ui, _| {
             let mut leaf =
-                AngleCells { common: Common::new(), cells, cols, rows, picture, active, recording, page: pager.map_or(0, |p| p.0), pressed: None }
+                AngleCells { common: Common::new(), cells: Cow::Borrowed(cells), cols, rows, picture, active, recording, page: pager.map_or(0, |p| p.0), pressed: None }
                     .label(label.clone());
             if let Some(key) = &automation_key {
                 leaf = leaf.automation_key(Arc::clone(key));
@@ -198,7 +194,7 @@ impl<'a> AngleGrid<'a> {
 struct AngleCells<'a> {
     #[common]
     common: Common,
-    cells: &'a [AngleCell],
+    cells: Cow<'a, [AngleCell]>,
     cols: usize,
     rows: usize,
     picture: Option<(TextureId, Vec2)>,
@@ -218,15 +214,15 @@ fn picture_rect(rect: Rect, picture: Option<(TextureId, Vec2)>) -> Rect {
 
 impl AngleCells<'_> {
     fn sample() -> Self {
-        static CELLS: std::sync::OnceLock<Vec<AngleCell>> = std::sync::OnceLock::new();
-        let cells = CELLS.get_or_init(|| vec![AngleCell::new("Camera 1"), AngleCell::new("Camera 2")]);
+        let cells = Cow::Owned(vec![AngleCell::new("Camera 1"), AngleCell::new("Camera 2")]);
         Self { common: Common::new(), cells, cols: 2, rows: 1, picture: None, active: None, recording: false, page: 0, pressed: None }.label("Angles")
     }
 
-    fn cell_rect(&self, rect: Rect, i: usize) -> Rect {
+    fn cell_rect(&self, rect: Rect, i: usize, rtl: bool) -> Rect {
         let cols = self.cols.max(1);
         let size = picture_rect(rect, self.picture).size() / vec2(cols as f32, self.rows.max(1) as f32);
-        Rect::from_min_size(picture_rect(rect, self.picture).min + vec2((i % cols) as f32 * size.x, (i / cols) as f32 * size.y), size)
+        let col = if rtl { cols - 1 - i % cols } else { i % cols };
+        Rect::from_min_size(picture_rect(rect, self.picture).min + vec2(col as f32 * size.x, (i / cols) as f32 * size.y), size)
     }
 
     fn count(&self) -> usize {
@@ -270,7 +266,7 @@ impl Component for AngleCells<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         for (i, cell) in self.cells.iter().take(self.count()).enumerate() {
-            let part = cx.part(CELL.at(i as u64), self.cell_rect(rect, i)).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            let part = cx.part(CELL.at(i as u64), self.cell_rect(rect, i, cx.flow.is_rtl())).sense(Sense::CLICK | Sense::FOCUS).focusable();
             if let Some(tip) = &cell.tooltip {
                 part.tooltip(tip.clone());
             }
@@ -305,7 +301,7 @@ impl Component for AngleCells<'_> {
         }
         let draw = ui.draw();
         for (i, cell) in self.cells.iter().take(self.count()).enumerate() {
-            let r = self.cell_rect(rect, i);
+            let r = self.cell_rect(rect, i, cx.flow.is_rtl());
             if cx.part_if_declared(CELL.at(i as u64)).is_some_and(|p| p.hovered) {
                 draw.stroke(&PaintShape::Rect(r.shrink(cx.style.inset), CornerRadius::ZERO), StrokeWidth::Hairline, cx.style.hover);
             }

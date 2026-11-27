@@ -473,8 +473,14 @@ pub struct TransportBar<'a> {
     /// The automation key id of a button, where it is not the button's own [`id`](TransportButton::id).
     #[prop]
     ids: &'a [(TransportButton, &'a str)],
+    /// The bar's script name; each button is keyed under it.
+    #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
+    /// A group filling the bar's start region.
+    #[prop(boxed)]
     leading: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
+    /// A group filling the bar's end region, before the button editor.
+    #[prop(boxed)]
     trailing: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
 }
 
@@ -496,25 +502,6 @@ impl<'a> TransportBar<'a> {
             leading: None,
             trailing: None,
         }
-    }
-
-    /// The bar's script name; each button is `<key>.<id>`, its More button `<key>.more`.
-    #[must_use]
-    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
-    }
-
-    /// A group filling the bar's start region.
-    pub fn leading(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
-        self.leading = Some(Box::new(group));
-        self
-    }
-
-    /// A group filling the bar's end region, before the button editor.
-    pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
-        self.trailing = Some(Box::new(group));
-        self
     }
 
     /// Shows the row and reports the button pressed.

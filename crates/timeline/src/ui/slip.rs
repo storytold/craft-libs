@@ -9,7 +9,7 @@ use craft_theme::variant::Tone;
 use craft_ui::contract::{Access, Common, Component, Cx, Input, MeasureCx, Name, PaintUi, Props, Role, Styled as _, WordSetCx as _};
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, TextureId, Vec2, pos2, vec2};
 
 use super::preview::FramePreview;
@@ -84,8 +84,6 @@ craft_ui::words! {
 pub struct SlipMonitorStyle {
     #[style(metrics)]
     metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
     caption: TextLook,
     warn: StyleColor,
     bad: StyleColor,
@@ -136,7 +134,6 @@ impl Component for SlipMonitor<'_> {
     fn style(cx: &StyleCx<'_>, _: SlipMonitorStyleKey) -> SlipMonitorStyle {
         SlipMonitorStyle {
             metrics: Metrics::new(),
-            focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
             warn: cx.tone(Tone::Warn),
             bad: cx.tone(Tone::Bad),
@@ -157,7 +154,7 @@ impl Component for SlipMonitor<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (slots, bar) = self.rects(cx.rect, cx.style.line);
         let words = cx.words::<SlipWords>();
-        let key = self.automation_key_ref().map(str::to_owned);
+        let key = cx.resolved.automation_key.map(str::to_owned);
         for (i, frame) in self.frames.iter().enumerate() {
             let caption = frame.placeholder.as_ref().unwrap_or(&words.gap);
             let mut preview = FramePreview::new(frame.name.clone(), frame.frame);
@@ -207,6 +204,11 @@ impl Component for SlipMonitor<'_> {
     }
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (slots, bar) = self.rects(cx.rect, cx.style.line);
+        let words = cx.words::<SlipWords>();
+        let captions = self.frames.iter().filter(|frame| frame.frame.is_none()).map(|frame| frame.placeholder.as_ref().unwrap_or(&words.gap).as_str()).collect::<Vec<_>>().join(", ");
+        if !captions.is_empty() {
+            access.description(captions);
+        }
         for (i, frame) in self.frames.iter().enumerate() {
             let node = access.node(TIMECODE.at(i as u64), Role::LABEL);
             node.automation_key(TIME_KEYS[i]).bounds(self.time_rect(slots[i], cx.style.line));
@@ -217,7 +219,6 @@ impl Component for SlipMonitor<'_> {
         node.name = Name::Text(self.offset.0.as_str().to_owned());
         let node = access.node(OFFSET, Role::LABEL);
         node.automation_key("offset").bounds(Rect::from_min_max(pos2(bar.center().x, bar.top()), bar.max));
-        let words = cx.words::<SlipWords>();
         node.name = Name::Text(self.offset_text(&words));
     }
     fn finish(self, cx: Cx<'_, Self>) -> Response {

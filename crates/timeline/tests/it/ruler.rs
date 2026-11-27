@@ -251,10 +251,10 @@ fn a_scrub_snaps_to_a_target_in_reach_and_moves_freely_away_from_it() {
     ruler.fixture.drag_hold_at(from, ruler.at(cut, y) - from + vec2(3.0, 0.0));
     ruler.fixture.release_at(ruler.at(cut, y) + vec2(3.0, 0.0));
     assert_eq!(ruler.playhead(), cut, "a scrub that ends just past the target lands on it");
-    let from = ruler.at(secs(30.0), y);
-    ruler.fixture.drag_hold_at(from, vec2(-80.0, 0.0));
-    ruler.fixture.release_at(from + vec2(-80.0, 0.0));
-    assert!(ruler.playhead() < secs(30.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
+    let from = ruler.at(secs(14.0), y);
+    ruler.fixture.drag_hold_at(from, vec2(-40.0, 0.0));
+    ruler.fixture.release_at(from + vec2(-40.0, 0.0));
+    assert!(ruler.playhead() < secs(14.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
 }
 
 /// A secondary click on the work-area bar reports the time under it for the ruler's menu, as one on the strip does; a

@@ -36,6 +36,7 @@ fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
     fixture.frame(vec![pointer::press(at)]);
     let mut first = None;
     let mut second = None;
+    let mut third = None;
     for distance in 1..100 {
         fixture.frame(vec![pointer::moved(at + vec2(distance as f32, 0.0))]);
         let last = events.borrow().last().cloned();
@@ -44,19 +45,24 @@ fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
                 first = Some(distance);
             }
             if event.value() == Some(&2) {
-                second = Some(distance);
+                second.get_or_insert(distance);
+            }
+            if event.value() == Some(&3) {
+                third = Some(distance);
                 break;
             }
         }
     }
-    let first = first.expect("drag reached one frame");
-    let step = second.expect("drag reached two frames") - first;
+    let _first = first.expect("drag reached one frame");
+    let second = second.expect("drag reached two frames");
+    let third = third.expect("drag reached three frames");
+    let step = third - second;
     fixture.frame(vec![pointer::moved(at)]);
     assert!(events.borrow().last().is_some_and(|(_, e)| matches!(e, DragEvent::Update(0))));
     let count = events.borrow().len();
     fixture.frame(vec![pointer::moved(at + vec2(step as f32 * 0.1, 0.0))]);
     assert_eq!(events.borrow().len(), count, "a sub-step move keeps zero");
-    let target = at + vec2((first + step * 3) as f32, 0.0);
+    let target = at + vec2((third + step) as f32, 0.0);
     fixture.frame(vec![pointer::moved(target)]);
     let count = events.borrow().len();
     fixture.frame(vec![pointer::moved(target)]);

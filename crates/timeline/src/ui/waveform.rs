@@ -89,6 +89,11 @@ impl Outcome for WaveformStripOutput {
     fn response(&self) -> &Response {
         &self.response
     }
+
+    #[cfg(feature = "screen-testing")]
+    fn story_facts(&self) -> craft_ui::testing::StoryOutput {
+        self.playhead.story_facts()
+    }
 }
 
 /// Min and max columns per device column, with the In/Out shade and the playhead. A press or horizontal drag scrubs; a
@@ -143,7 +148,7 @@ impl Component for WaveformStrip<'_> {
         Some(Axis::Y)
     }
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.room.unwrap_or(0.0), 0.0)
+        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md)
     }
     fn bind(&mut self) -> Option<BindMut<'_, Tick>> {
         Some(self.playhead.reborrow())

@@ -115,8 +115,8 @@ impl UiTokens {
     /// The font of `role` as [`Self::font`] gives it, in the semibold slot when `strong` and the run is not mono: a
     /// strong span keeps its role's size.
     pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, strong: bool) -> FontId {
-        let style = if mono { self.typography.mono } else { self.typography.get(role) };
-        let slot = if strong && style.font == craft_theme::FontSlot::Ui { craft_theme::FontSlot::UiSemibold } else { style.font };
+        let style = self.typography.get(role);
+        let slot = if mono { craft_theme::FontSlot::Mono } else if strong && style.font == craft_theme::FontSlot::Ui { craft_theme::FontSlot::UiSemibold } else { style.font };
         let family = match slot {
             craft_theme::FontSlot::Mono => FontFamily::Monospace,
             craft_theme::FontSlot::Ui => FontFamily::Proportional,

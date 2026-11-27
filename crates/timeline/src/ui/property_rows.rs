@@ -221,9 +221,9 @@ pub enum Cell {
     DetailLane,
 }
 
-/// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`](super::TimelineView): the `LIST`
+/// A scrolling collection of [`PropertyRowInfo`] rows in its own [`TimelineView`]: the `LIST`
 /// column resizable and frozen, the `LANE` column filling; every property row's lane joins one
-/// [`KeyGroup`](super::KeyGroup) and the marquee is resolved after the rows.
+/// [`KeyGroup`] and the marquee is resolved after the rows.
 #[derive(craft_ui::contract::Pattern)]
 pub struct PropertyRows<'a> {
     label: Label,
@@ -313,34 +313,36 @@ impl<'a> PropertyRows<'a> {
             let clip = response.response.rect;
             let mut lane_left = None;
             // The controls and lanes are shown over the rows' cells, clipped to the collection.
-            ui.scope(|ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(clip));
-                for at in &response.shown {
-                    let Some(row) = rows.iter().find(|row| row.key == at.key) else { continue };
-                    let cell_of = |column: &ColumnKey| at.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect);
-                    let (Some(list), lane) = (cell_of(&LIST), cell_of(&LANE)) else { continue };
-                    lane_left = lane_left.or(lane.map(|lane| lane.left()));
-                    let places = Places::of(list, row, &sizes);
-                    show_controls(ui, row, &places, &words, &key_words, &mut |event| added.push((row.key, event)));
-                    for (part, rect) in places.host_cells(row, list, lane) {
-                        Stack::new().show_at(ui, rect, |ui, _| cell(ui, row.key, part));
-                    }
-                    if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
-                        // PLAN: the lane's key parts (`.keyframe.<ticks>`) compose from the lane's own automation key, which
-                        // effects-w1's lane owns; the lane is keyed `<row key>.lane` so it does not share the row's node key.
-                        let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection).group(&group).enabled(row.enabled);
-                        let lane_view = match &row.automation_key {
-                            Some(key) => lane_view.automation_key(format!("{key}.lane")),
-                            None => lane_view,
-                        };
-                        let out = lane_view.show_at(ui, lane);
+            let previous_clip = ui.clip_rect();
+            ui.set_clip_rect(previous_clip.intersect(clip));
+            for at in &response.shown {
+                let Some(row) = rows.iter().find(|row| row.key == at.key) else { continue };
+                let cell_of = |column: &ColumnKey| at.cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect);
+                let (Some(list), lane) = (cell_of(&LIST), cell_of(&LANE)) else { continue };
+                lane_left = lane_left.or(lane.map(|lane| lane.left()));
+                let places = Places::of(list, row, &sizes, Env::of(ui).view().direction().is_rtl());
+                show_controls(ui, row, &places, &words, &key_words, &mut |event| added.push((row.key, event)));
+                for (part, rect) in places.host_cells(row, list, lane) {
+                    Stack::new().show_at(ui, rect, |ui, _| cell(ui, row.key, part));
+                }
+                if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
+                    // PLAN: the lane's key parts (`.keyframe.<ticks>`) compose from the lane's own automation key, which
+                    // effects-w1's lane owns; the lane is keyed `<row key>.lane` so it does not share the row's node key.
+                    let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection).group(&group).enabled(row.enabled);
+                    let lane_view = match &row.automation_key {
+                        Some(key) => lane_view.automation_key(format!("{key}.lane")),
+                        None => lane_view,
+                    };
+                    let out = lane_view.show_at(ui, lane);
+                    if row.enabled {
                         if let Some(event) = &out.delta {
                             write_drag(&mut key_drag, event, row.label.as_str());
                         }
                         gathered.take(out);
                     }
                 }
-            });
+            }
+            ui.set_clip_rect(previous_clip);
             if let Some(marquee) = gathered.marquee.take() {
                 let resolved = group.resolve(&marquee, std::mem::take(&mut gathered.places));
                 let lane_select = gathered.keys.select.take();
@@ -478,7 +480,7 @@ impl Cursor {
 
 impl Places {
     /// The parts of `row` in its list cell `list`.
-    fn of(list: Rect, row: &PropertyRowInfo<'_>, sizes: &RowSizes) -> Places {
+    fn of(list: Rect, row: &PropertyRowInfo<'_>, sizes: &RowSizes, rtl: bool) -> Places {
         let mut places = Places::default();
         let mut cursor = Cursor {
             left: list.left() + sizes.pad + f32::from(row.depth) * sizes.side,
@@ -514,6 +516,13 @@ impl Places {
                 places.name = Some(cursor.rest());
             }
             _ => {}
+        }
+        if rtl {
+            for area in [&mut places.twirl, &mut places.gate, &mut places.icon, &mut places.stopwatch, &mut places.name, &mut places.value, &mut places.trailing, &mut places.reset, &mut places.graphs, &mut places.previous, &mut places.add, &mut places.next] {
+                if let Some(rect) = area {
+                    *rect = Rect::from_min_max(pos2(list.left() + list.right() - rect.right(), rect.top()), pos2(list.left() + list.right() - rect.left(), rect.bottom()));
+                }
+            }
         }
         places
     }
@@ -649,9 +658,10 @@ fn show_rows(
     let columns =
         vec![ColumnSpec::new(LIST, "", ColumnWidth::Fixed(list_width)).resizable().frozen(), ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0))];
     let collection = RowsCollection::new(label.clone(), columns, heights.to_vec());
+    let rtl = Env::of(ui).view().direction().is_rtl();
     collection.show_items(ui, &RowSource { rows }, &mut |_, icx| {
         let row = &rows[icx.at];
-        let item = RowItem::new(row, icx.cells().to_vec(), sizes);
+        let item = RowItem::new(row, icx.cells().to_vec(), sizes, rtl);
         match &row.automation_key {
             Some(key) => item.automation_key(key.clone()),
             None => item,
@@ -800,12 +810,13 @@ pub struct RowItem<'r> {
     info: &'r PropertyRowInfo<'r>,
     cells: Vec<(ColumnKey, Rect)>,
     sizes: RowSizes,
+    rtl: bool,
     event: Option<RowEvent>,
 }
 
 impl<'r> RowItem<'r> {
-    fn new(info: &'r PropertyRowInfo<'r>, cells: Vec<(ColumnKey, Rect)>, sizes: RowSizes) -> Self {
-        RowItem { common: Common::new(), info, cells, sizes, event: None }.label(info.label.clone()).enabled(info.enabled)
+    fn new(info: &'r PropertyRowInfo<'r>, cells: Vec<(ColumnKey, Rect)>, sizes: RowSizes, rtl: bool) -> Self {
+        RowItem { common: Common::new(), info, cells, sizes, rtl, event: None }.label(info.label.clone()).enabled(info.enabled)
     }
 
     fn cell(&self, column: &ColumnKey) -> Option<Rect> {
@@ -817,7 +828,7 @@ impl<'r> RowItem<'r> {
     }
 
     fn places(&self) -> Option<Places> {
-        self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes))
+        self.cell(&LIST).map(|list| Places::of(list, self.info, &self.sizes, self.rtl))
     }
 
     /// The thin band over the row's top where its separator rule stands.
@@ -883,7 +894,8 @@ impl Component for RowItem<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let name = cx.part_if_declared(NAME).map(|result| result.press.phase);
         let double = matches!(name, Some(PressPhase::Release { start, click: true, .. }) if start.clicks == 2);
-        let named = matches!(name, Some(PressPhase::Release { click: true, .. }));
+        let named = matches!(name, Some(PressPhase::Release { click: true, .. }))
+            || matches!(cx.part_activated(NAME), Some(craft_ui::runtime::commands::FireSource::Access));
         let row = matches!(cx.press().phase, PressPhase::Release { click: true, .. });
         self.event = if double {
             Some(RowEvent::LabelDoubleClicked)

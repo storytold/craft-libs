@@ -416,17 +416,11 @@ pub struct TrackStack<'a> {
     /// The kind and own height of each track, in order.
     heights: Vec<(TrackKind, Option<f32>)>,
     /// The vertical scroll the host binds.
+    #[prop]
     scroll: Option<Bind<'a, ScrollPos>>,
 }
 
 impl<'a> TrackStack<'a> {
-    /// Binds the collection's vertical scroll to `scroll`.
-    #[must_use]
-    pub fn scroll(mut self, scroll: Bind<'a, ScrollPos>) -> Self {
-        self.scroll = Some(scroll);
-        self
-    }
-
     /// A stack named `label` with the header columns `header`: the same for every pane of a timeline.
     pub fn new(label: impl Into<Label>, header: &HeaderColumns, words: &TimelineWords) -> Self {
         let mut columns = vec![
@@ -774,6 +768,12 @@ impl Component for TrackRow<'_> {
             node.description = Some(words.track_expand.fill(&[("track", self.track.name)]));
             if let Some(detail) = self.track.detail.filter(|_| self.two_lines) {
                 node.value(detail);
+            }
+        }
+        // The collection reports each toggle cell; its painted face is not a second control.
+        for (at, (key, _)) in SWITCHES.iter().enumerate() {
+            if self.cell(key).is_some() && self.switch(key).is_some() {
+                access.node(SWITCH.at(at as u64), Role::None);
             }
         }
         // Each host button is keyed `<track key>.<id>`, so a script finds the same button however the panes split.

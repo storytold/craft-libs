@@ -732,6 +732,12 @@ impl<'a> ClipLane<'a> {
         TransitionSpans::new(self.transitions).snap(self.snap)
     }
 
+    /// The transition occupies the lower part of a clip row, leaving the name and edge-grab band above it.
+    fn transition_row(lane: Rect, look: &ClipLook) -> Rect {
+        let top = (lane.top() + look.name_band).min(lane.center().y);
+        Rect::from_min_max(pos2(lane.left(), top), lane.max)
+    }
+
     /// Registers the clips as parts of the lane cell: each visible body, and its two edges above it when the tool
     /// trims; the value lines and the transition spans above them. A locked track registers the bodies only, which a
     /// click picks and a drag is refused on.
@@ -754,7 +760,7 @@ impl<'a> ClipLane<'a> {
         for clip in self.clips {
             let Some(body) = geometry.body(clip) else { continue };
             let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
-            let part = if self.locked { part } else { part.focusable() };
+            let part = if self.locked { part.pointer_only("locked clips cannot be edited") } else { part.focusable() };
             let part = match self.tool.body_cursor(self.locked) {
                 Some(cursor) => part.cursor(cursor),
                 None => part,
@@ -815,7 +821,7 @@ impl<'a> ClipLane<'a> {
             }
         }
         if !self.transitions.is_empty() {
-            self.spans().parts(lane, axis, look, cx);
+            self.spans().parts(Self::transition_row(lane, look), axis, look, cx);
         }
     }
 
@@ -839,6 +845,9 @@ impl<'a> ClipLane<'a> {
             node.full_key(format!("{key}.gap"));
             node.bounds(rect);
             node.name = Name::Text(String::from("Gap"));
+        }
+        if !self.locked {
+            self.spans().access(access, Self::transition_row(lane, look), axis, look, self.panel_key);
         }
         if !self.locked && self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {
@@ -880,7 +889,7 @@ impl<'a> ClipLane<'a> {
         }
         if !self.locked {
             if !self.transitions.is_empty() {
-                events.transitions = self.spans().update(lane, axis, look, cx);
+                events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
                 // PLAN: ef.C30 `TransitionSpanEvents::context: Option<(u64, Rect, Option<Pos2>)>` (review ruling q-w1#4) is
                 // effects-w4's field in transition.rs; the span's own secondary click is the transition's menu.
                 events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
@@ -1221,7 +1230,7 @@ impl<'a> ClipLane<'a> {
             ValueLine::new(owner, info, band).paint(ui, axis, &look.lines, cx);
         }
         if !self.transitions.is_empty() {
-            self.spans().paint(ui, lane, axis, look, cx);
+            self.spans().paint(ui, Self::transition_row(lane, look), axis, look, cx);
         }
         let draw = ui.draw();
         for point in self.edit_points {

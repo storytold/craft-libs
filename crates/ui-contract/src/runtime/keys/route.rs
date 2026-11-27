@@ -108,7 +108,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)
             };
-            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift });
+            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods });
         }
         // The focused stop reads its typing from egui's input when it is a text field (its egui text widget) or an app's
         // own widget; any other taker reads the text as an intent only, and the text leaves egui's input.
@@ -133,7 +133,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             for (to, intent) in route {
                 push(&mut routed, Some(to), intent, false);
             }
-            stamp(&mut routed, Source { place: typed.place, shift: false });
+            stamp(&mut routed, Source { place: typed.place, shift: false, mods: Mods::NONE });
         }
     } else {
         // With nothing focused, a plain Enter submits to the window, as an unfocused Escape cancels: a tool's pending
@@ -179,7 +179,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut clips = batch.clips.clone();
     clips.dedup_by_key(|(command, _)| *command);
     for (command, place) in clips {
-        let source = Some(Source { place, shift: false });
+        let source = Some(Source { place, shift: false, mods: Mods::NONE });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
@@ -761,11 +761,11 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             }
         }
         Some(Intent::Activate) => PressRoute::Activate,
-        // A collection that activates on Enter opens its lead with any modifier held (in a new tab or window, say); the
-        // component reads the modifiers. Fields and dialogs keep SubmitForce.
+        // A collection or focused part that activates on Enter accepts modifiers (in a new tab or window, say); the
+        // component reads them. Fields and dialogs keep SubmitForce.
         // A chord that a scoped command of the focused chain binds (Cmd+Enter of a panel's Load as Selection) is that
         // command's, not the stop's activation.
-        Some(Intent::SubmitForce) if press.key == Key::Enter && stop.role.space && stop.keys.activate.enter() => {
+        Some(Intent::SubmitForce) if press.key == Key::Enter && (stop.role.space || stop.part.is_some()) && stop.keys.activate.enter() => {
             if commands::binds_scoped(ctx, &chord) { PressRoute::Free } else { PressRoute::Activate }
         }
         Some(Intent::Close) => match driven {

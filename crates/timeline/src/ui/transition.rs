@@ -1,4 +1,4 @@
-//! Transitions over cuts: [`TransitionSpans`], the one span part of [`ClipLane`](super::ClipLane) and
+//! Transitions over cuts: [`TransitionSpans`], the one span part of [`ClipLane`] and
 //! [`TransitionLane`], and the [`TransitionLane`] that shows one transition with the clips on both sides.
 
 #[cfg(feature = "suite")]
@@ -10,13 +10,13 @@ use craft_behavior::{
     CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
 };
 use craft_ui::contract::{
-    Access, Component, ContentPainter, Cx, Edit as _, EditResponse, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
+    Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{CornerRadius, Rect, Vec2, pos2};
+use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 use super::clips::{ClipLane, ClipLook, context_menu};
 use super::time_axis;
@@ -164,7 +164,7 @@ pub struct TransitionSpanEvents {
     pub context: Option<(u64, egui::Rect, Option<egui::Pos2>)>,
 }
 
-/// The one span part for [`ClipLane`](super::ClipLane) and [`TransitionLane`], drawn below the row's top inset: end
+/// The one span part for [`ClipLane`] and [`TransitionLane`], drawn below the row's top inset: end
 /// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`].
 pub struct TransitionSpans<'a> {
     transitions: &'a [TransitionInfo],
@@ -313,6 +313,31 @@ impl<'a> TransitionSpans<'a> {
         }
     }
 
+    /// Reports the visible transition and end parts under the host timeline's key.
+    pub(super) fn access(&self, access: &mut Access, row: Rect, axis: &TimeAxis, look: &ClipLook, panel_key: Option<&str>) {
+        for info in self.transitions {
+            let rect = span_rect(info, row, axis);
+            let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
+            let cut_x = axis.x_of(info.cut, row.left());
+            let cut = Rect::from_min_max(pos2(cut_x - look.zones.roll, row.top()), pos2(cut_x + look.zones.roll, row.bottom()))
+                .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
+                .intersect(row);
+            for (part, suffix, area) in [
+                (SPAN, "", rect),
+                (IN, ".in", Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom()))),
+                (OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
+                (CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
+            ] {
+                if !area.intersect(row).is_positive() { continue; }
+                let node = access.node(self.part(part, info.id), Role::BUTTON);
+                node.name = Name::Text(info.name.as_str().to_owned());
+                if let Some(key) = panel_key {
+                    node.full_key(format!("{key}.transition.{}{suffix}", info.id));
+                }
+            }
+        }
+    }
+
     /// Turns the pass's presses on the spans into the drag and the picks.
     pub fn update<C: Component>(&mut self, _row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
         let mut out = TransitionSpanEvents::default();
@@ -328,6 +353,11 @@ impl<'a> TransitionSpans<'a> {
                     out.context = Some((info.id, part_rect, pointer.then_some(point)));
                 }
                 let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
+                let grab = match (grab, info.ends) {
+                    (Grab::Slide, TransitionEnds::NoOutgoing) => Grab::Out,
+                    (Grab::Slide, TransitionEnds::NoIncoming) => Grab::In,
+                    _ => grab,
+                };
                 match press.phase {
                     PressPhase::DragStart { .. } => {
                         let id = next_gesture_id(&cx.response.ctx);
@@ -440,6 +470,24 @@ pub struct TransitionLaneStyle {
     height: f32,
 }
 
+/// What a transition lane reports in a pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct TransitionLaneOutput {
+    /// The lane's response.
+    pub response: Response,
+    /// The edit committed by a completed drag.
+    pub edit: Option<TransitionEdit>,
+}
+
+impl Outcome for TransitionLaneOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
 /// The A, span and B rows of one transition with the cut line through all three. It has no view of its own: it reads
 /// the [`TimeAxis`] of the enclosing view.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -458,7 +506,7 @@ impl<'a> TransitionLane<'a> {
     /// A lane named `label` for `transition`, with the clips `a` before and `b` after the cut.
     pub fn new(label: impl Into<Label>, transition: &'a TransitionInfo, a: Option<&'a ClipInfo<'a>>, b: Option<&'a ClipInfo<'a>>) -> Self {
         use craft_ui::contract::Props as _;
-        Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label)
+        Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label).ltr_axis()
     }
 
     /// Snap span drags to the reachable targets.
@@ -479,7 +527,7 @@ impl<'a> TransitionLane<'a> {
 impl Component for TransitionLane<'_> {
     const ROLE: Role = Role::GROUP;
     type Style = TransitionLaneStyle;
-    type Output = EditResponse<TransitionEdit>;
+    type Output = TransitionLaneOutput;
 
     fn style(cx: &StyleCx<'_>, _key: TransitionLaneStyleKey) -> TransitionLaneStyle {
         let row_height = cx.control().height;
@@ -492,6 +540,10 @@ impl Component for TransitionLane<'_> {
             row_step: row_height + gap,
             height: row_height * 3.0 + gap * 2.0,
         }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -541,6 +593,9 @@ impl Component for TransitionLane<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.resolved.read_only {
+            return;
+        }
         let Some(axis) = time_axis(&cx.env) else { return };
         let info = self.transition.clone();
         let look = cx.style.clip.clone();
@@ -590,9 +645,11 @@ impl Component for TransitionLane<'_> {
         node.bounds(span_rect(self.transition, Self::rows(cx.rect, &cx.style)[1], &axis).intersect(cx.rect));
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<TransitionEdit> {
-        let mut response = cx.edit_response();
-        response.events = self.event.into();
-        response
+    fn finish(self, cx: Cx<'_, Self>) -> TransitionLaneOutput {
+        let edit = match self.event {
+            Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after),
+            _ => None,
+        };
+        TransitionLaneOutput { response: cx.response.clone(), edit }
     }
 }

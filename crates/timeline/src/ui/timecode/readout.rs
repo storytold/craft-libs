@@ -38,6 +38,8 @@ pub(crate) struct TimecodeReadout<'a> {
     common: Common,
     value: &'a str,
     caption: &'a str,
+    /// Whether the caption is painted beneath the value.
+    #[prop(vis = "pub(crate)")]
     captions: bool,
     /// The panel's first row: the time in the accent ink.
     #[style_key]
@@ -51,14 +53,8 @@ impl<'a> TimecodeReadout<'a> {
         TimecodeReadout { common: Common::new(), value, caption, captions: true, accent: false }.label(spoken)
     }
 
-    /// Whether the caption is painted beneath the value.
-    pub(crate) fn captions(mut self, captions: bool) -> Self {
-        self.captions = captions;
-        self
-    }
-
     fn value_run(&self, role: TypeRole) -> TextRun<'a> {
-        TextRun::spans(vec![Span::new(self.value).tabular()]).role(role)
+        TextRun::spans(vec![Span::new(self.value).mono().tabular()]).role(role)
     }
 
     fn caption_run(&self, role: TypeRole) -> TextRun<'a> {

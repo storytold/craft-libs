@@ -8,7 +8,7 @@ use craft_behavior::{
 };
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{PaintShape, StrokeWidth};
-use craft_ui::runtime::access::part_key;
+use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::style::{Stateful, States, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -338,6 +338,10 @@ impl<'a> ValueLine<'a> {
         if !self.screen_points(axis).is_empty() {
             let node = access.node(self.line_part(), Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
+            let mut values = self.info.points.iter().map(|(_, value)| *value);
+            let first = values.next().filter(|value| value.is_finite());
+            let level = first.filter(|first| values.all(|value| value == *first));
+            node.numeric = Some(level.map_or_else(|| Numeric::empty(0.0..=1.0), |value| Numeric::new(f64::from(value.clamp(0.0, 1.0)), 0.0..=1.0)));
             node.full_key(self.info.key);
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {

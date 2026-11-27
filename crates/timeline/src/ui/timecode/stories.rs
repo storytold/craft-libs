@@ -8,7 +8,7 @@ use crate::timecode::{TimeDisplay, TimeFormat};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Show as _, Validity};
 use craft_ui::runtime::env::Message;
-use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
+use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_fitting, story};
 use craft_ui::text::FieldLook;
 use egui::Ui;
 
@@ -84,7 +84,8 @@ fn timecode_panel_with_subject(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 
 #[story(TimecodePanel<'static>, covers = [], drive = Drive::Never)]
 fn timecode_panel_first_row_grows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    ui.allocate_ui(egui::vec2(300.0, 350.0), |ui| timecode_panel(ui, data)).inner
+    let stage = stage_fitting(ui, |width| width);
+    craft_ui::testing::layout::in_region(ui, stage, |ui| timecode_panel(ui, data))
 }
 
 #[story(TimecodePanel<'static>, covers = [Default], drive = Drive::Never)]

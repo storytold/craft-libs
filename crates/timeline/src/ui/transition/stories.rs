@@ -5,7 +5,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::testing::{StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{TransitionEnds, TransitionInfo, TransitionLane};
+use super::{TransitionEdit, TransitionEnds, TransitionInfo, TransitionLane};
 use crate::model::{ClipId, ClipInfo, TrackId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
@@ -29,12 +29,12 @@ fn clip(id: u64, name: &'static str, start: f64, end: f64) -> ClipInfo<'static> 
 }
 
 fn lane(ui: &mut Ui, data: &mut StoryData, ends: TransitionEnds, short: bool) -> StoryOutput {
-    let (view, playhead) = data.value("timeline", (TimeView::new(Tick::ZERO, 40.0), seconds(5.0)));
-    let span = if short { TimeRange::from_bounds(seconds(4.9), seconds(5.1)) } else { TimeRange::from_bounds(seconds(4.0), seconds(6.0)) };
-    let transition = TransitionInfo::new(1, span, seconds(5.0)).name("Dissolve").selected(true).ends(ends);
+    let initial = if short { TimeRange::from_bounds(seconds(4.9), seconds(5.1)) } else { TimeRange::from_bounds(seconds(4.0), seconds(6.0)) };
+    let (view, playhead, span, cut) = data.value("timeline", (TimeView::new(Tick::ZERO, 40.0), seconds(5.0), initial, seconds(5.0)));
+    let transition = TransitionInfo::new(1, *span, *cut).reach(TimeRange::from_bounds(seconds(2.0), seconds(8.0))).roll(TimeRange::from_bounds(seconds(4.0), seconds(6.0))).name("Dissolve").selected(true).ends(ends);
     let a = clip(1, "Outgoing", 1.0, 5.0);
     let b = clip(2, "Incoming", 5.0, 9.0);
-    TimelineView::new("Timeline", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+    let output = TimelineView::new("Timeline", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
         .strip()
         .show(ui, |ui, _| {
             Stack::new()
@@ -45,9 +45,17 @@ fn lane(ui: &mut Ui, data: &mut StoryData, ends: TransitionEnds, short: bool) ->
                 .inner
         })
         .inner
-        .flatten()
-        .map(StoryOutput::from)
-        .unwrap_or_default()
+        .flatten();
+    if let Some(output) = &output {
+        if let Some(value) = &output.edit {
+            match value {
+                TransitionEdit::Span { span: next, .. } => *span = *next,
+                TransitionEdit::Roll { delta, .. } => *cut = seconds(5.0) + *delta,
+                _ => {}
+            }
+        }
+    }
+    output.map(StoryOutput::from).unwrap_or_default()
 }
 
 #[story(TransitionLane<'static>, covers = [Default])]
