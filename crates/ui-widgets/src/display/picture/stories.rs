@@ -5,7 +5,7 @@ use crate::contract::Show as _;
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use egui::{Color32, ColorImage, Ui};
+use egui::{Color32, ColorImage, Ui, vec2};
 
 /// A diagonal gradient, so a fitted or stretched picture shows.
 fn gradient() -> ColorImage {
@@ -39,6 +39,24 @@ fn picture_rendered(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "craft_ui::stories::picture_rendered", options);
     let source = FakeThumbSource::<u64>::new().later(true).opaque(true);
     Picture::rendered("Rendered", 1, &thumbnails, &source).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui).into()
+}
+
+/// A key keeps both parts of its identity without packing them into an integer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PreviewKey {
+    document: &'static str,
+    page: usize,
+}
+
+/// Typed keys use the same rendered-picture path as integer keys.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_rendered_typed_key(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let thumbnails = Thumbnails::<PreviewKey>::in_context(ui.ctx(), "craft_ui::stories::picture_rendered_typed_key", ThumbnailOptions::new());
+    let source = FakeThumbSource::<PreviewKey>::new().later(true).opaque(true);
+    Picture::rendered("Document preview", PreviewKey { document: "Sample", page: 1 }, &thumbnails, &source)
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .show(ui)
+        .into()
 }
 
 /// An original mark: a teal disc with an amber diamond, so the SVG's own colours and its fit show.
@@ -93,6 +111,16 @@ fn picture_painter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_fill(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Picture::painter("Preview", ThumbAspect::new(4, 1), |cx, rect| cx.checker(rect)).extent(PictureSize::Fill).show(ui).into()
+}
+
+/// A portrait preview remains inside a short, wide room at its own aspect, aligned at its start.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_fit(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ui.allocate_ui(vec2(300.0, 120.0), |ui| {
+        Picture::painter("Fitted preview", ThumbAspect::new(3, 4), |cx, rect| cx.checker(rect)).extent(PictureSize::Fit).show(ui)
+    })
+    .inner
+    .into()
 }
 
 /// A rendered picture without the transparency grid, for a mask that sits on the surface.

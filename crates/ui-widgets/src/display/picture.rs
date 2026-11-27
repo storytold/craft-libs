@@ -10,7 +10,7 @@ use crate::primitives::{
 };
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx};
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{Metrics, Proposal, Sense};
 use egui::{Color32, ColorImage, Id, Rect, Response, Vec2};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -36,7 +36,8 @@ pub enum PictureSize {
     /// The full width of the room the parent gives, as high as the picture's `aspect` makes it: for a preview that
     /// fills a dialog's slot. With no room offered it takes the icon side as its height.
     Fill,
-    /// The largest rect at the picture's aspect inside the room in both axes.
+    /// The largest rect at the picture's aspect inside the room in both axes, at its reading start.
+    /// A width-only proposal behaves as `Fill`; otherwise the proposal or parent's height bounds the picture.
     Fit,
 }
 
@@ -53,7 +54,7 @@ pub struct PictureStyle {
 /// A content painter that paints into the picture's rect.
 type Paint<'a> = Box<dyn Fn(&ContentPainterCx, Rect) + 'a>;
 
-// P3(show-w2): pn.F28
+/// Erases the rendered key while keeping its store and source paired by type.
 type RenderPaint<'a> = Box<dyn Fn(&egui::Context, &ContentPainterCx, Rect, bool) + 'a>;
 
 /// Where a picture's content comes from.
@@ -121,7 +122,6 @@ impl<'a> Picture<'a> {
         thumbnails: &'a Thumbnails<K>,
         source: &'a dyn ThumbSource<K>,
     ) -> Self {
-        // P3(show-w2): pn.F28
         Picture::from_source(
             label,
             Source::Rendered {
@@ -168,11 +168,9 @@ impl Component for Picture<'_> {
     fn style(cx: &StyleCx<'_>, key: PictureStyleKey) -> PictureStyle {
         let thumbs = &cx.tokens.size.thumb;
         let height = match key.extent {
-            PictureSize::Icon | PictureSize::DevicePixels | PictureSize::Fill => cx.control().icon,
+            PictureSize::Icon | PictureSize::DevicePixels | PictureSize::Fill | PictureSize::Fit => cx.control().icon,
             PictureSize::Thumb(step) => step.pick([thumbs.sm, thumbs.md, thumbs.lg]),
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
-            // P3(show-w2): ss.F8
-            PictureSize::Fit => todo!("ss.F8"),
         };
         PictureStyle { metrics: Metrics::new(), height }
     }
@@ -185,7 +183,7 @@ impl Component for Picture<'_> {
             let texture = store(ctx).get_or_put(ctx, (cx.resolved.id, *key), self.revision, *image);
             return texture.size_vec2() / ctx.pixels_per_point();
         }
-        if self.extent == PictureSize::Fill {
+        if matches!(self.extent, PictureSize::Fill | PictureSize::Fit) {
             // The room less the padding the pipeline adds, so the picture shrinks to a narrower room and never overflows it.
             // An unbounded room (a horizontal row or scroll) gives no width to fill: the icon side then sets the height.
             // The aspect is the set one, else the SVG's own, else a square (`width` at a unit height).
@@ -196,6 +194,17 @@ impl Component for Picture<'_> {
                 None if ratio > 0.0 && ratio.is_finite() => width / ratio,
                 None => width,
             };
+            if self.extent == PictureSize::Fit {
+                // A width-only measure asks for the picture's natural height; a bounded room asks it to fit.
+                let room = match cx.proposal {
+                    Proposal::Size(room) => room,
+                    Proposal::Width(_) => return Vec2::new(width, height),
+                    _ => cx.ui.available_size(),
+                };
+                let width = width.min(room.x.max(0.0));
+                let scale = width.min(room.y.max(0.0) * ratio) / ratio;
+                return Vec2::new(ratio * scale, scale);
+            }
             return Vec2::new(width, height);
         }
         let height = cx.style.height;
@@ -225,7 +234,6 @@ impl Component for Picture<'_> {
             }
             Source::Painter(paint) => paint(&ui.content_painter(cx), cx.content_rect),
             Source::Rendered { paint } => {
-                // P3(show-w2): pn.F28
                 paint(&cx.ctx, &ui.content_painter(cx), cx.content_rect, self.checker);
             }
             Source::Svg(svg) => {

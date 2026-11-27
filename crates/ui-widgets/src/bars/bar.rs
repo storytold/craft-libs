@@ -11,14 +11,14 @@ use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind};
+use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
 use craft_behavior::{IconId, Metrics, NavShape, Roving, Sense};
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Stateful};
 use egui::{Response, Ui};
 use std::num::NonZeroU8;
 
 /// The bar's surface, keeping the same arrangement in each look.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BarLook {
     /// The standard chrome surface.
@@ -74,6 +74,8 @@ pub enum BarCommands {
 pub struct BarStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(surface)]
+    surface: Option<SurfaceLook>,
 }
 
 /// What a bar reports: its response and the commit and cancel buttons clicked this pass.
@@ -123,6 +125,11 @@ pub struct Bar<'a> {
     #[container]
     props: ContainerProps,
     kind: BarKind,
+    /// The surface and member placement of the bar.
+    #[style_key]
+    look: BarLook,
+    chrome_surface: SurfaceKind,
+    background_press: BarBackgroundPress,
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
     cancelled: bool,
@@ -131,15 +138,21 @@ pub struct Bar<'a> {
 
 impl<'a> Bar<'a> {
     /// Chooses whether empty bar space owns background presses through drag and release.
-    pub fn background_press(self, policy: BarBackgroundPress) -> Self {
-        let _ = (self, policy);
-        todo!("cv.F32")
+    pub fn background_press(mut self, policy: BarBackgroundPress) -> Self {
+        self.background_press = policy;
+        self
     }
 
     /// Sets a chrome or over-picture surface with the same member arrangement.
     pub fn look(mut self, look: BarLook) -> Self {
-        let _ = (&mut self, look);
-        todo!("ss.F4")
+        self.look = look;
+        self.apply_surface();
+        self
+    }
+
+    fn apply_surface(&mut self) {
+        // The styled scrim supplies its own ink and corners; a props surface would paint over those corners.
+        self.props.surface = (self.look == BarLook::Chrome).then_some(self.chrome_surface);
     }
 
     /// A bar named `label` of `kind`.
@@ -166,7 +179,19 @@ impl<'a> Bar<'a> {
         if kind == BarKind::Options {
             props = props.child_glyphs(GlyphRole::Tool);
         }
-        Bar { common: Common::new(), props, kind, commit_cancel: None, committed: false, cancelled: false, trailing: None }.label(label)
+        Bar {
+            common: Common::new(),
+            props,
+            kind,
+            look: BarLook::Chrome,
+            chrome_surface: SurfaceKind::Chrome,
+            background_press: BarBackgroundPress::PassThrough,
+            commit_cancel: None,
+            committed: false,
+            cancelled: false,
+            trailing: None,
+        }
+        .label(label)
     }
 
     /// Sets the number of rows the body holds.
@@ -220,10 +245,11 @@ impl<'a> Bar<'a> {
     }
 
     /// Paints `kind` behind the bar instead of the chrome: a bar that floats on its own, as a canvas's task bar does,
-    /// is a floating surface with its corners and shadow.
+    /// is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
     #[must_use]
     pub fn surface(mut self, kind: SurfaceKind) -> Self {
-        self.props = self.props.surface(kind);
+        self.chrome_surface = kind;
+        self.apply_surface();
         self
     }
 
@@ -259,12 +285,21 @@ impl Component for Bar<'_> {
     type Style = BarStyle;
     type Output = BarOutput;
 
-    fn style(_: &StyleCx<'_>, _: BarStyleKey) -> BarStyle {
-        BarStyle { metrics: Metrics::new() }
+    fn style(cx: &StyleCx<'_>, key: BarStyleKey) -> BarStyle {
+        let surface = (key.look == BarLook::OverPicture).then(|| {
+            SurfaceLook::new(Stateful::new(cx.color(cx.tokens.color.surface.scrim)))
+                .kind(SurfaceKind::Scrim)
+                .radius(UiTokens::corner(cx.tokens.shape.radius.pill))
+        });
+        BarStyle { metrics: Metrics::new(), surface }
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        // `sensing::background_shape` ranks below members; its press machine keeps ownership outside the rect.
+        match self.background_press {
+            BarBackgroundPress::PassThrough => Sense::empty(),
+            BarBackgroundPress::Absorb => Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS,
+        }
     }
 
     /// An options bar is a group and a status bar a status region; a bar the caller did not label is named by the
@@ -292,6 +327,7 @@ impl Component for Bar<'_> {
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
+        // PLAN: plan error: missing ControlPlace::OverPicture in widgets-w2's placement mechanism
     }
 
     /// The commit and cancel commands that ran this pass, from the buttons or from their chords.
