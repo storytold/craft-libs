@@ -25,7 +25,9 @@ fn editable_groups(ui: &mut Ui, data: &mut StoryData, moving: bool) -> StoryOutp
     let pictures = StoryPictures::of(ui.ctx());
     let grid = TileGrid::new("Library").groups(&groups).can_rename_groups();
     let grid = if moving { grid.can_move_groups() } else { grid };
-    let out = grid.show_items(ui, &source, &mut |key, _| photo(&pictures, *key, 0));
+    let mut ratings = Ratings::of(data, keys.len());
+    let out = grid.show_items(ui, &source, &mut |key, _| photo(&pictures, *key, ratings.0[*key]));
+    ratings.apply(&out.events);
     for event in &out.events {
         match event {
             GridEvent::GroupRenamed { group, title, .. } => titles[order[*group]] = title.clone(),

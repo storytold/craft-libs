@@ -251,6 +251,7 @@ struct Source {
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
+    numeric_parts: Vec<PartRef>,
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
@@ -264,6 +265,7 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
+    numeric: bool,
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
 }

@@ -17,7 +17,7 @@ const START: f64 = 50.0;
 const LABEL: &str = "Size";
 
 /// A field with step arrows at `arrows`, `enabled` and `read_only` as given, and the number it reports.
-fn field(arrows: StepArrows, enabled: bool, read_only: bool) -> (Fixture, Rc<Cell<f64>>) {
+fn field(arrows: StepArrows, enabled: bool, read_only: bool, direction: Direction) -> (Fixture, Rc<Cell<f64>>) {
     let value = Rc::new(Cell::new(START));
     let shown = value.clone();
     let mut fixture = Fixture::hosted(move |ui| {
@@ -35,7 +35,7 @@ fn field(arrows: StepArrows, enabled: bool, read_only: bool) -> (Fixture, Rc<Cel
         Some(out.edit.into())
     });
     fixture.probe_purity();
-    fixture.settle();
+    fixture.direction(direction).settle();
     (fixture, value)
 }
 
@@ -57,7 +57,7 @@ fn press_up(fixture: &mut Fixture) {
 /// reruns passes inside a frame, which must change nothing.
 #[trial]
 fn a_held_step_arrow_repeats_and_a_disabled_one_takes_no_press() {
-    let (mut fixture, value) = field(StepArrows::Leading, true, false);
+    let (mut fixture, value) = field(StepArrows::Leading, true, false, Direction::Ltr);
     press_up(&mut fixture);
     assert_eq!(value.get(), START + 1.0, "the press steps once");
 
@@ -77,7 +77,7 @@ fn a_held_step_arrow_repeats_and_a_disabled_one_takes_no_press() {
     assert!(fixture.impure().is_empty(), "a rerun pass changed something: {:?}", fixture.impure());
 
     for (enabled, read_only) in [(false, false), (true, true)] {
-        let (mut fixture, value) = field(StepArrows::Leading, enabled, read_only);
+        let (mut fixture, value) = field(StepArrows::Leading, enabled, read_only, Direction::Ltr);
         press_up(&mut fixture);
         fixture.advance(HoldRepeat::DELAY);
         fixture.idle(2);
@@ -90,10 +90,9 @@ fn a_held_step_arrow_repeats_and_a_disabled_one_takes_no_press() {
 #[trial]
 fn trailing_step_arrows_sit_at_the_end_edge_and_step() {
     for direction in [Direction::Ltr, Direction::Rtl] {
-        let (mut fixture, value) = field(StepArrows::Trailing, true, false);
-        fixture.direction(direction).settle();
+        let (mut fixture, value) = field(StepArrows::Trailing, true, false, direction);
         let root = fixture.root_id().expect("the field is shown");
-        let text = fixture.part_rect(root, super::kit::TEXT).expect("the text part");
+        let text = fixture.ctx().read_response(craft_ui::testing::text::widget_id(root, super::kit::TEXT)).expect("the text part").rect;
         let up = fixture.part_rect(root, NumberField::STEP_UP).expect("the up half");
         let down = fixture.part_rect(root, NumberField::STEP_DOWN).expect("the down half");
         let field = fixture.by_label(LABEL).expect("the field node").rect;

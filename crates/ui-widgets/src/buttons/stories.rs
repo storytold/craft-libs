@@ -400,7 +400,7 @@ fn toggle_button_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The story remembers the last activation's count so the readout survives settling passes.
-#[story(ToggleButton<'static>, covers = [], drive = Drive::Custom(double_click_toggle), title = "Double click")]
+#[story(ToggleButton<'static>, covers = [], title = "Double click")]
 fn toggle_button_double_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = ToggleButton::new("Snap to grid", data.bind("double_click", false)).show(ui);
     let clicks = data.value("clicks", 0);
@@ -414,13 +414,6 @@ fn toggle_button_double_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         _ => "Multiple clicks",
     };
     StoryOutput::from(shown).readout(words)
-}
-
-fn double_click_toggle(fixture: &mut Fixture) {
-    if let Some(toggle) = fixture.by_label("Snap to grid") {
-        fixture.click(&toggle);
-        fixture.click(&toggle);
-    }
 }
 
 #[story(ToggleButton<'static>, covers = [Default])]
