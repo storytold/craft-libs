@@ -377,6 +377,43 @@ pub trait TextEditorHost {
     fn style_key(&mut self, _key: StyleKey, _selection: TextSelection) -> bool {
         false
     }
+
+    /// Take Tab (`back`: Shift+Tab) in the canvas editor, at a paragraph's start or wherever the app gives it a meaning
+    /// (a list level, the next table cell), and return the selection after it. `None` (the default): Tab types a tab
+    /// character and Shift+Tab does nothing.
+    fn tab(&mut self, _selection: TextSelection, _back: bool) -> Option<TextSelection> {
+        None
+    }
+
+    /// The next caret stop of `stop` from `offset` toward the text's end (`forward`) or start, for the app's own word
+    /// or paragraph rules. `None` (the default): a word move goes to the next [`word_boundary`], and a paragraph move
+    /// is a line move.
+    fn caret_stop(&mut self, _offset: usize, _stop: CaretStop, _forward: bool) -> Option<usize> {
+        None
+    }
+
+    /// Delete by word (Ctrl+Backspace and Ctrl+Delete, Alt on the Mac) with the app's own rules, and return the
+    /// selection after it. `None` (the default): the selection goes, or without one the text to the next
+    /// [`word_boundary`].
+    fn delete_word(&mut self, _selection: TextSelection, _forward: bool) -> Option<TextSelection> {
+        None
+    }
+
+    /// `selection` as HTML, offered beside its plain text by Copy and Cut so the formatting pastes along. `None` (the
+    /// default) offers the plain text only.
+    fn copy_html(&mut self, _selection: TextSelection) -> Option<String> {
+        None
+    }
+}
+
+/// A unit a caret move goes by ([`TextEditorHost::caret_stop`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaretStop {
+    /// Cmd+Left and Cmd+Right (Alt on the Mac).
+    Word,
+    /// Ctrl+Up and Ctrl+Down off the Mac.
+    Paragraph,
 }
 
 /// The style of the editor: the selection fill, the caret's two strokes and the marked text's underline.
@@ -514,7 +551,8 @@ impl Outcome for TextEditorOutput {
 /// - Keys: Left and Right by char (a selection collapses to its edge), with Cmd or Alt by word, Up and Down by
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
-///   Cmd+V the clipboard. Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
+///   Copy's HTML its own rules ([`TextEditorHost::tab`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
@@ -677,8 +715,8 @@ fn show_i_beam(cx: &mut Cx<'_, TextEditor<'_>>, phase: &PressPhase, vertical: bo
 }
 
 /// Applies one pass's editor steps to `edits` in order: typing, the marked text, moves, deletes, selections, the edit
-/// commands and the commands keys fired. Returns the text a Copy or Cut put on the clipboard, and whether a command
-/// asked for the character panel.
+/// commands and the commands keys fired. Returns what a Copy or Cut put on the clipboard, and whether a command asked
+/// for the character panel.
 fn apply_steps(
     edits: &mut Edits<'_>,
     steps: Vec<EditorStep<TextEditorCommand>>,
@@ -686,8 +724,8 @@ fn apply_steps(
     masked: bool,
     pasted: Option<&str>,
     fallback: Rect,
-) -> (Option<String>, bool) {
-    let mut copied: Option<String> = None;
+) -> (Option<Vec<ClipItem>>, bool) {
+    let mut copied: Option<Vec<ClipItem>> = None;
     let mut ending: Option<Range<usize>> = None;
     let mut character_panel = false;
     for step in steps {
@@ -723,7 +761,11 @@ fn apply_steps(
             EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
                 edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
             }
-            EditorInput::Tab if mode.takes_tab() => edits.done.changed |= edits.insert_text("\t", EditKind::Typed),
+            EditorInput::Tab if mode.takes_tab() => {
+                if !edits.host_tab(false) {
+                    edits.done.changed |= edits.insert_text("\t", EditKind::Typed);
+                }
+            }
             EditorInput::Move(step, mods) => edits.motion(step, mods),
             EditorInput::Delete { forward, by, .. } => edits.done.changed |= edits.delete(forward, by),
             EditorInput::DeleteSurrounding { before, after, unit, .. } => edits.done.changed |= edits.delete_around(before, after, unit),
@@ -734,9 +776,9 @@ fn apply_steps(
                 edits.selection = TextSelection::new(char_at(&lines, anchor), caret).with_affinity(hit_affinity(&lines, caret, focus.line));
             }
             EditorInput::Edit(EditCommand::SelectAll) => edits.select_all(),
-            EditorInput::Edit(EditCommand::Copy) if !masked => copied = edits.selected_text(),
+            EditorInput::Edit(EditCommand::Copy) if !masked => copied = edits.copied(),
             EditorInput::Edit(EditCommand::Cut) if !masked => {
-                copied = edits.selected_text();
+                copied = edits.copied();
                 edits.done.changed |= edits.delete_selection();
             }
             EditorInput::Edit(EditCommand::Paste) => {
@@ -883,6 +925,14 @@ impl Component for TextEditor<'_> {
                 }
             }
         }
+        // The canvas editor keeps Shift+Tab beside the Tab it types, for the host to take (an outdent); it never moves
+        // the focus out of the session.
+        if mode.takes_tab() {
+            cx.claim(SHIFT_TAB);
+            if cx.take_claimed(SHIFT_TAB) && edits.session.preedit.is_none() {
+                edits.host_tab(true);
+            }
+        }
 
         if edits.done.commit || edits.done.cancel || edits.done.next || edits.done.previous {
             edits.end_composition();
@@ -897,8 +947,8 @@ impl Component for TextEditor<'_> {
         let vertical = edits.host.vertical();
         *cx.memory::<Session>() = session;
 
-        if let Some(text) = copied {
-            cx.clipboard().put(&[ClipItem::Text(text.into())]);
+        if let Some(items) = copied {
+            cx.clipboard().put(&items);
         }
         show_i_beam(cx, &press.phase, vertical);
         if done.changed {
