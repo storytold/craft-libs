@@ -6,7 +6,7 @@ The crate has three parts:
 
 - **The contract** (all targets): the message kinds and their `<app>:<kind>` types, the contract version, how the hosting mode is read from the URL and the canvas, and the clean-up of file names a host passes in. Pure, tested natively.
 - **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
-- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). Only `write` is its own: it posts the bytes to the page through the connection `Host::connect` made, or downloads them when no page hosts the app. New code uses the platform service directly.
+- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves` so saves and writes post the bytes through the connection `Host::connect` made; when no page takes a save, the browser picker or download handles it. New code uses the platform service directly.
 
 ## Messages
 
@@ -14,7 +14,7 @@ The crate has three parts:
 |---|---|---|---|
 | `ready` | app → host | `version`, `appVersion?`, `file?` | the app can take a document; `file: true` means it reads a `File`/`Blob` in slices |
 | `host` | host → app | `version`, `handoff?` | what the host supports; `handoff: true` means it routes hand-offs |
-| `open` | host → app | `name`, and `bytes` or `file` + `size` | open a document as File › Open would |
+| `open` | host → app | `name?`, and `bytes` or `file` + `size` | open a document as File › Open would |
 | `save` | app → host | `name`, `bytes`, `id?`, `saveAs?` | Save, Save As or Export: the host stores the file |
 | `saved` | host → app | `id` | the save with that `id` is stored; the app clears dirty |
 | `dirty` | app → host | `dirty` | unsaved changes appeared or went away |
@@ -39,6 +39,7 @@ Compatibility with the bridges shipped before this crate:
 if let Some(host) = craft_web_host::web::Host::connect("pdfcraft", &canvas) {
     host.listen(move |message| match message {
         craft_web_host::web::Message::Open { name, data } => {
+            // name: Option<String>, None when the host sent no usable name.
             // Check data.size() against the app's limit before copying it in.
         }
         craft_web_host::web::Message::Saved { id } => { /* clear dirty for that save */ }
@@ -50,3 +51,7 @@ if let Some(host) = craft_web_host::web::Host::connect("pdfcraft", &canvas) {
 ```
 
 The page command API is [`craft-web-api`](../web-api/README.md) (storytold/craft-libs#413): `window.<app>.request` and the command functions. It sits beside these messages. Opening, saving, the document name and the dirty flag stay here.
+
+## Second window
+
+A popup link (`popup::PopupOpener`, `popup::PopupPeer`, and `link::WindowLink`) carries app text between an app window and a window it opened, over same-origin `postMessage`, bounded by `link::LinkLimits`.
