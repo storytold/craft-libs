@@ -711,12 +711,13 @@ pub struct KeyframeNavigatorOutput {
 pub struct AnimationToggle<'a> {
     label: Option<Label>,
     on: Bind<'a, bool>,
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> AnimationToggle<'a> {
     /// A toggle for `on`, the property's animation state, named by the keyframe words unless `label` names it.
     pub fn new(on: Bind<'a, bool>) -> Self {
-        AnimationToggle { label: None, on }
+        AnimationToggle { label: None, on, key: None }
     }
 
     /// The toggle's accessible name.
@@ -725,11 +726,21 @@ impl<'a> AnimationToggle<'a> {
         self
     }
 
+    /// Names the toggle for automation.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the toggle; the response carries the new state when it changed.
     // effectcraft: crates/ui-egui/src/panels/timeline.rs:3922 `prop_stopwatch`.
     pub fn show(self, ui: &mut egui::Ui) -> EditResponse<bool> {
-        let AnimationToggle { label, on } = self;
+        let AnimationToggle { label, on, key } = self;
         let label = label.unwrap_or_else(|| craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>().toggle_animation.clone());
-        ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("stopwatch"))).icon_only().show(ui)
+        let mut toggle = ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("stopwatch"))).icon_only();
+        if let Some(key) = key {
+            toggle = toggle.automation_key(key);
+        }
+        toggle.show(ui)
     }
 }

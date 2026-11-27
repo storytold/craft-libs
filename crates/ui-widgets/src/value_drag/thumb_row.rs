@@ -1199,6 +1199,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             };
             let node = access.node(Thumb::PART.at(i as u64), Role::SLIDER);
             node.name = named(cx.resolved.label, name);
+            node.automation_key(&format!("thumb.{i}"));
             let numeric = numeric.step(step).wraps(rules.wrap.is_some());
             node.numeric = Some(match &self.value_texts {
                 Some(texts) => numeric.text(cx.env.resolve(&texts[i]).as_str()),

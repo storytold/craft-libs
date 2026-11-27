@@ -231,6 +231,7 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     #[prop]
     resizable: Option<SaveKey>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
+    automation_key: Option<Arc<str>>,
 }
 
 /// The picker's state while its field is shown: the popover's open state (without `open_at`).
@@ -275,6 +276,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             columns: self.columns,
             resizable: self.resizable.clone(),
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
+            automation_key: self.automation_key.clone(),
         }
     }
 
@@ -323,7 +325,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             columns: 6,
             resizable: None,
             opened_at: None,
+            automation_key: None,
         }
+    }
+
+    /// Names the picker field for automation.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Opens the popover at `at`, a point in the parent's layer space, while `open` is true, and shows no field: the
@@ -379,6 +388,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             columns,
             resizable,
             mut opened_at,
+            automation_key,
         } = self;
         let name: Arc<str> = Arc::from(label.as_str());
         let shown = Stack::new().show(ui, |ui, cx| {
@@ -407,6 +417,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         edit_requested: false,
                     }
                     .label(label.clone());
+                    let face = match automation_key.clone() {
+                        Some(key) => face.automation_key(key),
+                        None => face,
+                    };
                     let face = match tooltip.clone() {
                         Some(tooltip) => face.tooltip(tooltip),
                         None => face,
