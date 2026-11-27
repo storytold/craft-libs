@@ -259,3 +259,14 @@ fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
     tone.frame(vec![secondary(end, false)]);
     assert_eq!(value.borrow().points().expect("points").len(), 2, "tone endpoints stay");
 }
+
+/// Both hue tracks cover the same closed spectrum at their respective resolutions.
+#[trial]
+fn hue_tracks_share_the_same_closed_spectrum() {
+    let coarse = crate::ui::adjust::hue_saturation::hue_stops(13);
+    let fine = crate::ui::adjust::hue_saturation::hue_stops(37);
+    assert!(coarse.len() < fine.len());
+    assert_eq!(coarse.first(), coarse.last());
+    assert_eq!(fine.first(), fine.last());
+    assert!(coarse.iter().zip(fine.iter().step_by(3)).all(|(a, b)| a == b));
+}

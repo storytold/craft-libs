@@ -42,8 +42,8 @@ impl<'a> SurroundPanner<'a> {
     /// Draws the panner.
     pub fn show(self, ui: &mut Ui) -> SurroundPannerOutput {
         let mut point = self.point;
-        let center = self.center;
-        let lfe = self.lfe;
+        let mut center = self.center;
+        let mut lfe = self.lfe;
         let row = Row::new().ltr_axis().show(ui, |ui, _| {
             let point = PointPicker::new(point.reborrowed().reset(Mixed::each([0.0, 100.0])), -100.0..=100.0, 100.0..=-100.0)
                 .label(self.label.clone())
@@ -67,9 +67,9 @@ impl<'a> SurroundPanner<'a> {
                 })
                 .show(ui);
             let fields = Stack::new().show(ui, |ui, _| {
-                let center = center.as_ref().and_then(|bind| {
+                let center = center.as_mut().and_then(|bind| {
                     Text::new("Center").show(ui);
-                    NumberField::new("Center", Bind::given(bind.value().copied()))
+                    NumberField::named("Center", bind.reborrowed())
                         .range(0.0..=100.0)
                         .unit("%")
                         .look(FieldLook::Inline)
@@ -81,12 +81,10 @@ impl<'a> SurroundPanner<'a> {
                         .events
                         .committed()
                         .copied()
-                        .flatten()
                 });
-                let lfe = lfe.as_ref().and_then(|bind| {
+                let lfe = lfe.as_mut().and_then(|bind| {
                     Text::new("LFE").show(ui);
-                    // PLAN: NumberField has no floor-text prop for displaying the LFE range start as −∞.
-                    NumberField::new("LFE", Bind::given(bind.value().copied()))
+                    NumberField::named("LFE", bind.reborrowed()).floor_text("−∞")
                         .range(self.lfe_range.clone())
                         .unit("dB")
                         .look(FieldLook::Inline)
@@ -98,7 +96,6 @@ impl<'a> SurroundPanner<'a> {
                         .events
                         .committed()
                         .copied()
-                        .flatten()
                 });
                 (center, lfe)
             });

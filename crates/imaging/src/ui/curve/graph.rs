@@ -6,7 +6,6 @@ use super::words::CurveWords;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
 use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_keymap::{Chord, Key, Mods};
-use craft_theme::{Hsb, Srgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
@@ -742,8 +741,7 @@ impl Component for CurveGraph<'_> {
         }
         if self.bars && self.domain != CurveDomain::Free {
             if self.domain == CurveDomain::Hue {
-                let stops: Vec<DataColor> =
-                    (0..=36).map(|i| DataColor::new(Color32::from(Srgba::from_hsb(Hsb { h: (i * 10 % 360) as f32, s: 1.0, b: 1.0 })))).collect();
+                let stops = crate::ui::adjust::hue_saturation::hue_stops(37);
                 ui.child("under", frame.under, ToneRamp::new(&stops));
             } else {
                 let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];

@@ -35,3 +35,38 @@ fn a_short_fader_thins_its_marks_so_no_labels_overlap() {
         }
     }
 }
+
+/// Center and LFE keep their bound values and report the committed edits.
+#[trial]
+fn surround_fields_write_their_bindings_and_report_commits() {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::contract::{Bind, Validity};
+    use craft_ui::runtime::env::Message;
+    use egui::{Key, Modifiers};
+    use std::{cell::{Cell, RefCell}, rc::Rc};
+    let center = Rc::new(RefCell::new(50.0));
+    let lfe = Rc::new(RefCell::new(-20.0));
+    let center_commit = Rc::new(Cell::new(None));
+    let lfe_commit = Rc::new(Cell::new(None));
+    let (c, l, cc, lc) = (center.clone(), lfe.clone(), center_commit.clone(), lfe_commit.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut c, mut l) = (c.borrow_mut(), l.borrow_mut());
+        let out = SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 0.0])))
+            .center(Bind::bound(&mut *c).check(|value| if *value > 80.0 { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok })).lfe(Bind::bound(&mut *l)).show(ui);
+        if out.center.is_some() { cc.set(out.center); }
+        if out.lfe.is_some() { lc.set(out.lfe); }
+    });
+    fixture.settle();
+    for (label, text) in [("Center", "30"), ("LFE", "-12")] {
+        let target = fixture.by_label(label).expect("the field");
+        fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+    }
+    assert_eq!(center_commit.get(), Some(*center.borrow()));
+    assert_eq!(lfe_commit.get(), Some(*lfe.borrow()));
+    assert!(*center.borrow() < 50.0 && *lfe.borrow() > -20.0);
+    let before = *center.borrow();
+    let target = fixture.by_label("Center").expect("the field");
+    fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text("99").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
+}
