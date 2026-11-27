@@ -4,8 +4,9 @@
 //! `--control-token-file <PATH>`; each has a variable (`<APP>_CONTROL_PORT`,
 //! `<APP>_CONTROL_TOKEN`, `<APP>_CONTROL_TOKEN_FILE`) that stands in for it when the flag is
 //! absent. A flag wins over its variable; a blank variable counts as unset; a bad variable value (not a port, or not Unicode)
-//! is a usage error that names the variable, never the token's value. Parsing the command line
-//! itself (clap in PhotoCraft) stays in the app: this module checks the values and reports them
+//! is a usage error that names the variable, never the token's value. Apps can read the token
+//! flags with [`ControlOptions::take_flag`], or supply values from their own parser (clap in
+//! PhotoCraft). This module checks the values and reports them
 //! in the apps' wording, so the exit code is 2 and the message is the one the apps' integration
 //! tests look for.
 //!
@@ -81,6 +82,12 @@ pub struct Sources {
 /// `error: ` prefix and a pointer at `--help`, then exit [`USAGE_EXIT_CODE`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OptionsError {
+    /// A token flag without a value. Never contains token text.
+    #[error("a value is required for '{shown}'")]
+    MissingValue {
+        /// The flag name.
+        shown: String,
+    },
     /// `invalid value 'nope' for 'PHOTOCRAFT_CONTROL_PORT'` (or `'--control <PORT>'`).
     #[error("invalid value '{value}' for '{shown}': expected a port, 0-65535")]
     NotAPort {
@@ -108,6 +115,36 @@ pub enum OptionsError {
 }
 
 impl ControlOptions {
+    /// Takes `--control-token` or `--control-token-file`, with a value after `=` or in `rest`.
+    /// Records the value with [`Source::Flag`]; token validation and file reading stay with
+    /// [`crate::security::client_token`] or [`Self::server_token`].
+    /// Returns `false` for any other argument without consuming `rest` or changing options.
+    ///
+    /// # Errors
+    /// Returns [`OptionsError::MissingValue`] when a recognized flag has no value, naming only
+    /// the flag, never token text. Leaves the options unchanged on error.
+    pub fn take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> {
+        let (flag, inline) = arg.split_once('=').map_or((arg, None), |(flag, value)| (flag, Some(value)));
+        let token_file = match flag {
+            "--control-token" => false,
+            "--control-token-file" => true,
+            _ => return Ok(false),
+        };
+        let value = inline
+            .map(str::to_owned)
+            .or_else(|| rest.next())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| OptionsError::MissingValue { shown: flag.to_owned() })?;
+        if token_file {
+            self.token_file = Some(value.into());
+            self.sources.token_file = Some(Source::Flag);
+        } else {
+            self.token = Some(value);
+            self.sources.token = Some(Source::Flag);
+        }
+        Ok(true)
+    }
+
     /// Resolves only token and token-file environment fallbacks, with explicit flags taking precedence.
     /// Keeps the supplied port and its source without reading the port environment variable.
     /// Pass the resolved credentials to [`crate::security::client_token`] for validation and file reading.
@@ -245,7 +282,7 @@ pub fn control_port(s: &str) -> Result<u16, NotAPort> {
 #[error("expected a port, 0-65535")]
 pub struct NotAPort;
 
-/// Resolver regressions with isolated environment lookups.
+/// Flag-reader and resolver regressions with isolated environment lookups.
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::RefCell;
@@ -254,6 +291,58 @@ pub(crate) mod tests {
     use craft_ui::testing::trial;
 
     use super::{ControlOptions, EnvNames, OptionsError, Source, Sources};
+
+    // Credential parsing must preserve other arguments and never include token text in errors.
+    #[trial]
+    fn token_flags_take_values_without_consuming_unknown_arguments_or_exposing_tokens() {
+        let token = "private-token=with-equals";
+        let path = "tokens/control=token.txt";
+        let initial =
+            ControlOptions { port: Some(0), sources: Sources { port: Some(Source::Flag), ..Sources::default() }, ..ControlOptions::default() };
+        for (flag, value) in [("--control-token", token), ("--control-token-file", path)] {
+            for inline in [false, true] {
+                let mut options = initial.clone();
+                let arg = if inline { format!("{flag}={value}") } else { flag.to_owned() };
+                let mut rest = if inline { vec!["remaining".to_owned()] } else { vec![value.to_owned(), "remaining".to_owned()] }.into_iter();
+                assert_eq!(options.take_flag(&arg, &mut rest), Ok(true));
+                let expected = if flag == "--control-token" {
+                    ControlOptions { token: Some(value.into()), sources: Sources { token: Some(Source::Flag), ..initial.sources }, ..initial.clone() }
+                } else {
+                    ControlOptions {
+                        token_file: Some(value.into()),
+                        sources: Sources { token_file: Some(Source::Flag), ..initial.sources },
+                        ..initial.clone()
+                    }
+                };
+                assert_eq!(options, expected);
+                assert_eq!(rest.collect::<Vec<_>>(), vec!["remaining"]);
+            }
+        }
+
+        let mut options = ControlOptions { token: Some(token.into()), ..initial };
+        for unknown in ["--other", "--control-token-extra", "--control"] {
+            for arg in [unknown.to_owned(), format!("{unknown}={token}")] {
+                let before = options.clone();
+                let mut rest = [path.to_owned()].into_iter();
+                assert_eq!(options.take_flag(&arg, &mut rest), Ok(false));
+                assert_eq!(rest.next().as_deref(), Some(path));
+                assert_eq!(options, before);
+            }
+        }
+        for flag in ["--control-token", "--control-token-file"] {
+            for missing in [flag.to_owned(), format!("{flag}=")] {
+                let before = options.clone();
+                let result = options.take_flag(&missing, &mut std::iter::empty());
+                assert!(matches!(&result, Err(OptionsError::MissingValue { shown }) if shown == flag));
+                if let Err(error) = result {
+                    assert!(error.to_string().contains(flag));
+                    assert!(!error.to_string().contains(token));
+                    assert!(!format!("{error:?}").contains(token));
+                }
+                assert_eq!(options, before);
+            }
+        }
+    }
 
     // Client credentials must not parse or inherit an unrelated server port variable.
     #[trial]
