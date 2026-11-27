@@ -63,6 +63,17 @@ pub enum TileActionPlace {
     Band,
 }
 
+/// How a text glyph sizes its cell.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlyphLayout {
+    /// A square cell, like an icon.
+    #[default]
+    Square,
+    /// A cell as wide as the text needs, retaining at least the usual icon height and width.
+    Wide,
+}
+
 /// How a stacked tile shows its stack.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -470,6 +481,9 @@ pub struct Tile<'a> {
     picture: Option<Picture<'a>>,
     icon: Option<IconSpec<'static>>,
     glyph: Option<String>,
+    /// The glyph's cell shape; wide cells fit the text at the usual icon height.
+    #[prop]
+    glyph_layout: GlyphLayout,
     badges: Vec<TileBadge>,
     marks: Vec<TileMark>,
     pills: Vec<TileBadge>,
@@ -523,6 +537,7 @@ impl<'a> Tile<'a> {
             folder: false,
             icon: None,
             glyph: None,
+            glyph_layout: GlyphLayout::default(),
             renaming: false,
             check: None,
             action_place: TileActionPlace::Corner,
@@ -971,6 +986,14 @@ impl Component for Tile<'_> {
             (_, Proposal::Min) => sizes.thumbs[0],
             (_, _) => sizes.thumbs[1],
         };
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            let text = cx.layout_at(&TextRun::new(glyph).role(cx.style.glyph.role), f32::INFINITY).size();
+            let natural = Vec2::splat(side).max(text);
+            let width = cx.room.map_or(natural.x + column, |room| room.min(natural.x + column));
+            return Vec2::new(width, natural.y + caption);
+        }
         let width = cx.room.map_or(side + column, |room| room.min(side + column));
         Vec2::new(width, ((width - column).max(0.0) / ratio) + caption)
     }
