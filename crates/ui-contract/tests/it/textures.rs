@@ -10,8 +10,8 @@ use craft_ui::testing::{Frames, trial};
 use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
-use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 /// The frames the failed revision is asked for after its failure is stored.
 const ASKED_AGAIN: usize = 4;

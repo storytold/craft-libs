@@ -57,10 +57,7 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
         let hint = hint_look.borrow();
         let hint = hint.as_ref().expect("the hint resolved its surface");
         // The record holds the bar's style under every theme shown so far; one of them is this theme's.
-        assert!(
-            styles.iter().any(|style| style.looks.surface.as_ref() == Some(hint)),
-            "bars and painted hints use the same current surface"
-        );
+        assert!(styles.iter().any(|style| style.looks.surface.as_ref() == Some(hint)), "bars and painted hints use the same current surface");
         assert!(styles.iter().any(|style| style.looks.surface.is_none()), "Chrome keeps its existing props surface");
         assert!(hint.radius.nw > egui::CornerRadius::ZERO.nw, "a painted hint keeps the rounded pill surface");
     }

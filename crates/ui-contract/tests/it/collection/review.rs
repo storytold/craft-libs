@@ -4,8 +4,8 @@
 use super::kit::{Count, Dismissed, List, ROW_H, Row};
 use craft_behavior::{ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragScope,
-    DragSelection, PendingDrop, Props as _, ReorderRule, Role, SelectMode, ShowCollection as _,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragScope, DragSelection,
+    PendingDrop, Props as _, ReorderRule, Role, SelectMode, ShowCollection as _,
 };
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::in_region;
@@ -281,11 +281,7 @@ fn drag_policies_select_once_at_start_and_carry_only_the_grabbed_row() {
         })
         .unwrap();
     assert_eq!(moved.keys, vec![grabbed], "the payload carries the grabbed row rather than its selection");
-    assert_eq!(
-        moved.to,
-        (0..=landing).filter(|key| !moved.keys.contains(key)).count(),
-        "the destination excludes only the payload rows"
-    );
+    assert_eq!(moved.to, (0..=landing).filter(|key| !moved.keys.contains(key)).count(), "the destination excludes only the payload rows");
 }
 
 /// Shift+Cmd range selection carries the actual pointer modifiers so hosts can filter the range and retain addition.
@@ -297,14 +293,14 @@ fn adding_a_range_reports_the_press_modifiers() {
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             let mut held = selection.borrow_mut();
-            run.take(
-                PolicyList::new(CollectionProps::new().select(SelectMode::Multi), Bind::bound(&mut held))
-                    .id_salt("range")
-                    .show_items(ui, &words, &mut |key, cx| {
-                        run.note(*key, cx.rect);
-                        Row::new()
-                    }),
-            );
+            run.take(PolicyList::new(CollectionProps::new().select(SelectMode::Multi), Bind::bound(&mut held)).id_salt("range").show_items(
+                ui,
+                &words,
+                &mut |key, cx| {
+                    run.note(*key, cx.rect);
+                    Row::new()
+                },
+            ));
         });
     };
     frames.idle(3, &mut show);

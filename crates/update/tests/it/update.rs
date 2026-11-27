@@ -398,9 +398,7 @@ fn an_explicit_available_release_keeps_the_check_dialog_answerable() {
         let mut fixture = Fixture::new(move |ui| {
             let mut updater = driven.borrow_mut();
             let mut dialogs = shown.borrow_mut();
-            if feed_before_run
-                && let Some(check) = dialogs.get_mut::<UpdateCheckDialog>()
-            {
+            if feed_before_run && let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
                 check.set_available(updater.available().cloned());
             }
             updater.run(&mut dialogs, true);
