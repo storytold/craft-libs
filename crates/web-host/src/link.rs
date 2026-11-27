@@ -1,4 +1,4 @@
-//! Links between a hosted app and its page.
+//! App-neutral envelopes and links between two windows of the same app.
 
 /// The state of a link to a second window of the same app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub struct LinkLimits {
 
 impl Default for LinkLimits {
     fn default() -> Self {
-        todo!("ss.F10")
+        Self { max_in: 1024 * 1024, max_out: 1024 * 1024, max_queued: 64 }
     }
 }
 
@@ -58,6 +58,7 @@ pub trait WindowLink {
     fn post(&mut self, payload: &str) -> Result<(), LinkError>;
 
     /// Takes the app text queued from the other window.
+    /// A second call in the same frame sees only messages received since the first call.
     fn take(&mut self) -> Vec<String>;
 
     /// Takes the ready flag set by every accepted peer handshake, including reloads.
@@ -73,8 +74,8 @@ pub const ROLE_PREFIX: &str = "#craft-link=";
 
 /// Reads the second-window token from a URL fragment, rejecting absent or invalid tokens.
 pub fn role_token(hash: &str) -> Option<&str> {
-    let _ = hash;
-    todo!("ss.F10")
+    let token = hash.strip_prefix(ROLE_PREFIX)?;
+    (!token.is_empty() && token.len() < 128).then_some(token)
 }
 
 /// An app-text or ready envelope carried by a second-window link.
@@ -97,6 +98,16 @@ pub enum EnvelopeKind {
     Message,
 }
 
+impl EnvelopeKind {
+    /// The kind field used by both envelope writers and readers.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Message => "message",
+        }
+    }
+}
+
 impl Envelope<'_> {
     /// Checks a received envelope's app message type, token, kind and payload limit.
     /// Only accepted ready envelopes set the link's ready flag.
@@ -109,7 +120,49 @@ impl Envelope<'_> {
         kind: &str,
         payload: Option<&str>,
     ) -> Option<EnvelopeKind> {
-        let _ = (app, token, limits, message_type, sent_token, kind, payload);
-        todo!("ss.F10")
+        if message_type != crate::message_type(app, "link") || sent_token != token {
+            return None;
+        }
+        if kind == EnvelopeKind::Ready.as_str() {
+            Some(EnvelopeKind::Ready)
+        } else if kind == EnvelopeKind::Message.as_str() && payload.is_some_and(|text| text.len() <= limits.max_in) {
+            Some(EnvelopeKind::Message)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Envelope, EnvelopeKind, LinkLimits, ROLE_PREFIX, role_token};
+
+    #[test]
+    fn a_message_from_another_app_token_or_kind_or_over_the_limit_is_dropped() {
+        let app = "link-boundary-test";
+        let token = "session-token";
+        let payload = "é";
+        let limits = LinkLimits { max_in: payload.len(), ..LinkLimits::default() };
+        let message_type = crate::message_type(app, "link");
+        let accept = |message_type: &str, sent_token: &str, kind: &str, payload: Option<&str>| {
+            Envelope::accept(app, token, &limits, message_type, sent_token, kind, payload)
+        };
+        assert_eq!(accept(&message_type, token, "message", Some(payload)), Some(EnvelopeKind::Message));
+        assert!(accept(&crate::message_type("another-app", "link"), token, "message", Some(payload)).is_none());
+        assert!(accept(&message_type, "another-token", "message", Some(payload)).is_none());
+        assert!(accept(&message_type, token, "unknown-kind", Some(payload)).is_none());
+        assert!(accept(&message_type, token, "message", None).is_none());
+        assert!(accept(&message_type, token, "message", Some(&format!("{payload}x"))).is_none());
+        assert_eq!(accept(&message_type, token, "ready", None), Some(EnvelopeKind::Ready));
+        assert_eq!(accept(&message_type, token, "ready", Some(payload)), Some(EnvelopeKind::Ready));
+        assert!(accept(&message_type, "another-token", "ready", None).is_none());
+
+        assert_eq!(role_token(&format!("{ROLE_PREFIX}{token}")), Some(token));
+        assert!(role_token(ROLE_PREFIX).is_none());
+        assert!(role_token("").is_none());
+        assert!(role_token(token).is_none());
+        let longest = "t".repeat(127);
+        assert_eq!(role_token(&format!("{ROLE_PREFIX}{longest}")), Some(longest.as_str()));
+        assert!(role_token(&format!("{ROLE_PREFIX}{longest}t")).is_none());
     }
 }
