@@ -6,7 +6,7 @@ mod content;
 mod draw;
 mod face;
 mod faces;
-mod flag_mark;
+pub(crate) mod flag_mark;
 mod focus_ring;
 #[doc(hidden)]
 pub mod glyph;
