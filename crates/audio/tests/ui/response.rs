@@ -8,7 +8,7 @@ use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Key, Modifiers, vec2};
+use egui::{Key, Modifiers, Shape, vec2};
 
 type Point = [Mixed<f64>; 2];
 
@@ -77,6 +77,36 @@ impl Rig {
 
 fn near(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1e-9)
+}
+
+/// The label and ring follow the same value in every frame of a held drag.
+#[trial]
+fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
+    let mut rig = Rig::new();
+    let from = rig.node("Peak").center();
+    rig.fixture.frame(vec![pointer::moved(from)]);
+    rig.fixture.frame(vec![pointer::press(from)]);
+    let mut offset = None;
+    for by in [vec2(15.0, -10.0), vec2(45.0, -20.0), vec2(70.0, -35.0)] {
+        let at = from + by;
+        let shapes = rig.fixture.frame_shapes_with(vec![pointer::moved(at)]);
+        let text = shapes.iter().find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "Peak" => Some(text.pos),
+            _ => None,
+        }).expect("the node label is painted");
+        let ring = shapes.iter().filter_map(|shape| match shape {
+            Shape::Circle(circle) => Some(circle.center),
+            _ => None,
+        }).min_by(|a, b| a.distance_sq(at).total_cmp(&b.distance_sq(at))).expect("the node ring is painted");
+        assert!(ring.distance(at) < by.length(), "the ring follows the drag");
+        let relative = text - ring;
+        if let Some(first) = offset {
+            assert!((relative - first).length() < 1.0, "label and ring keep their relative position: {first:?} and {relative:?}");
+        } else {
+            offset = Some(relative);
+        }
+    }
+    rig.fixture.frame(vec![pointer::release(from + vec2(70.0, -35.0))]);
 }
 
 /// Equal distances along a log axis are equal frequency ratios, the level follows the pointer on a linear axis, a

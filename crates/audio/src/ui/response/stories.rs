@@ -2,7 +2,7 @@
 
 use super::{NODE, PlotAxis, PlotCurve, PlotNode, ResponsePlot};
 use craft_behavior::Mixed;
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::Ui;
 

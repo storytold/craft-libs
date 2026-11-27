@@ -1252,12 +1252,14 @@ impl Tile<'_> {
         if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }
-        let (title_area, title) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed).expect("summary card has a title");
-        let title = title.color(cx.resolve(&style.name.color));
-        let title_layout = draw.layout(&title, title_area.width());
-        let title_x =
-            if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
-        draw.galley(egui::pos2(title_x, title_area.top()), &title_layout);
+        if let Some((title_area, title)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed) {
+            let title = title.color(cx.resolve(&style.name.color));
+            let title_layout = draw.layout(&title, title_area.width());
+            let title_x =
+                if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
+            draw.galley(egui::pos2(title_x, title_area.top()), &title_layout);
+            self.caption_rect = Some(title_area);
+        }
         if !centered {
             if let Some(detail) = &self.detail {
                 // The description wraps, onto the two lines the card reserves for it, as production's cards do.
@@ -1273,7 +1275,6 @@ impl Tile<'_> {
             let layout = draw.layout(&run, picture.width());
             draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), picture.bottom() - layout.size().y), &layout);
         }
-        self.caption_rect = Some(title_area);
     }
     fn full_name(&self, cx: &Cx<'_, Self>, words: &TileWords) -> String {
         let marks = || self.marks.iter().map(|mark| mark.tip.as_str().to_owned()).filter(|tip| !tip.is_empty());
@@ -1410,8 +1411,7 @@ impl Tile<'_> {
         let look = if failed { &style.name_failed } else { &style.name };
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
-        if !self.renaming {
-            let (_, run) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed).expect("visible caption has a name");
+        if !self.renaming && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed) {
             let run = run.color(ink);
             let layout = draw.layout(&run, placed.name.width());
             let at = Pos2::new(Self::text_x(placed.name, layout.size().x, cx), placed.name.top());

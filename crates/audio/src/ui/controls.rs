@@ -58,10 +58,8 @@ impl<'a> Fader<'a> {
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
         let env = Env::of(ui);
         let text = |value: f64| -> Label {
-            if value <= *self.range.start() {
-                if let Some(label) = &self.floor_text {
-                    return label.clone();
-                }
+            if value <= *self.range.start() && let Some(label) = &self.floor_text {
+                return label.clone();
             }
             env.format().number(value, 0).into()
         };

@@ -413,24 +413,12 @@ impl Component for ResponsePlot<'_> {
                 }
             }
         }
-        let ink = cx.resolve(&style.caption.color);
         let mut outputs = Vec::new();
         for node in std::mem::take(&mut self.nodes) {
             let PlotNode { key, label: name, value, on, fixed_y } = node;
             let center = map.point(map.placed(value.value().copied().as_ref().unwrap_or(&ALL_MIXED)));
-            {
-                let draw = ui.draw();
-                let run = self::label(name.as_str(), style.caption.role, ink);
-                let reach = style.hit / 2.0 + style.gap;
-                let area = map.area;
-                caption(&draw, &run, |size| {
-                    let right = center.x + reach;
-                    let x = if right + size.x <= area.right() { right } else { center.x - reach - size.x };
-                    pos2(x, center.y - size.y / 2.0)
-                });
-            }
             let rect = Rect::from_center_size(center, Vec2::splat(style.hit));
-            outputs.push(ui.child(key, rect, PlotHandle::new(name, value, map.clone(), on, fixed_y)));
+            outputs.push(ui.child(key, rect, PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap)));
         }
         self.outputs = outputs;
     }
@@ -543,6 +531,9 @@ struct PlotHandle<'a> {
     common: Common,
     value: Bind<'a, [Mixed<f64>; 2]>,
     map: Mapper,
+    name: Label,
+    caption: TextLook,
+    gap: f32,
     on: bool,
     fixed_y: bool,
     wheel: i32,
@@ -551,8 +542,8 @@ struct PlotHandle<'a> {
 
 impl<'a> PlotHandle<'a> {
     /// The ring named `label` editing `value` over `map`.
-    fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool) -> Self {
-        PlotHandle { common: Common::new(), value, map, on, fixed_y, wheel: 0, toggled: false }.label(label).ltr_axis()
+    fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool, caption: TextLook, gap: f32) -> Self {
+        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, wheel: 0, toggled: false }.label(label).ltr_axis()
     }
 
     /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
@@ -689,7 +680,17 @@ impl Component for PlotHandle<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let center = self.map.point(self.map.placed(cx.value().unwrap_or(&ALL_MIXED)));
-        ui.draw().marker(&cx.style.marker, &Marker::hollow(center).selected(self.on));
+        let draw = ui.draw();
+        let name = cx.env.resolve(&self.name);
+        let run = label(name.as_str(), self.caption.role, cx.resolve(&self.caption.color));
+        let reach = cx.style.marker.radius + self.gap;
+        let area = self.map.area;
+        caption(&draw, &run, |size| {
+            let right = center.x + reach;
+            let x = if right + size.x <= area.right() { right } else { center.x - reach - size.x };
+            pos2(x, center.y - size.y / 2.0)
+        });
+        draw.marker(&cx.style.marker, &Marker::hollow(center).selected(self.on));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {
