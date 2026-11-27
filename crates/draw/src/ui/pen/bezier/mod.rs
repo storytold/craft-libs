@@ -738,7 +738,7 @@ impl<'a> BezierOverlay<'a> {
     }
 
     fn marquee_target(&self, paths: &[EditPath], view: &CanvasView, origin: Pos2, reach: f32) -> Target {
-        let shown = shown_handles(paths, self.selection, self.handles, view);
+        let shown = shown_handles(paths, self.selection, &SelectedAnchors::of(self.selection), self.handles, view);
         let anchors = paths.iter().map(EditPath::anchor_count).sum::<usize>() <= MAX_ANCHORS;
         if let Some(BezierHit::Fill { path }) = hit_test::hit_in(paths, &shown, anchors, self.body_drag, view, origin, reach) {
             if let Some(entry) = Self::path(paths, path) {
