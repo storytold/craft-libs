@@ -69,6 +69,9 @@ pub enum LinkLook {
 ///
 /// A start page's New and Open stand in `PageAction`: a `Button` there stands at least `size.page.button` high, with at
 /// least `size.page.button_side` at each side of its label.
+///
+/// Controls in `OverPicture` use ghost faces for their default and secondary variants, so picture content remains
+/// visible around the controls until interaction reveals their surfaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -84,6 +87,8 @@ pub enum ControlPlace {
     CallToAction,
     /// A start page's New and Open.
     PageAction,
+    /// Over document pictures, with flat controls that reveal their surface on interaction.
+    OverPicture,
 }
 
 /// How an icon button or a segment that is on shows it. A tool rail sets it for its buttons (`ToolRail::active_look`),
@@ -105,7 +110,7 @@ pub enum ActiveLook {
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);
 /// the default is the outline. A button that asks for a variant, `Variant::SECONDARY` included, keeps it; a ribbon's
-/// flat look (`ControlPlace::Ribbon`) wins over it, and toggles keep the outline.
+/// flat look (`ControlPlace::Ribbon` or `ControlPlace::OverPicture`) wins over it, and toggles keep the outline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -122,15 +127,17 @@ pub enum PushButtonLook {
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);
 
 /// The variant a push or split button that asks for none takes in `env` (`Component::default_variant`): the filled one
-/// under [`PushButtonLook::Filled`], outside a ribbon.
+/// under [`PushButtonLook::Filled`], outside a ribbon or picture overlay.
 pub(crate) fn push_default(env: &crate::runtime::env::Env) -> Option<craft_theme::Variant> {
-    (env.get::<PushButtonLook>() == PushButtonLook::Filled && env.get::<ControlPlace>() != ControlPlace::Ribbon).then_some(FILLED)
+    (env.get::<PushButtonLook>() == PushButtonLook::Filled
+        && !matches!(env.get::<ControlPlace>(), ControlPlace::Ribbon | ControlPlace::OverPicture))
+    .then_some(FILLED)
 }
 
-/// The style context a push, split or labelled toggle button draws in: in a ribbon (`ControlPlace::Ribbon`) the default
-/// variant becomes the ghost one, so the button is flat at rest; any other variant, and any other place, stays as it is.
+/// The style context a push, split or labelled toggle button draws in: in a ribbon or over a picture the secondary
+/// variant becomes the ghost one, so the button is flat at rest; any other variant stays as it is.
 pub(crate) fn placed<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleCx<'a> {
-    if cx.variant == craft_theme::Variant::SECONDARY && cx.env::<ControlPlace>() == ControlPlace::Ribbon {
+    if cx.variant == craft_theme::Variant::SECONDARY && matches!(cx.env::<ControlPlace>(), ControlPlace::Ribbon | ControlPlace::OverPicture) {
         cx.with_variant(craft_theme::Variant::GHOST)
     } else {
         *cx
@@ -141,7 +148,9 @@ pub(crate) fn placed<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleC
 /// leading icon, `small` for every other button's icon and an icon-only button's glyph. A side of 0 keeps the
 /// framework's: `size.icon.lg` (or the control's icon, when larger) for a stacked icon, the control's icon or glyph
 /// for the rest. An app whose ribbon draws its icons larger than its other controls sets it on the ribbon
-/// (`Ribbon::icons`); outside a ribbon it changes nothing.
+/// (`Ribbon::look`); outside a ribbon it changes nothing. Stacked labels use `one_line` as their unbroken character
+/// limit (0 keeps the framework's limit). Groups can omit their visible titles with `untitled` while keeping their
+/// accessible names, and `body` chooses the group row's surface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -160,7 +169,7 @@ pub struct RibbonLook {
     pub tab_ink: bool,
     /// The height of a ribbon strip's underline under the shown tab; 0 keeps the thick stroke.
     pub underline: u8,
-    /// Whether the ribbon's body stands on its own lighter fill, ruled at its top and bottom, as the old ribbon's did.
+    /// The surface behind the ribbon's group row.
     pub body: RibbonBody,
     /// Most characters a stacked ribbon label keeps on one line; 0 keeps 10.
     pub one_line: u8,
@@ -184,7 +193,6 @@ pub enum RibbonBody {
 impl RibbonLook {
     /// Stacked icons `large` points square and the others `small`; 0 keeps the framework's side.
     pub const fn new(large: u8, small: u8) -> Self {
-        // P3(widgets-w2): rb.F2, wg.F2, wg.F4
         RibbonLook { large, small, arrow: 0, row: 0, tab_ink: false, underline: 0, body: RibbonBody::Plain, one_line: 0, untitled: false }
     }
 
@@ -196,9 +204,8 @@ impl RibbonLook {
         self
     }
 
-    /// The body on its own lighter fill, ruled at its top and bottom.
+    /// The surface behind the ribbon's group row.
     pub const fn body(mut self, body: RibbonBody) -> Self {
-        // P3(widgets-w2): rb.F2
         self.body = body;
         self
     }

@@ -33,16 +33,19 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2, vec2};
 pub use backstage::{BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
 pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonLook};
 pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput};
-pub use group::RibbonGroup;
+pub use group::{GroupWords, RibbonGroup};
 pub use plan::{GroupWidths, plan};
 
 type ContextMenuBody<'a> = &'a mut dyn FnMut(&mut Ui, &RibbonMenuRequest, &mut BodyCx<'_>);
 
 craft_ui::words! {
     /// The words of the ribbon's own controls.
-    struct RibbonWords {
+    pub struct RibbonWords {
+        /// The chevron that reveals groups to the left.
         scroll_left: "ribbon.scrollLeft" = "Scroll left";
+        /// The chevron that reveals groups to the right.
         scroll_right: "ribbon.scrollRight" = "Scroll right";
+        /// The ribbon's context menu.
         context_menu: "ribbon.contextMenu" = "Ribbon menu";
     }
 }
@@ -64,6 +67,7 @@ craft_ui::words! {
 #[pattern(probe(Ribbon<'static, usize>))]
 pub struct Ribbon<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> {
     label: Label,
+    id: Option<Id>,
     tabs: &'a [RibbonTab<T>],
     shown: Bind<'a, T>,
     trailing: &'a [StripEnd<'a>],
@@ -81,6 +85,7 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
     pub fn new(label: impl Into<Label>, tabs: &'a [RibbonTab<T>], shown: Bind<'a, T>) -> Self {
         Ribbon {
             label: label.into(),
+            id: None,
             tabs,
             shown,
             trailing: &[],
@@ -89,6 +94,13 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
             icons: RibbonLook::default(),
             launcher: IconId::new("maximize_2"),
         }
+    }
+
+    /// Uses `id` for this ribbon, including its tab rows and the owner passed to [`Ribbon::scroll_position`].
+    /// Without an explicit id, the ribbon uses its label within the current UI scope.
+    pub fn id(mut self, id: Id) -> Self {
+        self.id = Some(id);
+        self
     }
 
     /// The rows of the ribbon's context menu. The ribbon opens its menu on a context request and runs `body` inside
@@ -140,7 +152,7 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
     pub fn show(mut self, ui: &mut Ui, mut body: impl FnMut(&mut RibbonRow<'_>, &T)) -> RibbonOutput<T> {
         let current = self.current();
         let minimised = self.minimised.as_mut().and_then(|bind| bind.reborrow().get()).and_then(|value| value.same().copied()).unwrap_or(false);
-        let id = ui.scope_id().with(self.label.as_str());
+        let id = self.id.unwrap_or_else(|| ui.scope_id().with(self.label.as_str()));
         let tabs = self.tabs;
         let trailing = self.trailing;
         let icons = self.icons;
@@ -181,6 +193,7 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
             (strip, region)
         });
 
+
         let mut chosen: Option<T> = None;
         let mut toggle = false;
         let mut picked: Option<T> = None;
@@ -213,6 +226,16 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
         }
         let tabs_rect = strip_response.as_ref().map(|response| response.rect);
         RibbonOutput { shown: chosen.or(current), picked, tab_ids, controls, tabs: tabs_rect }
+    }
+}
+
+impl<T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'_, T> {
+    /// The actual scroll position of `tab`'s group row under this ribbon's `id`, including pending jumps.
+    /// A row that has never shown reads zero; a hidden row keeps its position. Reading the position consumes
+    /// none of the pass's input.
+    pub fn scroll_position(ctx: &egui::Context, id: Id, tab: &T) -> craft_behavior::ScrollPos {
+        // PLAN: assumed contract::scroll_position(&Context, Id) -> ScrollPos (panels-w2)
+        craft_ui::contract::scroll_position(ctx, row_id(id, tab))
     }
 }
 
@@ -285,6 +308,11 @@ fn context_menu(
     }
 }
 
+/// Each tab owns a stable scroll body below the ribbon, shared by its placement and its position query.
+fn row_id(base: Id, key: &(impl Hash + Debug)) -> Id {
+    base.with(("ribbon.row", key))
+}
+
 /// Shows the group row of the tab `key` in the region that senses its context requests. The row slides in from the
 /// side the tab lies on relative to the tab shown before, and a row wider than the room scrolls, with an edge chevron
 /// on each side that has groups out of view.
@@ -312,17 +340,19 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                 0 => cx.style::<Region>().map_or(0.0, |style| style.body),
                 row => 3.0 * f32::from(row) + 2.0 * craft_ui::contract::Gap::Tight.points(ui),
             };
-            let title_line = cx.style::<Region>().map_or(0.0, |style| style.title);
+            let launcher_side = cx.style::<Region>().map_or(0.0, |style| style.title);
+            let title_line = if icons.untitled { 0.0 } else { launcher_side };
             let start = cx.style::<Region>().map_or(0.0, |style| style.start);
             // The row moves through the slide container's own offset, which places its body on a layer of its own.
             let shown = Region::slide(lead)
                 .show(ui, |ui, _| {
                     // The row's line is as high as its tallest group, at least the body's least height over a title line:
                     // every group fills the line, so the titles at the groups' feet share one line.
-                    let row = Row::new().scroll(Scroll::horizontal()).fill_width().least_height(least + title_line).show(ui, |ui, _| {
+                    let owner = row_id(base, key);
+                    let row = Row::new().id(owner).scroll(Scroll::horizontal()).fill_width().least_height(least + title_line).show(ui, |ui, _| {
                         // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
                         craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
-                        let mut row = RibbonRow { ui, base, groups: Vec::new(), title_line, icons, launcher: launcher.clone() };
+                        let mut row = RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone() };
                         body(&mut row, key);
                         row.groups
                     });
@@ -412,8 +442,10 @@ pub struct RibbonRow<'a> {
     base: Id,
     /// The rect of each group this run of the row showed, in order: the units the edge chevrons step by.
     groups: Vec<Rect>,
-    /// The height of every group's title line, the launcher's side: one line of the caption role.
+    /// The height of every group's visible title line; zero for untitled groups.
     title_line: f32,
+    /// The launcher's side even when the visible title line is omitted.
+    launcher_side: f32,
     /// The icon sides of the groups' buttons (`Ribbon::icons`).
     icons: RibbonLook,
     /// The icon of every group's dialog launcher (`Ribbon::launcher_icon`).
@@ -474,9 +506,10 @@ struct RegionStyle {
     title: f32,
     /// The room before the first group (`space.pad.regular`), as the old ribbon kept it.
     start: f32,
-    /// The body's own fill where the look asks for one (`RibbonLook::body`): the raised surface laid thinly
-    /// over the chrome (`BODY_LIFT`), a band lighter than the bars around it.
+    /// The body's fill selected by `RibbonLook::body`.
     fill: Option<craft_ui::style::StyleColor>,
+    /// The divider ink around a card.
+    edge: craft_ui::style::StyleColor,
     /// The panel radius of a card body.
     radius: f32,
     /// The regular padding around a card body.
@@ -515,6 +548,7 @@ struct Region {
     #[container]
     props: ContainerProps,
     /// Whether the region senses context presses on its surface.
+    #[style_key]
     senses: bool,
 }
 
@@ -537,32 +571,45 @@ impl Component for Region {
     type Style = RegionStyle;
     type Output = RegionOutput;
 
-    fn style(cx: &StyleCx<'_>, _: RegionStyleKey) -> RegionStyle {
+    fn style(cx: &StyleCx<'_>, key: RegionStyleKey) -> RegionStyle {
         let body = 3.0 * cx.control().height + 2.0 * cx.tokens.space.gap.row;
         let title = cx.tokens.typography.caption.line_height;
-        RegionStyle {
+        let inset = if key.senses && cx.env::<RibbonLook>().body == RibbonBody::Card { cx.tokens.space.pad.regular } else { 0.0 };
+        let mut style = RegionStyle {
             metrics: Metrics::new(),
             slide: cx.tokens.motion.slide as f32,
             chevron: cx.tokens.size.hit.target,
             body,
             title,
             start: cx.tokens.space.pad.regular,
-            // P3(widgets-w2): rb.F2
-            fill: (cx.env::<RibbonLook>().body != RibbonBody::Plain).then(|| cx.color(cx.tokens.color.surface.raised.with_alpha(BODY_LIFT))),
-            // P3(widgets-w2): rb.F1
-            radius: Default::default(),
-            inset: Default::default(),
-        }
+            fill: match cx.env::<RibbonLook>().body {
+                RibbonBody::Plain => None,
+                RibbonBody::Band => Some(cx.color(cx.tokens.color.surface.raised.with_alpha(BODY_LIFT))),
+                RibbonBody::Card => Some(cx.color(cx.tokens.color.surface.raised)),
+                _ => None,
+            },
+            radius: cx.tokens.shape.radius.panel,
+            inset,
+            edge: cx.color(cx.tokens.color.line.divider),
+        };
+        style.metrics = style.metrics.padding(craft_behavior::Insets::uniform(style.inset));
+        style
     }
 
     fn sense(&self) -> Sense {
         if self.senses { Sense::SURFACE | Sense::CONTEXT_CLICK } else { Sense::empty() }
     }
 
-    /// The outer region paints the body's fill and its top and bottom rules where the look asks for them.
+    /// The outer region paints the band's rules or the card's rounded edge around the chosen surface.
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(fill) = cx.style.fill.filter(|_| self.senses) else { return };
         let draw = ui.draw();
+        if cx.env.get::<RibbonLook>().body == RibbonBody::Card {
+            let shape = craft_ui::primitives::PaintShape::Rect(cx.rect, craft_ui::style::UiTokens::corner(cx.style.radius));
+            draw.fill(&shape, fill);
+            draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.edge);
+            return;
+        }
         draw.fill(&craft_ui::primitives::PaintShape::Rect(cx.rect, egui::CornerRadius::ZERO), fill);
         for side in [craft_ui::primitives::RectSide::Top, craft_ui::primitives::RectSide::Bottom] {
             draw.edge_rule(craft_ui::style::RuleKind::Divider, cx.rect, side);
