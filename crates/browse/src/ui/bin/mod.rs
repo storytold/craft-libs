@@ -341,6 +341,34 @@ pub struct BinOutput<K> {
     pub response: Response,
     /// What happened this pass, in order.
     pub events: Vec<BinEvent<K>>,
+    /// The context menu the bin asked for: in the pass of its request ([`BinEvent::ContextMenu`] or
+    /// [`BinEvent::BackgroundMenu`]) and in every pass while a `Menu::context` hung from its opener stays open. The
+    /// host hangs its menu from [`BinMenu::opener`] and its rows read what they act on from [`BinMenu::on`]. `None`
+    /// once that menu closes, and once the item is no longer shown.
+    pub menu: Option<BinMenu<K>>,
+    /// The responses of the host's footer actions (`MediaBin::footer_actions`), by their place in the actions given,
+    /// every pass the footer shows: a host opens a menu from one with `Menu::opened_by`.
+    pub footer: Vec<Response>,
+}
+
+/// A context menu the bin asked for ([`BinOutput::menu`]).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct BinMenu<K> {
+    /// What the menu is on.
+    pub on: BinMenuOn<K>,
+    /// The response the host hangs `Menu::context` from: the shown view's.
+    pub opener: Response,
+}
+
+/// What a bin's context menu is on.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum BinMenuOn<K> {
+    /// An item or a bin, with the request the view made.
+    Item(ContextMenuRequest<K>),
+    /// The empty area of the shown view, at the pointer of the secondary click.
+    Background(Pos2),
 }
 
 impl<K> Outcome for BinOutput<K> {
@@ -440,6 +468,8 @@ pub(super) struct ViewOut<K> {
     pub events: Vec<BinEvent<K>>,
     /// The Freeform view's drag in progress, handed back next pass.
     pub moving: Option<FreeBinMove<K>>,
+    /// The item whose context menu is open, as the view's collection holds it (`CollectionResponse::menu`).
+    pub menu: Option<ContextMenuRequest<K>>,
 }
 
 /// What the bin keeps in its container's memory between passes.
@@ -450,11 +480,40 @@ struct BinMemory<K: Eq + Hash> {
     selection: Selection<K>,
     scrub: Option<(K, f32)>,
     moving: Option<FreeBinMove<K>>,
+    /// Where the background menu was asked for, while a menu hung from the view's response stays open.
+    background_menu: Option<Pos2>,
 }
 
 impl<K: Eq + Hash + Clone> Default for BinMemory<K> {
     fn default() -> Self {
-        BinMemory { before: BinState::default(), local: BinState::default(), selection: Selection::default(), scrub: None, moving: None }
+        BinMemory {
+            before: BinState::default(),
+            local: BinState::default(),
+            selection: Selection::default(),
+            scrub: None,
+            moving: None,
+            background_menu: None,
+        }
+    }
+}
+
+/// The bin's menu this pass, and the background request to hold: a background request of this pass, else the item
+/// the view's collection holds a menu for, else the background request held while a menu hung from `opener` stays
+/// open.
+fn bin_menu<K>(
+    item: Option<ContextMenuRequest<K>>,
+    asked: Option<Pos2>,
+    held: Option<Pos2>,
+    opener: &Response,
+) -> (Option<BinMenu<K>>, Option<Pos2>) {
+    let menu = |on| Some(BinMenu { on, opener: opener.clone() });
+    match (asked, item) {
+        (Some(at), _) => (menu(BinMenuOn::Background(at)), Some(at)),
+        (None, Some(request)) => (menu(BinMenuOn::Item(request)), None),
+        (None, None) => match held.filter(|_| craft_ui::contract::overlay::opened_from(&opener.ctx, opener.id)) {
+            Some(at) => (menu(BinMenuOn::Background(at)), Some(at)),
+            None => (None, None),
+        },
     }
 }
 
@@ -771,6 +830,7 @@ where
         let selection = RefCell::new(selection);
         let header = RefCell::new(header);
         let footer_events: RefCell<Vec<BinEvent<K>>> = RefCell::new(Vec::new());
+        let footer_responses: RefCell<Vec<Response>> = RefCell::new(Vec::new());
         let zoom = TileZoom::bounded(zoom_range.0, zoom_range.1, ZOOM_STEP, ZOOM_DEFAULT.clamp(zoom_range.0, zoom_range.1));
 
         let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
@@ -779,11 +839,11 @@ where
                 _ => BinState::default(),
             };
             let mut local = before.clone();
-            let (mut own, scrub, moving) = {
+            let (mut own, scrub, moving, held_background) = {
                 let memory = cx.keep::<BinMemory<K>>();
                 memory.before = before;
                 memory.local = local.clone();
-                (memory.selection.clone(), memory.scrub.clone(), memory.moving.clone())
+                (memory.selection.clone(), memory.scrub.clone(), memory.moving.clone(), memory.background_menu)
             };
             let mut events: Vec<BinEvent<K>> = Vec::new();
             let view = local.settings.view;
@@ -864,7 +924,7 @@ where
             }
 
             // The view, inside a slot that takes the drops the view leaves.
-            let (response, mut view_events, background, moving_now) = {
+            let (response, mut view_events, background, moving_now, item_menu) = {
                 let mut hosted = selection.borrow_mut();
                 let shown_view = DropAction::<ListDrag<K>>::new(|_| true).sizing(Sizing::Fill).show(ui, |ui, _| {
                     // The body runs in the measuring run and again in the real one: it builds its input each time.
@@ -904,10 +964,19 @@ where
                     }
                 });
                 let background = shown_view.output.dropped.clone();
-                let out =
-                    shown_view.inner.unwrap_or_else(|| ViewOut { response: shown_view.output.response.clone(), events: Vec::new(), moving: None });
-                (out.response, out.events, background, out.moving)
+                let out = shown_view.inner.unwrap_or_else(|| ViewOut {
+                    response: shown_view.output.response.clone(),
+                    events: Vec::new(),
+                    moving: None,
+                    menu: None,
+                });
+                (out.response, out.events, background, out.moving, out.menu)
             };
+            let asked = view_events.iter().rev().find_map(|event| match event {
+                BinEvent::BackgroundMenu(at) => Some(*at),
+                _ => None,
+            });
+            let (menu, background_menu) = bin_menu(item_menu, asked, held_background, &response);
             let mut zoom_now = local.settings.zoom;
             for step in commanded {
                 let next = zoom.step(zoom_now, step);
@@ -939,25 +1008,27 @@ where
             memory.selection = own;
             memory.scrub = last_scrub;
             memory.moving = moving_now;
-            (response, events)
+            memory.background_menu = background_menu;
+            (response, events, menu)
         };
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut local = cx.keep::<BinMemory<K>>().local.clone();
-            let events = footer::footer(ui, &local, &columns, &actions, &words, (zoom, list_thumb_zoom), prefix.as_deref());
+            let (events, responses) = footer::footer(ui, &local, &columns, &actions, &words, (zoom, list_thumb_zoom), prefix.as_deref());
             for event in &events {
                 local.apply(event);
             }
             *footer_events.borrow_mut() = events;
+            *footer_responses.borrow_mut() = responses;
             cx.keep::<BinMemory<K>>().local = local;
             commit(cx, &state, &name);
         };
 
         let stack = Stack::new().fill().command_scope(MediaBinCommand::SCOPE).footer(footer_region);
         let shown = stack.show(ui, body);
-        let (response, mut events) = shown.inner.unwrap_or_else(|| (shown.output.clone(), Vec::new()));
+        let (response, mut events, menu) = shown.inner.unwrap_or_else(|| (shown.output.clone(), Vec::new(), None));
         events.extend(footer_events.take());
-        BinOutput { response, events }
+        BinOutput { response, events, menu, footer: footer_responses.take() }
     }
 }
 

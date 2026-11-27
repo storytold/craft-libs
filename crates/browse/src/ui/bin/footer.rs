@@ -8,7 +8,7 @@ use craft_ui::menu::Menu;
 use craft_ui::primitives::textures::TextureKey;
 use craft_ui::sections::{FooterAction, FooterBar};
 use craft_ui::tile_grid::{ThumbnailSlider, TileZoom};
-use egui::Ui;
+use egui::{Response, Ui};
 
 use super::list::NAME;
 use super::{BinEvent, BinState, BinView, BinWords};
@@ -29,7 +29,8 @@ fn sortable(columns: &[ColumnSpec], words: &BinWords) -> Vec<ColumnSpec> {
 }
 
 /// Draws the footer: the view `Segmented` (List, Icon, Freeform), a `ThumbnailSlider`, then the actions, from the end
-/// edge: New Bin, the host's, Sort Icons (Icon and Freeform views). Returns the footer's events.
+/// edge: New Bin, the host's, Sort Icons (Icon and Freeform views). Returns the footer's events and the responses of
+/// the host's actions, by their place in `actions` (none when the footer row did not show).
 pub(super) fn footer<K: TextureKey>(
     ui: &mut Ui,
     state: &BinState<K>,
@@ -38,7 +39,7 @@ pub(super) fn footer<K: TextureKey>(
     words: &BinWords,
     zoom: (TileZoom, bool),
     prefix: Option<&str>,
-) -> Vec<BinEvent<K>> {
+) -> (Vec<BinEvent<K>>, Vec<Response>) {
     let (zoom, list_thumb_zoom) = zoom;
     let mut events = Vec::new();
     let mut view = state.settings.view;
@@ -68,7 +69,8 @@ pub(super) fn footer<K: TextureKey>(
         let bar = if let Some(prefix) = prefix { bar.automation_key(prefix.to_owned()) } else { bar };
         (edit, bar.show_footer(ui))
     });
-    let Some((edit, bar)) = row.inner else { return events };
+    let Some((edit, bar)) = row.inner else { return (events, Vec::new()) };
+    let hosted = bar.responses.iter().skip(NEW_BIN + 1).take(actions.len()).cloned().collect();
     if view != state.settings.view {
         events.push(BinEvent::View(view));
     }
@@ -104,5 +106,5 @@ pub(super) fn footer<K: TextureKey>(
             None => {}
         }
     }
-    events
+    (events, hosted)
 }

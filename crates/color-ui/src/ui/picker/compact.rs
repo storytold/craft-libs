@@ -133,6 +133,9 @@ impl<'a> Body<'a> {
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
                 .shape(shape);
             let mut strip = ColorStrip::new(channel_name(model, mode.strip(), visible), mode, Bind::given(values));
+            if let Some(key) = &self.key {
+                area = area.automation_key(format!("{key}.area"));
+            }
             if let Some(levels) = levels {
                 area = area.quantize(levels);
                 strip = strip.quantize(levels);

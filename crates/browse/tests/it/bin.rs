@@ -192,3 +192,66 @@ fn a_bin_opens_as_the_host_rule_says() {
         );
     }
 }
+
+fn right_click(fixture: &mut Fixture, at: egui::Pos2) {
+    use craft_ui::testing::pointer;
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+}
+
+/// The bin reports the menu it asked for, on an item or on the empty view, in every pass while the host's
+/// `Menu::context` hung from its opener stays open, and none once it closes; the host's footer action hands back its
+/// response, from which the host opens a menu.
+#[trial]
+fn a_bin_menu_holds_its_target_while_the_menu_is_open_and_a_footer_action_opens_a_menu() {
+    use craft_browse::ui::BinMenuOn;
+    use craft_ui::contract::{Show as _, ShowContainer as _, Trigger};
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::sections::FooterAction;
+
+    let seen: Rc<RefCell<(Option<BinMenuOn<u32>>, egui::Rect, usize)>> = Rc::new(RefCell::new((None, egui::Rect::NOTHING, 0)));
+    let last = seen.clone();
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::List;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Project)
+            .footer_actions([FooterAction::new(craft_behavior::IconId::new("plus"), "New Item")])
+            .show(ui);
+        if let Some(menu) = &out.menu {
+            Menu::context("Bin menu", &menu.opener).show(ui, |ui, _| {
+                MenuItem::new("Reveal").show(ui);
+            });
+        }
+        if let Some(new_item) = out.footer.first() {
+            Menu::new("New Item menu").opened_by(new_item, Trigger::Press).show(ui, |ui, _| {
+                MenuItem::new("Sequence").show(ui);
+            });
+        }
+        *last.borrow_mut() = (out.menu.map(|menu| menu.on), out.response.rect, out.footer.len());
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    assert_eq!(seen.borrow().2, 1, "one response per host footer action");
+
+    let item = fixture.by_label("Beach.mov").expect("the bin's item").center();
+    right_click(&mut fixture, item);
+    fixture.idle(3);
+    assert!(fixture.by_label("Reveal").is_some(), "the host's menu opens from the bin's opener");
+    assert!(matches!(&seen.borrow().0, Some(BinMenuOn::Item(request)) if request.key == 10), "passes after the request still name the item");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Reveal").is_none(), "Escape closes the menu");
+    assert!(seen.borrow().0.is_none(), "a closed menu is on nothing");
+
+    let view = seen.borrow().1;
+    right_click(&mut fixture, view.left_bottom() + vec2(40.0, -40.0));
+    fixture.idle(3);
+    assert!(fixture.by_label("Reveal").is_some(), "a secondary click on the empty view opens the host's menu");
+    assert!(matches!(seen.borrow().0, Some(BinMenuOn::Background(_))), "the menu stays on the background while open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(seen.borrow().0.is_none(), "the background menu closes to nothing");
+
+    let new_item = fixture.by_label("New Item").expect("the host's footer action");
+    fixture.click(&new_item).settle();
+    assert!(fixture.by_label("Sequence").is_some(), "the footer action's response opens the host's menu");
+}
