@@ -885,7 +885,8 @@ fn shrink_or_drop(
     let pick = |all: &[f32]| -> Vec<f32> { all.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(value, _)| *value).collect() };
     let shown: Vec<ShrinkUnit> = units.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(unit, _)| *unit).collect();
     let shown_first: Vec<bool> = first.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(first, _)| *first).collect();
-    let room = if drops { room } else { room.max(fixed + shown.iter().map(|unit| unit.least).sum::<f32>()) };
+    // Bars retain their natural widths when even their leasts overflow; other scrolling rows keep narrowing.
+    let room = if !drops && matches!(order, ShrinkOrder::Even) { room.max(fixed + shown.iter().map(|unit| unit.least).sum::<f32>()) } else { room };
     let mut widths = shrink_in_turns(&shown, &pick(whole), &shown_first, fixed, room, order).into_iter();
     kept.iter()
         .zip(units)

@@ -329,12 +329,9 @@ impl Component for AngleDial<'_> {
         let shown = cx.value().copied();
         let at = |pos: Pos2| pointing.at(pos, shown, press.mods.shift).map(|value| self.snap(value, self.step_size()));
         if self.drag == DialDrag::Relative {
-            match press.phase {
-                PressPhase::DragStart { .. } => {
-                    *cx.memory::<f64>() = shown.unwrap_or(self.bounds().0);
-                    cx.begin();
-                }
-                _ => {}
+            if let PressPhase::DragStart { .. } = press.phase {
+                *cx.memory::<f64>() = shown.unwrap_or(self.bounds().0);
+                cx.begin();
             }
             // Each pass applies only its own press phase; a click has no drag gesture.
             if matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { .. }) && cx.gesture().is_some() {

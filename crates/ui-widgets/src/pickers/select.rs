@@ -440,6 +440,11 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 None => Numeric::empty(range),
             },
         };
+        if let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| placeholder.map(|label| cx.env.resolve(label))) {
+            let value = text.as_str();
+            let description = cx.resolved.description.map_or_else(|| value.to_owned(), |description| format!("{description}. {value}"));
+            access.description(description);
+        }
         access.numeric(numeric.step(1.0));
     }
 

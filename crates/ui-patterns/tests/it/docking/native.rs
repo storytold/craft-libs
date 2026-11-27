@@ -1089,7 +1089,7 @@ fn dragging_a_collapsed_native_palette_by_its_title_row_docks_it_on_macos() {
 fn dragging_the_group_grip_of_a_collapsed_native_palette_docks_it_on_macos() {
     let system = Arc::new(FakeSystem::new());
     let (mut dock, mut window) = collapsed_appkit_palette(&system);
-    let grip = palette_button(&dock, "Move").center();
+    let grip = palette_button(&dock, "Move tab group").center();
     let (pressed, docked) = appkit_drag_over_group(&mut dock, &system, &mut window, grip);
     assert!(!pressed.contains(&ViewportCommand::StartDrag), "the grip does not move the window: {pressed:?}");
     assert!(drag::mark(&dock.windows.ctx).is_some(), "the group under the pointer shows the drop mark");

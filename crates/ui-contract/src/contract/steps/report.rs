@@ -195,7 +195,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         id,
         component: facts.name,
         role,
-        rect: if core.env.facts_of(id).is_some() { core.visible } else { core.rect },
+        rect: if core.env.facts_of(id).is_some() && core.visible.is_positive() { core.visible } else { core.rect },
         label: resolved.label,
         automation_key: resolved.automation_key,
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
@@ -316,7 +316,12 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         node: &node,
         rect: {
             let rect = result.map_or(core.rect, |result| result.rect);
-            if core.env.facts_of(core.id).is_some() { rect.intersect(core.visible) } else { rect }
+            if core.env.facts_of(core.id).is_some() {
+                let visible = rect.intersect(core.visible);
+                if visible.is_positive() { visible } else { rect }
+            } else {
+                rect
+            }
         },
         enabled: core.resolved.enabled && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && declared.is_some_and(|(_, extras)| extras.focusable),

@@ -60,7 +60,6 @@ impl<'a> EventsPanel<'a> {
     }
 
     /// Names the panel's controls and rows for automation.
-    #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.key = Some(key.into());
         self
