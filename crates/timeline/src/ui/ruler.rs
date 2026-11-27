@@ -359,6 +359,10 @@ pub struct TimelineRuler<'a> {
     /// The work-area bar's full automation key.
     #[prop(into)]
     work_area_key: Option<std::sync::Arc<str>>,
+    /// The playhead head's whole automation key (a host's `source.playhead`).
+    playhead_key: Option<std::sync::Arc<str>>,
+    /// The In and Out ends' whole automation keys (a host's `source.range.in` and `source.range.out`).
+    range_keys: Option<(std::sync::Arc<str>, std::sync::Arc<str>)>,
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
@@ -381,6 +385,8 @@ impl<'a> TimelineRuler<'a> {
             snap: None,
             work_area_tooltip: None,
             work_area_key: None,
+            playhead_key: None,
+            range_keys: None,
             look: RulerLook::Timeline,
             work: None,
             in_out_drag: None,
@@ -389,6 +395,21 @@ impl<'a> TimelineRuler<'a> {
         }
         .label(label)
         .ltr_axis()
+    }
+
+    /// Names the playhead's head, the part a drag grabs, for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn playhead_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.playhead_key = Some(key.into());
+        self
+    }
+
+    /// Names the In and Out ends of the monitor look's marked range for automation with `start` and `end`, whole keys
+    /// the host supplies, in place of `<key>.inEnd` and `<key>.outEnd`.
+    #[must_use]
+    pub fn range_keys(mut self, start: impl Into<std::sync::Arc<str>>, end: impl Into<std::sync::Arc<str>>) -> Self {
+        self.range_keys = Some((start.into(), end.into()));
+        self
     }
 
     /// The times a drag of `moving` snaps to: the app's targets, else with Shift what the ruler itself shows, less
@@ -913,7 +934,17 @@ impl Component for TimelineRuler<'_> {
             return;
         };
         let shown = cx.value().copied().unwrap_or(Tick::ZERO);
-        access.numeric(Numeric::new(shown.seconds(), 0.0..=axis.end.max(Tick::ZERO).seconds()).text(format_time(shown, &axis.format)));
+        let playhead = Numeric::new(shown.seconds(), 0.0..=axis.end.max(Tick::ZERO).seconds()).text(format_time(shown, &axis.format));
+        // The head is a pointer target of the ruler's own slider: a node only when the host names it.
+        if let Some(key) = &self.playhead_key
+            && cx.part_if_declared(HEAD).is_some()
+        {
+            let node = access.node(HEAD, Role::SLIDER);
+            node.name = Name::Text(cx.resolved.label.to_owned());
+            node.numeric = Some(playhead.clone());
+            node.full_key(key.clone());
+        }
+        access.numeric(playhead);
         let words = cx.words::<TimelineRulerWords>();
         if let Some(area) = self.work_area.filter(|area| !area.is_empty() && self.look == RulerLook::Timeline) {
             let at = |t: Tick| format_time(t, &axis.format);
@@ -977,6 +1008,14 @@ impl Component for TimelineRuler<'_> {
                     "outEnd"
                 };
                 node.automation_key(suffix);
+                let whole = match &self.range_keys {
+                    Some((start, _)) if part == IN_END => Some(start),
+                    Some((_, end)) if part == OUT_END => Some(end),
+                    _ => None,
+                };
+                if let Some(key) = whole {
+                    node.full_key(key.clone());
+                }
                 node.name = Name::Text(name.as_str().to_owned());
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }

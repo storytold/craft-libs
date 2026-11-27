@@ -93,7 +93,7 @@ fn an_inline_key_drag_keeps_its_time_and_a_handle_drag_keeps_its_value() {
         assert_eq!(fixture.tree().find_key("graph.key.1.1"), vec![key.node]);
         fixture.drag(&key, vec2(80.0, -20.0));
         let value = *seen.borrow().keys.last().expect("key drag");
-        assert_eq!(value.curve_id, model.borrow().curves[0].id);
+        assert_eq!(value.curve, model.borrow().curves[0].id);
         assert_eq!(value.delta_time, Tick::ZERO);
         assert_ne!(value.delta_value, 0.0);
     }
@@ -164,14 +164,21 @@ fn animation_toggle_exposes_its_automation_key() {
 }
 
 #[trial]
-fn keyed_navigator_names_controls_with_the_property_context() {
+fn two_navigators_name_their_buttons_by_their_property() {
     let mut fixture = Fixture::new(|ui| {
         craft_timeline::ui::KeyframeNavigator::new("Opacity", true, true, false).automation_key("opacity").show(ui);
+        craft_timeline::ui::KeyframeNavigator::new("Scale", true, true, false).automation_key("scale").show(ui);
     });
     fixture.settle();
-    for key in ["opacity.prevKeyframe", "opacity.addKeyframe", "opacity.nextKeyframe"] {
-        let nodes = fixture.tree().find_key(key);
-        assert_eq!(nodes.len(), 1, "{key}");
-        assert!(fixture.tree().name_of(nodes[0]).is_some_and(|name| name.starts_with("Opacity")));
+    for part in ["prevKeyframe", "addKeyframe", "nextKeyframe"] {
+        let names: Vec<String> = ["opacity", "scale"]
+            .iter()
+            .map(|owner| {
+                let nodes = fixture.tree().find_key(&format!("{owner}.{part}"));
+                assert_eq!(nodes.len(), 1, "{owner}.{part}");
+                fixture.tree().name_of(nodes[0]).unwrap_or_default().to_owned()
+            })
+            .collect();
+        assert!(names[0].contains("Opacity") && names[1].contains("Scale"), "each {part} names its property: {names:?}");
     }
 }

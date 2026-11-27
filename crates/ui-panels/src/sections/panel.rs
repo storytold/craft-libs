@@ -144,9 +144,9 @@ impl<'a> Panel<'a> {
         self
     }
 
-    /// Names the title row for automation.
+    /// Names the title row for automation with `key`, a whole key the host supplies.
     #[must_use]
-    pub fn header_automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+    pub fn header_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
         self.header_key = Some(key.into());
         self
     }

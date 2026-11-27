@@ -571,6 +571,8 @@ pub struct ClipLane<'a> {
     clip_word: &'a str,
     /// The trim edges reach only into their clip, as a caption's do: a press just outside a caption is the lane's.
     edges_inside: bool,
+    /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
+    editing: bool,
 }
 
 impl<'a> ClipLane<'a> {
@@ -595,6 +597,7 @@ impl<'a> ClipLane<'a> {
             panel_key: None,
             clip_word: "clip",
             edges_inside: false,
+            editing: true,
         }
     }
 
@@ -623,10 +626,21 @@ impl<'a> ClipLane<'a> {
         self
     }
 
-    /// The tool that decides what a press does; [`TimelineTool::Selection`] by default.
-    pub fn tool(mut self, tool: TimelineTool) -> Self {
-        self.tool = tool;
+    /// The tool that decides what a press does; [`TimelineTool::Selection`] by default. `None` shows the clips with no
+    /// editing: the lane declares no parts and takes no press (a clip bar above an editor's own rows).
+    pub fn tool(mut self, tool: impl Into<Option<TimelineTool>>) -> Self {
+        match tool.into() {
+            Some(tool) => (self.tool, self.editing) = (tool, true),
+            None => self.editing = false,
+        }
         self
+    }
+
+    /// Shows the lane on its own in the `TimelineView` around it, which gives the time axis; without one it shows
+    /// nothing. The lane's edits come back in the output, with its other events.
+    pub fn show(self, ui: &mut egui::Ui) -> super::ClipLaneHostOutput {
+        let label = craft_ui::runtime::env::Env::of(ui).words::<super::TimelineWords>().clip_lane.clone();
+        craft_ui::contract::Show::show(super::ClipLaneHost::new(label, self, craft_ui::contract::Bind::kept()), ui)
     }
 
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
@@ -742,6 +756,9 @@ impl<'a> ClipLane<'a> {
     /// trims; the value lines and the transition spans above them. A locked track registers the bodies only, which a
     /// click picks and a drag is refused on.
     pub fn parts<C: Component>(&self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
+        if !self.editing {
+            return;
+        }
         let geometry = self.geometry(axis, lane, look);
         // A locked clip still takes clicks and menus (picks are no edits), and its drags, which the lane refuses.
         let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
@@ -863,6 +880,9 @@ impl<'a> ClipLane<'a> {
         C::Output: Outcome<Value = ClipEdit>,
     {
         let mut events = ClipLaneEvents::default();
+        if !self.editing {
+            return events;
+        }
         let geometry = self.geometry(axis, lane, look);
         // The press of this pass: on a clip's parts, else on the empty lane space.
         let mut pressing = None;

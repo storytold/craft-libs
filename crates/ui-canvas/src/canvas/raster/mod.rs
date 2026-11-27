@@ -185,22 +185,14 @@ enum Picture<'a> {
     /// The source's pixels, kept in the display's textures.
     Source(&'a dyn RasterSource),
     /// The app paints the document of `size` pixels itself, through the view it is given.
-    Painted {
-        size: PixelSize,
-        paint: AppPaint<'a, CanvasView>,
-    },
-    Provided {
-        size: PixelSize,
-        provider: Box<dyn FnMut(Vec2) -> Option<egui::TextureId> + 'a>,
-        frame: Option<egui::TextureId>,
-    },
+    Painted { size: PixelSize, paint: AppPaint<'a, CanvasView> },
 }
 
 impl Picture<'_> {
     fn size(&self) -> PixelSize {
         match self {
             Picture::Source(source) => source.size(),
-            Picture::Painted { size, .. } | Picture::Provided { size, .. } => *size,
+            Picture::Painted { size, .. } => *size,
         }
     }
 }
@@ -350,11 +342,6 @@ impl<'a> RasterDisplay<'a> {
     /// 0..size says where with [`mapped`](Self::mapped). Its accessibility node bounds the picture clipped to the canvas.
     pub fn painted(label: impl Into<Label>, size: PixelSize, paint: AppPaint<'a, CanvasView>) -> Self {
         Self::of(label, Picture::Painted { size, paint })
-    }
-
-    /// A display whose frame provider receives the laid-out picture size in points on each pass.
-    pub fn provided(label: impl Into<Label>, size: PixelSize, provider: impl FnMut(Vec2) -> Option<egui::TextureId> + 'a) -> Self {
-        Self::of(label, Picture::Provided { size, provider: Box::new(provider), frame: None })
     }
 
     fn of(label: impl Into<Label>, picture: Picture<'a>) -> Self {
@@ -519,14 +506,6 @@ impl Component for RasterDisplay<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let (ctx, id) = (cx.ctx.clone(), cx.id);
         let size = self.picture.size();
-        if let Picture::Provided { provider, frame, .. } = &mut self.picture {
-            let corners = match self.mapping {
-                Some(mapping) => mapping.corners(&space.view),
-                None => Some(space.view.quad(Rect64::new(0.0, 0.0, f64::from(size.width), f64::from(size.height)))),
-            };
-            let laid_out = corners.map_or(Vec2::ZERO, |corners| Vec2::new(corners[0].distance(corners[1]), corners[0].distance(corners[3])));
-            *frame = provider(laid_out);
-        }
         let document = PixelRect::of_size(size);
         let whole = Rect64::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
         let (bounds, tiles) = match (self.mapping, self.extent) {
@@ -611,26 +590,11 @@ impl Component for RasterDisplay<'_> {
                     painter.painter.add(mapped_mesh(&shifted(shown.view, offset), texture, factor, shown.size, mapping));
                 }
             }
-            (Picture::Provided { frame: Some(id), .. }, _, Some(mapping)) => {
-                for offset in shown.tiles.offsets() {
-                    painter.painter.add(mapped_mesh_uv(&shifted(shown.view, offset), *id, 1.0, 1.0, mapping));
-                }
-            }
             (picture, textures, _) => {
                 for offset in shown.tiles.offsets() {
                     let view = shifted(shown.view, offset);
                     match (&mut *picture, textures) {
                         (Picture::Painted { paint, .. }, _) => paint.paint(&painter, view),
-                        (Picture::Provided { frame, .. }, _) => {
-                            if let Some(texture) = frame {
-                                let corners = view.quad(Rect64::new(0.0, 0.0, f64::from(shown.size.width), f64::from(shown.size.height)));
-                                let uv = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
-                                let mut mesh = Mesh::with_texture(*texture);
-                                mesh.vertices.extend(corners.iter().zip(uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
-                                mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-                                painter.painter.add(Shape::mesh(mesh));
-                            }
-                        }
                         (Picture::Source(_), Some(textures)) => {
                             let (texture, factor) = textures.base;
                             painter.painter.add(textured_quad(&view, texture, factor, shown.bounds));
@@ -697,19 +661,15 @@ fn textured_quad(view: &CanvasView, texture: CachedTexture, factor: u32, region:
 /// `texture`, which holds the whole document at one texel per `factor` pixels, as a mesh of `mapping.cells` squared
 /// cells through the mapping's frame. A cell whose centre lies outside the frame's unit square is left out.
 fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: PixelSize, mapping: &Mapping) -> Shape {
+    let n = mapping.cells;
     let (texels_x, texels_y) = (texture.size.width as f32 * factor as f32, texture.size.height as f32 * factor as f32);
     let (u, v) = (size.width as f32 / texels_x, size.height as f32 / texels_y);
-    mapped_mesh_uv(view, texture.id, u, v, mapping)
-}
-
-fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Shape {
-    let n = mapping.cells;
     let placed = mapping.placed;
     let at = |s: f64, t: f64| {
         let p = mapping.frame.apply(Point64::new(placed.x0 + s * placed.width(), placed.y0 + t * placed.height()));
         view.to_screen(p)
     };
-    let mut mesh = Mesh::with_texture(texture);
+    let mut mesh = Mesh::with_texture(texture.id);
     for j in 0..=n {
         for i in 0..=n {
             let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));

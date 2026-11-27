@@ -594,26 +594,3 @@ fn encloses(points: &[Pos2], at: Pos2) -> bool {
     let edges = points.iter().zip(points.iter().cycle().skip(1));
     edges.filter(|(a, b)| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
 }
-
-#[trial]
-fn frame_provider_receives_the_current_picture_size_after_zoom_changes() {
-    let zoom = Rc::new(Cell::new(1.0));
-    let sizes = Rc::new(RefCell::new(Vec::new()));
-    let (current, seen) = (zoom.clone(), sizes.clone());
-    let mut fixture = Fixture::new(move |ui| {
-        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(50.0, 50.0), current.get());
-        Canvas::new("Document").view(view).show(ui, |ui, body| {
-            RasterDisplay::provided("Picture", PixelSize::new(100, 100), |size| {
-                seen.borrow_mut().push(size);
-                None
-            })
-            .show_at(ui, body.rect);
-        });
-    });
-    fixture.room(CANVAS).settle();
-    let before = sizes.borrow().last().copied().expect("provider called");
-    zoom.set(2.0);
-    fixture.frame(Vec::new());
-    let after = sizes.borrow().last().copied().expect("provider called after zoom");
-    assert!(after.x > before.x && after.y > before.y);
-}

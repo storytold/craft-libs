@@ -188,8 +188,9 @@ impl Default for GraphRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct GraphKeyMove {
-    /// The curve containing the key that initiated the move.
-    pub curve_id: u64,
+    /// The id of the curve whose key the move started on: the pressed key's curve, or for an arrow key the curve of
+    /// the first selected key.
+    pub curve: u64,
     /// The shift in time.
     pub delta_time: Tick,
     /// The shift in value, in the curve's own units.
@@ -573,7 +574,7 @@ impl<'a> GraphEditor<'a> {
     /// The keys: a click picks, a drag moves the selected keys.
     fn press_keys(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, frame: &Frame, left: f32, shown_range: (f64, f64)) {
         let keys: Vec<(usize, u64, KeyframeId)> = self.keys_of_curves().map(|(n, curve, key)| (n, curve.id, key.id)).collect();
-        for (n, curve_id, id) in keys {
+        for (n, curve, id) in keys {
             if context_menu(cx, KEY.at(n as u64)).is_some() {
                 self.context = Some(id);
             }
@@ -589,7 +590,7 @@ impl<'a> GraphEditor<'a> {
                         self.picked = Some(if additive { SelectionChange::Toggle(id) } else { SelectionChange::Set(vec![id]) });
                     }
                     *cx.press_slot::<Hold>() = Some(Hold::Keys { range: shown_range });
-                    self.keys = Some(DragEvent::Begin(GraphKeyMove { curve_id, ..GraphKeyMove::default() }));
+                    self.keys = Some(DragEvent::Begin(GraphKeyMove { curve, ..GraphKeyMove::default() }));
                 }
                 PressPhase::Drag { start, pos, .. } | PressPhase::Release { start, pos, click: false, .. } => {
                     let (time_ok, value_ok) = if self.layout == GraphLayout::Inline {
@@ -599,7 +600,7 @@ impl<'a> GraphEditor<'a> {
                     };
                     let delta_time = if time_ok { axis.tick_at(pos.x, left) - axis.tick_at(start.origin.x, left) } else { Tick::ZERO };
                     let delta_value = if value_ok { frame.value_at(pos.y) - frame.value_at(start.origin.y) } else { 0.0 };
-                    let moved = GraphKeyMove { curve_id, delta_time, delta_value };
+                    let moved = GraphKeyMove { curve, delta_time, delta_value };
                     self.keys =
                         Some(if matches!(press.phase, PressPhase::Release { .. }) { DragEvent::Commit(moved) } else { DragEvent::Update(moved) });
                 }
@@ -986,9 +987,9 @@ impl Component for GraphEditor<'_> {
             && !self.shown.items.is_empty()
         {
             let delta_time = if direction.x == 0.0 { Tick::ZERO } else { Tick(axis.frame().0 * if direction.x < 0.0 { -1 } else { 1 }) };
-            let curve_id = self.keys_of_curves().find(|(_, _, key)| self.shown.contains(&key.id)).map(|(_, curve, _)| curve.id);
-            if let Some(curve_id) = curve_id {
-                self.keys = Some(DragEvent::Set(GraphKeyMove { curve_id, delta_time, delta_value: -f64::from(direction.y) * step }));
+            let curve = self.keys_of_curves().find(|(_, _, key)| self.shown.contains(&key.id)).map(|(_, curve, _)| curve.id);
+            if let Some(curve) = curve {
+                self.keys = Some(DragEvent::Set(GraphKeyMove { curve, delta_time, delta_value: -f64::from(direction.y) * step }));
             }
         }
         for (chord, action) in

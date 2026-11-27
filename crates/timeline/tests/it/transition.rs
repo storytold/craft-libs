@@ -121,30 +121,31 @@ fn a_dragged_span_snaps_to_the_nearest_target_it_can_reach() {
     assert_eq!(events.borrow().len(), 1, "a second pass cannot repeat a release");
 }
 
+/// A lane shown on its own picks its clip on a click with a tool, and with no tool shows the clip and takes nothing.
 #[trial]
-fn standalone_clip_lane_reports_a_clip_selection() {
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let captured = seen.clone();
-    let mut fixture = Fixture::new(move |ui| {
-        let clip = ClipInfo {
-            id: ClipId(4),
-            track: TrackId(1),
-            range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
-            name: "Standalone",
-            label: None,
-            enabled: true,
-            source: None,
-        };
-        TimelineView::new("Timeline", Bind::given(TimeView::new(Tick::ZERO, 80.0)), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
-            .strip()
-            .show(ui, |ui, _| {
-                let out = craft_timeline::ui::ClipLaneHost::new("Lane", craft_timeline::ui::ClipLane::new(std::slice::from_ref(&clip)), Bind::kept())
-                    .show(ui);
+fn a_lane_shown_on_its_own_picks_with_a_tool_and_takes_nothing_without() {
+    for tool in [Some(craft_timeline::ui::TimelineTool::Selection), None] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let captured = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = ClipInfo {
+                id: ClipId(4),
+                track: TrackId(1),
+                range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
+                name: "Standalone",
+                label: None,
+                enabled: true,
+                source: None,
+            };
+            let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+            TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
+                let out = craft_timeline::ui::ClipLane::new(std::slice::from_ref(&clip)).tool(tool).show(ui);
                 captured.borrow_mut().extend(out.events.select);
             });
-    });
-    fixture.room(vec2(900.0, 160.0)).settle();
-    let clip = fixture.by_label("Standalone").expect("clip");
-    fixture.click(&clip).settle();
-    assert!(!seen.borrow().is_empty());
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let clip = fixture.by_label("Standalone").expect("the clip is named in either case");
+        fixture.click(&clip).settle();
+        assert_eq!(seen.borrow().is_empty(), tool.is_none(), "{tool:?}: a click picks only with a tool");
+    }
 }

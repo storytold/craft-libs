@@ -325,8 +325,11 @@ impl From<f32> for RowProgress {
 pub struct ListRow<'a> {
     #[common]
     pub(super) common: Common,
-    pub(super) thumb_keys: Vec<(ThumbTarget, Arc<str>)>,
-    pub(super) trailing_keys: Vec<(TrailingPart, Arc<str>)>,
+    /// Whole automation keys of thumbnails, by position (0 is the first, then the extras).
+    pub(super) thumb_keys: Vec<(usize, Arc<str>)>,
+    /// Whole automation keys of trailing items, by position in `trailing`.
+    pub(super) trailing_keys: Vec<(usize, Arc<str>)>,
+    pub(super) lead_key: Option<Arc<str>>,
     /// The label in the strong weight (`body_strong`), for a row that heads the others.
     #[style_key]
     #[prop]
@@ -601,6 +604,7 @@ impl<'a> ListRow<'a> {
             rows: RowHeight::Control,
             thumb_keys: Vec::new(),
             trailing_keys: Vec::new(),
+            lead_key: None,
             sub_row: false,
             sub_steps: 0,
             divider_below: true,
@@ -839,19 +843,31 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// Sets a thumbnail's automation suffix under the row's key.
+    /// Names the thumbnail added last (the first one, or the extra one added last) for automation with `key`, a
+    /// whole key the host supplies; the row's own key is not added.
     #[must_use]
-    pub fn thumb_automation_key(mut self, target: ThumbTarget, suffix: impl Into<Arc<str>>) -> Self {
-        self.thumb_keys.retain(|(held, _)| *held != target);
-        self.thumb_keys.push((target, suffix.into()));
+    pub fn thumb_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        let at = self.extras.len();
+        self.thumb_keys.retain(|(held, _)| *held != at);
+        self.thumb_keys.push((at, key.into()));
         self
     }
 
-    /// Sets a trailing part's automation suffix under the row's key.
+    /// Names the trailing icon or button added last for automation with `key`, a whole key the host supplies; the
+    /// row's own key is not added. A trailing text or a drag handle has no node of its own, so it takes no key.
     #[must_use]
-    pub fn trailing_automation_key(mut self, part: TrailingPart, suffix: impl Into<Arc<str>>) -> Self {
-        self.trailing_keys.retain(|(held, _)| *held != part);
-        self.trailing_keys.push((part, suffix.into()));
+    pub fn trailing_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        if let Some(at) = self.trailing.len().checked_sub(1) {
+            self.trailing_keys.retain(|(held, _)| *held != at);
+            self.trailing_keys.push((at, key.into()));
+        }
+        self
+    }
+
+    /// Names the lead column for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn lead_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.lead_key = Some(key.into());
         self
     }
 

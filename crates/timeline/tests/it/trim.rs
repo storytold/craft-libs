@@ -8,6 +8,29 @@ use craft_timeline::ui::{DragEvent, TrimMonitor, TrimPicture, TrimSide};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, vec2};
 
+/// The provider is asked for both pictures with their laid-out size, which follows the room the monitor is given.
+#[trial]
+fn the_frame_provider_is_asked_for_each_picture_at_its_laid_out_size() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = TrimMonitor::new("Trim", TrimPicture::new(None, "Left"), TrimPicture::new(None, "Right"), TrimSide::Both, TrimKind::Roll)
+            .frame_provider(|index, size| {
+                seen.borrow_mut().push((index, size));
+                None
+            })
+            .show(ui);
+    });
+    let widest = |asked: &[(usize, egui::Vec2)], index: usize| asked.iter().filter(|(at, _)| *at == index).map(|(_, size)| size.x).fold(0.0, f32::max);
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let narrow = [widest(&asked.borrow(), 0), widest(&asked.borrow(), 1)];
+    assert!(narrow.iter().all(|width| *width > 0.0), "both pictures are asked for with a laid-out size: {narrow:?}");
+    asked.borrow_mut().clear();
+    fixture.room(vec2(800.0, 300.0)).settle();
+    let wide = [widest(&asked.borrow(), 0), widest(&asked.borrow(), 1)];
+    assert!(wide[0] > narrow[0] && wide[1] > narrow[1], "a wider monitor asks for wider pictures: {narrow:?} then {wide:?}");
+}
+
 #[trial]
 fn a_trim_drag_reports_whole_frames_and_escape_cancels() {
     let events = Rc::new(RefCell::new(Vec::new()));

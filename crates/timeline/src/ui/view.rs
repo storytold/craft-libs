@@ -34,6 +34,8 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct TimelineWords {
         panel: "timeline.panel" = "Timeline";
+        /// The name of a clip lane shown on its own (`ClipLane::show`).
+        clip_lane: "timeline.clipLane" = "Clips";
         snap: "timeline.snap" = "Snap in Timeline (S)";
         linked_selection: "timeline.linkedSelection" = "Linked Selection";
         add_marker: "timeline.addMarker" = "Add Marker (M)";
@@ -187,6 +189,8 @@ const TIME_COMMANDS: [TimeCommand; 3] = [TimeCommand::ZoomIn, TimeCommand::ZoomO
 
 const BAR: PartKey = PartKey::new("bar");
 const DROP_BAND: PartKey = PartKey::new("drop_band");
+/// The time area's access node, keyed only when the host names it.
+const TRACKS: PartKey = PartKey::new("tracks");
 
 /// What the view keeps between passes: the time held under one x while a zoom eases, and the follow's state.
 #[derive(Clone, Copy, Debug, Default)]
@@ -334,6 +338,8 @@ pub struct TimelineView<'a> {
     fitted: Option<Bind<'a, bool>>,
     /// `TimeCommand::Fit` ran this pass.
     fit_asked: bool,
+    /// The time area's whole automation key (a host's `timeline.tracks`).
+    track_key: Option<Arc<str>>,
 }
 
 /// What a plain wheel over the time area scrolls.
@@ -383,8 +389,17 @@ impl<'a> TimelineView<'a> {
             bar: false,
             fitted: None,
             fit_asked: false,
+            track_key: None,
         }
         .label(label)
+    }
+
+    /// Names the time area, where the tracks' lanes lie right of the headers and above the bar, for automation with
+    /// `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn track_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.track_key = Some(key.into());
+        self
     }
 
     /// The full panel owns clip-move captures even when embedded in another arena.
@@ -801,6 +816,14 @@ impl Component for TimelineView<'_> {
                 node.bounds(*rect);
                 node.name = Name::Text(part.to_string());
             }
+        }
+        if let Some(key) = &self.track_key {
+            let span = cx.flow.span(self.inset(), self.width(cx.rect));
+            let bottom = if self.shows_bar() { Self::bar_row(cx.rect, cx.style).top() } else { cx.rect.bottom() };
+            let node = access.node(TRACKS, Role::GROUP);
+            node.full_key(key.clone());
+            node.bounds(Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), bottom.max(cx.rect.top()))));
+            node.name = Name::Text(cx.resolved.label.to_owned());
         }
         if !self.shows_bar() {
             return;

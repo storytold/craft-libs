@@ -66,10 +66,12 @@ pub struct PreviewStyle {
 /// AccessKit: an image named by the status.
 #[derive(craft_ui::contract::Component, Props)]
 #[component(content_painter)]
-pub struct FramePreview {
+pub struct FramePreview<'a> {
     #[common]
     common: Common,
     frame: Option<(TextureId, Vec2)>,
+    /// The host's frame for the laid-out picture area, asked in place of `frame` each time the preview paints.
+    provider: Option<FrameProvider<'a>>,
     /// How the frame fits its box; letterbox by default.
     #[prop]
     fit: FrameFit,
@@ -82,10 +84,24 @@ pub struct FramePreview {
     outline: Option<Tone>,
 }
 
-impl FramePreview {
+/// A host's frame for a picture laid out at a size in points: the texture and its size in pixels, `None` for none.
+pub(crate) type FrameProvider<'a> = Box<dyn FnMut(Vec2) -> Option<(TextureId, Vec2)> + 'a>;
+
+/// A monitor host's frame for its picture `index` laid out at a size in points, as a frame provider gives one.
+pub(crate) type PictureProvider<'a> = Box<dyn FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a>;
+
+impl<'a> FramePreview<'a> {
     /// A preview named `label` of `frame` (texture and size in pixels); `None` shows the status alone.
     pub fn new(label: impl Into<Label>, frame: Option<(TextureId, Vec2)>) -> Self {
-        FramePreview { common: Common::new(), frame, fit: FrameFit::Letterbox, status: None, outline: None }.label(label)
+        FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, outline: None }.label(label)
+    }
+
+    /// Asks `provider` for the frame, with the size in points of the area the frame fits in as this pass lays it out,
+    /// so the host decodes at the size shown; its answer takes the place of the `frame` given to `new`.
+    #[must_use]
+    pub fn frame_provider(mut self, provider: impl FnMut(Vec2) -> Option<(TextureId, Vec2)> + 'a) -> Self {
+        self.provider = Some(Box::new(provider));
+        self
     }
 
     fn status_text(&self) -> Option<&str> {
@@ -93,7 +109,7 @@ impl FramePreview {
     }
 }
 
-impl Component for FramePreview {
+impl Component for FramePreview<'_> {
     const DISABLED: DisabledLook = DisabledLook::Faded;
     const ROLE: Role = Role::IMAGE;
     const INPUT: Input = Input::Display;
@@ -127,10 +143,14 @@ impl Component for FramePreview {
         let rect = cx.rect;
         let run = self.status_text().map(|text| TextRun::new(text).role(cx.style.status.role).color(cx.resolve(&cx.style.status.color)).elide());
         let line = run.as_ref().map(|run| ui.draw().layout(run, rect.width()).size());
-        match (self.frame, run, line) {
+        let strip = line.map_or(0.0, |line| line.y);
+        let area = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.max.y - strip).max(rect.min.y)));
+        let frame = match self.provider.as_mut() {
+            Some(provider) => provider(area.size()),
+            None => self.frame,
+        };
+        match (frame, run, line) {
             (Some((texture, size)), run, line) => {
-                let strip = line.map_or(0.0, |line| line.y);
-                let area = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.max.y - strip).max(rect.min.y)));
                 fill_letterbox(ui, area);
                 let (target, uv) = frame_rect(area, size, self.fit);
                 ui.content_painter(cx).picture(texture, target, uv, 0.0);

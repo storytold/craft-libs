@@ -2330,21 +2330,31 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
 }
 
 #[trial]
-fn keyed_rows_expose_their_thumbnail_trailing_and_leading_parts() {
+fn a_row_keys_the_thumbnail_and_trailing_item_each_key_follows() {
     use craft_ui::contract::Show as _;
-    use craft_ui::list::{ThumbSize, ThumbTarget, TrailingFace, TrailingPart};
+    use craft_ui::list::{ThumbSize, TrailingFace, TrailingPart};
     let mut fixture = Fixture::new(|ui| {
-        ListRow::new("Picture")
-            .automation_key("picture")
+        ListRow::new("Swatch")
+            .automation_key("palette.row")
             .thumb(ThumbSize::Small, |_, _| {})
-            .thumb_automation_key(ThumbTarget::First, "preview")
-            .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Expand")
-            .trailing_automation_key(TrailingPart::new(2), "expand")
+            .thumb_key("palette.swatch.ff0000")
+            .extra_thumb(|_, _| {})
+            .thumb_key("palette.mask.ff0000")
+            .trailing_part(TrailingPart::new(1), TrailingFace::disclosure(false), "Edit")
+            .trailing_key("palette.edit.ff0000")
+            .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Remove")
+            .trailing_key("palette.remove.ff0000")
+            .lead_text("V1", "V10")
+            .lead_key("track.lead.v1")
             .show(ui);
-        ListRow::new("Track").automation_key("track").lead_text("V1", "V10").show(ui);
     });
     fixture.settle();
-    for key in ["picture.preview", "picture.expand", "track.lead"] {
-        assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
+    let keys = ["palette.swatch.ff0000", "palette.mask.ff0000", "palette.edit.ff0000", "palette.remove.ff0000", "track.lead.v1"];
+    let nodes: Vec<_> = keys.iter().map(|key| fixture.tree().find_key(key)).collect();
+    for (key, found) in keys.iter().zip(&nodes) {
+        assert_eq!(found.len(), 1, "{key} names one node, the host's whole key");
+    }
+    for (i, a) in nodes.iter().enumerate() {
+        assert!(nodes[i + 1..].iter().all(|b| a != b), "each key names its own part");
     }
 }

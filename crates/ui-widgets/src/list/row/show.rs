@@ -498,30 +498,29 @@ impl Component for ListRow<'_> {
             node.name = Name::Text(label.to_owned());
             node.automation_key("icon");
         }
-        if cx.resolved.automation_key.is_some() && cx.part_if_declared(LEAD).is_some() {
-            let node = access.node(LEAD, Role::LABEL);
+        // The lead column and the thumbnails are pointer targets with no node of their own until a host keys them.
+        if let Some(key) = &self.lead_key
+            && cx.part_if_declared(LEAD).is_some()
+        {
             let lead = self.lead.as_ref().and_then(|column| {
                 column.lines.iter().find_map(|line| match line {
                     LeadLine::Text(text) => Some(cx.env.resolve(text).as_str().to_owned()),
                     LeadLine::Field(_) => None,
                 })
             });
+            let node = access.node(LEAD, Role::LABEL);
             node.name = Name::Text(lead.unwrap_or_else(|| label.to_owned()));
-            node.automation_key("lead");
+            node.full_key(key.clone());
         }
-        for at in 0..=self.extras.len() {
-            if cx.resolved.automation_key.is_some() && cx.part_if_declared(THUMB.at(at as u64)).is_some() {
-                let node = access.node(THUMB.at(at as u64), Role::IMAGE);
+        for (at, key) in &self.thumb_keys {
+            let part = target_at(*at).part();
+            if cx.part_if_declared(part).is_some() {
+                let node = access.node(part, Role::IMAGE);
                 node.name = Name::Text(label.to_owned());
-                let target = target_at(at);
-                let key = self
-                    .thumb_keys
-                    .iter()
-                    .find(|(held, _)| *held == target)
-                    .map_or_else(|| if at == 0 { "thumbnail".to_owned() } else { format!("thumbnail.{at}") }, |(_, suffix)| suffix.to_string());
-                node.automation_key(&key);
+                node.full_key(key.clone());
             }
         }
+        let trailing_key = |at: usize| self.trailing_keys.iter().find(|(held, _)| *held == at).map(|(_, key)| key.clone());
         if let Some((_, name)) = &self.label_chip {
             access.node(CHIP, Role::IMAGE).name = Name::Text(name.as_str().to_owned());
         }
@@ -601,27 +600,22 @@ impl Component for ListRow<'_> {
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
                 TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Part { part, name, .. } if handle(part) => {
-                    if let Some((_, suffix)) = self.trailing_keys.iter().find(|(held, _)| held == part) {
-                        let node = access.node(part.part(), Role::BUTTON);
-                        node.name = Name::Text(name.as_str().to_owned());
-                        node.automation_key(suffix);
-                    }
-                }
+                TrailingItem::Part { part, .. } if handle(part) => {}
                 TrailingItem::Icon { name, .. } => {
-                    access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
+                    let node = access.node(TRAILING_ICON.at(at as u64), Role::IMAGE);
+                    node.name = Name::Text(name.as_str().to_owned());
+                    if let Some(key) = trailing_key(at) {
+                        node.full_key(key);
+                    }
                 }
                 TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
                 TrailingItem::Part { part, face, name, .. } => {
                     let name = self.part_name(*part, name, &words, label);
                     let node = access.node(part.part(), Role::BUTTON);
                     node.name = Name::Text(name.as_str().to_owned());
-                    let suffix = self
-                        .trailing_keys
-                        .iter()
-                        .find(|(held, _)| held == part)
-                        .map_or_else(|| format!("trailing.{}", part.0), |(_, suffix)| suffix.to_string());
-                    node.automation_key(&suffix);
+                    if let Some(key) = trailing_key(at) {
+                        node.full_key(key);
+                    }
                     if let TrailingFace::Disclosure { open } = face {
                         node.expanded(*open);
                     }

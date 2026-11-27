@@ -21,6 +21,7 @@ use crate::form::Field;
 use crate::layout_components::Row;
 use crate::list::RowTest;
 use crate::menu::{Menu, MenuItem};
+use crate::runtime::access::part_key;
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::{Env, Label, Message};
 use crate::runtime::focus::{self, FocusTarget};
@@ -30,6 +31,7 @@ use craft_behavior::{IconId, Value};
 use craft_theme::Variant;
 use egui::{Response, Ui};
 use std::hash::Hash;
+use std::sync::Arc;
 
 /// The commands of a row, run on the row that holds the focus: its menu rows, its buttons and the chords the keymap
 /// binds (F2 renames). The row reports each as the event of the same name.
@@ -255,6 +257,7 @@ pub struct NamedPresetRow<'a, K: Value + Eq + Hash + crate::contract::MemoProps 
     /// How the commands are laid out.
     #[prop]
     style: NamedPresetStyle,
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPresetRow<'a, K> {
@@ -268,12 +271,21 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             built_in: None,
             files: None,
             style: NamedPresetStyle::default(),
+            automation_key: None,
         }
+    }
+
+    /// Names the row's parts for automation under `key`: `<key>.save` (New… or Save as New Preset…), `<key>.delete`,
+    /// and the name prompt's `<key>.name` field and `<key>.ok` button.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Shows the row and reports what the host carries out.
     pub fn show(self, ui: &mut Ui) -> NamedPresetOutput<K> {
-        let NamedPresetRow { label, picker, suggest_name, check_name, built_in, files, style } = self;
+        let NamedPresetRow { label, picker, suggest_name, check_name, built_in, files, style, automation_key } = self;
+        let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let common = env.words::<CommonWords>();
@@ -298,7 +310,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 picker = Some(shown.display_name(words.built_in.fill(&[("name", row.label.as_str())])));
             }
             let naming = body.memory::<Option<Draft<K>>>();
-            let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common };
+            let prompt = Prompt { rows, check_name: check_name.as_ref(), suggestion, words: &words, common: &common, key: &key };
             // `Icons` draws the prompt on its own line under the row; the other styles keep it inside their row.
             let below = style == NamedPresetStyle::Icons;
             Row::new().wrap(true).show(ui, |ui, row| {
@@ -335,22 +347,22 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 match style {
                     NamedPresetStyle::Buttons => {
                         file_buttons(ui, files, held.as_ref(), &mut asked);
-                        let _ = Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true).show(ui);
+                        let _ = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
-                                let _ = MenuItem::command(NamedPresetCommands::Delete).show(ui);
+                                let _ = keyed(MenuItem::command(NamedPresetCommands::Delete), key("delete")).show(ui);
                             });
                         }
                     }
                     NamedPresetStyle::Icons => {
                         // Both buttons run their command, whose published state disables Delete for a built-in
                         // preset or no row and Save while the prompt is open.
-                        let _ = IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New)
-                            .label(words.save_as_new.clone())
-                            .keeps_name(true)
-                            .show(ui);
-                        let _ = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true).show(ui);
+                        let save =
+                            IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New).label(words.save_as_new.clone()).keeps_name(true);
+                        let _ = keyed(save, key("save")).show(ui);
+                        let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
+                        let _ = keyed(delete, key("delete")).show(ui);
                         file_buttons(ui, files, held.as_ref(), &mut asked);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
@@ -361,9 +373,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     NamedPresetStyle::Menu => {
                         let more = IconButton::new(IconId::new("more")).label(words.more.clone()).show(ui);
                         let _ = Menu::new(words.more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
-                            let _ = MenuItem::command(NamedPresetCommands::New).label(words.save_as_new.clone()).show(ui);
+                            let _ = keyed(MenuItem::command(NamedPresetCommands::New).label(words.save_as_new.clone()), key("save")).show(ui);
                             let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
-                            let _ = MenuItem::command(NamedPresetCommands::Delete).show(ui);
+                            let _ = keyed(MenuItem::command(NamedPresetCommands::Delete), key("delete")).show(ui);
                             let Some(files) = files else { return };
                             let commands = files.commands();
                             if !commands.is_empty() {
@@ -423,6 +435,14 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
     }
 }
 
+/// `component` keyed with `key` when the row has one.
+fn keyed<C: crate::contract::Props>(component: C, key: Option<Arc<str>>) -> C {
+    match key {
+        Some(key) => component.automation_key(key),
+        None => component,
+    }
+}
+
 /// The file entries as buttons after a row's own buttons; a click asks for its command.
 fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, asked: &mut Vec<Ask>) {
     let Some(files) = files else { return };
@@ -441,6 +461,8 @@ struct Prompt<'p, 'c, K> {
     suggestion: &'p str,
     words: &'p PresetWords,
     common: &'p CommonWords,
+    /// The row's key for a part, when the row has a key.
+    key: &'p dyn Fn(&str) -> Option<Arc<str>>,
 }
 
 impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_, K> {
@@ -460,7 +482,7 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
                         None => Validity::Ok,
                     }
                 });
-                TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits().show(ui)
+                keyed(TextField::new(words.name.clone(), bind).id_salt("name-text").select_on_focus().submits(), (self.key)("name")).show(ui)
             })
             .inner;
         let (mut submitted, mut escaped) = (false, false);
@@ -473,7 +495,7 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
             }
             (submitted, escaped) = (edit.submitted, edit.escaped);
         }
-        let ok = clicked(&Button::new(self.common.ok.clone()).id_salt("ok").variant(Variant::PRIMARY).show(ui));
+        let ok = clicked(&keyed(Button::new(self.common.ok.clone()).id_salt("ok").variant(Variant::PRIMARY), (self.key)("ok")).show(ui));
         let cancel = clicked(&Button::new(self.common.cancel.clone()).id_salt("cancel").show(ui));
         let name = effective_name(&draft.text, fallback);
         if cancel || escaped {

@@ -57,6 +57,7 @@ fn rig(setup: Setup) -> Rig {
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         let out = TimelineView::new(AREA, Bind::bound(&mut *view), format, setup.end)
             .automation_key("time")
+            .track_key("timeline.tracks")
             .wheel_scroll(setup.wheel)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
@@ -76,9 +77,13 @@ fn rig(setup: Setup) -> Rig {
 }
 
 #[trial]
-fn a_keyed_timeline_view_exposes_its_scroll_bar() {
+fn a_keyed_view_names_its_time_area_above_its_scroll_bar() {
     let rig = rig(Setup::new(60.0, 40.0));
-    assert_eq!(rig.fixture.tree().find_key("time.scrollBar").len(), 1);
+    let tree = rig.fixture.tree();
+    let (tracks, bar) = (tree.find_key("timeline.tracks"), tree.find_key("time.scrollBar"));
+    assert_eq!((tracks.len(), bar.len()), (1, 1), "the time area takes the host's key, the bar its part key");
+    let (tracks, bar) = (tree.bounds_of(tracks[0]).expect("tracks bounds"), tree.bounds_of(bar[0]).expect("bar bounds"));
+    assert!(tracks.bottom() <= bar.top(), "the time area ({tracks:?}) stands above the bar ({bar:?})");
 }
 
 impl Rig {

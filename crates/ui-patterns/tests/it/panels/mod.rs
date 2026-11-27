@@ -106,9 +106,11 @@ fn an_inspector_keeps_a_draft_with_its_target() {
 #[trial]
 fn keyed_inspector_exposes_its_header_and_empty_state() {
     let mut fixture = Fixture::new(|ui| {
-        Inspector::new("Properties").automation_key("inspector").show(ui, |_, _| {});
+        Inspector::new("Properties").header_key("inspector.header").empty_key("inspector.empty").show(ui, |_, _| {});
     });
     fixture.settle();
-    assert_eq!(fixture.tree().find_key("inspector.header").len(), 1);
-    assert_eq!(fixture.tree().find_key("inspector.empty").len(), 1);
+    let (header, empty) = (fixture.tree().find_key("inspector.header"), fixture.tree().find_key("inspector.empty"));
+    assert_eq!(header.len(), 1, "the header's title row takes its key");
+    assert_eq!(empty.len(), 1, "the empty notice takes its key");
+    assert_ne!(header, empty);
 }

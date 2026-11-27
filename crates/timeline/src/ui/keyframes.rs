@@ -107,6 +107,9 @@ craft_ui::words! {
         next: "keyframes.next" = "Go to next keyframe";
         add_remove: "keyframes.addRemove" = "Add/Remove Keyframe";
         toggle_animation: "keyframes.toggleAnimation" = "Toggle animation";
+        previous_of: template "keyframes.previousOf" = "Go to previous keyframe of {name}";
+        next_of: template "keyframes.nextOf" = "Go to next keyframe of {name}";
+        add_remove_of: template "keyframes.addRemoveOf" = "Add/Remove Keyframe of {name}";
     }
 }
 
@@ -678,13 +681,21 @@ impl KeyframeNavigator {
         let KeyframeNavigator { label, animated, has_previous, has_next, at_key, key } = self;
         let env = craft_ui::runtime::env::Env::of(ui);
         let words = env.words::<KeyframeWords>();
+        // Each button names the property it steps, so the navigators of a panel's rows are told apart; the tooltip
+        // keeps the plain word.
         let context = env.view().resolve(&label).as_str().to_owned();
+        let named = |template: &craft_ui::runtime::env::WordTemplate, plain: &Label| {
+            if context.is_empty() { plain.as_str().to_owned() } else { template.fill(&[("name", &context)]) }
+        };
         let mut out = KeyframeNavigatorOutput::default();
         let shown = Row::new().label(label.clone()).gap(Gap::Tight).show(ui, |ui, _| {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
                 let previous = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
-                let mut button = IconButton::new(previous).label(format!("{}: {}", context, words.previous.as_str())).enabled(has_previous);
+                let mut button = IconButton::new(previous)
+                    .label(named(&words.previous_of, &words.previous))
+                    .tooltip(words.previous.clone())
+                    .enabled(has_previous);
                 if let Some(key) = &key {
                     button = button.automation_key(craft_ui::runtime::access::part_key(key, "prevKeyframe"));
                 }
@@ -692,14 +703,15 @@ impl KeyframeNavigator {
                 out.previous = clicked(&step);
             }
             let diamond = IconId::new(if at_key { "key_linear_filled" } else { "diamond" });
-            let mut button = IconButton::new(diamond).label(format!("{}: {}", context, words.add_remove.as_str()));
+            let mut button = IconButton::new(diamond).label(named(&words.add_remove_of, &words.add_remove)).tooltip(words.add_remove.clone());
             if let Some(key) = &key {
                 button = button.automation_key(craft_ui::runtime::access::part_key(key, "addKeyframe"));
             }
             out.toggle = clicked(&button.show(ui));
             if animated {
                 let next = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
-                let mut button = IconButton::new(next).label(format!("{}: {}", context, words.next.as_str())).enabled(has_next);
+                let mut button =
+                    IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
                 if let Some(key) = &key {
                     button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));
                 }

@@ -95,7 +95,8 @@ struct Host {
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
     turns: Vec<Option<f64>>,
-    snapshots: Vec<u64>,
+    /// The host's value and the box the passes reported from a press.
+    snapshots: Vec<(u64, Option<BoxState>)>,
 }
 
 struct Harness {
@@ -256,8 +257,8 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
 /// Takes what a pass reported into the host: the snap lines, a free line end's drag, the apply and discard counts, the
 /// part the keys act on and the part under the pointer, and each edit event into the box the host keeps.
 fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
-    if let Some(snapshot) = output.press_data.as_ref().and_then(|data| data.downcast_ref::<u64>()) {
-        host.snapshots.push(*snapshot);
+    if let Some(snapshot) = output.press_data::<u64>() {
+        host.snapshots.push((snapshot, output.press_state));
     }
     host.turns.push(output.turn);
     host.snapped = output.snapped.len();
@@ -322,30 +323,39 @@ fn by(x: f32, y: f32) -> Vec2 {
     Vec2::new(x, y)
 }
 
+/// The host's value and the box at the press come back on every pass of the drag, the release included, though the
+/// host gives another value and the box moves meanwhile; after the release nothing is reported.
 #[trial]
-fn transform_gesture_keeps_the_host_snapshot_from_the_press() {
-    let mut h = harness(BoxState::from_rect(RECT), |config| config.twice = true);
+fn a_drag_hands_back_the_hosts_value_and_the_box_from_its_press() {
+    let start = BoxState::from_rect(RECT);
+    let mut h = harness(start, |config| config.twice = true);
     let from = h.screen(Point::new(150.0, 120.0));
     frame(&mut h, vec![pointer::moved(from)]);
     frame(&mut h, vec![pointer::press(from)]);
-    assert!(h.host.borrow().snapshots.len() >= 2, "both press passes carry the snapshot");
     h.config.borrow_mut().snapshot = 2;
     frame(&mut h, vec![pointer::moved(from + by(20.0, 0.0))]);
-    frame(&mut h, vec![pointer::release(from + by(20.0, 0.0))]);
-    let count = h.host.borrow().snapshots.len();
+    frame(&mut h, vec![pointer::moved(from + by(40.0, 0.0))]);
+    frame(&mut h, vec![pointer::release(from + by(40.0, 0.0))]);
+    let during = h.host.borrow().snapshots.len();
+    assert_ne!(h.host.borrow().state, start, "the drag moved the box");
     frame(&mut h, Vec::new());
-    assert_eq!(h.host.borrow().snapshots.len(), count, "release clears the press snapshot");
-    let snapshots = &h.host.borrow().snapshots;
-    assert!(snapshots.len() >= 2, "the press data is reported beyond the first pass");
-    assert!(snapshots.iter().all(|snapshot| *snapshot == 1));
+    let host = h.host.borrow();
+    assert_eq!(host.snapshots.len(), during, "nothing is reported once the press has ended");
+    assert!(host.snapshots.len() >= 4, "the press, both moves and the release report it: {:?}", host.snapshots);
+    assert!(host.snapshots.iter().all(|(value, state)| *value == 1 && *state == Some(start)), "the press's own value and box: {:?}", host.snapshots);
 }
 
 #[trial]
-fn transform_parts_have_distinct_stable_automation_keys() {
+fn a_keyed_box_names_its_handles_by_compass_point_and_its_anchor_and_body() {
     let h = upright();
-    for key in ["transform.box", "transform.corner.0", "transform.corner.1", "transform.edge.0", "transform.pivot"] {
-        assert_eq!(h.fixture.tree().find_key(key).len(), 1, "{key}");
+    let keys = ["transform.body", "transform.anchor", "transform.handle.nw", "transform.handle.se", "transform.handle.n", "transform.handle.w"];
+    let nodes: Vec<_> = keys.iter().map(|key| h.fixture.tree().find_key(key)).collect();
+    for (key, found) in keys.iter().zip(&nodes) {
+        assert_eq!(found.len(), 1, "{key}");
     }
+    let centre = |at: usize| h.fixture.tree().bounds_of(nodes[at][0]).expect("bounds").center();
+    assert!(centre(2).x < centre(3).x && centre(2).y < centre(3).y, "nw stands above and left of se");
+    assert!(centre(4).y < centre(3).y && centre(5).x < centre(3).x, "n is the top side, w the left side");
 }
 
 #[trial]
