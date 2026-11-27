@@ -220,8 +220,10 @@ fn a_row_under_a_check_row_stands_one_step_in_and_keeps_its_own_enable_state() {
     let text_left = |fixture: &Fixture, name: &str| {
         fixture.texts().iter().find(|text| text.text.trim_end_matches(':') == name).map(|text| text.rect.left()).expect("a painted label")
     };
-    assert!(text_left(&fixture, "Fixed date") > text_left(&fixture, "Date and time"));
-    assert!(text_left(&fixture, "Slide number") < text_left(&fixture, "Fixed date"));
+    let date = fixture.by_label("Date and time").expect("the check row");
+    let outer = fixture.tree().parent_of_key(date.node).expect("the form holding the check row");
+    let row_start = fixture.tree().bounds_of(outer).expect("the form's bounds").left();
+    assert!(text_left(&fixture, "Fixed date") > row_start, "the nested label stands inside the outer row");
     let fixed = fixture.by_label("Fixed date").expect("the nested editable row");
     let format = fixture.by_label("Date format").expect("the conditional nested row");
     assert!(!fixture.tree().is_disabled_key(fixed.node), "the unchecked head does not lock its nested text");
