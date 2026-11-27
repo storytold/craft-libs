@@ -50,18 +50,20 @@ const SHARE: ViewportShare = ViewportShare::new(0.6, 0.7);
 pub struct PaletteState {
     /// The palette's search query.
     pub query: String,
-    /// The selected navigable displayed row, counted from zero without headings or dividers.
+    /// The selected navigable displayed row, counted from zero without headings or dividers; disabled rows and
+    /// the fallback count. `None` starts at the first row, an oversized ordinal clamps to the last, and no rows
+    /// normalizes to `None`.
     pub selected: Option<usize>,
 }
 
-/// What the palette keeps in its container's memory while it is open: the query, the active row, the number of
-/// results last announced and the stamp of the query the list was last built for.
+/// Announcement and ranking metadata. Query and selection live only in `PaletteState`, bound by the host or kept
+/// in the container for an unbound face.
 #[derive(Clone, Default)]
 struct Session {
-    query: String,
-    selection: Selection<Line>,
     announced: Option<usize>,
     stamp: u64,
+    /// The unbound list's entry identity keeps a result at the cap when ranking moves it down.
+    active: Option<Line>,
 }
 
 /// The key of a row of the list: the suggested heading, a command by its position in the app's entries, the line that
@@ -222,6 +224,7 @@ impl<'a> CommandPalette<'a> {
         let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, .. } = self;
         let bound = RefCell::new(state);
         let shared = RefCell::new(None::<PaletteState>);
+        let initial = RefCell::new(None::<PaletteState>);
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -248,22 +251,25 @@ impl<'a> CommandPalette<'a> {
                 // its id across a close, so each opening starts a fresh session in the header, the first region.
                 Stack::new()
                     .header(|ui, stack| {
-                        let incoming = bound
+                        let mut incoming = bound
                             .borrow_mut()
                             .as_mut()
-                            .map(|bind| bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default());
-                        let state = stack.memory::<Session>();
+                            .map(|bind| bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default())
+                            .unwrap_or_else(|| stack.memory::<PaletteState>().clone());
+                        *initial.borrow_mut() = Some(incoming.clone());
                         if opening && bound.borrow().is_none() {
-                            *state = Session::default();
+                            *stack.memory::<Session>() = Session::default();
+                            incoming = PaletteState::default();
                         }
-                        if let Some(incoming) = &incoming {
-                            state.query.clone_from(&incoming.query);
-                        }
-                        *shared.borrow_mut() = incoming;
-                        TextField::search(words.palette_search.clone(), Bind::bound(&mut state.query))
+                        let before = incoming.query.clone();
+                        TextField::search(words.palette_search.clone(), Bind::bound(&mut incoming.query))
                             .placeholder(hint.clone())
                             .drives(list_id)
                             .show(ui);
+                        if incoming.query != before {
+                            incoming.selected = None;
+                        }
+                        *shared.borrow_mut() = Some(incoming);
                     })
                     .footer(|ui, stack| {
                         let format = stack.env.format();
@@ -296,12 +302,17 @@ impl<'a> CommandPalette<'a> {
                             fill: true,
                             callout: Some(palette_rect),
                         };
-                        let before = shared.borrow().clone();
-                        let (picks, said) = show_rows(ui, &input, state, &cx.env, shared.borrow_mut().as_mut());
+                        let before = initial.borrow().clone();
+                        let mut value = shared.borrow().clone().unwrap_or_default();
+                        let (picks, said) = show_rows(ui, &input, state, &cx.env, &mut value, bound.borrow().is_some());
                         chosen = picks;
                         *status.borrow_mut() = said;
-                        if let (Some(bind), Some(before), Some(after)) = (bound.borrow_mut().as_mut(), before, shared.borrow().clone()) {
-                            write_state(bind, stack, &label, before, after);
+                        if let Some(bind) = bound.borrow_mut().as_mut() {
+                            if let Some(before) = before {
+                                write_state(bind, stack, &label, before, value);
+                            }
+                        } else {
+                            *stack.memory::<PaletteState>() = value;
                         }
                     });
                 conclude(cx, &ctx, &chosen, &label, recent, &mut recents);
@@ -346,20 +357,24 @@ impl<'a> CommandPalette<'a> {
             // The container's memory is kept by its id across a close, so each opening starts a fresh session: an
             // empty query and no active row.
             Row::new().show(ui, |ui, inner| {
-                let mut shared = bound.as_mut().map(|bind| bind.reborrow().read(inner).and_then(|value| value.same().cloned()).unwrap_or_default());
+                let mut shared = bound
+                    .as_mut()
+                    .map(|bind| bind.reborrow().read(inner).and_then(|value| value.same().cloned()).unwrap_or_default())
+                    .unwrap_or_else(|| inner.memory::<PaletteState>().clone());
                 let before = shared.clone();
                 if opening {
                     if bound.is_none() {
                         *inner.memory::<Session>() = Session::default();
+                        shared = PaletteState::default();
                     }
                     focus::request(&ctx, FocusTarget::Id(field_id));
                 }
                 let session = inner.memory::<Session>();
-                if let Some(shared) = &shared {
-                    session.query.clone_from(&shared.query);
+                let query_before = shared.query.clone();
+                let field = TextField::search(label.clone(), Bind::bound(&mut shared.query)).placeholder(face_hint.clone()).id(field_id).show(ui).response;
+                if shared.query != query_before {
+                    shared.selected = None;
                 }
-                let field =
-                    TextField::search(label.clone(), Bind::bound(&mut session.query)).placeholder(face_hint.clone()).id(field_id).show(ui).response;
                 let popup = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id).show(ui, |ui, popup| {
                     let recent = recent_of(&mut recents, popup);
                     let input = RowsInput {
@@ -375,17 +390,14 @@ impl<'a> CommandPalette<'a> {
                         fill: false,
                         callout: None,
                     };
-                    chosen = show_rows(ui, &input, session, &popup.env, shared.as_mut()).0;
+                    chosen = show_rows(ui, &input, session, &popup.env, &mut shared, bound.is_some()).0;
                     conclude(popup, &ctx, &chosen, &label, recent, &mut recents);
                 });
                 closed = popup.output.closed;
-                // Escape can clear and close the field before the popup body runs.
-                if let Some(shared) = shared.as_mut().filter(|shared| shared.query != session.query) {
-                    shared.query.clone_from(&session.query);
-                    shared.selected = None;
-                }
-                if let (Some(bind), Some(before), Some(after)) = (bound.as_mut(), before, shared) {
-                    write_state(bind, inner, &label, before, after);
+                if let Some(bind) = bound.as_mut() {
+                    write_state(bind, inner, &label, before, shared);
+                } else {
+                    *inner.memory::<PaletteState>() = shared;
                 }
             });
         });
@@ -434,71 +446,83 @@ fn write_state(bind: &mut Bind<'_, PaletteState>, cx: &mut BodyCx<'_>, label: &L
     }
 }
 
-/// Shows the list of `state`'s query and reports what the user picked in it, and what the dialog's footer says.
+/// Shows `value`'s query and applies only this pass's field/list input. A second layout pass reads the value already
+/// written by the first without turning its selected row into another navigation event.
 fn show_rows(
     ui: &mut Ui,
     input: &RowsInput<'_>,
     state: &mut Session,
     env: &crate::runtime::env::EnvView<'_>,
-    bound: Option<&mut PaletteState>,
+    value: &mut PaletteState,
+    bound: bool,
 ) -> (Chosen, Status) {
-    let found = state.query.trim().to_owned();
-    let stamp = stamp_of(&state.query);
+    let query = value.query.as_str();
+    let found = query.trim().to_owned();
+    let stamp = stamp_of(query);
     // A new query lists from the top; under the same one the active result keeps its row.
-    let active_before = match state.selection.lead.filter(|_| bound.is_none()) {
+    let active_before = match state.active.filter(|_| !bound) {
         Some(Line::Entry(at)) if state.stamp == stamp => Some(at),
         _ => None,
     };
     let fresh = state.stamp != stamp;
     state.stamp = stamp;
     let suggested = input.suggested.map(|(_, commands)| commands.as_slice());
-    let listed = layout(input, &state.query, suggested, active_before);
+    let listed = layout(input, query, suggested, active_before);
     // A new query's active row is its first match, enabled or not: Enter on a disabled one runs nothing, and the footer
     // says why, rather than Enter running the next match.
-    if fresh {
-        state.selection.lead = listed.keys.iter().copied().find(|key| matches!(key, Line::Entry(_)));
+    if fresh && !bound {
+        value.selected = None;
     }
     // For [Heading, Entry(A), Entry(B), Separator, Fallback], host indices 0, 1, 2
     // name A, B, Fallback. Disabled commands stay navigable so their refusal can be explained.
-    if let Some(bound) = bound.as_ref().filter(|bound| bound.query == state.query) {
-        state.selection = Selection::default();
-        state.selection.lead = bound.selected.and_then(|at| listed.navigable().nth(at));
-    }
+    let mut selection = Selection::default();
+    selection.lead = if !bound && !fresh {
+        state.active.filter(|key| listed.keys.contains(key)).or_else(|| listed.lead(value.selected))
+    } else {
+        listed.lead(value.selected)
+    };
     let heading = input.suggested.map(|(label, _)| env.resolve(label).as_str().to_owned()).unwrap_or_default();
     let fallback_text = input.fallback.map(|template| template.fill(&[("text", found.as_str())])).unwrap_or_default();
     let rows = row_data(input.ctx, input.entries, &listed.keys, &heading, &fallback_text, env);
     let source = Listed { keys: &listed.keys, rows: &rows };
+    let mut lead = selection.lead;
     let mut list = List::options(input.words.palette_list.clone())
         .id(input.list_id)
         .arrows_wrap(true)
-        .selection(Bind::bound(&mut state.selection))
+        .selection(Bind::bound(&mut selection))
         .rows_stamp(stamp)
         .sizing(if input.fill { Sizing::Fill } else { Sizing::FillWidth });
+    if bound {
+        // PLAN: assumed List::keyboard_lead(Bind<'_, Option<Line>>) -> Self (panels-w12)
+        list = list.keyboard_lead(Bind::bound(&mut lead));
+    }
     if input.callout.is_none() {
         list = list.empty(input.words.palette_empty.clone());
     }
     let events = list.show_items(ui, &source, &mut |key, _| rows[position(&listed.keys, *key)].row()).events;
+    if bound {
+        selection.lead = lead;
+    }
     let mut chosen = Chosen::default();
     let command = |at: usize| input.entries.get(at).map(|entry| entry.command().clone());
     for event in events {
         match event {
+            CollectionEvent::LeadMoved { key, .. } => selection.lead = Some(key),
             CollectionEvent::Activate(Line::Entry(at)) => chosen.picked = command(at),
             CollectionEvent::Activate(Line::Fallback) => chosen.fallback = Some(found.clone()),
             CollectionEvent::Refused(Line::Entry(at)) => chosen.refused = command(at),
             _ => {}
         }
     }
-    let status = status_of(ui, input, &listed, &rows, state.selection.lead, found.is_empty(), env);
+    let status = status_of(ui, input, &listed, &rows, selection.lead, found.is_empty(), env);
     let results = listed.results();
     if state.announced != Some(results) && !found.is_empty() {
         let n = results as u64;
         announce(input.ctx, input.words.palette_results.text(n, &env.format().integer(n)), Politeness::Polite);
     }
     state.announced = Some(results);
-    if let Some(bound) = bound {
-        bound.query.clone_from(&state.query);
-        bound.selected = state.selection.lead.and_then(|lead| listed.navigable().position(|key| key == lead));
-    }
+    value.selected = selection.lead.and_then(|lead| listed.navigable().position(|key| key == lead));
+    state.active = (!bound).then_some(selection.lead).flatten();
     (chosen, status)
 }
 
@@ -569,6 +593,12 @@ struct Listing {
 impl Listing {
     fn navigable(&self) -> impl Iterator<Item = Line> + '_ {
         self.keys.iter().copied().filter(|key| matches!(key, Line::Entry(_) | Line::Fallback))
+    }
+
+    /// Host ordinals count only navigable rows; a missing ordinal starts at the first and an oversized one ends at
+    /// the last. An empty list has no lead.
+    fn lead(&self, selected: Option<usize>) -> Option<Line> {
+        self.navigable().nth(selected.unwrap_or(0).min(self.navigable().count().saturating_sub(1)))
     }
     /// The commands listed: every row but the heading and the fallback.
     fn results(&self) -> usize {
