@@ -347,34 +347,7 @@ impl Component for ListRow<'_> {
                 part.cursor(cursor.clone());
             }
         }
-        if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
-            let sizes = cx.style.sizes;
-            let line_height = cx.layout_at(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
-            let heights: Vec<_> = column.line_heights(line_height).collect();
-            let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
-            let mut top = rect.center().y - total / 2.0;
-            let mut previous_field_bottom = rect.top();
-            for (at, line) in column.lines.iter().enumerate() {
-                if matches!(line, LeadLine::Text(_)) {
-                    let mut next_top = top + heights[at] + sizes.gap_row;
-                    let mut bottom = rect.bottom();
-                    for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {
-                        if matches!(next, LeadLine::Field(_)) {
-                            bottom = next_top;
-                            break;
-                        }
-                        next_top += height + sizes.gap_row;
-                    }
-                    let target = Rect::from_x_y_ranges(slot.x_range(), previous_field_bottom..=bottom);
-                    cx.part(LEAD, target)
-                        .sense(Sense::CLICK | Sense::PICKS_ITEM)
-                        .pointer_only("The leading text is a pointer target; the keys act on the row");
-                    break;
-                }
-                previous_field_bottom = top + heights[at];
-                top += heights[at] + sizes.gap_row;
-            }
-        }
+        self.declare_lead_part(&placed, rect, cx);
         if let Some(slot) = placed.icon.filter(|_| self.shows_icon(&cx.style.sizes)) {
             let shape = Rect::from_center_size(slot.center(), Vec2::splat(cx.style.sizes.mark));
             cx.part(ICON, shape);
@@ -702,10 +675,10 @@ impl Component for ListRow<'_> {
         } else {
             self.paint_text(&ui.draw(), cx, placed.label, label_hue, document)
         };
-        if let Some(field) = &mut self.label_field {
-            if let Some(item) = field.item.take() {
-                item.show(ui, label_key(), label_rect);
-            }
+        if let Some(field) = &mut self.label_field
+            && let Some(item) = field.item.take()
+        {
+            item.show(ui, label_key(), label_rect);
         }
         let mut from = 0.0;
         for (at, below) in self.below.iter_mut().enumerate() {
@@ -864,6 +837,38 @@ impl ListRow<'_> {
     /// The name of the trailing part `part`: the one given, or "More ({row})" for the row's menu button.
     fn part_name(&self, part: TrailingPart, name: &Label, words: &ListWords, row: &str) -> Label {
         if part == TrailingPart::MENU { Label::from(named(&words.more, row)) } else { name.clone() }
+    }
+
+    /// Declares the leading text's row-picking target around any hosted fields.
+    fn declare_lead_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
+            let sizes = cx.style.sizes;
+            let line_height = cx.layout_at(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+            let heights: Vec<_> = column.line_heights(line_height).collect();
+            let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
+            let mut top = rect.center().y - total / 2.0;
+            let mut previous_field_bottom = rect.top();
+            for (at, line) in column.lines.iter().enumerate() {
+                if matches!(line, LeadLine::Text(_)) {
+                    let mut next_top = top + heights[at] + sizes.gap_row;
+                    let mut bottom = rect.bottom();
+                    for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {
+                        if matches!(next, LeadLine::Field(_)) {
+                            bottom = next_top;
+                            break;
+                        }
+                        next_top += height + sizes.gap_row;
+                    }
+                    let target = Rect::from_x_y_ranges(slot.x_range(), previous_field_bottom..=bottom);
+                    cx.part(LEAD, target)
+                        .sense(Sense::CLICK | Sense::PICKS_ITEM)
+                        .pointer_only("The leading text is a pointer target; the keys act on the row");
+                    break;
+                }
+                previous_field_bottom = top + heights[at];
+                top += heights[at] + sizes.gap_row;
+            }
+        }
     }
 
     /// The parts of the row's toggle cells: their flags, held state and tooltip with the toggle's key.

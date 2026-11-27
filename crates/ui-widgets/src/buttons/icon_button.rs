@@ -100,6 +100,8 @@ pub enum PressFocus {
     Keep,
 }
 
+type DragSource<'a> = Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>;
+
 /// A square button showing only an icon. Its label is its accessible name; a tooltip is the caller's. A selected
 /// button (`selected(true)`) shows the on look: the host owns the state and a click is reported in the response.
 /// [`ButtonOutput::held`] reports the press from its start to its end. A button whose menu picks one of its rows (an
@@ -131,7 +133,7 @@ pub struct IconButton<'a> {
     /// The row the menu it opens has picked, for a button that picks one of its menu's rows.
     #[prop(into)]
     choice: Option<Label>,
-    drag_source: Option<Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>>,
+    drag_source: Option<DragSource<'a>>,
 }
 
 impl<'a> IconButton<'a> {

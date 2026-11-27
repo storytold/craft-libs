@@ -57,9 +57,10 @@ impl StatusCard {
 
     /// Shows the card centred over `body`, at `edge` when the body's edge is meant.
     pub fn show_over(mut self, ui: &mut Ui, body: Rect, edge: Align2) {
-        self.hosted = Some(Overlay::status(body, edge));
+        let overlay = Overlay::status(body, edge);
+        self.hosted = Some(overlay.clone());
         // The veil measures and paints the card as a leaf, so the layer needs a host.
-        StatusHost::new(self.hosted.as_ref().expect("hosted overlay").clone()).show(ui, |ui, _| {
+        StatusHost::new(overlay).show(ui, |ui, _| {
             self.clone().show(ui);
         });
     }
