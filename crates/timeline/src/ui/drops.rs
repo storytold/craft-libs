@@ -16,6 +16,8 @@ use crate::clips::{SnapTargets, snap_time};
 use crate::model::{TrackId, TrackKind};
 use crate::time::{Tick, TimeRange};
 
+type ShownDrop = (DropMark, Vec<DropShape>, Vec<(Arc<str>, Rect)>);
+
 /// The hovering drop of one payload type `P`: the row (or a new track's kind), the frame-snapped time and the modifier
 /// operation. OS files are the payload type `OsFiles`, so a host taking items and files registers twice.
 #[derive(Debug)]
@@ -317,7 +319,7 @@ impl<P> Target<'_, P> {
     }
 
     /// The mark the ghost layer paints for `preview`, the shapes the view draws over the panes and the bands' parts.
-    fn shown(&self, preview: &DropPreview, hover: &DropHover<'_, P>, lane_left: f32) -> (DropMark, Vec<DropShape>, Vec<(Arc<str>, Rect)>) {
+    fn shown(&self, preview: &DropPreview, hover: &DropHover<'_, P>, lane_left: f32) -> ShownDrop {
         // Where a preview names a track no row shows, the mark falls back to the insertion line under the pointer.
         let fallback = || {
             let [from, to] = self.line_at((self.area, lane_left), hover.at);

@@ -13,7 +13,9 @@ use std::rc::Rc;
 #[derive(Clone)]
 struct Payload;
 
-fn rig(start: f64, zoom: f64, source: bool, rerun: bool) -> (Fixture, Rc<RefCell<Vec<EditEvent<Tick>>>>, Rc<Cell<Tick>>) {
+type Rig = (Fixture, Rc<RefCell<Vec<EditEvent<Tick>>>>, Rc<Cell<Tick>>);
+
+fn rig(start: f64, zoom: f64, source: bool, rerun: bool) -> Rig {
     let events = Rc::new(RefCell::new(Vec::new()));
     let value = Rc::new(Cell::new(Tick::ZERO));
     let (seen, current) = (events.clone(), value.clone());

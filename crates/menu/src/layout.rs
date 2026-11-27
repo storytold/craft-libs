@@ -476,12 +476,12 @@ fn settings_node(node: Node, comma_taken: Option<CommandRef>, options: &LayoutOp
         Node::Item(mut it) => {
             it.label = options.text("Settings…");
             it.english = Some("Settings…".to_owned());
-            give(&mut *it);
+            give(&mut it);
             Node::Item(it)
         }
         Node::Submenu { mut children, role, platforms, enabled, key, .. } => {
             if let Some(Node::Item(first)) = children.iter_mut().find(|n| matches!(n, Node::Item(i) if i.enabled)) {
-                give(&mut **first);
+                give(first);
             }
             Node::Submenu { label: options.text("Settings"), english: Some("Settings".to_owned()), children, role, platforms, enabled, key }
         }

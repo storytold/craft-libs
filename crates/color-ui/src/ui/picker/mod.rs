@@ -501,6 +501,38 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
+    fn poll_panel(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, rules: &Rules<'_>) {
+        // Each pass polls its own reading; AppKit does not wake egui while its panel changes.
+        let mut panel_color = None;
+        if let Some(slot) = self.system_panel.as_mut() {
+            match slot.poll() {
+                Some(Ok(state)) => {
+                    if !state.open && (state.color.is_none() || ui.input(|input| input.focused)) {
+                        slot.close();
+                    }
+                    if let Some([r, g, b]) = state.color {
+                        panel_color = Some(craft_theme::Rgba([r, g, b, self.latest.color.to_rgba().0[3]]).into());
+                    }
+                }
+                Some(Err(error)) => {
+                    slot.error = Some(error);
+                    slot.close();
+                    ui.ctx().request_repaint();
+                }
+                None => {}
+            }
+        }
+        if let Some(color) = panel_color {
+            let next = self.latest.with_color(color, rules);
+            self.set(body, next);
+        }
+        if self.system_panel.as_ref().is_some_and(|slot| slot.is_open()) {
+            // AppKit does not wake the app for colour changes; poll at a typical frame interval.
+            const PANEL_POLL_INTERVAL: f64 = 1.0 / 60.0;
+            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), PANEL_POLL_INTERVAL);
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool) {
         let memo = body.memory::<Memo>().clone();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
@@ -541,35 +573,7 @@ impl<'a> Run<'_, 'a> {
         let empty = held.is_none();
         self.empty = empty;
         self.latest = held.unwrap_or(PickedColor::rgb(Srgba::BLACK));
-        // Each pass polls its own reading; AppKit does not wake egui while its panel changes.
-        let mut panel_color = None;
-        if let Some(slot) = self.system_panel.as_mut() {
-            match slot.poll() {
-                Some(Ok(state)) => {
-                    if !state.open && (state.color.is_none() || ui.input(|input| input.focused)) {
-                        slot.close();
-                    }
-                    if let Some([r, g, b]) = state.color {
-                        panel_color = Some(craft_theme::Rgba([r, g, b, self.latest.color.to_rgba().0[3]]).into());
-                    }
-                }
-                Some(Err(error)) => {
-                    slot.error = Some(error);
-                    slot.close();
-                    ui.ctx().request_repaint();
-                }
-                None => {}
-            }
-        }
-        if let Some(color) = panel_color {
-            let next = self.latest.with_color(color, &rules);
-            self.set(body, next);
-        }
-        if self.system_panel.as_ref().is_some_and(|slot| slot.is_open()) {
-            // AppKit does not wake the app for colour changes; poll at a typical frame interval.
-            const PANEL_POLL_INTERVAL: f64 = 1.0 / 60.0;
-            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), PANEL_POLL_INTERVAL);
-        }
+        self.poll_panel(ui, body, &rules);
         if let Some(color) = self.sampled {
             let next = self.latest.with_color(color.with_alpha(self.latest.color.a), &rules);
             self.set(body, next);
@@ -586,24 +590,24 @@ impl<'a> Run<'_, 'a> {
         for picked in got.clicks {
             self.set(body, picked.through(&rules));
         }
-        if self.latest.color.to_rgba() != before_children {
-            if let Some(slot) = self.system_panel.as_mut().filter(|slot| slot.is_open()) {
-                let [r, g, b, _] = self.latest.color.to_rgba().0;
-                if let Err(error) = slot.set([r, g, b]) {
-                    if !matches!(slot.poll(), Some(Ok(state)) if !state.open && state.color.is_none()) {
-                        slot.error = Some(error);
-                    }
-                    slot.close();
-                    ui.ctx().request_repaint();
+        if self.latest.color.to_rgba() != before_children
+            && let Some(slot) = self.system_panel.as_mut().filter(|slot| slot.is_open())
+        {
+            let [r, g, b, _] = self.latest.color.to_rgba().0;
+            if let Err(error) = slot.set([r, g, b]) {
+                if !matches!(slot.poll(), Some(Ok(state)) if !state.open && state.color.is_none()) {
+                    slot.error = Some(error);
                 }
-            }
-        }
-        if got.choose {
-            if let Some(slot) = self.system_panel.as_mut() {
-                let [r, g, b, _] = self.latest.color.to_rgba().0;
-                let _ = slot.open([r, g, b]);
+                slot.close();
                 ui.ctx().request_repaint();
             }
+        }
+        if got.choose
+            && let Some(slot) = self.system_panel.as_mut()
+        {
+            let [r, g, b, _] = self.latest.color.to_rgba().0;
+            let _ = slot.open([r, g, b]);
+            ui.ctx().request_repaint();
         }
         if let Some(next) = got.mode_pick.filter(|next| *next != mode) {
             self.write_mode(body, mode, next);

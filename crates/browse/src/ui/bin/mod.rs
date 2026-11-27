@@ -458,6 +458,8 @@ impl<K: Eq + Hash + Clone> Default for BinMemory<K> {
     }
 }
 
+type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
+
 /// The project or media panel.
 ///
 /// - **Header.** Two rows of one tool `Bar`: an Up `IconButton` and a `BreadcrumbBar` of the shown bin's
@@ -506,7 +508,7 @@ pub struct MediaBin<'a, K: TextureKey, M: ?Sized> {
     grid: Option<f32>,
     placement: FreePlacement,
     prefix: Option<Arc<str>>,
-    item_key: Option<Box<dyn Fn(&K) -> String + 'a>>,
+    item_key: Option<ItemKeyFn<'a, K>>,
     reveal: Option<K>,
 }
 
@@ -942,7 +944,7 @@ where
 
         let footer_region = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut local = cx.keep::<BinMemory<K>>().local.clone();
-            let events = footer::footer(ui, &local, &columns, &actions, &words, zoom, list_thumb_zoom, prefix.as_deref());
+            let events = footer::footer(ui, &local, &columns, &actions, &words, (zoom, list_thumb_zoom), prefix.as_deref());
             for event in &events {
                 local.apply(event);
             }
