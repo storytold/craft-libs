@@ -185,6 +185,8 @@ pub struct KeyframeLane<'a> {
     common: Common,
     keys: &'a [KeyframeMark],
     selection: &'a Selection<KeyframeId>,
+    /// The group whose selected keys move and snap together.
+    #[prop]
     group: Option<&'a KeyGroup<'a>>,
     report: Report,
 }
@@ -618,16 +620,6 @@ impl<'a> KeyGroup<'a> {
         places: impl IntoIterator<Item = (KeyframeId, Rect)>,
     ) -> Option<SelectionChange<KeyframeId>> {
         restore(marquee.selection(places), self.selection)
-    }
-}
-
-impl<'a> KeyframeLane<'a> {
-    /// The group the lane drags with: a key drag moves the whole selection by one clamped delta, and Shift snaps to the
-    /// playhead and the unmoved keys of every lane. Without a group the lane is its own group.
-    #[must_use]
-    pub fn group(mut self, group: &'a KeyGroup<'a>) -> Self {
-        self.group = Some(group);
-        self
     }
 }
 

@@ -150,6 +150,8 @@ pub struct TrimMonitor<'a> {
     /// Whether Play Around is playing.
     #[prop]
     playing_around: bool,
+    /// The monitor's script name; each child is keyed under it.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
     _lifetime: std::marker::PhantomData<&'a ()>,
 }
@@ -172,12 +174,6 @@ impl<'a> TrimMonitor<'a> {
         }
     }
 
-    /// The monitor's script name; each child is keyed `<key>.<part>`.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
-    }
-
     /// Shows the monitor.
     pub fn show(self, ui: &mut Ui) -> TrimMonitorOutput {
         let Self { label, outgoing, incoming, side, kind, counters, step, dynamic, playing_around, automation_key, .. } = self;
@@ -186,7 +182,7 @@ impl<'a> TrimMonitor<'a> {
         let key = |part: &str| automation_key.as_deref().map(|key| part_key(key, part));
         let mut shift = None;
         let mut button = None;
-        let shown = Stack::new().fill().label(label).show(ui, |ui, _| {
+        let shown = Stack::new().fill().label(label.clone()).show(ui, |ui, _| {
             let mut pictures = [Rect::NOTHING; 2];
             Row::new().fill().show(ui, |ui, _| {
                 for (index, picture) in [outgoing.clone(), incoming.clone()].into_iter().enumerate() {
@@ -206,7 +202,7 @@ impl<'a> TrimMonitor<'a> {
             });
             if pictures.iter().all(|rect| rect.is_positive()) {
                 let area = pictures[0].union(pictures[1]);
-                let mut drag = TrimDrag { common: Common::new(), pictures, tone, shift: None, live: None };
+                let mut drag = TrimDrag { common: Common::new(), pictures, tone, shift: None, live: None }.label(label.clone());
                 if let Some(key) = automation_key.clone() {
                     drag = drag.automation_key(key);
                 }
@@ -315,7 +311,7 @@ impl Default for DragHold {
 
 impl TrimDrag {
     fn sample() -> Self {
-        Self { common: Common::new(), pictures: [Rect::NOTHING; 2], tone: Tone::Warn, shift: None, live: None }
+        Self { common: Common::new(), pictures: [Rect::NOTHING; 2], tone: Tone::Warn, shift: None, live: None }.label("Trim")
     }
 }
 
@@ -328,9 +324,18 @@ impl Component for TrimDrag {
         TrimMonitorStyle { metrics: Metrics::new(), focus: cx.focus_look(), step: cx.tokens.size.handle.sm, ink: cx.tone(key.tone) }
     }
 
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let middle = Rect::from_min_max(pos2(self.pictures[0].right(), rect.top()), pos2(self.pictures[1].left(), rect.bottom()));
-        for (key, area) in [(OUT, self.pictures[0]), (IN, self.pictures[1]), (ROLL, middle)] {
+        let pictures = if self.pictures.iter().all(|area| area.is_finite() && area.is_positive()) {
+            self.pictures
+        } else {
+            [Rect::from_min_max(rect.min, pos2(rect.center().x, rect.bottom())), Rect::from_min_max(pos2(rect.center().x, rect.top()), rect.max)]
+        };
+        let middle = Rect::from_min_max(pos2(pictures[0].right(), rect.top()), pos2(pictures[1].left(), rect.bottom()));
+        for (key, area) in [(OUT, pictures[0]), (IN, pictures[1]), (ROLL, middle)] {
             cx.part(key, area).sense(Sense::DRAG).pointer_only("the trim controls provide keyboard actions");
         }
     }

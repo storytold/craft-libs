@@ -313,6 +313,31 @@ impl<'a> TransitionSpans<'a> {
         }
     }
 
+    /// Reports the visible transition and end parts under the host timeline's key.
+    pub(super) fn access(&self, access: &mut Access, row: Rect, axis: &TimeAxis, look: &ClipLook, panel_key: Option<&str>) {
+        for info in self.transitions {
+            let rect = span_rect(info, row, axis);
+            let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
+            let cut_x = axis.x_of(info.cut, row.left());
+            let cut = Rect::from_min_max(pos2(cut_x - look.zones.roll, row.top()), pos2(cut_x + look.zones.roll, row.bottom()))
+                .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
+                .intersect(row);
+            for (part, suffix, area) in [
+                (SPAN, "", rect),
+                (IN, ".in", Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom()))),
+                (OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
+                (CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
+            ] {
+                if !area.intersect(row).is_positive() { continue; }
+                let node = access.node(self.part(part, info.id), Role::BUTTON);
+                node.name = Name::Text(info.name.as_str().to_owned());
+                if let Some(key) = panel_key {
+                    node.full_key(format!("{key}.transition.{}{suffix}", info.id));
+                }
+            }
+        }
+    }
+
     /// Turns the pass's presses on the spans into the drag and the picks.
     pub fn update<C: Component>(&mut self, _row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
         let mut out = TransitionSpanEvents::default();
@@ -328,6 +353,11 @@ impl<'a> TransitionSpans<'a> {
                     out.context = Some((info.id, part_rect, pointer.then_some(point)));
                 }
                 let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
+                let grab = match (grab, info.ends) {
+                    (Grab::Slide, TransitionEnds::NoOutgoing) => Grab::Out,
+                    (Grab::Slide, TransitionEnds::NoIncoming) => Grab::In,
+                    _ => grab,
+                };
                 match press.phase {
                     PressPhase::DragStart { .. } => {
                         let id = next_gesture_id(&cx.response.ctx);
@@ -458,7 +488,7 @@ impl<'a> TransitionLane<'a> {
     /// A lane named `label` for `transition`, with the clips `a` before and `b` after the cut.
     pub fn new(label: impl Into<Label>, transition: &'a TransitionInfo, a: Option<&'a ClipInfo<'a>>, b: Option<&'a ClipInfo<'a>>) -> Self {
         use craft_ui::contract::Props as _;
-        Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label)
+        Self { common: craft_ui::contract::Common::new(), transition, a, b, snap: None, event: None }.label(label).ltr_axis()
     }
 
     /// Snap span drags to the reachable targets.
@@ -478,6 +508,7 @@ impl<'a> TransitionLane<'a> {
 
 impl Component for TransitionLane<'_> {
     const ROLE: Role = Role::GROUP;
+    const SINGLE_VALUE: bool = true;
     type Style = TransitionLaneStyle;
     type Output = EditResponse<TransitionEdit>;
 
@@ -541,6 +572,9 @@ impl Component for TransitionLane<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.resolved.read_only {
+            return;
+        }
         let Some(axis) = time_axis(&cx.env) else { return };
         let info = self.transition.clone();
         let look = cx.style.clip.clone();

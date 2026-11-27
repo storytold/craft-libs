@@ -465,6 +465,8 @@ fn rows_resize_from_their_height_and_video_rows_grow_upward() {
 fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
     let heights_after = |at: fn(Rect) -> Pos2, by: f32| {
         let mut panel = panel();
+        let initial = panel.row("A1").height();
+        panel.set(|sequence| sequence.height = Some(initial * 2.0));
         let a1 = panel.row("A1");
         panel.fixture.drag_at(at(a1), Vec2::new(0.0, by));
         let got = panel.heights();

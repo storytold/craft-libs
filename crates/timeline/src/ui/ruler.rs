@@ -356,6 +356,8 @@ pub struct TimelineRuler<'a> {
     work_area_tooltip: Option<Label>,
     /// The key of the work-area bar's node, as a whole (a host's `<panel>.workArea`); the bar's parts are keyed under the
     /// ruler's own key otherwise.
+    /// The work-area bar's full automation key.
+    #[prop(into)]
     work_area_key: Option<std::sync::Arc<str>>,
     /// How the ruler looks.
     #[prop]
@@ -510,12 +512,6 @@ impl<'a> TimelineRuler<'a> {
 }
 
 impl TimelineRuler<'_> {
-    /// The work-area bar's node is keyed `key` as a whole, not under the ruler's own key.
-    pub fn work_area_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.work_area_key = Some(key.into());
-        self
-    }
-
     /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
     /// and the ticks along the bottom edge without labels.
     fn paint_monitor(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis) {

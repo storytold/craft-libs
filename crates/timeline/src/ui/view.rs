@@ -308,6 +308,7 @@ pub struct TimelineView<'a> {
     playing: bool,
     playhead: Tick,
     /// Which playhead `playhead` is (the model's `playhead_scope`).
+    #[prop]
     playhead_scope: u64,
     /// The edit points Up and Down move the playhead to, in time order.
     #[prop]
@@ -475,13 +476,6 @@ impl<'a> TimelineView<'a> {
     #[must_use]
     pub fn follow(mut self, mode: FollowMode, playing: bool, playhead: Tick) -> Self {
         (self.follow, self.playing, self.playhead) = (mode, playing, playhead);
-        self
-    }
-
-    /// Which playhead the one given to [`follow`](Self::follow) is: another scope is not a jump to reveal.
-    #[must_use]
-    pub fn playhead_scope(mut self, scope: u64) -> Self {
-        self.playhead_scope = scope;
         self
     }
 

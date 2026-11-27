@@ -327,10 +327,13 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// One registration per [`drops`](Self::drops) call.
     drops: Vec<DropRule<'a>>,
     /// The bands a running clip gesture shows, drawn as a hovering drop's bands are, at the pointer.
+    #[prop]
     gesture_bands: Vec<DropBand>,
     /// The panel's automation key, under which its toolbar buttons and timecode are keyed.
+    #[prop(into, name = "automation_key")]
     key: Option<Arc<str>>,
     /// The view fits the whole sequence this pass (a sequence shown for the first time).
+    #[prop]
     fit: bool,
     /// The host's own automation parts for switch columns ([`switch_parts`](Self::switch_parts)).
     switch_parts: Vec<(ColumnKey, &'static str)>,
@@ -390,12 +393,6 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
         }
     }
 
-    /// While `on` the view fits the whole sequence to the room: the host asks it for a sequence it has no saved view of.
-    pub fn fit(mut self, on: bool) -> Self {
-        self.fit = on;
-        self
-    }
-
     /// The automation part of each switch column named in `parts`: a keyed track's switch in that column is keyed
     /// `<track key>.<part>`, the host's own id for it; a column not named is keyed by its column key
     /// (`timeline.track.V1.target`).
@@ -408,21 +405,6 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
     pub fn follow(mut self, mode: FollowMode, playing: bool) -> Self {
         self.follow = mode;
         self.playing = playing;
-        self
-    }
-
-    /// The panel's automation key: the toolbar buttons are `<key>.toggle.snap`, `.toggle.linked`, `.toggle.marker`
-    /// and `.toggle.settings`, the large timecode `<key>.timecode`. Without a key they have none.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.key = Some(key.into());
-        self
-    }
-
-    /// The bands a running clip gesture shows over the panes (a move past the outer row shows the track it adds), drawn
-    /// as a hovering drop's bands are: filled, with their parts reported in [`super::view::TimelineViewOutput::drop_parts`]. The
-    /// pointer's row picks the side of a new track's band.
-    pub fn gesture_bands(mut self, bands: Vec<DropBand>) -> Self {
-        self.gesture_bands = bands;
         self
     }
 
@@ -1354,6 +1336,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 if let (Some(capture), Some((id, _)), Some(axis)) = (&held.move_capture, &memory.moving, axis) {
                     let press = cx.part_press(MOVE_CAPTURE);
+                    if press.phase.is_drag() {
+                        cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
+                    }
                     let pos = match press.phase {
                         PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => Some(pos),
                         _ => None,

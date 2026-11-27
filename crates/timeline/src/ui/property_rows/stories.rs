@@ -4,11 +4,12 @@
 use craft_behavior::Selection;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Text;
-use craft_ui::testing::{StoryData, StoryOutput, stage_width, story};
+use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_width, story};
+use craft_ui::runtime::env::Env;
 use craft_ui::text::NumberField;
 use egui::Ui;
 
-use super::{Cell, NavigatorState, PropertyRowInfo, PropertyRows, RowKey, RowKind};
+use super::{Cell, NavigatorState, PropertyRowInfo, PropertyRows, RowKey, RowKind, RowSizes, RowsCollection, show_rows};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeView};
 use crate::timecode::TimeFormat;
@@ -167,3 +168,22 @@ fn inline_graphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ];
     shown(ui, data, &rows, Some(&graph))
 }
+
+fn collection(ui: &mut Ui, count: u64) -> StoryOutput {
+    let rows: Vec<_> = (0..count).map(|index| PropertyRowInfo::new(RowKey::new(index), RowKind::Plain, format!("Property {}", index + 1))).collect();
+    let sizes = RowSizes::of(&Env::of(ui).tokens);
+    let out = show_rows(ui, &rows, &"Properties".into(), LIST_WIDTH, &vec![None; rows.len()], sizes);
+    let acted = out.events.iter().any(|event| matches!(event, craft_ui::contract::CollectionEvent::Item(_, _)));
+    let mut facts = StoryOutput::from(out);
+    facts.clicked |= acted;
+    facts
+}
+
+#[story(RowsCollection, covers = [Empty], drive = Drive::Never)]
+fn property_collection_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput { collection(ui, 0) }
+
+#[story(RowsCollection, covers = [One], drive = Drive::Never)]
+fn property_collection_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput { collection(ui, 1) }
+
+#[story(RowsCollection, covers = [Default, Many], drive = Drive::Never)]
+fn property_collection_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput { collection(ui, 4) }

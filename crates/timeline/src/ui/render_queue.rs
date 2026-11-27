@@ -332,6 +332,8 @@ pub struct RenderQueueList<'a> {
     #[prop(into)]
     show_finished: Option<Bind<'a, bool>>,
     /// The prefix of the list's automation keys; none: nothing is keyed.
+    /// The prefix of the list's automation keys.
+    #[prop(into, name = "automation_key")]
     key: Option<Arc<str>>,
 }
 
@@ -339,13 +341,6 @@ impl<'a> RenderQueueList<'a> {
     /// A list named `label` of `items` with the app's `selection`.
     pub fn new(label: impl Into<Label>, items: &'a [RenderQueueItem], selection: Bind<'a, Selection<RenderItemId>>) -> Self {
         RenderQueueList { label: label.into(), items, selection, running: false, style: RenderQueueStyle::Queue, show_finished: None, key: None }
-    }
-
-    /// The prefix `k` of the list's automation keys: `k.item.<id>` for a row, its buttons `.up`, `.down`, `.cancel`,
-    /// `.retry` and `.remove`, and `k.start`, `k.stop` and `k.clear` in the footer.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.key = Some(key.into());
-        self
     }
 
     /// Shows the list and reports what the user did.

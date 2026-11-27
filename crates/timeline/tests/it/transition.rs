@@ -9,7 +9,7 @@ use craft_timeline::ui::{TimelineView, TransitionEdit, TransitionEnds, Transitio
 use craft_timeline::{ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TrackId};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Rect, pos2, vec2};
+use egui::{Key, Modifiers, pos2, vec2};
 
 fn seconds(value: f64) -> Tick {
     Tick::from_seconds_f64(value)
@@ -40,11 +40,10 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<EditE
         };
         let a = clip(1, 1.0, 5.0);
         let b = clip(2, 5.0, 9.0);
-        let area = Rect::from_min_size(ui.max_rect().min, vec2(800.0, 90.0));
         let out = TimelineView::new("Timeline", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
             .strip()
             .show(ui, |ui, _| {
-                TransitionLane::new("Transition", &info, if one_sided { None } else { Some(&a) }, Some(&b)).snap(Some(&targets)).show_at(ui, area)
+                TransitionLane::new("Transition", &info, if one_sided { None } else { Some(&a) }, Some(&b)).snap(Some(&targets)).show(ui)
             })
             .inner;
         if let Some(out) = out {
