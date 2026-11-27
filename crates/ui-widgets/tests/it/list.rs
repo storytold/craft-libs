@@ -1287,6 +1287,39 @@ fn a_thumbnails_frame_is_square_and_lies_outside_its_picture() {
     assert!(row.contains_rect(frame.rect), "the row holds the frame: {row:?} {frame:?}");
 }
 
+/// Custom slide proportions survive list layout; unusable ratios take the same square geometry as a square thumbnail.
+#[trial]
+fn custom_thumbnail_ratios_keep_their_geometry_and_invalid_ratios_are_square() {
+    use craft_ui::list::{ThumbAspect, ThumbSize};
+    let ratios = [1.37, 2.71, 0.63, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0];
+    let pictures = Rc::new(RefCell::new(vec![egui::Rect::NOTHING; ratios.len() + 1]));
+    let painted = pictures.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..=ratios.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Slide sizes").show_items(ui, &source, &mut |key, _| {
+            let at = *key;
+            let aspect = ratios.get(at).copied().map(ThumbAspect::from_ratio).unwrap_or(ThumbAspect::SQUARE);
+            let painted = painted.clone();
+            ListRow::new(format!("Slide size {at}")).thumb_aspect(ThumbSize::Large, aspect, move |_, rect| painted.borrow_mut()[at] = rect)
+        });
+    });
+    fixture.room(Vec2::new(600.0, 1800.0));
+    fixture.settle();
+    let pictures = pictures.borrow();
+    let square = pictures[ratios.len()];
+    assert!(square.is_positive());
+    for (at, ratio) in ratios.into_iter().enumerate() {
+        let picture = pictures[at];
+        assert!(fixture.by_label(&format!("Slide size {at}")).expect("the row").rect.contains_rect(picture));
+        if ratio.is_finite() && ratio > 0.0 {
+            assert!((picture.width() / picture.height() - ratio).abs() < 0.001, "the picture keeps its custom aspect");
+        } else {
+            assert!((picture.width() - square.width()).abs() < 0.01 && (picture.height() - square.height()).abs() < 0.01);
+        }
+    }
+}
+
 /// A row whose label comes from styled spans draws its match, and nothing else of the label, on the highlight, and the
 /// joined text names the row. A row that dropped the spans would draw the label as one plain span.
 #[trial]
