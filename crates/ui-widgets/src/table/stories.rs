@@ -173,12 +173,20 @@ fn table_header_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(Table<'static, usize>, covers = [], drive = Drive::Custom(open_header_menu), title = "Header menu with host rows")]
-fn table_header_menu_with_host_rows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+fn table_header_menu_with_host_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ran = data.take_commands(ui).iter().any(|fired| fired.command == CommandRef::from(TableStoryCommand::EditColumns));
+    if ran {
+        *data.value("edit_columns", false) = true;
+    }
     let rows = files(12);
-    Table::<usize>::new("Files", columns(false, &Widths::new()))
+    let mut output: StoryOutput = Table::<usize>::new("Files", columns(false, &Widths::new()))
         .header_commands(vec![CommandRef::from(TableStoryCommand::EditColumns)])
         .show_items(ui, &Files(&rows), &mut |key, icx| ListRow::new(rows[*key].name.clone()).cells(icx.cells()))
-        .into()
+        .into();
+    if *data.value("edit_columns", false) {
+        output.readout = Some("Edit Columns requested".into());
+    }
+    output
 }
 
 #[story(Table<'static, usize>, covers = [], drive = Drive::Never)]

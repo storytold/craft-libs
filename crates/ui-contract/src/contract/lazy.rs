@@ -110,25 +110,8 @@ impl Lazy {
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
-        if let Some(view) = view {
-            // A run around this child decides it by the scroll view: it replays only while the view is the same.
-            replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
-            let at = |size: Vec2| Rect::from_min_size(at_start(available, rtl, size), size);
-            let estimate = view.estimate(self.estimate);
-            if self.reveal {
-                crate::contract::queue_child_reveal(&ctx, view.owner, id);
-            }
-            if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let took = if env.shrink.is_some() { place_unit(ui, (env.shrink, None), id, at(size), rtl) } else { take_in_flow(ui, size).0 };
-                if real {
-                    layout_memory::backstop(&ctx, id, size);
-                    lazy::replay(&ctx, id);
-                    lazy::place(&ctx, &view, id, took);
-                }
-                #[cfg(feature = "testing")]
-                count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
-                return Shown::OutOfView;
-            }
+        if skip_child(ui, &env, SkipChild { view, estimate: self.estimate, reveal: self.reveal, available, id, rtl, sizing, real, name }) {
+            return Shown::OutOfView;
         }
         let layout = *ui.layout();
         let place = Place {
@@ -243,6 +226,55 @@ impl Lazy {
         let _ = name;
         Shown::Ran(out)
     }
+}
+
+/// Takes a lazy child's remembered extent when it is outside the scroll view.
+struct SkipChild {
+    view: Option<lazy::View>,
+    estimate: f32,
+    reveal: bool,
+    available: Rect,
+    id: egui::Id,
+    rtl: bool,
+    sizing: bool,
+    real: bool,
+    name: &'static str,
+}
+
+fn skip_child(ui: &mut Ui, env: &Env, child: SkipChild) -> bool {
+    let SkipChild { view, estimate, reveal, available, id, rtl, sizing, real, name } = child;
+    let ctx = ui.ctx().clone();
+        if let Some(view) = view {
+            // A run around this child decides it by the scroll view: it replays only while the view is the same.
+            replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
+            let at = |size: Vec2| Rect::from_min_size(at_start(available, rtl, size), size);
+            let estimate = view.estimate(estimate);
+            if reveal {
+                crate::contract::queue_child_reveal(&ctx, view.owner, id);
+            }
+            if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
+                let took = if let Some(shrink) = env.shrink {
+                    let rect = at(size);
+                    let took = place_view(ui, rect);
+                    if let Shrink::Count(row) = shrink {
+                        crate::layout::report_shrink(&ctx, row, id, size.x, size.x, Some((size.x, size.x)), (false, None));
+                    }
+                    took
+                } else {
+                    take_in_flow(ui, size).0
+                };
+                if real {
+                    layout_memory::backstop(&ctx, id, size);
+                    lazy::replay(&ctx, id);
+                    lazy::place(&ctx, &view, id, took);
+                }
+                #[cfg(feature = "testing")]
+                count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
+                return true;
+            }
+        }
+    let _ = name;
+    false
 }
 
 fn narrowed_cap(ctx: &egui::Context, shrink: Option<Shrink>, shared: bool, id: egui::Id) -> Option<crate::layout::body::ShrinkCap> {

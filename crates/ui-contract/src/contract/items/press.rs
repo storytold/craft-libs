@@ -309,11 +309,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
-        let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
-            && cx.core.response.hovered()
+        if let Some(start) = released.press.filter(|start| start.button == PointerButton::Secondary) {
+            self.drags.secondary_origin = rect.contains(xf.map_or(start.origin, |map| map.to_layer(start.origin))).then_some(start.origin);
+        }
+        if let (Some(origin), Some(pos)) = (self.drags.secondary_origin, released.pos)
+            && origin.distance(pos) > released.slop
+        {
+            self.drags.secondary_origin = None;
+        }
+        let secondary_click =
+            if released.release == Some(PointerButton::Secondary) { self.drags.secondary_origin.take().and(released.pos) } else { None };
+        let menu_at = if cx.core.response.hovered()
             && hover.find(|hit| hit.part.is_some() && hit.sense.contains(Sense::CONTEXT_CLICK) && !hit.sense.contains(Sense::PICKS_ITEM)).is_none()
         {
-            released.pos.filter(|pos| rect.contains(xf.map_or(*pos, |map| map.to_layer(*pos))))
+            secondary_click.filter(|pos| rect.contains(xf.map_or(*pos, |map| map.to_layer(*pos))))
         } else {
             None
         };

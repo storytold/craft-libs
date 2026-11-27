@@ -23,6 +23,7 @@ pub(crate) struct Edit<'a> {
     pub multiline: bool,
     pub password: bool,
     pub hint: Option<&'a str>,
+    pub muted_hint: bool,
     pub mono: bool,
     pub tabular: bool,
     /// Underline an inline scrub field while hovered or scrubbing, outside edit.
@@ -87,6 +88,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         multiline,
         password,
         hint,
+        muted_hint,
         mono,
         tabular,
         inline_underline,
@@ -194,9 +196,15 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         if !enabled && !focusable {
             super::style::disable_without_fade(ui);
         }
-        // The placeholder is the faint text colour, the disabled one when the field is off.
+        // The placeholder is the faint text colour, or the muted one on a fill the faint one does not read on, and the
+        // disabled one when the field is off.
         let text_colors = &tokens.color.text;
-        super::style::set_hint_color(ui, crate::style::rgba_color(if enabled { text_colors.faint } else { text_colors.disabled }));
+        let hint_color = match (enabled, muted_hint) {
+            (false, _) => text_colors.disabled,
+            (true, true) => text_colors.muted,
+            (true, false) => text_colors.faint,
+        };
+        super::style::set_hint_color(ui, crate::style::rgba_color(hint_color));
         super::style::set_text_cursor(ui, caret_visible);
         super::style::set_text_selection(ui, crate::style::rgba_color(selection.0), crate::style::rgba_color(selection.1));
         let mut read = text.as_str();
@@ -256,7 +264,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     };
     if inline_underline && !output.galley.rows.is_empty() {
         let bounds = output.galley.rect.translate(output.galley_pos.to_vec2());
-        ui.painter().line_segment([bounds.left_bottom(), bounds.right_bottom()], egui::Stroke::new(tokens.stroke.thin, ink));
+        let baseline = output.galley.rows.first().and_then(|row| row.row.glyphs.first().map(|glyph| output.galley_pos.y + row.pos.y + glyph.pos.y));
+        let y = baseline.zip(crate::fonts::descent(ui.ctx(), &font_id)).map_or(bounds.bottom(), |(baseline, descent)| baseline + descent);
+        ui.painter().line_segment([egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)], egui::Stroke::new(tokens.stroke.thin, ink));
     }
     // A multi-line text taller than its part scrolls inside it: the part is the view, and the text, which the clip
     // above cuts to the view, the content (S-L186: the text adapter owns the offset).

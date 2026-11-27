@@ -35,3 +35,8 @@ pub fn caret(ctx: &Context, widget: Id) -> Option<usize> {
 pub fn painted(shapes: &[Shape]) -> Vec<String> {
     shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text.galley.text().to_owned()) } else { None }).collect()
 }
+
+/// The font stack's descent for a text face and size, in points.
+pub fn font_descent(ctx: &Context, font: &egui::FontId) -> Option<f32> {
+    crate::fonts::descent(ctx, font)
+}

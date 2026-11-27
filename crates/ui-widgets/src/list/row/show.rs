@@ -14,7 +14,7 @@ use crate::contract::{
 };
 use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
-use crate::list::toggle::{ToggleFace, ToggleState};
+use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
 use crate::primitives::{DocRun, DocText, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
@@ -28,7 +28,7 @@ use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
 pub(super) const TEXT_CELL: PartKey = PartKey::new("text-cell");
-const TOGGLE_CELL: PartKey = PartKey::new("toggle-cell");
+pub(super) const TOGGLE_CELL: PartKey = PartKey::new("toggle-cell");
 const LABEL_CELL: PartKey = PartKey::new("label-cell");
 const DISCLOSURE: PartKey = PartKey::new("disclosure");
 
@@ -93,6 +93,7 @@ impl Component for ListRow<'_> {
             surface,
             // A separator is as high as its rule and the room around it.
             metrics: Metrics::new().min_size(Vec2::new(0.0, if key.separator { 0.0 } else { sizes.row })).gap(sizes.gap),
+            focus: cx.focus_look(),
             text: TextLook::new(role, ink(base)),
             icon: IconLook::new(
                 sizes.icon,
@@ -114,6 +115,10 @@ impl Component for ListRow<'_> {
                 TypeRole::Caption,
                 match key.detail_tone {
                     Tone::Neutral => ink(text.faint),
+                    Tone::Good => ink(colors.status.good.on_neutral),
+                    Tone::Warn => ink(colors.status.warn.on_neutral),
+                    Tone::Bad => ink(colors.status.bad.on_neutral),
+                    Tone::Info => ink(colors.status.info.on_neutral),
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
@@ -232,6 +237,7 @@ impl Component for ListRow<'_> {
         self.measure_hosted(cx);
         let widths = self.widths(&cx.style.sizes, &|run| cx.layout_at(run, f32::INFINITY).size().x);
         let placed = self.place(&cx.style.sizes, &widths, rect, cx.flow.is_rtl());
+        self.record_cell_bounds(&placed);
         self.toggle_parts(&placed, cx);
         for (at, position, _) in &placed.texts {
             if self.cell_selects(*at) {
@@ -343,34 +349,7 @@ impl Component for ListRow<'_> {
                 part.cursor(cursor.clone());
             }
         }
-        if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
-            let sizes = cx.style.sizes;
-            let line_height = cx.layout_at(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
-            let heights: Vec<_> = column.line_heights(line_height).collect();
-            let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
-            let mut top = rect.center().y - total / 2.0;
-            let mut previous_field_bottom = rect.top();
-            for (at, line) in column.lines.iter().enumerate() {
-                if matches!(line, LeadLine::Text(_)) {
-                    let mut next_top = top + heights[at] + sizes.gap_row;
-                    let mut bottom = rect.bottom();
-                    for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {
-                        if matches!(next, LeadLine::Field(_)) {
-                            bottom = next_top;
-                            break;
-                        }
-                        next_top += height + sizes.gap_row;
-                    }
-                    let target = Rect::from_x_y_ranges(slot.x_range(), previous_field_bottom..=bottom);
-                    cx.part(LEAD, target)
-                        .sense(Sense::CLICK | Sense::PICKS_ITEM)
-                        .pointer_only("The leading text is a pointer target; the keys act on the row");
-                    break;
-                }
-                previous_field_bottom = top + heights[at];
-                top += heights[at] + sizes.gap_row;
-            }
-        }
+        self.declare_lead_part(&placed, rect, cx);
         if let Some(slot) = placed.icon.filter(|_| self.shows_icon(&cx.style.sizes)) {
             let shape = Rect::from_center_size(slot.center(), Vec2::splat(cx.style.sizes.mark));
             cx.part(ICON, shape);
@@ -537,15 +516,27 @@ impl Component for ListRow<'_> {
         let column_of = |key: &ColumnKey| self.cells.iter().position(|(column, _)| column == key);
         if let Some(column) = self.label_column(&self.cells) {
             let node = access.node(LABEL_CELL, Role::CELL);
+            if let Some(rect) = self.cell_rect(LABEL_CELL) {
+                node.bounds(rect);
+            }
             node.name = Name::Text(label.to_owned());
             node.grid.column_index = column_of(column);
             node.flags.set(Flags::SELECTED, selected);
         }
         for (at, toggle) in self.toggles.iter().enumerate() {
             let cell = access.node(TOGGLE_CELL.at(at as u64), Role::CELL);
+            if let Some(rect) = self.cell_rect(TOGGLE_CELL.at(at as u64)) {
+                cell.bounds(rect);
+            }
             cell.name = Name::Text(label.to_owned());
             cell.grid.column_index = column_of(&toggle.column);
             cell.flags.set(Flags::SELECTED, selected);
+            // The collection reports the toggle of its own toggle column under this cell, with its state and click: the
+            // painted toggle adds no node of its own.
+            if self.toggle_columns.contains(&toggle.column) {
+                access.node(TOGGLE.at(at as u64), Role::None);
+                continue;
+            }
             let role = if toggle.check_box { Role::CHECK_BOX } else { Role::BUTTON };
             let node = access.node(TOGGLE.at(at as u64), role);
             node.name = Name::Text(named(toggle.name_pattern(&words), label));
@@ -554,6 +545,9 @@ impl Component for ListRow<'_> {
         for text in &self.texts {
             let Some(position) = self.cells.iter().position(|(column, _)| *column == text.column) else { continue };
             let node = access.node(TEXT_CELL.at(position as u64), Role::CELL);
+            if let Some(rect) = self.cell_rect(TEXT_CELL.at(position as u64)) {
+                node.bounds(rect);
+            }
             node.name = Name::Text(text.text.as_str().to_owned());
             node.description = self.tips.iter().find(|(column, _)| *column == text.column).map(|(_, tip)| tip.as_str().to_owned());
             node.grid.column_index = Some(position);
@@ -562,6 +556,9 @@ impl Component for ListRow<'_> {
         for (at, cell) in self.statuses.iter().enumerate() {
             let Some(position) = self.cells.iter().position(|(column, _)| *column == cell.column) else { continue };
             let node = access.node(STATUS.at(position as u64), Role::CELL);
+            if let Some(rect) = self.cell_rect(STATUS.at(position as u64)) {
+                node.bounds(rect);
+            }
             node.name = Name::Text(cell.status.text.as_str().to_owned());
             node.description = cell.status.tip.as_ref().map(|tip| tip.as_str().to_owned());
             node.grid.column_index = Some(position);
@@ -698,10 +695,10 @@ impl Component for ListRow<'_> {
         } else {
             self.paint_text(&ui.draw(), cx, placed.label, label_hue, document)
         };
-        if let Some(field) = &mut self.label_field {
-            if let Some(item) = field.item.take() {
-                item.show(ui, label_key(), label_rect);
-            }
+        if let Some(field) = &mut self.label_field
+            && let Some(item) = field.item.take()
+        {
+            item.show(ui, label_key(), label_rect);
         }
         let mut from = 0.0;
         for (at, below) in self.below.iter_mut().enumerate() {
@@ -862,7 +859,61 @@ impl ListRow<'_> {
         if part == TrailingPart::MENU { Label::from(named(&words.more, row)) } else { name.clone() }
     }
 
-    /// The parts of the row's toggle cells: their flags, held state and tooltip with the toggle's key.
+    /// Declares the leading text's row-picking target around any hosted fields.
+    fn declare_lead_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
+            let sizes = cx.style.sizes;
+            let line_height = cx.layout_at(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+            let heights: Vec<_> = column.line_heights(line_height).collect();
+            let total = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
+            let mut top = rect.center().y - total / 2.0;
+            let mut previous_field_bottom = rect.top();
+            for (at, line) in column.lines.iter().enumerate() {
+                if matches!(line, LeadLine::Text(_)) {
+                    let mut next_top = top + heights[at] + sizes.gap_row;
+                    let mut bottom = rect.bottom();
+                    for (next, height) in column.lines.iter().zip(&heights).skip(at + 1) {
+                        if matches!(next, LeadLine::Field(_)) {
+                            bottom = next_top;
+                            break;
+                        }
+                        next_top += height + sizes.gap_row;
+                    }
+                    let target = Rect::from_x_y_ranges(slot.x_range(), previous_field_bottom..=bottom);
+                    cx.part(LEAD, target)
+                        .sense(Sense::CLICK | Sense::PICKS_ITEM)
+                        .pointer_only("The leading text is a pointer target; the keys act on the row");
+                    break;
+                }
+                previous_field_bottom = top + heights[at];
+                top += heights[at] + sizes.gap_row;
+            }
+        }
+    }
+
+
+    /// Keeps the placed rect of each cell node for the access step: the label cell's is the label band, which spans
+    /// the label column and the empty toggle columns beside it.
+    fn record_cell_bounds(&mut self, placed: &Placed) {
+        let toggles = placed.toggles.iter().map(|(at, cell)| (TOGGLE_CELL.at(*at as u64), *cell));
+        let texts = placed.texts.iter().map(|(_, position, cell)| (TEXT_CELL.at(*position as u64), *cell));
+        let statuses = placed.statuses.iter().map(|(_, position, cell)| (STATUS.at(*position as u64), *cell));
+        self.cell_bounds = std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).collect();
+    }
+
+    /// The placed rect of the cell node `part`, which `parts` recorded.
+    fn cell_rect(&self, part: impl Into<PartRef>) -> Option<Rect> {
+        let part = part.into();
+        self.cell_bounds.iter().find(|(key, _)| *key == part).map(|(_, rect)| *rect)
+    }
+
+    /// The collection does not flip `toggle` in this row (`ItemSource::toggle_enabled`): its cell paints in the
+    /// Disabled state and shows no hover.
+    pub(super) fn toggle_closed(&self, toggle: &ToggleCell) -> bool {
+        self.closed_toggles.contains(&toggle.column)
+    }
+
+    /// The parts of the row's toggle cells: their flags, held state, inactive state and tooltip with the toggle's key.
     fn toggle_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) {
         for (at, cell) in &placed.toggles {
             let toggle = &self.toggles[*at];
@@ -891,7 +942,7 @@ impl ListRow<'_> {
                 Some(RowPressed::Row) => toggle.row_press,
                 _ => false,
             };
-            let part = cx.part(TOGGLE.at(*at as u64), shape).flags(flags).held(held);
+            let part = cx.part(TOGGLE.at(*at as u64), shape).flags(flags).held(held).inactive(self.toggle_closed(toggle));
             let _ = match tip {
                 Some(tip) => part.tooltip(tip),
                 None => part,

@@ -44,6 +44,26 @@ fn a_wrapping_label_column_leaves_room_for_each_controls_least_width() {
     }
 }
 
+/// A field and a leaf in one label group keep the same placement when the shared column forces a stack.
+#[trial]
+fn a_field_and_leaf_in_a_stacked_group_both_stack() {
+    let leaf = Rc::new(std::cell::Cell::new(Rect::NOTHING));
+    let seen = leaf.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Group").show(ui, |ui, cx| {
+            Field::new("A long field caption that cannot fit beside a control").show(ui, |ui, _| {
+                NumberField::new("Number", Bind::given(Some(8.0))).show(ui);
+            });
+            let output = cx.labelled(ui, "leaf", "Other".into(), SideLabel::new(), Wide::new());
+            seen.set(output.rect);
+        });
+    });
+    fixture.room(Vec2::new(180.0, 300.0)).settle();
+    let label = caption(&fixture, "Other");
+    let leaf = leaf.get();
+    assert!(label.bottom() <= leaf.top() + SLACK, "the leaf stacks with the field: {label:?} {leaf:?}");
+}
+
 fn number(ui: &mut egui::Ui, caption: &'static str) {
     Field::new(caption).show(ui, |ui, _| {
         NumberField::new(caption, Bind::given(Some(8.0))).show(ui);

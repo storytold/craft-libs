@@ -193,6 +193,7 @@ impl Fixture {
         let mut fixture = Fixture::new(move |ui| {
             let number = shared_pass.get() + 1;
             shared_pass.set(number);
+            shared_data.borrow_mut().sync_commands(ui.ctx());
             // What fired before the story's code ran (a shortcut the input hook took) is not the story's.
             crate::runtime::commands::observe_fired(ui.ctx());
             let mut output = if shared_probed.get() {
@@ -525,7 +526,9 @@ impl Fixture {
         self.frames.record_paint();
         self.frame(Vec::new());
         let mut out = Vec::new();
-        let Some(paint) = self.frames.take_paint() else { return out };
+        let Some(mut paint) = self.frames.take_paint() else { return out };
+        // Only the shapes are asked for: the texture changes since the first recorded frame go unrendered.
+        paint.textures_delta.clear();
         for clipped in paint.shapes {
             let mut shapes = Vec::new();
             fixture::flatten(clipped.shape, &mut shapes);

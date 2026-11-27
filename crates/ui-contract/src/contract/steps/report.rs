@@ -185,11 +185,17 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     let two_state = (role == crate::runtime::egui::access::NodeRole::Button)
         .then(|| p.shown_bool().or_else(|| core.command.as_deref().and_then(|command| command.checked)))
         .flatten();
+    let popups_by_part = crate::contract::overlay::has_toggle_nodes(&core.toggles, &access.nodes);
+    // The root takes Expand and Collapse for a sole toggling part that has no node of its own.
+    let toggle = match core.toggles.as_slice() {
+        [toggle] if !popups_by_part => Some(toggle.part),
+        _ => None,
+    };
     let own = Own {
         id,
         component: facts.name,
         role,
-        rect: if core.env.facts_of(id).is_some() { core.visible } else { core.rect },
+        rect: if core.env.facts_of(id).is_some() && core.visible.is_positive() { core.visible } else { core.rect },
         label: resolved.label,
         automation_key: resolved.automation_key,
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
@@ -211,7 +217,8 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         scrolls: input.scrolls,
         access: &access,
         popups: &if facts.overlays { crate::contract::overlay::popups_shown(ctx, id) } else { Vec::new() },
-        popups_by_part: crate::contract::overlay::has_toggle_nodes(&core.toggles, &access.nodes),
+        popups_by_part,
+        toggle,
         ltr_axis: resolved.ltr_axis,
     };
     if let Some(owner) = inner_of {
@@ -240,7 +247,8 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     } else if let Some(editor) = &core.editor {
         crate::runtime::access::text::fold_editor(ctx, editor.widget, id);
     }
-    if core.member_of.is_some() && flags.contains(Flags::FOCUSED) {
+    // An arena member's focus is its own node; a folded child's is its owner's, set above.
+    if inner_of.is_none() && core.member_of.is_some() && flags.contains(Flags::FOCUSED) {
         access::set_focus(ctx, id);
     }
     let facts = core.env.facts_of(id);
@@ -308,7 +316,12 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         node: &node,
         rect: {
             let rect = result.map_or(core.rect, |result| result.rect);
-            if core.env.facts_of(core.id).is_some() { rect.intersect(core.visible) } else { rect }
+            if core.env.facts_of(core.id).is_some() {
+                let visible = rect.intersect(core.visible);
+                if visible.is_positive() { visible } else { rect }
+            } else {
+                rect
+            }
         },
         enabled: core.resolved.enabled && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && declared.is_some_and(|(_, extras)| extras.focusable),
@@ -363,6 +376,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             access: &access,
             popups: &[],
             popups_by_part: false,
+            toggle: None,
             ltr_axis: core.resolved.ltr_axis,
         },
     );

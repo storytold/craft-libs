@@ -1208,8 +1208,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             };
             let row = &rows[at];
             if row.is_group() {
-                let mut line =
-                    ListRow::new(row.label.clone()).heading().depth(row.depth).group(icx.row.open).icon(IconSpec::svg(folder(icx.row.open)));
+                let mut line = ListRow::new(row.label.clone())
+                    .cells(icx.cells())
+                    .heading()
+                    .depth(row.depth)
+                    .group(icx.row.open)
+                    .icon(IconSpec::svg(folder(icx.row.open)));
                 if let Some(detail) = counted(at) {
                     line = line.detail(detail);
                 }
@@ -1219,7 +1223,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 let key = row.key.clone();
                 icx.tip(move |ui| tip(ui, &key));
             }
-            let mut line = ListRow::new(row.label.clone()).depth(row.depth);
+            let mut line = ListRow::new(row.label.clone()).cells(icx.cells()).depth(row.depth);
             if let Some(key) = &row.automation_key {
                 line = line.automation_key(key.clone());
             }

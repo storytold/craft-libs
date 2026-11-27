@@ -449,3 +449,34 @@ fn an_out_of_view_lazy_unit_keeps_its_extent_when_the_row_shrinks() {
         "the following child stays after the neighbour when it comes back into view: {reached:?}, {trailing:?}"
     );
 }
+
+/// A skipped child is fixed at its kept extent, so it needs no least-width probe as a live body would.
+#[trial]
+fn an_offscreen_lazy_extent_is_a_fixed_unit_in_the_rows_shrink() {
+    let first = Rc::new(RefCell::new(Seen::default()));
+    let last = Rc::new(RefCell::new(Seen::default()));
+    let skipped = Rc::new(Cell::new(false));
+    let (shown_first, shown_last, shown_skipped) = (first.clone(), last.clone(), skipped.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::horizontal())).id_salt("fixed view").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("fixed row").show(ui, |ui, _| {
+                let asked = Asked::default();
+                Stretch::new(&shown_first, &asked).id_salt("flexible").show(ui);
+                Block::new(Vec2::new(250.0, LINE)).show(ui);
+                let result = Lazy::new("kept", IDEAL).show(ui, |ui| {
+                    Stretch::new(&shown_last, &asked).id_salt("kept child").show(ui);
+                });
+                if !is_measuring(ui.ctx()) && result.is_none() {
+                    shown_skipped.set(true);
+                }
+            });
+        });
+    });
+    fixture.room(Vec2::new(1000.0, 100.0)).settle();
+    let kept = last.borrow().rect.width();
+    assert!(kept > LEAST, "the last child was shown at its content width");
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    assert!(skipped.get(), "the kept child is now off screen");
+    assert!(first.borrow().rect.width() < IDEAL, "the visible child narrows around the fixed extent");
+    assert!(craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "an offscreen fixed extent needs no body least probe");
+}

@@ -92,3 +92,22 @@ fn a_media_unit_reads_only_its_own_spelling() {
         assert!(kind.to_pixels(12.0, 100.0, 72.0, 72.0).is_none());
     }
 }
+
+/// A read-only zoom text follows the env's zoom precision: whole under `Whole`, with its fraction by default.
+#[trial]
+fn zoom_percent_follows_the_zoom_precision() {
+    use craft_ui::runtime::env::ZoomPrecision;
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let fractional = Env::of(ui).units().zoom_percent(94.15);
+        let whole = with_env(
+            ui,
+            |o| {
+                o.values.set(ZoomPrecision::Whole);
+            },
+            |ui| Env::of(ui).units().zoom_percent(94.15),
+        );
+        assert!(fractional.contains('.') || fractional.contains(','), "the default keeps a fraction: {fractional}");
+        assert!(!whole.contains('.') && !whole.contains(','), "whole has no decimal mark: {whole}");
+    });
+}

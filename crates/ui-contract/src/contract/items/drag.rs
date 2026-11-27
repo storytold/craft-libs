@@ -296,6 +296,8 @@ pub(super) struct Drags<K> {
     /// The row a Cmd/Ctrl press of a `command_click` collection landed on: the release as a click reports
     /// `CollectionEvent::CommandClick` with the modifiers held.
     pub(super) command: Option<K>,
+    /// The origin of a secondary click that has not moved beyond click slop.
+    pub(super) secondary_origin: Option<Pos2>,
     /// The marquee a press on empty space started.
     pub(super) marquee: Option<MarqueeDrag<K>>,
     /// A plain press on the only selected item of a `slow_click_rename` collection, waiting to become a rename.
@@ -332,6 +334,7 @@ impl<K> Default for Drags<K> {
             rename: None,
             activate: None,
             command: None,
+            secondary_origin: None,
             marquee: None,
             slow: None,
             part_press: None,

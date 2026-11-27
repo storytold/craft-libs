@@ -174,6 +174,8 @@ pub struct AccentColors {
 pub struct StatusColors {
     /// Text and icons.
     pub fg: Rgba,
+    /// Status text on neutral row surfaces, including hover.
+    pub on_neutral: Rgba,
     /// Tinted background.
     pub bg: Rgba,
     /// Border around a `bg` area.
@@ -318,7 +320,7 @@ pub struct ColorTokens {
 impl ColorTokens {
     /// Every colour set to `c`; the starting point that derivation overwrites.
     pub(crate) const fn splat(c: Rgba) -> ColorTokens {
-        let status = StatusColors { fg: c, bg: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
+        let status = StatusColors { fg: c, on_neutral: c, bg: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
         ColorTokens {
             surface: SurfaceColors {
                 background: c,
@@ -517,6 +519,8 @@ color_tokens! {
     AccentOnSoft = "accent.on_soft" => accent.on_soft;
     /// `status.good.fg`
     StatusGoodFg = "status.good.fg" => status.good.fg;
+    /// `status.good.on_neutral`
+    StatusGoodOnNeutral = "status.good.on_neutral" => status.good.on_neutral;
     /// `status.good.bg`
     StatusGoodBg = "status.good.bg" => status.good.bg;
     /// `status.good.border`
@@ -529,6 +533,8 @@ color_tokens! {
     StatusGoodSolidPressed = "status.good.solid_pressed" => status.good.solid_pressed;
     /// `status.warn.fg`
     StatusWarnFg = "status.warn.fg" => status.warn.fg;
+    /// `status.warn.on_neutral`
+    StatusWarnOnNeutral = "status.warn.on_neutral" => status.warn.on_neutral;
     /// `status.warn.bg`
     StatusWarnBg = "status.warn.bg" => status.warn.bg;
     /// `status.warn.border`
@@ -541,6 +547,8 @@ color_tokens! {
     StatusWarnSolidPressed = "status.warn.solid_pressed" => status.warn.solid_pressed;
     /// `status.bad.fg`
     StatusBadFg = "status.bad.fg" => status.bad.fg;
+    /// `status.bad.on_neutral`
+    StatusBadOnNeutral = "status.bad.on_neutral" => status.bad.on_neutral;
     /// `status.bad.bg`
     StatusBadBg = "status.bad.bg" => status.bad.bg;
     /// `status.bad.border`
@@ -553,6 +561,8 @@ color_tokens! {
     StatusBadSolidPressed = "status.bad.solid_pressed" => status.bad.solid_pressed;
     /// `status.info.fg`
     StatusInfoFg = "status.info.fg" => status.info.fg;
+    /// `status.info.on_neutral`
+    StatusInfoOnNeutral = "status.info.on_neutral" => status.info.on_neutral;
     /// `status.info.bg`
     StatusInfoBg = "status.info.bg" => status.info.bg;
     /// `status.info.border`

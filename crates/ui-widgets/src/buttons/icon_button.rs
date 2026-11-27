@@ -100,6 +100,8 @@ pub enum PressFocus {
     Keep,
 }
 
+type DragSource<'a> = Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>;
+
 /// A square button showing only an icon. Its label is its accessible name; a tooltip is the caller's. A selected
 /// button (`selected(true)`) shows the on look: the host owns the state and a click is reported in the response.
 /// [`ButtonOutput::held`] reports the press from its start to its end. A button whose menu picks one of its rows (an
@@ -131,7 +133,7 @@ pub struct IconButton<'a> {
     /// The row the menu it opens has picked, for a button that picks one of its menu's rows.
     #[prop(into)]
     choice: Option<Label>,
-    drag_source: Option<Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>>,
+    drag_source: Option<DragSource<'a>>,
 }
 
 impl<'a> IconButton<'a> {
@@ -182,11 +184,19 @@ impl Component for IconButton<'_> {
     fn style(cx: &StyleCx<'_>, _: IconButtonStyleKey) -> IconButtonStyle {
         let face = face::icon_face(cx);
         let marker = MarkerStyle::of(cx);
+        let (mut surface, mut glyph) = (face.surface, face.glyph);
+        // On a side menu's brand surface the glyph reads in the menu's ink and its bands lie over the brand colour, as a
+        // `Button` row's do.
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::SideMenu {
+            let (ink, fill) = super::button::side_menu_ink(cx);
+            glyph.color = ink;
+            surface.fill = fill;
+        }
         IconButtonStyle {
-            surface: face.surface,
+            surface,
             metrics: face.metrics,
             focus: face::focus(cx),
-            glyph: face.glyph,
+            glyph,
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,

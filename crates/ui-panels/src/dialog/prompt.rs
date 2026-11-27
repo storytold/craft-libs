@@ -10,7 +10,7 @@ use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::Initial;
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
 use craft_behavior::{IconId, Mixed};
 use craft_keymap::{Chord, mnemonic};
@@ -232,6 +232,9 @@ pub struct Prompt<'a> {
     /// Sets the dialog's automation key.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// What the dialog's layer is for: `LayerRole::Progress` for a job's progress window.
+    #[prop(vis = "pub(super)")]
+    layer_role: LayerRole,
 }
 
 impl<'a> Prompt<'a> {
@@ -256,6 +259,7 @@ impl<'a> Prompt<'a> {
             alert: false,
             dismiss: false,
             automation_key: None,
+            layer_role: LayerRole::Plain,
         }
     }
 
@@ -318,12 +322,16 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
-        let Prompt { title, message, answers, extras, icon, open, escape, alert, dismiss, automation_key } = self;
+        let Prompt { title, message, answers, extras, icon, open, escape, alert, dismiss, automation_key, layer_role } = self;
         let (escape_at, enter_at) = (escape_answer(&answers, escape), default_answer(&answers));
         // With no available default answer (none, or a blocked one) focus stays off the buttons: landing on the first
         // other one would let Enter answer with it (Discard under a blocked Recover, Cancel in a job window).
         let initial = if enter_at.is_some() { Initial::Default } else { Initial::Keep };
-        let mut dialog = Dialog::prompt(title).buttons(answers).initial_focus(initial).close_on_enter(enter_at.is_some());
+        let mut dialog = Dialog::prompt(title)
+            .buttons(answers)
+            .initial_focus(initial)
+            .close_on_enter(enter_at.is_some())
+            .overlay(|overlay| overlay.role(layer_role));
         if let Some(key) = automation_key {
             dialog = dialog.automation_key(key);
         }

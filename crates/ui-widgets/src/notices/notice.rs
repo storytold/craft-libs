@@ -11,7 +11,7 @@ use crate::contract::{
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvView, Label};
-use crate::style::{ComponentStyle, IconLook, Insets, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Insets, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
 use craft_i18n::Format;
 use craft_theme::{Rgba, Stateful, States, Variant, variant::Tone};
@@ -146,6 +146,8 @@ pub struct NoticeStyle {
     surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The title's role and colour.
     #[style(text)]
     title: TextLook,
@@ -406,15 +408,16 @@ impl<'a> Notice<'a> {
         Button::new(label).variant(if at == 0 { Variant::PRIMARY } else { Variant::SECONDARY })
     }
 
-    /// The face of an inline or card notice's action.
-    fn link(role: TypeRole, label: Label) -> Link {
-        Link::new(label).role(role)
+    /// The face of an inline or card notice's action; a toast's reads in the card's text color.
+    fn link(&self, role: TypeRole, label: Label) -> Link {
+        let link = Link::new(label).role(role);
+        if self.layout == NoticeLayout::Toast { link.on_inverse() } else { link }
     }
 
     /// The sizes of the actions' faces; a centred notice's buttons all take the widest one's width.
     fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction]) -> Vec<Vec2> {
         if self.row() && self.layout != NoticeLayout::Bar {
-            return labels.iter().map(|action| cx.face(Self::link(cx.style.message.role, action.label.clone()))).collect();
+            return labels.iter().map(|action| cx.face(self.link(cx.style.message.role, action.label.clone()))).collect();
         }
         let sizes: Vec<Vec2> = labels.iter().enumerate().map(|(at, action)| cx.face(Self::button(at, action.label.clone()))).collect();
         if self.layout == NoticeLayout::Bar {
@@ -517,6 +520,64 @@ impl<'a> Notice<'a> {
     }
 }
 
+impl Notice<'_> {
+    /// Places the inline notice's text, actions and hosted content around its head line.
+    fn place_row_parts(&self, plan: &Plan, texts: &Texts<'_>, rect: Rect, rtl: bool, (gap, stack): (f32, f32), placed: &mut Placed) {
+        // Each item of the head line is centred on it.
+        let on_line = |height: f32| rect.top() + (plan.line - height) / 2.0;
+        let mut flow = Flow::new(rect, rtl);
+        if let Some(side) = plan.icon {
+            let (slot, rest) = flow.take_start(side);
+            placed.icon = Some(Rect::from_min_size(Pos2::new(slot.min.x, on_line(side)), Vec2::splat(side)));
+            flow = rest.take_start(gap).1;
+        }
+        if let Some(size) = plan.dismiss {
+            let (slot, rest) = flow.take_end(size.x);
+            placed.dismiss = Some(Rect::from_min_size(Pos2::new(slot.min.x, on_line(size.y)), size));
+            flow = rest.take_end(gap).1;
+        }
+        if plan.inline_actions {
+            for size in plan.actions.iter().rev() {
+                let (slot, rest) = flow.take_end(size.x);
+                placed.actions.push(Rect::from_min_size(Pos2::new(slot.min.x, on_line(size.y)), *size));
+                flow = rest.take_end(gap).1;
+            }
+            placed.actions.reverse();
+        }
+        let column = flow.rect();
+        let mut y = column.top() + plan.text_offset;
+        if let Some(size) = plan.title {
+            placed.title = Some(Rect::from_min_size(Pos2::new(column.left(), y), Vec2::new(column.width(), size.y)));
+            y += size.y;
+        }
+        if !texts.message.is_empty() {
+            placed.message = Some(Rect::from_min_size(Pos2::new(column.left(), y), Vec2::new(column.width(), plan.message.y)));
+            y += plan.message.y;
+        }
+        y = y.max(rect.top() + plan.line);
+        for height in &plan.lines {
+            y += stack;
+            let band = Flow::new(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), *height)), rtl);
+            let (bullet, text) = band.take_start(plan.bullet);
+            placed.lines.push((bullet, text.rect()));
+            y += height;
+        }
+        if let Some(height) = plan.more {
+            y += stack;
+            placed.more = Some(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), height)));
+            y += height;
+        }
+        for size in &self.content_sizes {
+            y += stack;
+            placed.content.push(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), size.y)));
+            y += size.y;
+        }
+        if !plan.action_rows.is_empty() {
+            place_action_rows(plan, rect, y + stack.max(gap), rtl, gap, &mut placed.actions);
+        }
+    }
+}
+
 impl Component for Notice<'_> {
     const ROLE: Role = Role::STATUS;
     const ALT_ROLES: &'static [Role] = &[Role::ALERT, Role::LABEL];
@@ -602,6 +663,7 @@ impl Component for Notice<'_> {
         NoticeStyle {
             surface,
             metrics: Metrics::new().padding(padding).gap(control.gap),
+            focus: cx.focus_look(),
             title,
             brand,
             byline,
@@ -665,59 +727,7 @@ impl Component for Notice<'_> {
         let plan = self.plan(cx, &texts, &labels, rect.width());
         let mut placed = Placed { labels, ..Placed::default() };
         if self.row() {
-            let stack = cx.style.stack;
-            // Each item of the head line is centred on it.
-            let on_line = |height: f32| rect.top() + (plan.line - height) / 2.0;
-            let mut flow = Flow::new(rect, rtl);
-            if let Some(side) = plan.icon {
-                let (slot, rest) = flow.take_start(side);
-                placed.icon = Some(Rect::from_min_size(Pos2::new(slot.min.x, on_line(side)), Vec2::splat(side)));
-                flow = rest.take_start(gap).1;
-            }
-            if let Some(size) = plan.dismiss {
-                let (slot, rest) = flow.take_end(size.x);
-                placed.dismiss = Some(Rect::from_min_size(Pos2::new(slot.min.x, on_line(size.y)), size));
-                flow = rest.take_end(gap).1;
-            }
-            if plan.inline_actions {
-                for size in plan.actions.iter().rev() {
-                    let (slot, rest) = flow.take_end(size.x);
-                    placed.actions.push(Rect::from_min_size(Pos2::new(slot.min.x, on_line(size.y)), *size));
-                    flow = rest.take_end(gap).1;
-                }
-                placed.actions.reverse();
-            }
-            let column = flow.rect();
-            let mut y = column.top() + plan.text_offset;
-            if let Some(size) = plan.title {
-                placed.title = Some(Rect::from_min_size(Pos2::new(column.left(), y), Vec2::new(column.width(), size.y)));
-                y += size.y;
-            }
-            if !texts.message.is_empty() {
-                placed.message = Some(Rect::from_min_size(Pos2::new(column.left(), y), Vec2::new(column.width(), plan.message.y)));
-                y += plan.message.y;
-            }
-            y = y.max(rect.top() + plan.line);
-            for height in &plan.lines {
-                y += stack;
-                let band = Flow::new(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), *height)), rtl);
-                let (bullet, text) = band.take_start(plan.bullet);
-                placed.lines.push((bullet, text.rect()));
-                y += height;
-            }
-            if let Some(height) = plan.more {
-                y += stack;
-                placed.more = Some(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), height)));
-                y += height;
-            }
-            for size in &self.content_sizes {
-                y += stack;
-                placed.content.push(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), size.y)));
-                y += size.y;
-            }
-            if !plan.action_rows.is_empty() {
-                place_action_rows(&plan, rect, y + stack.max(gap), rtl, gap, &mut placed.actions);
-            }
+            self.place_row_parts(&plan, &texts, rect, rtl, (gap, cx.style.stack), &mut placed);
         } else {
             let mut y = rect.top() + ((rect.height() - plan.height) / 2.0).max(0.0);
             let mut put = |size: Vec2| {
@@ -866,7 +876,7 @@ impl Component for Notice<'_> {
         for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
             if self.row() && self.layout != NoticeLayout::Bar {
-                ui.face(part, Self::link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
+                ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.enabled));
             } else {
                 ui.face(part, Self::button(at, action.label.clone()).enabled(action.enabled));
             }

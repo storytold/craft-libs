@@ -215,6 +215,11 @@ pub(crate) struct Board {
     /// The commands fired since the testing kit last took them (`observe_fired`); `None` until it first does.
     #[cfg(feature = "testing")]
     observed: Option<Vec<CommandRef>>,
+    /// App commands kept for independent story readers; frame output remains owned by the host.
+    #[cfg(feature = "testing")]
+    story_commands: Vec<(u64, Fired)>,
+    #[cfg(feature = "testing")]
+    story_sequence: u64,
 }
 
 /// Whether a resolution finds the same state under `a` and `b`: no state is the default one.
@@ -806,6 +811,13 @@ impl Board {
         };
         let state = this.or(last);
         let flags = resolve_flags(this.map(CommandState::flags), last.map(CommandState::flags));
+        // The focused part answers for a declared edit's flags, but its title and icon stay the app's, so the edit's
+        // label does not change language with the focus (#3569). The hint stays the part's: the app's hint describes
+        // the app's own enable state, which the part's flags override.
+        let app_number = matches!(declaring, Some(Declaration::Focused { .. })).then(|| self.numbers.get(command.id.as_str()).copied()).flatten();
+        let shown = state.or_else(|| app_number.and_then(|number| self.app_state(number, command)));
+        // The resolution reads the app's held state, so a change to it invalidates the kept resolution.
+        let key = key.or(app_number.map(|number| (number, None)));
         let reached = declaring.is_some()
             || instance.is_some_and(|id| match reach {
                 Reach::Focus => {
@@ -828,9 +840,9 @@ impl Board {
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
-            label: state.and_then(|s| s.title_ref().cloned()).unwrap_or_else(|| Arc::from(def.map_or(command.id.as_str(), |def| def.label.as_str()))),
+            label: shown.and_then(|s| s.title_ref().cloned()).unwrap_or_else(|| Arc::from(def.map_or(command.id.as_str(), |def| def.label.as_str()))),
             catalog_label: def.map(|def| Arc::from(def.label.as_str())),
-            icon: state.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
+            icon: shown.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
             chord,
             chord_text,
             enabled: flags.enabled && !refused,
@@ -1306,6 +1318,29 @@ pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> 
     with(ctx, |board| board.keymap.as_ref().map(|cache| Arc::clone(&cache.window_shortcuts)).unwrap_or_default())
 }
 
+/// Appends an app command to the host output and the independent story journal.
+fn push_app(board: &mut Board, fired: Fired) {
+    #[cfg(feature = "testing")]
+    {
+        board.story_sequence = board.story_sequence.wrapping_add(1);
+        board.story_commands.push((board.story_sequence, fired.clone()));
+        if board.story_commands.len() > 1024 {
+            board.story_commands.drain(..512);
+        }
+    }
+    board.out.push(fired);
+}
+
+/// Reads app commands since a story's cursor without taking the host's frame output.
+#[cfg(feature = "testing")]
+pub(crate) fn story_commands(ctx: &Context, cursor: &mut Option<u64>) -> Vec<Fired> {
+    with(ctx, |board| {
+        let commands = cursor.map_or_else(Vec::new, |after| board.story_commands.iter().filter(|(seq, _)| *seq > after).map(|(_, fired)| fired.clone()).collect());
+        *cursor = Some(board.story_sequence);
+        commands
+    })
+}
+
 /// The app-scope commands fired since the last call.
 pub(crate) fn take_fired(ctx: &Context) -> Vec<Fired> {
     with(ctx, |board| std::mem::take(&mut board.out))
@@ -1771,7 +1806,7 @@ fn queue(ctx: &Context, fired: Fired) {
         crate::runtime::egui::clipboard::request_paste(ctx);
         return;
     }
-    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { board.out.push(fired) });
+    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { push_app(board, fired) });
     // A scoped entry is taken next pass, so the root viewport runs one.
     repaint::request_of(ctx, ViewportId::ROOT);
 }
@@ -1795,7 +1830,7 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand) 
     // An app-scope command a modal layer's instance declares is delivered to that instance.
     let target = if app { resolved.instance } else { instance };
     let fired = Fired { target, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
-    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { board.out.push(fired) });
+    with(ctx, |board| if fired.target.is_some() { board.queue.push(fired) } else { push_app(board, fired) });
     repaint::request_of(ctx, ViewportId::ROOT);
 }
 
@@ -1846,7 +1881,7 @@ pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, conte
             if fired.target.is_some() {
                 board.queue.push(fired);
             } else {
-                board.out.push(fired);
+                push_app(board, fired);
             }
         }
     });
