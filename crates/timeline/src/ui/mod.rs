@@ -86,7 +86,9 @@ pub use timecode::{
     TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow, TimecodeRowKind,
     TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
-pub use transition::{TransitionEdit, TransitionEnds, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents, TransitionSpans};
+pub use transition::{
+    TransitionEdit, TransitionEnds, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents, TransitionSpans,
+};
 pub use transport::{MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportWords};
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook};

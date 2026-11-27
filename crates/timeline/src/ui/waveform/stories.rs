@@ -62,16 +62,24 @@ fn waveform_mixed_playhead(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(12.0))
         .strip()
         .show(ui, |ui, _| WaveformStrip::new("Waveform", WaveData::buckets(&PEAKS, 1.0, Tick::ZERO)).playhead(at.bind_mixed(&mut *playhead)).show(ui))
-        .inner.map(StoryOutput::from).unwrap_or_default()
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }
 
 #[story(WaveformStrip<'static>, covers = [Invalid])]
 fn waveform_invalid_playhead(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut view = *data.value("view", TimeView::new(Tick::ZERO, 40.0));
     let (playhead, at) = data.value_at("playhead", Tick::from_seconds_f64(11.0));
-    let check = |time: &Tick| if *time > Tick::from_seconds_f64(10.0) { Validity::Refuse(Message::new("The playhead is past the limit")) } else { Validity::Ok };
+    let check = |time: &Tick| {
+        if *time > Tick::from_seconds_f64(10.0) { Validity::Refuse(Message::new("The playhead is past the limit")) } else { Validity::Ok }
+    };
     TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(12.0))
         .strip()
-        .show(ui, |ui, _| WaveformStrip::new("Waveform", WaveData::buckets(&PEAKS, 1.0, Tick::ZERO)).playhead(at.bind(&mut *playhead).check(check)).show(ui))
-        .inner.map(StoryOutput::from).unwrap_or_default()
+        .show(ui, |ui, _| {
+            WaveformStrip::new("Waveform", WaveData::buckets(&PEAKS, 1.0, Tick::ZERO)).playhead(at.bind(&mut *playhead).check(check)).show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }

@@ -106,9 +106,5 @@ fn a_dragged_span_snaps_to_the_nearest_target_it_can_reach() {
         "the reachable target wins: {:?}",
         events.borrow()
     );
-    assert_eq!(
-        events.borrow().len(),
-        1,
-        "a second pass cannot repeat a release"
-    );
+    assert_eq!(events.borrow().len(), 1, "a second pass cannot repeat a release");
 }

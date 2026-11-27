@@ -4,8 +4,8 @@
 use craft_behavior::Selection;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Text;
-use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_width, story};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_width, story};
 use craft_ui::text::NumberField;
 use egui::Ui;
 
@@ -180,10 +180,16 @@ fn collection(ui: &mut Ui, count: u64) -> StoryOutput {
 }
 
 #[story(RowsCollection, covers = [Empty], drive = Drive::Never)]
-fn property_collection_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput { collection(ui, 0) }
+fn property_collection_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    collection(ui, 0)
+}
 
 #[story(RowsCollection, covers = [One], drive = Drive::Never)]
-fn property_collection_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput { collection(ui, 1) }
+fn property_collection_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    collection(ui, 1)
+}
 
 #[story(RowsCollection, covers = [Default, Many], drive = Drive::Never)]
-fn property_collection_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput { collection(ui, 4) }
+fn property_collection_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    collection(ui, 4)
+}

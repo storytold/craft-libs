@@ -90,14 +90,21 @@ fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
     for by in [vec2(15.0, -10.0), vec2(45.0, -20.0), vec2(70.0, -35.0)] {
         let at = from + by;
         let shapes = rig.fixture.frame_shapes_with(vec![pointer::moved(at)]);
-        let text = shapes.iter().find_map(|shape| match shape {
-            Shape::Text(text) if text.galley.text() == "Peak" => Some(text.pos),
-            _ => None,
-        }).expect("the node label is painted");
-        let ring = shapes.iter().filter_map(|shape| match shape {
-            Shape::Circle(circle) => Some(circle.center),
-            _ => None,
-        }).min_by(|a, b| a.distance_sq(at).total_cmp(&b.distance_sq(at))).expect("the node ring is painted");
+        let text = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == "Peak" => Some(text.pos),
+                _ => None,
+            })
+            .expect("the node label is painted");
+        let ring = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle) => Some(circle.center),
+                _ => None,
+            })
+            .min_by(|a, b| a.distance_sq(at).total_cmp(&b.distance_sq(at)))
+            .expect("the node ring is painted");
         assert!(ring.distance(at) < by.length(), "the ring follows the drag");
         let relative = text - ring;
         if let Some(first) = offset {
@@ -224,10 +231,13 @@ fn the_curve_is_sampled_once_per_device_pixel_column() {
             .map(|i| PlotNode::new(format!("node{i}"), format!("Node {i}"), Bind::given(Mixed::each([200.0 * f64::from(i + 1), 0.0]))))
             .collect();
         let _ = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0)
-            .curve(PlotCurve::new(move |_| {
-                counted.set(counted.get() + 1);
-                Some(0.0)
-            }, shown_revision.get()))
+            .curve(PlotCurve::new(
+                move |_| {
+                    counted.set(counted.get() + 1);
+                    Some(0.0)
+                },
+                shown_revision.get(),
+            ))
             .nodes(nodes)
             .show(ui);
     });

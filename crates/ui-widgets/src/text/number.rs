@@ -443,7 +443,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
         let value = value?.number()?;
         let range = self.range.as_ref()?;
-        if !value.is_finite() || value > (*range.start()).min(*range.end()) { return None; }
+        if !value.is_finite() || value > (*range.start()).min(*range.end()) {
+            return None;
+        }
         let label = env.resolve(self.floor_text.as_ref()?).as_str().to_owned();
         Some(match self.affixes(env) {
             Some((before, after)) => format!("{before}{label}{after}"),
@@ -847,7 +849,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
         // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
         // edit to start from.
-        self.options.resting = self.floor_value_text(shown, &cx.env).or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+        self.options.resting = self
+            .floor_value_text(shown, &cx.env)
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
         cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &self.options);
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };

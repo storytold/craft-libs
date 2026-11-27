@@ -7,8 +7,8 @@ use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueS
 use craft_behavior::{AccessAction, CursorIcon, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, PressPhase, Sense, Wheel};
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Numeric, Outcome, PaintUi,
-    PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Numeric, Outcome,
+    PaintUi, PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{Draw, Marker, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
@@ -406,7 +406,17 @@ impl Component for ResponsePlot<'_> {
             if let Some(curve) = &self.curve {
                 let pixel = draw.width(StrokeWidth::Hairline);
                 let x = map.x.range();
-                let key = (curve.revision, [map.area.min.x.to_bits(), map.area.min.y.to_bits(), map.area.max.x.to_bits(), map.area.max.y.to_bits(), pixel.to_bits()], [x.start().to_bits(), x.end().to_bits(), map.y.start().to_bits(), map.y.end().to_bits(), u64::from(matches!(map.x, PlotAxis::LogFrequency))]);
+                let key = (
+                    curve.revision,
+                    [map.area.min.x.to_bits(), map.area.min.y.to_bits(), map.area.max.x.to_bits(), map.area.max.y.to_bits(), pixel.to_bits()],
+                    [
+                        x.start().to_bits(),
+                        x.end().to_bits(),
+                        map.y.start().to_bits(),
+                        map.y.end().to_bits(),
+                        u64::from(matches!(map.x, PlotAxis::LogFrequency)),
+                    ],
+                );
                 let runs = craft_ui::runtime::derived::derived(&cx.ctx, cx.id, &key, || self.curve_runs(&map, pixel));
                 for run in runs.iter() {
                     draw.stroke(&PaintShape::Path(run.clone()), StrokeWidth::Medium, color);
@@ -543,7 +553,9 @@ struct PlotHandle<'a> {
 impl<'a> PlotHandle<'a> {
     /// The ring named `label` editing `value` over `map`.
     fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool, caption: TextLook, gap: f32) -> Self {
-        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, wheel: 0, toggled: false }.label(label).ltr_axis()
+        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, wheel: 0, toggled: false }
+            .label(label)
+            .ltr_axis()
     }
 
     /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
@@ -653,10 +665,14 @@ impl Component for PlotHandle<'_> {
             };
             if cx.gesture().is_none() {
                 let now = cx.value().copied().unwrap_or(ALL_MIXED);
-                if let Some(next) = self.stepped(now, movement, MoveMods::PLAIN) { cx.set(next); }
+                if let Some(next) = self.stepped(now, movement, MoveMods::PLAIN) {
+                    cx.set(next);
+                }
             }
         }
-        if let Some(x) = cx.intents().take_set_value().filter(|x| x.is_finite()) && cx.gesture().is_none() {
+        if let Some(x) = cx.intents().take_set_value().filter(|x| x.is_finite())
+            && cx.gesture().is_none()
+        {
             let mut now = cx.value().copied().unwrap_or(ALL_MIXED);
             let range = self.map.x.range();
             if range.start().is_finite() && range.end().is_finite() && range.start() <= range.end() {

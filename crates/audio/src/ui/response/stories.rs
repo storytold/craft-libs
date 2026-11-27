@@ -41,7 +41,12 @@ fn response_parametric_eq(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             if FIXED.contains(&i) { node.fixed_y() } else { node }
         })
         .collect();
-    ResponsePlot::new("Parametric equaliser", PlotAxis::LogFrequency, -30.0..=30.0).y_step(12.0).curve(PlotCurve::new(bump, 0)).nodes(nodes).show(ui).into()
+    ResponsePlot::new("Parametric equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
+        .y_step(12.0)
+        .curve(PlotCurve::new(bump, 0))
+        .nodes(nodes)
+        .show(ui)
+        .into()
 }
 
 /// The curve alone, over a plot of ±24 dB.

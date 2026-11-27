@@ -116,11 +116,21 @@ impl Component for PaintedImage {
     type Style = PlainStyle;
     type Output = egui::Response;
 
-    fn style(_: &StyleCx<'_>, _: PaintedImageStyleKey) -> PlainStyle { PlainStyle::default() }
-    fn sense(&self) -> craft_behavior::Sense { craft_behavior::Sense::empty() }
-    fn fills(&self) -> Option<craft_behavior::Axis> { Some(craft_behavior::Axis::Y) }
-    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 { Vec2::new(cx.room.unwrap_or(0.0), 0.0) }
-    fn finish(self, cx: Cx<'_, Self>) -> egui::Response { cx.response.clone() }
+    fn style(_: &StyleCx<'_>, _: PaintedImageStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+    fn fills(&self) -> Option<craft_behavior::Axis> {
+        Some(craft_behavior::Axis::Y)
+    }
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(cx.room.unwrap_or(0.0), 0.0)
+    }
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
 }
 
 #[derive(craft_ui::contract::Component)]
@@ -134,8 +144,12 @@ impl Component for PaintedImageOwner {
     type Style = PlainStyle;
     type Output = egui::Response;
 
-    fn style(_: &StyleCx<'_>, _: PaintedImageOwnerStyleKey) -> PlainStyle { PlainStyle::default() }
-    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 { Vec2::new(120.0, 80.0) }
+    fn style(_: &StyleCx<'_>, _: PaintedImageOwnerStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(120.0, 80.0)
+    }
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let mut image = PaintedImage { common: Common::new() }.label("Picture");
         if let Some(key) = cx.resolved.automation_key {
@@ -143,7 +157,9 @@ impl Component for PaintedImageOwner {
         }
         ui.child("image", cx.rect, image);
     }
-    fn finish(self, cx: Cx<'_, Self>) -> egui::Response { cx.response.clone() }
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
 }
 
 #[trial]

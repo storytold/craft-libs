@@ -151,9 +151,18 @@ impl<'a> AngleGrid<'a> {
         let words = Env::of(ui).words::<AngleWords>();
         let mut record = record;
         let shown = Stack::new().fill().show(ui, |ui, _| {
-            let mut leaf =
-                AngleCells { common: Common::new(), cells: Cow::Borrowed(cells), cols, rows, picture, active, recording, page: pager.map_or(0, |p| p.0), pressed: None }
-                    .label(label.clone());
+            let mut leaf = AngleCells {
+                common: Common::new(),
+                cells: Cow::Borrowed(cells),
+                cols,
+                rows,
+                picture,
+                active,
+                recording,
+                page: pager.map_or(0, |p| p.0),
+                pressed: None,
+            }
+            .label(label.clone());
             if let Some(key) = &automation_key {
                 leaf = leaf.automation_key(Arc::clone(key));
             }

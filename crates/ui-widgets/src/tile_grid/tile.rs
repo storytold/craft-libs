@@ -981,7 +981,8 @@ impl Component for Tile<'_> {
                 .iter()
                 .fold(Vec2::ZERO, |most, (icon, command, _)| most.max(cx.face(IconButton::command(icon.clone(), command.clone())))),
         };
-        let pill_sizes: Vec<Vec2> = self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(faces.pill), |face| cx.face(face))).collect();
+        let pill_sizes: Vec<Vec2> =
+            self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(faces.pill), |face| cx.face(face))).collect();
         let bar_shown = self.has_bar_content()
             && match self.bar {
                 BadgeVisibility::Always => true,
@@ -1411,7 +1412,9 @@ impl Tile<'_> {
         let look = if failed { &style.name_failed } else { &style.name };
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
-        if !self.renaming && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed) {
+        if !self.renaming
+            && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed)
+        {
             let run = run.color(ink);
             let layout = draw.layout(&run, placed.name.width());
             let at = Pos2::new(Self::text_x(placed.name, layout.size().x, cx), placed.name.top());

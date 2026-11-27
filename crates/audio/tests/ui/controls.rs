@@ -44,7 +44,10 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     use craft_ui::contract::{Bind, Validity};
     use craft_ui::runtime::env::Message;
     use egui::{Key, Modifiers};
-    use std::{cell::{Cell, RefCell}, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
     let center = Rc::new(RefCell::new(50.0));
     let lfe = Rc::new(RefCell::new(-20.0));
     let center_commit = Rc::new(Cell::new(None));
@@ -53,9 +56,15 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     let mut fixture = Fixture::new(move |ui| {
         let (mut c, mut l) = (c.borrow_mut(), l.borrow_mut());
         let out = SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 0.0])))
-            .center(Bind::bound(&mut *c).check(|value| if *value > 80.0 { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok })).lfe(Bind::bound(&mut *l)).show(ui);
-        if out.center.is_some() { cc.set(out.center); }
-        if out.lfe.is_some() { lc.set(out.lfe); }
+            .center(Bind::bound(&mut *c).check(|value| if *value > 80.0 { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok }))
+            .lfe(Bind::bound(&mut *l))
+            .show(ui);
+        if out.center.is_some() {
+            cc.set(out.center);
+        }
+        if out.lfe.is_some() {
+            lc.set(out.lfe);
+        }
     });
     fixture.settle();
     for (label, text) in [("Center", "30"), ("LFE", "-12")] {

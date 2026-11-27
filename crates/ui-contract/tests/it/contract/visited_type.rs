@@ -108,23 +108,36 @@ impl Component for VerticalHandle<'_> {
     type Style = PlainStyle;
     type Output = craft_ui::contract::EditResponse<f32>;
 
-    fn style(_: &StyleCx<'_>, _: VerticalHandleStyleKey) -> PlainStyle { PlainStyle::default() }
-    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 { Vec2::splat(80.0) }
-    fn sense(&self) -> craft_behavior::Sense { craft_behavior::Sense::empty() }
-    fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, f32>> { Some(self.value.reborrow()) }
+    fn style(_: &StyleCx<'_>, _: VerticalHandleStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(80.0)
+    }
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+    fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, f32>> {
+        Some(self.value.reborrow())
+    }
     fn parts(&mut self, rect: egui::Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
         cx.part(VERTICAL, rect).sense(craft_behavior::Sense::DRAG).pointer_only("the vertical drive edits the value");
     }
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         use craft_ui::contract::{Edit as _, Pointer as _};
         match cx.part(VERTICAL).press.phase {
-            craft_behavior::PressPhase::DragStart { start, pos, .. } => { cx.begin(); cx.propose(pos.y - start.origin.y); }
+            craft_behavior::PressPhase::DragStart { start, pos, .. } => {
+                cx.begin();
+                cx.propose(pos.y - start.origin.y);
+            }
             craft_behavior::PressPhase::Drag { start, pos, .. } => cx.propose(pos.y - start.origin.y),
             craft_behavior::PressPhase::Release { .. } if cx.gesture().is_some() => cx.commit(),
             _ => {}
         }
     }
-    fn finish(self, cx: Cx<'_, Self>) -> Self::Output { cx.edit_response() }
+    fn finish(self, cx: Cx<'_, Self>) -> Self::Output {
+        cx.edit_response()
+    }
 }
 
 fn vertical_story(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -134,7 +147,9 @@ fn vertical_story(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn register_vertical(registry: &mut craft_ui::testing::Registry) {
     use craft_ui::testing::{Drive, Grip};
     registry.add_story(StoryRegistration::new(
-        VISITOR, "craft_ui_visitor", std::any::type_name::<VerticalHandle<'static>>,
+        VISITOR,
+        "craft_ui_visitor",
+        std::any::type_name::<VerticalHandle<'static>>,
         <VerticalHandle<'static> as craft_ui::testing::Registered>::registration,
         Story::new("vertical_story", vertical_story).drive(Drive::Drag(Grip::new(VERTICAL).toward(Vec2::Y))),
     ));
@@ -143,8 +158,8 @@ fn register_vertical(registry: &mut craft_ui::testing::Registry) {
 #[trial]
 fn pointer_hit_area_probe_uses_the_vertical_handle_drive() {
     let registry = craft_ui::testing::Registry::of(&[register_vertical]);
-    let trials = craft_ui::testing::suite::trials(VISITOR, &registry)
-        .into_iter().filter(|trial| trial.name().ends_with("::drives")).collect::<Vec<_>>();
+    let trials =
+        craft_ui::testing::suite::trials(VISITOR, &registry).into_iter().filter(|trial| trial.name().ends_with("::drives")).collect::<Vec<_>>();
     assert!(!trials.is_empty());
     let arguments = libtest_mimic::Arguments { test_threads: Some(1), quiet: true, ..libtest_mimic::Arguments::default() };
     let conclusion = libtest_mimic::run(&arguments, trials);

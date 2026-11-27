@@ -518,9 +518,25 @@ impl Places {
             _ => {}
         }
         if rtl {
-            for area in [&mut places.twirl, &mut places.gate, &mut places.icon, &mut places.stopwatch, &mut places.name, &mut places.value, &mut places.trailing, &mut places.reset, &mut places.graphs, &mut places.previous, &mut places.add, &mut places.next] {
+            for area in [
+                &mut places.twirl,
+                &mut places.gate,
+                &mut places.icon,
+                &mut places.stopwatch,
+                &mut places.name,
+                &mut places.value,
+                &mut places.trailing,
+                &mut places.reset,
+                &mut places.graphs,
+                &mut places.previous,
+                &mut places.add,
+                &mut places.next,
+            ] {
                 if let Some(rect) = area {
-                    *rect = Rect::from_min_max(pos2(list.left() + list.right() - rect.right(), rect.top()), pos2(list.left() + list.right() - rect.left(), rect.bottom()));
+                    *rect = Rect::from_min_max(
+                        pos2(list.left() + list.right() - rect.right(), rect.top()),
+                        pos2(list.left() + list.right() - rect.left(), rect.bottom()),
+                    );
                 }
             }
         }

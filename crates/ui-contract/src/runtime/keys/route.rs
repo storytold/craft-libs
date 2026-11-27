@@ -766,7 +766,11 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         // A chord that a scoped command of the focused chain binds (Cmd+Enter of a panel's Load as Selection) is that
         // command's, not the stop's activation.
         Some(Intent::SubmitForce) if press.key == Key::Enter && (stop.role.space || stop.part.is_some()) && stop.keys.activate.enter() => {
-            if commands::binds_scoped(ctx, &chord) { PressRoute::Free } else { PressRoute::Activate }
+            if commands::binds_scoped(ctx, &chord) {
+                PressRoute::Free
+            } else {
+                PressRoute::Activate
+            }
         }
         Some(Intent::Close) => match driven {
             Some(Driven { layer: Some(layer), .. }) => PressRoute::Close(layer),

@@ -137,7 +137,9 @@ fn a_focused_group_part_activates_on_plain_and_modified_enter() {
     let (mut fixture, seen) = pair();
     for _ in 0..4 {
         fixture.key(Key::Tab, Modifiers::NONE);
-        if fixture.focused_stop().is_some_and(|(_, part)| part == Some(HEAD.into())) { break; }
+        if fixture.focused_stop().is_some_and(|(_, part)| part == Some(HEAD.into())) {
+            break;
+        }
     }
     let focused = fixture.focused_stop().expect("a part is focused");
     assert_eq!(focused.1, Some(HEAD.into()), "Tab enters the header part");

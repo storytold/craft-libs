@@ -326,7 +326,13 @@ fn density_share(density: f32) -> f32 {
     DENSITY_FLOOR + (1.0 - DENSITY_FLOOR) * density.sqrt()
 }
 
-fn paint_label(painter: &craft_ui::primitives::ContentPainterCx<'_>, bounds: Rect, at: Pos2, text: &craft_ui::primitives::TextLayout, color: Color32) {
+fn paint_label(
+    painter: &craft_ui::primitives::ContentPainterCx<'_>,
+    bounds: Rect,
+    at: Pos2,
+    text: &craft_ui::primitives::TextLayout,
+    color: Color32,
+) {
     let size = text.size();
     if size.x <= bounds.width() && size.y <= bounds.height() {
         let at = egui::pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));

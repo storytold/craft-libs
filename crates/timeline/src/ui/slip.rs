@@ -205,7 +205,13 @@ impl Component for SlipMonitor<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (slots, bar) = self.rects(cx.rect, cx.style.line);
         let words = cx.words::<SlipWords>();
-        let captions = self.frames.iter().filter(|frame| frame.frame.is_none()).map(|frame| frame.placeholder.as_ref().unwrap_or(&words.gap).as_str()).collect::<Vec<_>>().join(", ");
+        let captions = self
+            .frames
+            .iter()
+            .filter(|frame| frame.frame.is_none())
+            .map(|frame| frame.placeholder.as_ref().unwrap_or(&words.gap).as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         if !captions.is_empty() {
             access.description(captions);
         }

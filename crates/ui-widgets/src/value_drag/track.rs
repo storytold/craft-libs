@@ -165,11 +165,17 @@ impl Marks {
 
     /// Whether any measured label spans overlap along the track.
     pub fn overlaps(&self, scale: &Scale, along: Along, whole: Rect) -> bool {
-        let mut spans: Vec<(f32, f32)> = self.shaped.iter().filter(|(value, _, _)| (scale.min..=scale.max).contains(value)).map(|(value, _, size)| {
-            let (start, end, extent) = if along.axis == Axis::X { (whole.left(), whole.right(), size.x) } else { (whole.top(), whole.bottom(), size.y) };
-            let at = (along.at(scale.position(*value)) - extent / 2.0).clamp(start, (end - extent).max(start));
-            (at, at + extent)
-        }).collect();
+        let mut spans: Vec<(f32, f32)> = self
+            .shaped
+            .iter()
+            .filter(|(value, _, _)| (scale.min..=scale.max).contains(value))
+            .map(|(value, _, size)| {
+                let (start, end, extent) =
+                    if along.axis == Axis::X { (whole.left(), whole.right(), size.x) } else { (whole.top(), whole.bottom(), size.y) };
+                let at = (along.at(scale.position(*value)) - extent / 2.0).clamp(start, (end - extent).max(start));
+                (at, at + extent)
+            })
+            .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         spans.windows(2).any(|pair| pair[0].1 > pair[1].0)
     }

@@ -84,7 +84,8 @@ impl<'a> SurroundPanner<'a> {
                 });
                 let lfe = lfe.as_mut().and_then(|bind| {
                     Text::new("LFE").show(ui);
-                    NumberField::named("LFE", bind.reborrowed()).floor_text("−∞")
+                    NumberField::named("LFE", bind.reborrowed())
+                        .floor_text("−∞")
                         .range(self.lfe_range.clone())
                         .unit("dB")
                         .look(FieldLook::Inline)

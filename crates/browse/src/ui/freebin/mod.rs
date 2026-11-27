@@ -393,11 +393,8 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
         let response = cx.collection_response();
         let carried = self.carried(&selection, lead);
         let lead_key = lead.and_then(|index| self.slots.borrow().get(index).map(|slot| slot.key.clone()));
-        let grabbed = lead_key
-            .as_ref()
-            .and_then(|lead| carried.iter().find(|slot| slot.key == *lead))
-            .or(carried.first())
-            .map_or(Vec2::ZERO, |slot| slot.pos);
+        let grabbed =
+            lead_key.as_ref().and_then(|lead| carried.iter().find(|slot| slot.key == *lead)).or(carried.first()).map_or(Vec2::ZERO, |slot| slot.pos);
         let live = |raw: Vec2| FreeBinMove { keys: carried.iter().map(|slot| slot.key.clone()).collect(), by: self.displacement(grabbed, raw, rtl) };
         let mut moving = self.moving.clone();
         let mut moved = Vec::new();

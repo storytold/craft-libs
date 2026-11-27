@@ -328,7 +328,9 @@ impl<'a> TransitionSpans<'a> {
                 (OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
                 (CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
             ] {
-                if !area.intersect(row).is_positive() { continue; }
+                if !area.intersect(row).is_positive() {
+                    continue;
+                }
                 let node = access.node(self.part(part, info.id), Role::BUTTON);
                 node.name = Name::Text(info.name.as_str().to_owned());
                 if let Some(key) = panel_key {

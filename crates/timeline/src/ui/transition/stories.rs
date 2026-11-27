@@ -31,7 +31,12 @@ fn clip(id: u64, name: &'static str, start: f64, end: f64) -> ClipInfo<'static> 
 fn lane(ui: &mut Ui, data: &mut StoryData, ends: TransitionEnds, short: bool) -> StoryOutput {
     let initial = if short { TimeRange::from_bounds(seconds(4.9), seconds(5.1)) } else { TimeRange::from_bounds(seconds(4.0), seconds(6.0)) };
     let (view, playhead, span, cut) = data.value("timeline", (TimeView::new(Tick::ZERO, 40.0), seconds(5.0), initial, seconds(5.0)));
-    let transition = TransitionInfo::new(1, *span, *cut).reach(TimeRange::from_bounds(seconds(2.0), seconds(8.0))).roll(TimeRange::from_bounds(seconds(4.0), seconds(6.0))).name("Dissolve").selected(true).ends(ends);
+    let transition = TransitionInfo::new(1, *span, *cut)
+        .reach(TimeRange::from_bounds(seconds(2.0), seconds(8.0)))
+        .roll(TimeRange::from_bounds(seconds(4.0), seconds(6.0)))
+        .name("Dissolve")
+        .selected(true)
+        .ends(ends);
     let a = clip(1, "Outgoing", 1.0, 5.0);
     let b = clip(2, "Incoming", 5.0, 9.0);
     let output = TimelineView::new("Timeline", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))

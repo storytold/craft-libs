@@ -191,7 +191,9 @@ impl Component for BalanceWheel<'_> {
             cx.set(value);
         }
         while let Some(request) = cx.intents().take_access() {
-            if request.target != Some(WELL.into()) || running { continue; }
+            if request.target != Some(WELL.into()) || running {
+                continue;
+            }
             let step = match request.action {
                 AccessAction::Increment => 0.01,
                 AccessAction::Decrement => -0.01,
