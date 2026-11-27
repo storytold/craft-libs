@@ -45,7 +45,7 @@ fn a_status_card_takes_no_pointer_and_no_focus() {
     rerun.set(true);
     frames.frame(vec![press(at)], &mut show);
     frames.frame(vec![release(at)], &mut show);
-    assert_eq!(below.borrow().presses, 1, "the press reaches the control once across both passes");
+    assert_eq!(below.borrow().activations, 1, "the click reaches the control once across both passes");
     let outside = Pos2::new(700.0, 500.0);
     frames.frame(vec![moved(outside)], &mut show);
     frames.frame(vec![press(outside)], &mut show);
@@ -55,4 +55,35 @@ fn a_status_card_takes_no_pointer_and_no_focus() {
         frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
         assert!(!content.borrow().id.is_some_and(|id| is_focused(&frames.ctx, id)), "Tab does not enter the status layer");
     }
+}
+
+#[trial]
+fn a_passive_overlay_keeps_its_button_accessible_and_passes_the_click_through() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ContainerProps, Mount, ShowContainer as _, clicked};
+    use craft_ui::testing::Fixture;
+    use craft_ui_test_kit::body::Slab;
+    use std::rc::Rc;
+
+    let under = Rc::new(Cell::new(0));
+    let action = Rc::new(Cell::new(0));
+    let (under_seen, action_seen) = (under.clone(), action.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if clicked(&Button::new("Under").show_at(ui, BODY)) {
+            under_seen.set(under_seen.get() + 1);
+        }
+        let props = ContainerProps::new().mount(Mount::Layer(status()));
+        Slab::new(props).id_salt("passive").show(ui, |ui, _| {
+            if clicked(&Button::new("Status action").automation_key("status.action").show(ui)) {
+                action_seen.set(action_seen.get() + 1);
+            }
+        });
+    });
+    fixture.settle();
+    let node = fixture.tree().find_key("status.action");
+    assert_eq!(node.len(), 1, "the status action stays in the access tree");
+    let button = fixture.target(node[0]).expect("the action has bounds");
+    fixture.click(&button).settle();
+    assert_eq!(under.get(), 1, "the click reaches the control under the status");
+    assert_eq!(action.get(), 0, "the passive action takes no click");
 }

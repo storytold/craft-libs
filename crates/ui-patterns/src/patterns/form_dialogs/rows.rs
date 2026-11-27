@@ -908,7 +908,7 @@ impl<'p> Pass<'p> {
                 }
             }
             let shown = slider.show(ui);
-            let value = shown.value().cloned();
+            let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| Some(rounded(v, places)));
             self.alert(shown.out_of_range);

@@ -25,17 +25,22 @@ const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", Control
 /// Accent ink on a ghost face, with and without an icon.
 #[story(Button<'static>, covers = [], drive = Drive::Never)]
 fn button_ghost_accent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    for enabled in [true, false] {
-        for icon in [false, true] {
-            let mut button =
-                Button::new("Hear this voice").variant(Variant::look(Emphasis::Ghost, Tone::Accent)).enabled(enabled).id_salt((enabled, icon));
-            if icon {
-                button = button.icon(IconId::new("play"));
+    Stack::new()
+        .show(ui, |ui, _| {
+            for enabled in [true, false] {
+                for icon in [false, true] {
+                    let mut button = Button::new("Hear this voice")
+                        .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+                        .enabled(enabled)
+                        .id_salt((enabled, icon));
+                    if icon {
+                        button = button.icon(IconId::new("play"));
+                    }
+                    button.show(ui);
+                }
             }
-            button.show(ui);
-        }
-    }
-    StoryOutput::default()
+        })
+        .into()
 }
 
 /// Drag-only source controls, including an unavailable source.

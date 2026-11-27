@@ -151,6 +151,7 @@ pub struct ThumbSpan {
 
 /// An end of a [`ThumbSpan`]: a thumb, or an end of the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpanEnd {
     /// The thumb at this index.
     Thumb(usize),

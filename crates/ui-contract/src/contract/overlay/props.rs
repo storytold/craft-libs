@@ -159,6 +159,8 @@ pub struct Overlay {
     pub continue_move: Option<Vec2>,
     /// What the layer is for; a progress window is left out of `any_open`.
     pub role: LayerRole,
+    /// The layer's descendants do not take pointer input.
+    pub(super) passive_input: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -199,6 +201,7 @@ impl Overlay {
             moved_by_app: false,
             continue_move: None,
             role: LayerRole::default(),
+            passive_input: false,
             full_window: false,
         }
     }
@@ -349,6 +352,7 @@ impl Overlay {
         let place = Place::anchored(Anchor::Corner(body, edge), side, align);
         let mut overlay = Overlay::base(Rank::Toast, place, OverlayFit::ContentCapped(NOTE_SHARE), OwnerClass::PassivePopup, FocusPolicy::NONE);
         overlay.dismiss = Dismiss::new().outside(Outside::Keep);
+        overlay.passive_input = true;
         overlay
     }
 

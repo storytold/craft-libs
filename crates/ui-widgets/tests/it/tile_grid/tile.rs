@@ -35,7 +35,12 @@ fn a_status_tip_shows_on_hover() {
             fixture.texts().iter().find(|run| run.text == "Missing media").map_or(tile.center(), |run| run.rect.center())
         };
         if expected != "Missing media" {
-            let node = fixture.by_label("Asset").expect("tile").node;
+            let node = fixture
+                .by_role(craft_ui::contract::Role::LIST_ITEM)
+                .into_iter()
+                .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.starts_with("Asset")))
+                .expect("tile")
+                .node;
             assert!(fixture.tree().description_of(node).is_some_and(|description| description.contains(expected)));
         }
         let before = fixture.texts().iter().filter(|run| run.text == expected && !run.elided).count();

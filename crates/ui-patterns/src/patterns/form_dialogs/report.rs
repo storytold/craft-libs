@@ -126,6 +126,9 @@ pub struct ReportDialog<'a> {
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
+    /// Gives the dialog node the automation key `key`; its OK and Copy buttons take `<key>.ok` and `<key>.copy`. Without
+    /// a key nothing is keyed.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
@@ -133,13 +136,6 @@ impl<'a> ReportDialog<'a> {
     /// A report titled `title` with one `summary` line and the `notes`.
     pub fn new(title: impl Into<Label>, summary: impl Into<Label>, notes: Vec<ReportNote>) -> Self {
         ReportDialog { title: title.into(), summary: summary.into(), notes, lines: Vec::new(), groups: Vec::new(), open: None, automation_key: None }
-    }
-
-    /// Gives the dialog node the automation key `key`; its OK and Copy buttons take `<key>.ok` and `<key>.copy`. Without
-    /// a key nothing is keyed.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
     }
 
     /// The notes as the Copy button hands them back, one per line with the tone's word first (a note with a detail

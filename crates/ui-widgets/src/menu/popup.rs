@@ -237,7 +237,10 @@ pub struct Menu<'a> {
     step: Option<MenuStep>,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
-    /// The key the rows are keyed under when the menu's own node carries none ([`Menu::rows_key`]).
+    /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
+    /// whose own node takes none: the dock's group menu keys its rows under the panel-menu button's key. A menu with
+    /// an `automation_key` keys its rows under that key instead.
+    #[prop(optional)]
     rows_key: Option<Arc<str>>,
 }
 
@@ -276,15 +279,6 @@ impl<'a> Menu<'a> {
             rows_key: None,
         }
         .label(label)
-    }
-
-    /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
-    /// whose own node takes none: the dock's group menu keys its rows under the panel-menu button's key. A menu with
-    /// an `automation_key` keys its rows under that key instead.
-    #[must_use]
-    pub fn rows_key(mut self, key: Option<Arc<str>>) -> Self {
-        self.rows_key = key;
-        self
     }
 
     /// Marks the menu as a value menu: every row is a radio item, whether or not an entry is checked, and the checked

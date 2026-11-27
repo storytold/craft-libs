@@ -426,7 +426,7 @@ impl StackDialog for MarkerDialog {
                     if clicked(&open)
                         && let Some(url) = address
                     {
-                        request_open(ui.ctx(), OpenRequest::Url { url, new_tab: true });
+                        request_open(ui.ctx(), OpenRequest::url(url, true));
                     }
                 }
                 Field::new(words.color.clone()).show(ui, |ui, _| {

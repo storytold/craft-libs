@@ -993,7 +993,8 @@ pub(crate) mod memo_tests {
             let plain = (width("11:11", false), width("88:08", false));
             let tabular = (width("11:11", true), width("88:08", true));
             assert!(plain.0 < plain.1, "the interface face has proportional digits: {plain:?}");
-            assert!((tabular.0 - tabular.1).abs() < 0.01, "tabular digits have equal advances: {tabular:?}");
+            let tolerance = f32::EPSILON * tabular.0.max(tabular.1).max(1.0);
+            assert!((tabular.0 - tabular.1).abs() <= tolerance, "tabular digits have equal advances: {tabular:?}");
         });
     }
 

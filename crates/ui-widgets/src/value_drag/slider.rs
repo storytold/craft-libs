@@ -354,8 +354,14 @@ impl Component for Slider<'_> {
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, coordinate(start.origin)) };
+                    let next = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true));
                     *cx.memory::<Held>() = held;
                     cx.begin();
+                    if key == TRACK
+                        && let Some(next) = next
+                    {
+                        cx.propose(at(next));
+                    }
                 }
                 PressPhase::Drag { .. } => {
                     let held = cx.memory::<Held>().clone();

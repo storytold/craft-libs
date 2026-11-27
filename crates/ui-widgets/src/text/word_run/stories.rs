@@ -1,7 +1,7 @@
 //! Stories of `WordRun`.
 
 use super::{RunWord, WordRange, WordRun, WordState};
-use crate::contract::{Bind, Show as _, Validity};
+use crate::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use crate::runtime::env::Message;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -71,8 +71,12 @@ fn word_run_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         word.key += first.len();
     }
     let range = data.value("range", Some(WordRange { anchor: 1, end: 3 }));
-    WordRun::new("First line", &first, Bind::bound(&mut *range)).show(ui);
-    WordRun::new("Second line", &second, Bind::bound(range)).show(ui).into()
+    crate::layout_components::Stack::new()
+        .show(ui, |ui, _| {
+            WordRun::new("First line", &first, Bind::bound(&mut *range)).show(ui);
+            WordRun::new("Second line", &second, Bind::bound(range)).show(ui);
+        })
+        .into()
 }
 
 #[story(WordRun<'static, usize>, covers = [], drive = Drive::Never)]

@@ -120,6 +120,7 @@ pub struct Text {
     #[prop(quantity = "an accessible numeric value: a position or a count")]
     numeric: Option<f64>,
     /// The largest role the text grows to when offered a finite room (`grow_to`).
+    #[prop(name = "grow_to")]
     grow: Option<TypeRole>,
 }
 
@@ -155,14 +156,6 @@ pub fn grown_role(fit: impl Fn(TypeRole) -> Vec2, own: TypeRole, largest: TypeRo
 }
 
 impl Text {
-    /// Offered a finite room, the text takes the largest role between its own and `largest` whose line fits; chosen
-    /// from this pass's room only.
-    #[must_use]
-    pub fn grow_to(mut self, largest: TypeRole) -> Self {
-        self.grow = Some(largest);
-        self
-    }
-
     /// `text`, which is also its accessible name, in body type and the normal shade.
     pub fn new(text: impl Into<Label>) -> Self {
         Text {

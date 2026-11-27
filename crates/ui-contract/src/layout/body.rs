@@ -868,6 +868,7 @@ fn shrink_or_drop(
     let pick = |all: &[f32]| -> Vec<f32> { all.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(value, _)| *value).collect() };
     let shown: Vec<ShrinkUnit> = units.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(unit, _)| *unit).collect();
     let shown_first: Vec<bool> = first.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(first, _)| *first).collect();
+    let room = if drops { room } else { room.max(fixed + shown.iter().map(|unit| unit.least).sum::<f32>()) };
     let mut widths = shrink_in_turns(&shown, &pick(whole), &shown_first, fixed, room, order).into_iter();
     kept.iter()
         .zip(units)
@@ -882,8 +883,8 @@ fn shrink_or_drop(
 }
 
 /// `shrink_widths` in two turns: the units whose content is made to be cut (`first`) give what they can of the
-/// shortfall, and the others give only the rest. A row that does not fit even with every unit at its least keeps the
-/// natural widths, as `shrink_widths` does.
+/// shortfall, and the others give only the rest. A non-scrolling row that does not fit even with every unit at its
+/// least keeps the natural widths, as `shrink_widths` does.
 fn shrink_widths_in_turn(units: &[ShrinkUnit], first: &[bool], fixed: f32, room: f32, order: ShrinkOrder) -> Vec<f32> {
     let pick = |turn: bool| -> Vec<ShrinkUnit> { units.iter().zip(first).filter(|(_, first)| **first == turn).map(|(unit, _)| *unit).collect() };
     let (cut, rest) = (pick(true), pick(false));
@@ -905,8 +906,8 @@ fn shrink_widths_in_turn(units: &[ShrinkUnit], first: &[bool], fixed: f32, room:
 /// Runs `body`, the children of the unwrapped `Row` body `id`, in `ui`, the block they are placed in, with the row's
 /// shrink step: a row fits its room by narrowing its units, first by the room they hold beyond their content (a leaf's
 /// measure past its whole width), then by their content, never past the least each reports, evenly or, in a bar, from
-/// its end, and a row that cannot fit even at its units' leasts keeps their natural widths, except that a row whose
-/// body does not scroll first drops its units made to be cut, from the end (`shrink_or_drop`). A unit is a leaf that
+/// its end. A scrolling row narrows its units to their leasts before scrolling; a non-scrolling row that cannot fit
+/// at its units' leasts first drops units made to be cut, from the end, then keeps natural widths (`shrink_or_drop`). A unit is a leaf that
 /// can shrink (elidable text, fields, selects), whose least is its `Proposal::Min`, or a body that does not fill the
 /// row (a captioned field, a nested row), whose least is what its content takes unbounded with every leaf at its least.
 ///

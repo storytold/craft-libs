@@ -1679,14 +1679,26 @@ fn dropped_window_input_leaves_a_hosted_window_only_injected_input() {
         assert!(seen.get().primary, "{policy:?}: the injected click reaches the window: {:?}", seen.get());
 
         let equivalent = Cell::new(false);
+        let copy = craft_behavior::Intent::Edit(craft_behavior::EditCommand::Copy);
+        let field = craft_ui::testing::focus::named_id("window_input_field");
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                craft_ui::testing::focus::widget(ui, field);
+                craft_ui::testing::focus::register_stop(
+                    ui.ctx(),
+                    craft_ui::testing::focus::Stop::new(field, craft_ui::runtime::focus::KeyUse::of(craft_behavior::Input::Text)),
+                );
+                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(field));
+            });
+        }
         host.key_equivalent(ViewportId::ROOT, craft_ui::runtime::windows::KeyEquivalent::Copy);
         windows.frame(vec![], vec![], |ui| {
-            equivalent.set(ui.ctx().input(|input| input.events.iter().any(|event| matches!(event, Event::Copy))));
+            equivalent.set(craft_ui::runtime::keys::intents_of(ui.ctx(), Some(field), false).take(copy.clone()));
         });
         assert_eq!(equivalent.get(), live, "{policy:?}: native key equivalent");
         windows.window_input(WindowInput::Live);
         windows.frame(vec![], vec![], |ui| {
-            assert!(!ui.ctx().input(|input| input.events.iter().any(|event| matches!(event, Event::Copy))), "a dropped equivalent is not replayed");
+            assert!(!craft_ui::runtime::keys::intents_of(ui.ctx(), Some(field), false).take(copy.clone()), "a dropped equivalent is not replayed");
         });
         windows.window_input(policy);
 

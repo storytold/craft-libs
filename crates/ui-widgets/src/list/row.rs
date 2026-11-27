@@ -453,6 +453,7 @@ pub struct ListRow<'a> {
     /// A progress bar under the label, `fraction` full (clamped to 0..=1), in a line of its own below the detail. The
     /// row is one caption line taller than its detail makes it, so a list with fixed row heights adds one
     /// (`ListRow::row_height` counts the detail only). A screen reader reads the percentage in the row's description.
+    #[prop(into)]
     pub(super) progress: Option<RowProgress>,
     /// What a screen reader reads as the row's name when it differs from the drawn text.
     #[prop(into)]
@@ -488,6 +489,7 @@ pub struct ListRow<'a> {
     #[prop(boxed = "FnOnce(&ContentPainterCx, Rect) + 'a", name = "lead_painter")]
     pub(super) lead_paint: Option<LeadPaintFn<'a>>,
     /// The column in the leading slot.
+    #[prop(name = "lead_column")]
     pub(super) lead: Option<LeadColumn<'a>>,
     pub(super) label_field: Option<Hosted<'a>>,
     pub(super) label_chip: Option<(craft_theme::Srgba, Label)>,
@@ -977,25 +979,11 @@ impl<'a> ListRow<'a> {
         self.lead_column(LeadColumn::new(widest).text(text))
     }
 
-    /// `column` in the leading slot; the row is at least as tall as it.
-    #[must_use]
-    pub fn lead_column(mut self, column: LeadColumn<'a>) -> Self {
-        self.lead = Some(column);
-        self
-    }
-
     /// The label band shows `field` at the band's width; the row grows as the field wraps, and the label stays the
     /// accessible name. The row hands the field's output to `output` in the pass it is shown.
     #[must_use]
     pub fn label_field<C: Show + 'a>(mut self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.label_field = Some(Hosted { item: Some(Box::new(Hosting::new(field, output))), size: None });
-        self
-    }
-
-    /// A progress part under the detail line: a fraction or an unknown extent, in the default or a toned fill.
-    #[must_use]
-    pub fn progress(mut self, progress: impl Into<RowProgress>) -> Self {
-        self.progress = Some(progress.into());
         self
     }
 

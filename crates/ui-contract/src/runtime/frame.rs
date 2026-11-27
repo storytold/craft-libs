@@ -542,10 +542,14 @@ pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequ
     pass_state::with::<FrameState, _>(ctx, |state| state.output.opened.push(request));
 }
 
+#[derive(Default)]
+struct OpenFailures(Vec<(crate::runtime::open::OpenRequest, String)>);
+
 pub(crate) fn push_open_failure(ctx: &Context, request: crate::runtime::open::OpenRequest, error: String) {
-    pass_state::with::<FrameState, _>(ctx, |state| state.output.open_failures.push((request, error)));
+    crate::runtime::egui::memory::Service::<OpenFailures>::run(ctx, |failures| failures.0.push((request, error)));
 }
 
+#[cfg(feature = "testing")]
 pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenRequest> {
     pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output.opened))
 }
@@ -553,6 +557,7 @@ pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenReques
 /// Everything accumulated since the last call, across passes and discarded passes.
 pub fn take_output(ctx: &Context) -> FrameOutput {
     let mut output = pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output));
+    output.open_failures.extend(crate::runtime::egui::memory::Service::<OpenFailures>::run(ctx, |failures| std::mem::take(&mut failures.0)));
     output.fired = commands::take_fired(ctx);
     output.delivered = commands::take_delivered(ctx);
     output.dimmed = commands::take_dimmed(ctx);

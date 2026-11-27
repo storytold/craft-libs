@@ -247,11 +247,34 @@ pub(crate) fn apply(ctx: &Context, acts: Vec<Act>) {
     }
 }
 
+#[derive(Default)]
+struct PassiveStops(usize);
+
+impl crate::runtime::frame::Stored for PassiveStops {}
+
+/// Runs a passive layer without registering focus stops for its content.
+pub(crate) fn without_stops<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    crate::runtime::frame::PerViewport::<PassiveStops>::with(ctx, viewport, |state| state.0 += 1);
+    struct Restore<'a>(&'a Context, egui::ViewportId);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            crate::runtime::frame::PerViewport::<PassiveStops>::with(self.0, self.1, |state| state.0 -= 1);
+        }
+    }
+    let _restore = Restore(ctx, viewport);
+    run()
+}
+
 /// Registers a stop of the running pass in the innermost open scope, in registration order: after the app's own
 /// widgets drawn before it (`take_app_widgets`). The app's own widget `stop` names (`host_canvas`) takes the place of
 /// its stop as one of those widgets, if the pass took it already; focus the runtime gave that stop follows the canvas's
 /// keys from then on.
 pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    if crate::runtime::frame::PerViewport::<PassiveStops>::with(ctx, viewport, |state| state.0 > 0) {
+        return;
+    }
     take_app_widgets(ctx, Some(stop.root));
     let held = stop.host && egui_focus::has_focus(ctx, stop.root);
     let acts = with(ctx, |state| {

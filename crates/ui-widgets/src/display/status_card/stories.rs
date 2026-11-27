@@ -1,10 +1,10 @@
 //! Stories of `StatusCard`.
 
-use super::StatusCard;
+use super::{StatusCard, StatusHost};
 use crate::buttons::Button;
 use crate::contract::{Show as _, clicked};
 use crate::style::TypeRole;
-use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_theme::variant::Tone;
 use egui::{Align2, Ui};
 
@@ -25,4 +25,15 @@ fn status_card_countdown(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         StatusCard::new("3").tone(Tone::Bad).role(TypeRole::Display).show_over(ui, body, Align2::CENTER_TOP);
     }
     button.into()
+}
+
+fn open_status(fixture: &mut Fixture) {
+    if let Some(button) = fixture.by_label("Show countdown") {
+        fixture.click(&button);
+    }
+}
+
+#[story(StatusHost, covers = [Default], drive = Drive::Custom(open_status))]
+fn status_host(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    status_card_countdown(ui, data)
 }

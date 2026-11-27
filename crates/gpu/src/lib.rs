@@ -5,7 +5,7 @@
 //!
 //! With the `startup` feature, the GPU start-up choices per platform for apps on eframe's wgpu backend: which backends
 //! to try, the power preference, the DX12 shader compiler and, on Linux, which DRM device to render on. An app calls
-//! `configure` on the `WgpuSetupCreateNew` it hands to eframe. The [`startup`] module provides modes, a fallback
+//! `configure` on the `WgpuSetupCreateNew` it hands to eframe. The `startup` module provides modes, a fallback
 //! ladder and a probe for graphics start-up.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]

@@ -389,15 +389,25 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
 /// What [`EditWorkspacesDialog`] edits: the name in its name box, which is also the list's selection (the list picks
 /// the workspace the box names).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EditWorkspaces {
     /// The name box's text.
     pub name: String,
 }
 
+impl EditWorkspaces {
+    /// A name for the workspace name box.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
 /// An action the user ran in [`EditWorkspacesDialog`]; the host runs it on the workspace set.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EditWorkspacesAction {
     /// Rename the saved workspace `id` to `name`.
+    #[non_exhaustive]
     Rename {
         /// The id of the workspace.
         id: String,
@@ -408,6 +418,13 @@ pub enum EditWorkspacesAction {
     Delete(String),
     /// Restore the built-in workspace with this id, dropping its saved override.
     RestoreOriginal(String),
+}
+
+impl EditWorkspacesAction {
+    /// Renames a saved workspace.
+    pub fn rename(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self::Rename { id: id.into(), name: name.into() }
+    }
 }
 
 /// What [`EditWorkspacesDialog`] reports.

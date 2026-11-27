@@ -68,3 +68,27 @@ fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
         assert_eq!(Env::root_hit_reach(ui.ctx()), reach);
     });
 }
+
+#[craft_ui::testing::trial]
+fn a_media_unit_reads_only_its_own_spelling() {
+    use craft_behavior::quantity::is_unit_spelling;
+    use craft_i18n::{WordSet as _, Words};
+    use craft_ui::runtime::env::{PointSize, UnitKind, UnitWords, Units};
+    use std::sync::Arc;
+
+    let format = craft_i18n::Format::new(&craft_i18n::Region::default(), craft_i18n::Digits::default());
+    let units = Units::new(Arc::new(format), Arc::new(UnitWords::english()), Arc::new(Words::english()), PointSize::default());
+    let kinds = [(UnitKind::Seconds, "s"), (UnitKind::Frames, "fr"), (UnitKind::FramesPerSecond, "fps"), (UnitKind::Decibels, "dB")];
+    for (kind, spelling) in kinds {
+        let reader = units.reader(Some(kind));
+        assert!(is_unit_spelling(spelling));
+        assert_eq!(reader.read(&format!("12 {spelling}"), None), Ok(12.0));
+        assert_eq!(reader.read("12", None), Ok(12.0));
+        for other in ["s", "fr", "fps", "dB", "px", "in"] {
+            if other != spelling {
+                assert!(reader.read(&format!("12 {other}"), None).is_err());
+            }
+        }
+        assert!(kind.to_pixels(12.0, 100.0, 72.0, 72.0).is_none());
+    }
+}

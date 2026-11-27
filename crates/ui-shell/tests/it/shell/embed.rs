@@ -88,17 +88,17 @@ fn open_requests_from_two_passes_reach_the_output_once_in_order_and_a_measuring_
     frames.frame_without_input(Vec::new(), |ui| {
         let ctx = ui.ctx();
         let pass = ctx.current_pass_index();
-        open::request_open(ctx, OpenRequest::Url { url: pass.to_string(), new_tab: true });
+        open::request_open(ctx, OpenRequest::url(pass.to_string(), true));
         if pass == 0 {
             ctx.request_discard("exercise both passes");
         } else {
-            measure::run(ctx, || open::request_open(ctx, OpenRequest::Url { url: "measured".into(), new_tab: true }));
+            measure::run(ctx, || open::request_open(ctx, OpenRequest::url("measured", true)));
             effects = measure::take_effects(ctx);
             requests = runtime_frame::take_output(ctx).opened;
             assert!(runtime_frame::take_output(ctx).opened.is_empty());
         }
     });
-    assert_eq!(requests, [OpenRequest::Url { url: "0".into(), new_tab: true }, OpenRequest::Url { url: "1".into(), new_tab: true }]);
+    assert_eq!(requests, [OpenRequest::url("0", true), OpenRequest::url("1", true)]);
     assert!(effects.contains(&"open_url"));
 }
 
@@ -108,6 +108,11 @@ fn open_requests_from_two_passes_reach_the_output_once_in_order_and_a_measuring_
 fn a_reveal_of_a_missing_path_comes_back_in_open_failures() {
     let mut frames = Frames::uninstalled();
     embed::install(&frames.ctx, install_spec(), &UiFonts::new(&I18nScripts)).expect("a fresh context takes the runtime");
+    // Let the host consume egui's initial repaint requests before checking the worker's wake.
+    embed::before_input(&frames.ctx, |_| FrameInput::new(RootEnv::default()));
+    for _ in 0..3 {
+        frames.frame_without_input(Vec::new(), |_| {});
+    }
     let path = std::env::temp_dir().join(format!("craft-missing-reveal-{}", std::process::id())).join("missing");
     let request = OpenRequest::Reveal(path);
     let (wake, repaint) = std::sync::mpsc::channel();

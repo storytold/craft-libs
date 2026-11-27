@@ -581,6 +581,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed,
+            defer_plain: self.field_look == super::FieldLook::Inline,
             decimals: self.commit_decimals,
             mixed,
             positive_only: self.positive_only,
