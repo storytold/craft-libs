@@ -106,7 +106,7 @@ use crate::contract::{
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::Label;
 use crate::runtime::focus::{EditSet, KeyUse, NudgeMods};
 use crate::runtime::frame;
 use crate::runtime::lock_keys;
@@ -223,7 +223,7 @@ pub struct Canvas<'a> {
     /// Chords the canvas claims in addition to its own key policy while focused, through `KeyUse::with_claims`.
     /// An empty list leaves the existing policy unchanged.
     #[prop]
-    key_claims: &'a [craft_keymap::Chord],
+    key_claims: &'static [craft_keymap::Chord],
     /// The canvas registers one editor part of this purpose: the part's widget is the component's focus holder and the
     /// input-method owner, and keys arrive as editor input ([`ToolPass::editor_input`]); [`keys_to_body`](Self::keys_to_body)
     /// does not apply. The body reports its editor state through [`ToolPass::editor`].
@@ -302,6 +302,8 @@ struct Settled {
     shown: CanvasView,
     /// A zoom eases: `shown` is part way to `target`.
     easing: bool,
+    /// This pass applied a wheel, pinch or command zoom, independently of fitting or placement.
+    zoomed: bool,
     /// The keys the canvas leaves to its body.
     keys: BodyKeys,
     /// The wheel share the canvas took this pass, handed on to its body.
@@ -335,7 +337,7 @@ impl<'a> Canvas<'a> {
             ruler_output: None,
             keys_to_body: false,
             body_nudges: NudgeMods::NONE,
-            key_claims: Default::default(),
+            key_claims: &[],
             editor: None,
             inactive_edits: EditSet::NONE,
             editor_command_keys: false,
@@ -409,10 +411,10 @@ impl<'a> Canvas<'a> {
 
     /// Publishes the view commands' state for this canvas and applies the ones the app queued, then the ones routed to
     /// it, in order, to `view`: the view they ask for, and how the pass moves to it.
-    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion)> {
+    fn view_commands(&self, cx: &mut Cx<'_, Self>, view: Option<CanvasView>) -> Option<(CanvasView, CommandMotion, bool)> {
         self.props.command_scope?;
         let pixels_per_point = cx.env.scale().0;
-        let scheme = Env::of_root(&cx.core.ctx).view().get::<ZoomScheme>();
+        let scheme = cx.env.get::<ZoomScheme>();
         let target = view.zip(self.document);
         for command in ViewCommands::ALL {
             let enabled = target.is_some_and(|(view, document)| command.available(&view, &document, self.layer_bounds, pixels_per_point, &scheme));
@@ -439,7 +441,7 @@ impl<'a> Canvas<'a> {
         } else {
             CommandMotion::Keep
         };
-        (next != view).then_some((next, motion))
+        (next != view || zoomed).then_some((next, motion, zoomed))
     }
 
     /// The document's size, from the target the app gave.
@@ -456,7 +458,7 @@ impl<'a> Canvas<'a> {
         let mut motion = ViewMotion::take(&ctx, id);
         let pixels_per_point = cx.env.scale().0;
         let size = self.document_size().unwrap_or(Size::ZERO);
-        let scheme = Env::of_root(&ctx).view().get::<ZoomScheme>();
+        let scheme = cx.env.get::<ZoomScheme>();
         let mut view = given;
         let area = cx.content_rect;
         if area.width() > 0.0 && area.height() > 0.0 {
@@ -476,6 +478,7 @@ impl<'a> Canvas<'a> {
         // A press, a key move and a view command also drop the eased wheel zoom's owed part; its own zoom does not.
         let mut stop_zoom_ease = halt;
         let mut jumped = false;
+        let mut zoomed = false;
         let mut line_pan = Vec2::ZERO;
         // The screen point a wheel or pinch zoom of this pass kept still, before the clamp below can move the centre.
         let mut zoom_anchor = None;
@@ -487,11 +490,13 @@ impl<'a> Canvas<'a> {
             jumped |= read.jumped;
             zoom_anchor = read.zoom_anchor.or(zoom_anchor);
             halt |= read.zoomed;
+            zoomed |= read.zoomed;
         }
         let paid = pay_wheel_zoom(&ctx, &mut motion, &mut view, size, pixels_per_point, &scheme, now);
         jumped |= paid.jumped;
         zoom_anchor = paid.zoom_anchor.or(zoom_anchor);
         halt |= paid.zoomed;
+        zoomed |= paid.zoomed;
         // Every pass feeds the ease, the line pan or nothing, so owed motion keeps paying; the service takes the time
         // from its own clock, so a later pass of the same frame pays nothing.
         if self.navigation.eased_wheel && !halt {
@@ -572,7 +577,8 @@ impl<'a> Canvas<'a> {
             steer = Some(Steer::Stop);
         }
         let before = view;
-        if let Some((next, motion)) = self.view_commands(cx, Some(view)) {
+        if let Some((next, motion, command_zoomed)) = self.view_commands(cx, Some(view)) {
+            zoomed |= command_zoomed;
             // A view command's zoom keeps its own point (the centre), not the wheel's.
             if next.zoom != view.zoom {
                 zoom_anchor = None;
@@ -619,7 +625,7 @@ impl<'a> Canvas<'a> {
         let easing = motion.animation.running();
         let mark = motion.autoscroll.mark();
         motion.restore(&ctx, id);
-        Settled { target, shown, easing, keys, wheel, auto_scrolling, mark, swallowing, zoom_anchor }
+        Settled { target, shown, easing, zoomed, keys, wheel, auto_scrolling, mark, swallowing, zoom_anchor }
     }
 
     /// One pass's wheel on `view`: a pan the eased wheel pays out later, or a pan, zoom or turn applied now, and the
@@ -646,7 +652,7 @@ impl<'a> Canvas<'a> {
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
                     let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size), view.zoom);
-                    let scheme = Env::of_root(&cx.core.ctx).view().get::<ZoomScheme>();
+                    let scheme = cx.env.get::<ZoomScheme>();
                     read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme);
                     if view.zoom != zoom {
                         read.zoom_anchor = anchor;
@@ -831,7 +837,7 @@ impl<'a> Canvas<'a> {
         // A press that stopped an autoscroll is the autoscroll's until its release.
         let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
         let caps_lock = lock_keys::caps_lock(&cx.response.ctx);
-        let scheme = Env::of_root(&cx.response.ctx).view().get::<ZoomScheme>();
+        let scheme = cx.env.get::<ZoomScheme>();
         let space = self.space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme);
         ToolPass {
             id: cx.response.id,
@@ -996,13 +1002,14 @@ impl Component for Canvas<'_> {
     /// as editor input, where the canvas's own keys would leave the text unrouted and make the arrows the tool's
     /// nudges. It still marks its window as showing a document.
     fn keys(&self) -> KeyUse {
-        match self.editor {
+        let keys = match self.editor {
             Some(_) => {
                 let keys = KeyUse::of(Input::Editor).with_chrome_key(true).with_moves().with_inactive(self.inactive_edits);
                 if self.editor_command_keys { keys.with_command_keys() } else { keys }
             }
             None => Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges)),
-        }
+        };
+        keys.with_claims(self.key_claims)
     }
 
     fn sense(&self) -> Sense {
@@ -1108,7 +1115,7 @@ impl Component for Canvas<'_> {
         let autoscroll = self.settled.and_then(|settled| settled.mark);
         let auto_scrolling = self.settled.is_some_and(|settled| settled.auto_scrolling);
         CanvasOutput {
-            zoomed: Default::default(), // P3(canvas-w1): cv.F11
+            zoomed: self.settled.is_some_and(|settled| settled.zoomed),
             response: cx.response.clone(),
             press: pass.press,
             space: pass.space,

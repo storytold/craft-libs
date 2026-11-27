@@ -7,11 +7,12 @@ use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_keymap::Mods;
 use craft_ui::canvas::{
     Canvas, CanvasTool, HandTool, LayerBounds, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool, NavigationOptions, RotateViewTool,
-    ToolHost, ViewCommands, ViewTarget, ZoomTool, tool_pass,
+    ToolHost, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool, tool_pass,
 };
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, FirePhase, FireSource};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Event, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
@@ -181,6 +182,73 @@ fn view_commands_run_with_their_facts_and_are_disabled_without() {
             !command.apply(&mut view, &bare, None, ppp, &craft_behavior::ZoomScheme::PHOTOSHOP) && view == start,
             "{command:?} leaves the view without its fact"
         );
+    }
+}
+
+#[trial]
+fn edge_to_edge_fitting_fills_within_the_scoped_zoom_room_and_preserves_editor_fitting() {
+    let document = Size::new(120.0, 80.0);
+    let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 320.0));
+    for ppp in [1.0, 2.0] {
+        let mut fitted = Vec::new();
+        for (fit, ceiling, max) in [
+            (ViewFit::Editor, 1.0, 128.0),
+            (ViewFit::Editor, 16.0, 128.0),
+            (ViewFit::EdgeToEdge, 1.0, 128.0),
+            (ViewFit::EdgeToEdge, 1.0, 3.0),
+        ] {
+            let mut scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+            scheme.max = max;
+            let target = ViewTarget::new(document).fit_ceiling(ceiling);
+            let target = if fit == ViewFit::EdgeToEdge { target.fit(fit) } else { target };
+            let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+            let queue = Rc::new(RefCell::new(Vec::<ViewRequest>::new()));
+            let (shown, asked) = (Rc::clone(&view), Rc::clone(&queue));
+            let mut options = NavigationOptions::default();
+            options.animated_zoom = false;
+            let mut fixture = Fixture::new(move |ui| {
+                let requests = std::mem::take(&mut *asked.borrow_mut());
+                with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(scheme);
+                    },
+                    |ui| {
+                        let given = shown.get();
+                        let output = Canvas::new("Document")
+                            .document(target)
+                            .view(given)
+                            .navigation(options)
+                            .queued(&requests)
+                            .show_at(ui, room, |_, _| {})
+                            .output;
+                        shown.set(output.view.unwrap_or(given));
+                    },
+                );
+            });
+            fixture.ctx().set_pixels_per_point(ppp);
+            fixture.room(room.size()).settle();
+            let initial = view.get();
+            assert!(zoom::device(&initial, ppp) <= scheme.max_device(), "initial fitting stays inside the scope's ceiling");
+            let mut moved = initial;
+            moved.zoom *= 0.5;
+            moved.center += DocVec::new(10.0, -10.0);
+            view.set(moved);
+            queue.borrow_mut().push(ViewRequest::Command(ViewCommands::FitOnScreen));
+            fixture.frame(vec![]);
+            assert!(
+                (view.get().zoom - initial.zoom).abs() < 1e-6 && view.get().center == initial.center,
+                "Fit on Screen uses the initial-fit policy"
+            );
+            fitted.push(initial);
+        }
+        let [default, margin, edge, capped] = fitted.as_slice() else { panic!("four fit policies were exercised") };
+        let extent = |view: &CanvasView| view.extent(Rect::from_origin_size(Point::ZERO, document));
+        assert!(zoom::device(default, ppp) <= ViewTarget::new(document).fit_ceiling, "the default keeps the editor's magnification ceiling");
+        assert!(extent(margin).x < room.width() && extent(margin).y < room.height(), "an editor that permits magnification still leaves its margin");
+        assert!(edge.zoom > margin.zoom && edge.zoom > default.zoom, "edge-to-edge fitting uses the room beyond the editor margin and ceiling");
+        assert!((extent(edge) - room.size()).length() < 0.5, "a matching aspect fills both edges");
+        assert!(capped.zoom < edge.zoom, "the scoped ceiling limits edge-to-edge fitting");
     }
 }
 
