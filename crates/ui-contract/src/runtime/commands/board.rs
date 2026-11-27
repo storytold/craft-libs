@@ -1335,7 +1335,8 @@ fn push_app(board: &mut Board, fired: Fired) {
 #[cfg(feature = "testing")]
 pub(crate) fn story_commands(ctx: &Context, cursor: &mut Option<u64>) -> Vec<Fired> {
     with(ctx, |board| {
-        let commands = cursor.map_or_else(Vec::new, |after| board.story_commands.iter().filter(|(seq, _)| *seq > after).map(|(_, fired)| fired.clone()).collect());
+        let commands = cursor
+            .map_or_else(Vec::new, |after| board.story_commands.iter().filter(|(seq, _)| *seq > after).map(|(_, fired)| fired.clone()).collect());
         *cursor = Some(board.story_sequence);
         commands
     })

@@ -891,7 +891,6 @@ impl ListRow<'_> {
         }
     }
 
-
     /// Keeps the placed rect of each cell node for the access step: the label cell's is the label band, which spans
     /// the label column and the empty toggle columns beside it.
     fn record_cell_bounds(&mut self, placed: &Placed) {

@@ -757,7 +757,15 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
     /// Registers the group `group` (its component id) of the dock `dock`, shown on `layer` at `rect` with `active` as
     /// its shown panel and `members` as the keys of its panels: [`Self::panel_at`] answers from it, and
     /// `open_panel_menu` finds the group holding a panel in it.
-    pub(crate) fn register_group(ctx: &Context, dock: Id, group: Id, layer: crate::contract::overlay::LayerKey, rect: Rect, active: P, members: Vec<PanelKey>) {
+    pub(crate) fn register_group(
+        ctx: &Context,
+        dock: Id,
+        group: Id,
+        layer: crate::contract::overlay::LayerKey,
+        rect: Rect,
+        active: P,
+        members: Vec<PanelKey>,
+    ) {
         if !crate::runtime::measure::effect(ctx, "dock::register_group") {
             return;
         }

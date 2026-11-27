@@ -39,7 +39,10 @@ fn a_wrapping_label_column_leaves_room_for_each_controls_least_width() {
         let group = fixture.by_label("Group").expect("the group is shown").rect;
         assert!((wide.left() - dial.left()).abs() <= SLACK, "controls share the column edge: {wide:?} {dial:?}");
         assert!(dial.width() >= super::kit::SIZE.x - SLACK, "the wider control keeps its least width: {dial:?}");
-        assert!(wide.right() <= group.right() + SLACK && dial.right() <= group.right() + SLACK, "the group holds both controls: {group:?} {wide:?} {dial:?}");
+        assert!(
+            wide.right() <= group.right() + SLACK && dial.right() <= group.right() + SLACK,
+            "the group holds both controls: {group:?} {wide:?} {dial:?}"
+        );
         assert!(group.right() <= room + SLACK, "the group stays within the offered room: {group:?}");
     }
 }

@@ -57,7 +57,10 @@ fn a_shared_strip_row_narrows_strips_to_their_least_width_then_scrolls() {
     assert!(narrow[7].right() <= room, "eight strips fit before scrolling: {narrow:?}");
     drop(narrow);
     let switches: Vec<_> = ["M", "S", "R"].into_iter().map(|label| row.by_label(label).expect("a switch is accessible").rect).collect();
-    assert!(switches.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().intersects(pair[1].y_range())), "the switches remain side by side: {switches:?}");
+    assert!(
+        switches.windows(2).all(|pair| pair[0].right() <= pair[1].left() && pair[0].y_range().intersects(pair[1].y_range())),
+        "the switches remain side by side: {switches:?}"
+    );
     let (_cold, cold_rects, _) = row_fixture(8, room);
     let cold = cold_rects.borrow();
     assert!(cold.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "fresh strips do not overlap: {cold:?}");

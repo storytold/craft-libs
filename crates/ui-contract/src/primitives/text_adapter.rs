@@ -517,7 +517,7 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
         }
         state.preedit = None;
     }
- }
+}
 
 /// Runs the text widget for one pass.
 pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {

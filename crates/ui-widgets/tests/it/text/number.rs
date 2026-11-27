@@ -699,10 +699,13 @@ fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
     fixture.settle();
     let field = fixture.by_label("Size").expect("the inline field is accessible");
     let shapes = fixture.frame_shapes_with(vec![pointer::moved(field.center())]);
-    let text = shapes.iter().find_map(|shape| match shape {
-        Shape::Text(text) if text.galley.text().contains("10") => Some(text),
-        _ => None,
-    }).expect("the value is painted");
+    let text = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().contains("10") => Some(text),
+            _ => None,
+        })
+        .expect("the value is painted");
     let row = text.galley.rows.first().expect("the value has a row");
     let glyph = row.row.glyphs.first().expect("the value has glyphs");
     let font = &text.galley.job.sections.first().expect("the run has a format").format.font_id;
@@ -710,11 +713,17 @@ fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
     let baseline = text.pos.y + row.pos.y + glyph.pos.y;
     let bounds = text.galley.rect.translate(text.pos.to_vec2());
     assert!((bounds.bottom() - baseline - descent).abs() > 0.5, "the fixture separates the line bottom from the font descent");
-    let underline = shapes.iter().find_map(|shape| match shape {
-        Shape::LineSegment { points: [a, b], .. }
-            if (a.x - bounds.left()).abs() < 1.0 && (b.x - bounds.right()).abs() < 1.0 && (a.y - b.y).abs() < 0.5 => Some(a.y),
-        _ => None,
-    }).expect("hover paints the value underline");
+    let underline = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::LineSegment { points: [a, b], .. }
+                if (a.x - bounds.left()).abs() < 1.0 && (b.x - bounds.right()).abs() < 1.0 && (a.y - b.y).abs() < 0.5 =>
+            {
+                Some(a.y)
+            }
+            _ => None,
+        })
+        .expect("hover paints the value underline");
     assert!(descent > 0.0, "the face descends below its baseline");
     assert!((underline - baseline - descent).abs() < 0.5, "underline {underline}, baseline {baseline}, descent {descent}");
 }
