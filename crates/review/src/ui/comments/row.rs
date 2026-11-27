@@ -207,6 +207,9 @@ pub(crate) struct CommentRow<'r> {
     /// Picks the card's buttons: [`CardActions::Buttons`] shows production's balloon buttons on the selected card.
     #[prop(vis = "pub(crate)")]
     actions: CardActions,
+    /// Whether the containing panel offers the thread's checkmark; balloon rows keep their checkmark slot.
+    #[prop(vis = "pub(crate)")]
+    checkmark: bool,
     /// Limits each message's text to `rows` rows.
     #[prop(vis = "pub(crate)")]
     body_rows: Option<usize>,
@@ -241,6 +244,7 @@ impl<'r> CommentRow<'r> {
             submit_key: SubmitKey::default(),
             focus_edit: false,
             actions: CardActions::default(),
+            checkmark: true,
             body_rows: None,
             words: None,
             heights: [0.0; 2],
@@ -371,11 +375,11 @@ impl CommentRow<'_> {
             end -= h;
             sink.icon(square(Pos2::new(end, y), h), "lock", Tone::Muted);
         }
-        if self.lead && self.editable {
+        if self.checkmark && self.lead && self.editable {
             end -= h;
             let name = if thread.marked { &words.unmark } else { &words.mark };
             sink.button(Slot::Mark, square(Pos2::new(end, y), h), "check", name, thread.marked);
-        } else if thread.marked {
+        } else if self.checkmark && thread.marked {
             end -= h;
             sink.icon(square(Pos2::new(end, y), h), "check", Tone::Muted);
         }

@@ -128,6 +128,22 @@ fn a_colour_request_carries_the_rect_of_what_asked() {
     assert!(rect.intersects(well.rect), "at the well: {rect:?}, well {:?}", well.rect);
 }
 
+/// A second press on a colour marker requests that stop's picker once, anchored beneath that marker.
+#[trial]
+fn a_double_click_on_a_colour_stop_requests_its_colour() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let tag = rig.stops.borrow().color[1].tag;
+    rig.fixture.click(&marker).click(&marker).settle();
+    let seen = rig.seen.borrow();
+    let [(index, Some(rect))] = seen.requested.as_slice() else { panic!("one colour request at its marker: {:?}", seen.requested) };
+    let selected = seen.selected.expect("the double-clicked stop is selected");
+    assert_eq!(selected, StopRef::Color(*index), "the requested colour belongs to the selected stop");
+    assert_eq!(rig.stops.borrow().color[*index].tag, tag, "the requested stop is the one under the pointer");
+    assert!(rect.x_range().contains(marker.center().x), "the picker is anchored under the marker");
+    assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
+}
+
 #[trial]
 fn a_drag_past_a_neighbour_is_one_gesture_and_the_selection_follows_the_stop() {
     let mut rig = rig(three(), StopRules::default(), false);

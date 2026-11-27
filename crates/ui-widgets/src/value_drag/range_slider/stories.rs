@@ -1,6 +1,6 @@
 //! Stories of `RangeSlider`.
 
-use super::{LOWER, RangeSlider};
+use super::{LOWER, TRACK, RangeSlider, RangeSliderForm};
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::display::Progress;
 use crate::runtime::env::Message;
@@ -53,4 +53,29 @@ fn range_slider_ticks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(RangeSlider<'static>, covers = [], drive = Drive::Never)]
 fn range_slider_track_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     RangeSlider::new(data.bind("range", LEVEL), RANGE).track_face(TrackFace::new(Progress::new(1.0).label("Track"))).label("Hue").show(ui).into()
+}
+
+#[story(RangeSlider<'static>, covers = [], drive = Drive::Drag(Grip::new(TRACK)))]
+fn range_slider_span(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let disabled = *data.value("disabled", false);
+    RangeSlider::new(data.bind("span", (Mixed::Same(2.0), Mixed::Same(6.0))), 0.0..=10.0)
+        .form(RangeSliderForm::Span)
+        .step(0.25)
+        .min_span(0.5)
+        .series(9)
+        .readout("Start and end in seconds")
+        .label("Timing")
+        .enabled(!disabled)
+        .show(ui)
+        .into()
+}
+
+#[story(RangeSlider<'static>, covers = [], drive = Drive::Never)]
+fn range_slider_axis(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    RangeSlider::new(data.bind("axis", (Mixed::Same(0.0), Mixed::Same(10.0))), 0.0..=10.0)
+        .form(RangeSliderForm::Axis)
+        .marks_labelled([(0.0, "0"), (2.0, "2"), (4.0, "4"), (6.0, "6"), (8.0, "8"), (10.0, "10")])
+        .label("Seconds")
+        .show(ui)
+        .into()
 }

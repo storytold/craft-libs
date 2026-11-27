@@ -93,25 +93,27 @@ impl Intents {
     /// Takes the next move, whichever it is: for a component that acts on every move. A move taken is the component's,
     /// so the Page Up, Page Down, Home and End it takes never reach the scroll owner around it (a page view under a
     /// focused page part); a component that acts on some moves takes those with [`take_move_where`](Self::take_move_where)
-    /// and leaves the rest.
+    /// and leaves the rest. Untaken numeric Increment and Decrement requests become plain Forward and Back moves;
+    /// components that need the requested part take those access requests first.
     pub fn take_move(&mut self) -> Option<(NavMove, MoveMods)> {
         self.take_move_where(|_, _| true)
     }
 
-    /// Takes the next move that `wanted` accepts; the others stay for a later taker, or for the scroll owner around a
-    /// focused component when they scroll (9.2 rule 5).
+    /// Takes the next move that `wanted` accepts, including the numeric request fallback of [`take_move`](Self::take_move);
+    /// the others stay for a later taker, or for the scroll owner around a focused component when they scroll (9.2 rule 5).
     pub fn take_move_where(&mut self, wanted: impl Fn(NavMove, MoveMods) -> bool) -> Option<(NavMove, MoveMods)> {
-        let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Move(mv, mods) if wanted(*mv, *mods)))?;
-        self.items[at].1 = true;
-        match self.items[at].0 {
-            Intent::Move(mv, mods) => {
-                if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
-                    self.took_arrows.push(mv);
-                }
-                Some((mv, mods))
+        let (at, mv, mods) = self.items.iter().enumerate().find_map(|(at, (item, taken))| {
+            if *taken {
+                return None;
             }
-            _ => None,
+            let (mv, mods) = move_of(item)?;
+            wanted(mv, mods).then_some((at, mv, mods))
+        })?;
+        self.items[at].1 = true;
+        if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
+            self.took_arrows.push(mv);
         }
+        Some((mv, mods))
     }
 
     /// The arrow moves `take_move` took this pass: the run step checks that the component holds those keys.
@@ -243,6 +245,19 @@ impl Intents {
             Intent::Access(request) => Some(request.clone()),
             _ => None,
         }
+    }
+}
+
+/// Numeric requests retain their target until a component chooses default navigation.
+fn move_of(intent: &Intent) -> Option<(NavMove, MoveMods)> {
+    match intent {
+        Intent::Move(mv, mods) => Some((*mv, *mods)),
+        Intent::Access(request) => match request.action {
+            accesskit::Action::Increment => Some((NavMove::Forward, MoveMods::PLAIN)),
+            accesskit::Action::Decrement => Some((NavMove::Back, MoveMods::PLAIN)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
