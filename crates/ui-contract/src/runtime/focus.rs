@@ -895,6 +895,13 @@ pub(crate) fn take_request(ctx: &Context, id: Id, request: FocusRequest) {
     apply(ctx, acts);
 }
 
+/// Whether anything holds keyboard focus in the current viewport, including framework components,
+/// their hosted parts and foreign egui widgets. Reads the current focus without consuming an arrival.
+pub fn has_any(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Focus);
+    egui_focus::focused(ctx).is_some()
+}
+
 /// Whether focus is on the component `id` or on one of its parts (a canvas's editor part), from the focus record of
 /// the stop focus is on. An app asks it of a component it shows, such as whether its document canvas has focus.
 pub fn has(ctx: &Context, id: Id) -> bool {
