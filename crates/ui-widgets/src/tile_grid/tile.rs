@@ -246,6 +246,9 @@ pub struct TileStyle {
     /// The name.
     #[style(text)]
     name: TextLook,
+    /// The text face in the picture area.
+    #[style(text)]
+    glyph: TextLook,
     /// The name of an offline tile.
     #[style(text)]
     name_failed: TextLook,
@@ -466,6 +469,7 @@ pub struct Tile<'a> {
     /// A picture component shown as the tile's picture, for a face that is more than a painter.
     picture: Option<Picture<'a>>,
     icon: Option<IconSpec<'static>>,
+    glyph: Option<String>,
     badges: Vec<TileBadge>,
     marks: Vec<TileMark>,
     pills: Vec<TileBadge>,
@@ -478,9 +482,14 @@ pub struct Tile<'a> {
 
 impl<'a> Tile<'a> {
     /// Shows a text glyph in the resolved state ink; the last glyph, icon, picture or thumb setter wins.
-    pub fn glyph(self, text: impl Into<String>) -> Self {
-        let _ = (self, text);
-        todo!("dl.F9")
+    #[must_use]
+    pub fn glyph(mut self, text: impl Into<String>) -> Self {
+        self.glyph = Some(text.into());
+        self.aspect = ThumbAspect::SQUARE;
+        self.icon = None;
+        self.picture = None;
+        self.first = None;
+        self
     }
 
     /// A tile named `label`, which is its caption and its accessible name.
@@ -513,6 +522,7 @@ impl<'a> Tile<'a> {
             hidden: false,
             folder: false,
             icon: None,
+            glyph: None,
             renaming: false,
             check: None,
             action_place: TileActionPlace::Corner,
@@ -539,27 +549,30 @@ impl<'a> Tile<'a> {
         self.first = Some(Box::new(paint));
         self.picture = None;
         self.icon = None;
+        self.glyph = None;
         self
     }
 
     /// The tile's picture is `picture`, `aspect` times as wide as high, shown in the picture's rect as its own
-    /// component (a stored or off-frame image). The last of `thumb`, `picture` and `icon` called wins.
+    /// component (a stored or off-frame image). The last glyph, icon, picture or thumb setter wins.
     #[must_use]
     pub fn picture(mut self, aspect: ThumbAspect, picture: Picture<'a>) -> Self {
         self.aspect = aspect;
         self.picture = Some(picture);
         self.first = None;
         self.icon = None;
+        self.glyph = None;
         self
     }
 
     /// The picture area shows `icon` centred on the placeholder, in the style's face size and ink, in place of a
-    /// picture. The last of `thumb` and `icon` called wins.
+    /// picture. The last glyph, icon, picture or thumb setter wins.
     #[must_use]
     pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self {
         self.icon = Some(icon.into());
         self.first = None;
         self.picture = None;
+        self.glyph = None;
         self
     }
 
@@ -908,6 +921,7 @@ impl Component for Tile<'_> {
                 TextLook::new(TypeRole::Caption, ink(c(text.muted)))
             },
             name_failed: TextLook::new(if key.card { key.card_text.name_role() } else { TypeRole::Caption }, ink(cx.tone(Tone::Bad))),
+            glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
@@ -949,13 +963,13 @@ impl Component for Tile<'_> {
         let column = sizes.column(self.caption);
         // An icon tile's picture is its icon. Any other picture is a card of a grid at zoom 1: as wide as the thumbnail
         // side, with what the density adds around it. A narrower room shrinks the picture to fit.
-        let side = match (&self.icon, cx.proposal) {
-            (Some(_), _) if !self.card => {
+        let side = match (self.icon.is_some() || self.glyph.is_some(), cx.proposal) {
+            (true, _) if !self.card => {
                 let zoom = clean_zoom(self.icon_zoom, 1.0);
                 cx.style.face.side * zoom
             }
-            (Some(_) | None, Proposal::Min) => sizes.thumbs[0],
-            (Some(_) | None, _) => sizes.thumbs[1],
+            (_, Proposal::Min) => sizes.thumbs[0],
+            (_, _) => sizes.thumbs[1],
         };
         let width = cx.room.map_or(side + column, |room| room.min(side + column));
         Vec2::new(width, ((width - column).max(0.0) / ratio) + caption)
@@ -1135,8 +1149,9 @@ impl Component for Tile<'_> {
         };
         {
             let draw = ui.draw();
-            let face = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder"))));
-            if let Some(face) = face {
+            if let Some(glyph) = self.glyph.take() {
+                Self::paint_glyph(&draw, cx, picture, &glyph);
+            } else if let Some(face) = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder")))) {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
                 let max_side = picture.width().min(picture.height()).max(0.0);
@@ -1190,6 +1205,13 @@ impl Component for Tile<'_> {
 }
 
 impl Tile<'_> {
+    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str) {
+        let look = &cx.style.glyph;
+        let run = TextRun::new(glyph).role(look.role).color(cx.resolve(&look.color)).elide();
+        let layout = draw.layout(&run, area.width());
+        draw.galley(area.center() - layout.size() / 2.0, &layout);
+    }
+
     fn paint_summary_card(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, action: &str) {
         let style = cx.style;
         let picture = placed.picture;
@@ -1207,7 +1229,9 @@ impl Tile<'_> {
             let cell = flow.span(0.0, icon_side);
             Rect::from_min_size(cell.min, Vec2::splat(icon_side))
         };
-        if let Some(face) = self.icon.take() {
+        if let Some(glyph) = self.glyph.take() {
+            Self::paint_glyph(&draw, cx, icon, &glyph);
+        } else if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }
         let title = TextRun::new(cx.resolved.label).role(style.name.role).color(cx.resolve(&style.name.color)).elide();

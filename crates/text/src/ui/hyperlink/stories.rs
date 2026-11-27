@@ -1,6 +1,8 @@
 //! Stories of `HyperlinkDialog`.
 
 use super::{CurrentLink, HyperlinkDialog, HyperlinkParts, LinkPlace, LinkPlaceGroup};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Show as _, clicked};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -28,6 +30,17 @@ fn hyperlink_dialog_no_screen_tip(ui: &mut Ui, data: &mut StoryData) -> StoryOut
 
 /// The basic hyperlink parts retain the ScreenTip without Subject or Remove Link.
 #[story(HyperlinkDialog, covers = [], drive = Drive::Never)]
-fn hyperlink_basic(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("dl.F11")
+fn hyperlink_basic(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", false);
+    if clicked(&Button::new("Edit hyperlink…").show(ui)) {
+        *open = true;
+    }
+    hosted(ui, data, (), || {
+        HyperlinkDialog::new(
+            CurrentLink::One(super::Hyperlink::new(super::LinkTarget::email("reader@example.org", Some("Details".to_owned())))),
+            Some("Read more".to_owned()),
+        )
+        .place_groups(vec![LinkPlaceGroup::new("Slides", vec![LinkPlace::new("Introduction", 0), LinkPlace::new("Details", 0)])])
+        .parts(HyperlinkParts::Basic)
+    })
 }

@@ -29,3 +29,37 @@ fn a_grouped_place_answers_its_flat_index() {
     // Rows run Top, Headings, Intro, Method, Bookmarks, fig1, fig2; fig2 is the fourth place.
     assert_eq!(*answer.borrow(), Some(HyperlinkAnswer::set(Hyperlink::new(LinkTarget::Place(3)), None)));
 }
+
+/// OK preserves targets the dialog cannot edit until the user supplies a replacement address.
+#[trial]
+fn an_other_or_mixed_link_answers_keep_until_a_new_target() {
+    let address = "https://example.org/details";
+    for current in [CurrentLink::Other, CurrentLink::Mixed] {
+        for replacement in [None, Some(address)] {
+            let mut dialog = HyperlinkDialog::new(current.clone(), None);
+            let answer = Rc::new(RefCell::new(None));
+            let got = answer.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                if let Some(result) = dialog.show(ui).answer {
+                    *got.borrow_mut() = Some(result);
+                }
+                if ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("the trial reruns the pass");
+                }
+            });
+            fixture.idle(30);
+            if let Some(address) = replacement {
+                let field = fixture.by_label("Address:").expect("the address field");
+                fixture.click(&field).type_text(address).settle();
+            }
+            let ok = fixture.by_label("OK").expect("OK remains available for preserved links");
+            fixture.click(&ok).settle();
+            match replacement {
+                None => assert_eq!(*answer.borrow(), Some(HyperlinkAnswer::Keep)),
+                Some(address) => {
+                    assert_eq!(*answer.borrow(), Some(HyperlinkAnswer::set(Hyperlink::new(LinkTarget::Url(address.to_owned())), None)));
+                }
+            }
+        }
+    }
+}

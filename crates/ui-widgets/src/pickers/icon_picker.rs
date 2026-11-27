@@ -36,7 +36,7 @@ pub struct IconPickerItem<K> {
     /// Words the search also matches ("arrow", "direction").
     #[prop]
     pub keywords: Vec<String>,
-    /// The cell's icon; a cell without one shows the placeholder.
+    /// The cell's icon; a cell without an icon or glyph shows the placeholder.
     #[prop(into)]
     pub icon: Option<IconSpec<'static>>,
     /// The cell shows this text instead of an icon; search also matches the glyph.
@@ -47,13 +47,14 @@ pub struct IconPickerItem<K> {
 impl<K> IconPickerItem<K> {
     /// A cell that picks `key`, named `label`, found by no other words.
     pub fn new(key: K, label: impl Into<String>) -> Self {
-        // P3(dialogs-w2): dl.F9
-        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: Default::default() }
+        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: None }
     }
 
-    /// Whether the name or a keyword matches `matcher`.
+    /// Whether the name, glyph or a keyword matches `matcher`.
     fn matches(&self, matcher: &Matcher) -> bool {
-        matcher.score(&self.label).is_some() || self.keywords.iter().any(|word| matcher.score(word).is_some())
+        matcher.score(&self.label).is_some()
+            || self.glyph.as_ref().is_some_and(|glyph| matcher.score(glyph).is_some())
+            || self.keywords.iter().any(|word| matcher.score(word).is_some())
     }
 }
 
@@ -100,8 +101,8 @@ impl<K> Outcome for IconPickerOutput<K> {
 }
 
 /// A searchable grid of icons in named groups. The cell of the bound key is selected; a pick writes its key to the
-/// binding and is reported in `picked`. Each cell shows the icon of its item; the cell's name is its tooltip and
-/// accessible name, and the search matches it and its keywords.
+/// binding and is reported in `picked`. Each cell shows its item's glyph or icon; the cell's name is its tooltip and
+/// accessible name, and the search matches it, its glyph and its keywords.
 ///
 /// ```ignore
 /// let groups = [IconPickerGroup::new("Drawing", vec![IconPickerItem::new(Tool::Brush, "Brush").icon(IconId::new("brush"))])];
@@ -178,15 +179,20 @@ impl<K> ItemSource<usize> for Cells<'_, K> {}
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Option<K>>, groups: &'a [IconPickerGroup<K>]) -> Self {
-        // P3(dialogs-w2): dl.F10
-        IconPicker { label: label.into(), value, groups, group_display: IconPickerGroups::default(), empty: None, search: Default::default() }
+        IconPicker {
+            label: label.into(),
+            value,
+            groups,
+            group_display: IconPickerGroups::default(),
+            empty: None,
+            search: IconPickerSearch::default(),
+        }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        // P3(dialogs-w2): dl.F10
-        let IconPicker { label, mut value, groups, group_display, empty, search: _ } = self;
-        let shown = Stack::new().show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref())));
+        let IconPicker { label, mut value, groups, group_display, empty, search } = self;
+        let shown = Stack::new().show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search)));
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
     }
 
@@ -198,16 +204,21 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty): (IconPickerGroups, Option<&Label>),
+        (group_display, empty, search): (IconPickerGroups, Option<&Label>, IconPickerSearch),
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
         let grid_id = ui.scope_id().with("icons");
-        let search = TextField::search(words.icon_search.clone(), Bind::kept()).drives(grid_id).show(ui);
-        let search_changed = !search.events.is_empty();
-        let query = match &search.shown {
-            Some(Mixed::Same(shown)) => shown.trim().to_owned(),
-            _ => String::new(),
+        let (query, search_changed) = match search {
+            IconPickerSearch::Field => {
+                let field = TextField::search(words.icon_search.clone(), Bind::kept()).drives(grid_id).show(ui);
+                let query = match &field.shown {
+                    Some(Mixed::Same(shown)) => shown.trim().to_owned(),
+                    _ => String::new(),
+                };
+                (query, !field.events.is_empty())
+            }
+            IconPickerSearch::None => (String::new(), false),
         };
         let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
 
@@ -279,9 +290,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             .show_items(ui, &source, &mut |at, _| {
                 let item = source.items[*at];
                 let tile = Tile::new(item.label.clone());
-                match &item.icon {
-                    Some(icon) => tile.icon(icon.clone()),
-                    None => tile,
+                match (&item.glyph, &item.icon) {
+                    (Some(glyph), _) => tile.glyph(glyph.clone()),
+                    (None, Some(icon)) => tile.icon(icon.clone()),
+                    (None, None) => tile,
                 }
             });
         for event in &grid.events {
