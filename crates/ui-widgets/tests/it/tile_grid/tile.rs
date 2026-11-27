@@ -412,3 +412,57 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
         assert!(tile.contains_rect(detail), "the detail is inside the card: {detail:?} in {tile:?}");
     }
 }
+
+/// Rich item content stays out of the grid until the pointer rests long enough to open its tooltip layer.
+#[trial]
+fn an_items_painted_tip_shows_after_the_pointer_rests_on_it() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::display::Text;
+    use craft_ui::runtime::env::Label;
+    use craft_ui::runtime::overlay::{self, OpenFilter};
+    use craft_ui::testing::{Fixture, pointer};
+    use craft_ui::tile_grid::TileGrid;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let detail = Label::from("A painted preview with document details");
+    let content = detail.clone();
+    let layer = Rc::new(Cell::new(None::<egui::LayerId>));
+    let painted_on = layer.clone();
+    let twice = Rc::new(Cell::new(false));
+    let discard = twice.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0u64];
+        let source = keyed(&keys, |key: &u64| *key);
+        TileGrid::new("Documents").show_items(ui, &source, &mut |_, cx| {
+            let detail = content.clone();
+            let painted_on = painted_on.clone();
+            cx.tip(move |ui| {
+                painted_on.set(Some(ui.layer_id()));
+                Text::new(detail).show(ui);
+            });
+            Tile::new("Preview")
+        });
+        if discard.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a rich item tooltip must also paint on the input-free second pass");
+        }
+    });
+    fixture.settle();
+    let tile = fixture.by_label("Preview").expect("the grid shows its tile");
+    fixture.frame(vec![pointer::moved(tile.center())]);
+    assert!(!overlay::any_open(fixture.ctx(), OpenFilter::Any), "moving onto the tile does not open its tooltip");
+    assert!(!fixture.texts().iter().any(|run| run.text == detail.as_str()), "the rich content is hidden before the delay");
+    // Each frame advances 1/60 s; half the delay leaves room for the settling frames too.
+    fixture.advance(DELAY / 2.0).settle();
+    assert!(!overlay::any_open(fixture.ctx(), OpenFilter::Any), "the tooltip stays hidden while the rest is too short");
+    assert!(!fixture.texts().iter().any(|run| run.text == detail.as_str()), "the rich content does not paint early");
+    twice.set(true);
+    fixture.advance(DELAY).settle();
+    twice.set(false);
+    assert!(overlay::any_open(fixture.ctx(), OpenFilter::Any), "the rest opens the rich content's layer");
+    let painted = fixture.texts().iter().find(|run| run.text == detail.as_str()).expect("the tooltip paints the ItemCx::tip content");
+    assert_eq!(layer.get().map(|layer| layer.order), Some(egui::Order::Tooltip), "the rich content paints on the tooltip layer");
+    assert!(!tile.rect.contains(painted.rect.center()), "the rich content is outside the tile's face");
+}
