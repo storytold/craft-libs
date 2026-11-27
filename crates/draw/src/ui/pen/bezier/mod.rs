@@ -484,7 +484,6 @@ impl<'a> BezierOverlay<'a> {
         .label(label)
     }
 
-
     /// The canvas view the paths are seen through.
     fn view_of(&self, space: &CanvasSpace) -> ObjectView {
         ObjectView::new(space.view, self.object)

@@ -14,8 +14,8 @@ use craft_behavior::{
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
-    SetPosition, WordSetCx as _, clicked,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
+    Role, SetPosition, WordSetCx as _, clicked,
 };
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
