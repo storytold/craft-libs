@@ -1,5 +1,6 @@
 //! Chapter 17: collection props, columns, row state and the events and response a collection reports.
 
+
 mod columns;
 mod drops;
 mod events;

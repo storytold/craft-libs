@@ -1,6 +1,6 @@
 //! `TextureLoader<K>`: a `TextureStore` fed by background jobs on a `craft_host::queue::JobQueue` per context.
 
-use super::store::{Revision, TextureKey, TextureState, TextureStore, TextureStoreOptions};
+use super::store::{Revision, RevisionGuard, TextureKey, TextureState, TextureStore, TextureStoreOptions};
 use super::words::TextureWords;
 use crate::runtime::egui::{memory, pass, repaint};
 use crate::runtime::env::Env;
@@ -11,7 +11,7 @@ use egui::{Color32, ColorImage, Context};
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use craft_host::queue::Priority;
 
@@ -126,16 +126,18 @@ struct Asked {
     queued: f64,
 }
 
-type Finished<K> = (K, Revision, LoadResult);
+type GuardedResult = (Revision, LoadResult, RevisionGuard);
+type Finished<K> = (K, Revision, LoadResult, RevisionGuard);
+type Waiting<K> = Arc<Mutex<Vec<Finished<K>>>>;
 
 struct Pool<K> {
     lanes: usize,
-    queue: Arc<JobQueue<K, (Revision, LoadResult)>>,
+    queue: Arc<JobQueue<K, GuardedResult>>,
     asked: HashMap<K, Asked>,
     /// The frame the pass work last ran in, so it runs once per frame.
     polled: Option<u64>,
     /// Finished results waiting for upload allowance, oldest first.
-    waiting: Vec<Finished<K>>,
+    waiting: Waiting<K>,
 }
 
 /// The loaders of one context and key type, by salt.
@@ -169,13 +171,14 @@ impl<K> Default for Pools<K> {
 /// - **Without lanes** (`lanes == 0`) the first call in a frame runs one job inline.
 pub struct TextureLoader<K: TextureKey> {
     store: TextureStore<K>,
-    queue: Arc<JobQueue<K, (Revision, LoadResult)>>,
+    queue: Arc<JobQueue<K, GuardedResult>>,
     lanes: usize,
+    waiting: Waiting<K>,
 }
 
 impl<K: TextureKey> Clone for TextureLoader<K> {
     fn clone(&self) -> Self {
-        Self { store: self.store.clone(), queue: Arc::clone(&self.queue), lanes: self.lanes }
+        Self { store: self.store.clone(), queue: Arc::clone(&self.queue), lanes: self.lanes, waiting: Arc::clone(&self.waiting) }
     }
 }
 
@@ -193,8 +196,10 @@ impl<K: TextureKey> TextureLoader<K> {
     pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: LoaderOptions) -> Self {
         let store = TextureStore::in_context(ctx, &salt, options.store);
         let id = store.salt();
-        let known = memory::with(ctx, |pools: &mut Pools<K>| pools.by_salt.get(&id).map(|pool| (Arc::clone(&pool.queue), pool.lanes)));
-        let (queue, lanes) = match known {
+        let known = memory::with(ctx, |pools: &mut Pools<K>| {
+            pools.by_salt.get(&id).map(|pool| (Arc::clone(&pool.queue), pool.lanes, Arc::clone(&pool.waiting)))
+        });
+        let (queue, lanes, waiting) = match known {
             Some(known) => known,
             None => {
                 let jobs = options.jobs.unwrap_or_else(|| Env::jobs_of(ctx));
@@ -206,11 +211,11 @@ impl<K: TextureKey> TextureLoader<K> {
                     Arc::new(JobQueue::new(jobs, wake, QueueOptions { lanes: options.lanes, name: "craft-textures", ..QueueOptions::default() }));
                 memory::with(ctx, |pools: &mut Pools<K>| {
                     let pool = pools.by_salt.entry(id).or_insert_with(|| Pool::new(queue, options.lanes));
-                    (Arc::clone(&pool.queue), pool.lanes)
+                    (Arc::clone(&pool.queue), pool.lanes, Arc::clone(&pool.waiting))
                 })
             }
         };
-        Self { store, queue, lanes }
+        Self { store, queue, lanes, waiting }
     }
 
     /// The loader's store: `state`, `forget`, `retain` and `statistics` work on it as on any store.
@@ -261,6 +266,19 @@ impl<K: TextureKey> TextureLoader<K> {
         priority: Priority,
         job: impl FnOnce(&Cancel) -> LoadResult + Send + 'static,
     ) -> TextureState {
+        self.submit_guarded(ctx, key, revision, priority, None, job)
+    }
+
+    /// Carries the lease through a queued job, its result and the installed cache entry.
+    pub(super) fn submit_guarded(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        priority: Priority,
+        guard: RevisionGuard,
+        job: impl FnOnce(&Cancel) -> LoadResult + Send + 'static,
+    ) -> TextureState {
         if !crate::runtime::measure::effect(ctx, "textures::submit") {
             return self.store.state(ctx, &key, revision);
         }
@@ -272,7 +290,7 @@ impl<K: TextureKey> TextureLoader<K> {
         // A panicking job is a failure, not a key that stays Loading for good.
         self.queue.submit(key, priority, move |cancel| {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(cancel))).unwrap_or(Err(LoadFailure::Panicked));
-            (revision, result)
+            (revision, result, guard)
         });
         if self.lanes == 0 {
             // The job runs in the next frame's `run_frame_work`; the web repaints only on input.
@@ -285,7 +303,13 @@ impl<K: TextureKey> TextureLoader<K> {
     /// Stops the loader's queue: waiting jobs are dropped, running ones are cancelled, and the call waits up to
     /// `timeout` for them to end. Returns whether every job has. For an app about to exit the process.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
-        self.queue.shutdown(timeout)
+        let stopped = self.queue.shutdown(timeout);
+        let waiting = std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(waiting);
+        while let Some(finished) = self.queue.try_recv() {
+            drop(finished);
+        }
+        stopped
     }
 
     /// Runs `f` on the loader's state under the service lock. `f` runs no app code and makes no call that reaches
@@ -299,45 +323,45 @@ impl<K: TextureKey> TextureLoader<K> {
 
     /// In the first call of a frame, runs the frame's work: an inline job when there are no lanes, dropping the jobs
     /// and results of keys nobody asked for, then storing finished results while the store's upload allowance lasts.
-    /// A result for another revision than the one last asked for is discarded.
+    /// A result for another revision than the one last asked for is discarded. A rerun pass in the same frame
+    /// does not drain the queue or run another inline job; requests in that pass still mark their keys asked.
     fn run_frame_work(&self, ctx: &Context) {
         let frame = pass::root_frame_nr(ctx);
         let first = self.with(ctx, |pool| pool.polled.replace(frame) != Some(frame));
         if !first {
             return;
         }
+        let wanted: HashMap<K, (Revision, Priority)> = self.with(ctx, |pool| {
+            let recent = frame.saturating_sub(1);
+            pool.asked.retain(|_, asked| asked.frame >= recent);
+            pool.asked.iter().map(|(key, asked)| (key.clone(), (asked.revision, asked.priority))).collect()
+        });
+        // Cancellation can drop app-owned leases; their destructors must run outside runtime memory's lock.
+        self.queue.reprioritize(|key, _| wanted.get(key).map(|(_, priority)| *priority));
         if self.lanes == 0 {
             self.queue.run_inline(1);
         }
-        let batch = self.with(ctx, |pool| {
-            let recent = frame.saturating_sub(1);
-            let asked = &mut pool.asked;
-            pool.queue.reprioritize(|key, _| asked.get(key).filter(|asked| asked.frame >= recent).map(|asked| asked.priority));
-            // A key nobody asked for recently loses its record, so its finished result is discarded below too.
-            asked.retain(|_, asked| asked.frame >= recent);
-            while let Some(finished) = pool.queue.try_recv() {
-                let (revision, result) = finished.result;
-                pool.waiting.push((finished.key, revision, result));
-            }
-            let waiting = std::mem::take(&mut pool.waiting);
-            waiting.into_iter().filter(|(key, revision, _)| pool.asked.get(key).is_some_and(|asked| asked.revision == *revision)).collect::<Vec<_>>()
-        });
-        let mut batch = batch.into_iter();
+        let mut waiting = std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+        while let Some(finished) = self.queue.try_recv() {
+            let (revision, result, guard) = finished.result;
+            waiting.push((finished.key, revision, result, guard));
+        }
+        let mut batch = waiting.into_iter().filter(|(key, revision, _, _)| wanted.get(key).is_some_and(|(asked, _)| asked == revision));
         let mut stored = Vec::new();
         let mut deferred = Vec::new();
-        while let Some((key, revision, result)) = batch.next() {
+        while let Some((key, revision, result, guard)) = batch.next() {
             match result {
                 Ok(LoadedPicture::Image(image)) => {
                     if !self.store.allow_upload(ctx, image.pixels.len() * size_of::<Color32>()) {
-                        deferred.push((key, revision, Ok(LoadedPicture::Image(image))));
+                        deferred.push((key, revision, Ok(LoadedPicture::Image(image)), guard));
                         deferred.extend(batch);
                         repaint::request(ctx);
                         break;
                     }
-                    self.store.put(ctx, key.clone(), revision, image);
+                    self.store.put_guarded(ctx, key.clone(), revision, image, guard);
                 }
-                Ok(LoadedPicture::Blank) => self.store.put_empty(ctx, key.clone(), revision),
-                Err(failure) => self.store.put_failure(ctx, key.clone(), revision, failure),
+                Ok(LoadedPicture::Blank) => self.store.put_empty_guarded(ctx, key.clone(), revision, guard),
+                Err(failure) => self.store.put_failure_guarded(ctx, key.clone(), revision, failure, guard),
             }
             stored.push(key);
         }
@@ -345,13 +369,13 @@ impl<K: TextureKey> TextureLoader<K> {
             for key in &stored {
                 pool.asked.remove(key);
             }
-            pool.waiting.splice(0..0, deferred);
         });
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).splice(0..0, deferred);
     }
 }
 
 impl<K: TextureKey> Pool<K> {
-    fn new(queue: Arc<JobQueue<K, (Revision, LoadResult)>>, lanes: usize) -> Self {
-        Self { lanes, queue, asked: HashMap::new(), polled: None, waiting: Vec::new() }
+    fn new(queue: Arc<JobQueue<K, GuardedResult>>, lanes: usize) -> Self {
+        Self { lanes, queue, asked: HashMap::new(), polled: None, waiting: Arc::new(Mutex::new(Vec::new())) }
     }
 }

@@ -354,22 +354,33 @@ fn shown(pages: &[Page], picture: &Picture) -> Option<CachedTexture> {
     }
 }
 
-struct RetainedSource {
-    value: Arc<dyn Any + Send + Sync>,
+/// A lease on allocations that identify a rendered revision.
+pub(super) type RevisionGuard = Option<Arc<dyn Any + Send + Sync>>;
+
+/// CPU data and identity leases share the entry's replacement and eviction lifetime.
+struct Attachment {
+    source: Option<Arc<dyn Any + Send + Sync>>,
+    _guard: RevisionGuard,
     bytes: usize,
+}
+
+impl Attachment {
+    fn guarded(guard: RevisionGuard) -> Option<Self> {
+        guard.map(|guard| Self { source: None, _guard: Some(guard), bytes: 0 })
+    }
 }
 
 struct Entry {
     revision: Revision,
     picture: Picture,
-    retained: Option<RetainedSource>,
+    attachment: Option<Attachment>,
     /// The last frame `state`, `source`, `put` or a paint saw it.
     seen: u64,
 }
 
 impl Entry {
     fn bytes(&self) -> usize {
-        picture_bytes(&self.picture) + self.retained.as_ref().map_or(0, |source| source.bytes)
+        picture_bytes(&self.picture) + self.attachment.as_ref().map_or(0, |attachment| attachment.bytes)
     }
 }
 
@@ -388,7 +399,7 @@ struct Inner<K> {
     name: Arc<str>,
     next_name: u64,
     /// Entry resources removed under the lock and freed after it is released.
-    doomed: Vec<(Picture, Option<RetainedSource>)>,
+    doomed: Vec<(Picture, Option<Attachment>)>,
 }
 
 /// The stores of one context and key type, by salt.
@@ -459,7 +470,7 @@ impl<K: TextureKey> TextureStore<K> {
         source: Arc<S>,
         source_bytes: usize,
     ) -> CachedTexture {
-        self.put_retained(ctx, key, revision, image, Some(RetainedSource { value: source, bytes: source_bytes }))
+        self.put_attached(ctx, key, revision, image, Some(Attachment { source: Some(source), _guard: None, bytes: source_bytes }))
     }
 
     /// Returns the source retained with this texture revision, until replacement, removal or eviction.
@@ -469,7 +480,7 @@ impl<K: TextureKey> TextureStore<K> {
             if !matches!(inner.state(key, revision, frame), TextureState::Ready(_)) {
                 return None;
             }
-            Arc::clone(&inner.entries.get(key)?.retained.as_ref()?.value).downcast::<S>().ok()
+            Arc::clone(inner.entries.get(key)?.attachment.as_ref()?.source.as_ref()?).downcast::<S>().ok()
         })
     }
 
@@ -515,10 +526,15 @@ impl<K: TextureKey> TextureStore<K> {
     /// from unmultiplied values with `ColorImage::from_rgba_unmultiplied`). A packed store writes a small picture
     /// onto a shared page instead (see [`TextureStoreOptions::packed`]).
     pub fn put(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage) -> CachedTexture {
-        self.put_retained(ctx, key, revision, image, None)
+        self.put_attached(ctx, key, revision, image, None)
     }
 
-    fn put_retained(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, retained: Option<RetainedSource>) -> CachedTexture {
+    /// Stores pixels together with the lease that prevents their revision identity being reused.
+    pub(super) fn put_guarded(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, guard: RevisionGuard) -> CachedTexture {
+        self.put_attached(ctx, key, revision, image, Attachment::guarded(guard))
+    }
+
+    fn put_attached(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, attachment: Option<Attachment>) -> CachedTexture {
         let frame = pass::root_frame_nr(ctx);
         let side = texture_side(ctx);
         let source = texels(image.size);
@@ -555,7 +571,7 @@ impl<K: TextureKey> TextureStore<K> {
             {
                 shared.seen = frame;
             }
-            inner.store(key, Entry { revision, picture, retained, seen: frame });
+            inner.store(key, Entry { revision, picture, attachment, seen: frame });
             inner.evict(frame);
         });
         texture
@@ -618,17 +634,17 @@ impl<K: TextureKey> TextureStore<K> {
             textures::replace_region(&mut handle, [origin[0] / factor, origin[1] / factor], sent, filter);
         }
         let texture = cached(&handle, source, factor);
-        let retained = self.with(ctx, |inner| {
+        let attachment = self.with(ctx, |inner| {
             let entry = inner.entries.get_mut(key)?;
             entry.revision = revision;
             entry.seen = frame;
-            let retained = entry.retained.take();
-            inner.bytes -= retained.as_ref().map_or(0, |source| source.bytes);
+            let attachment = entry.attachment.take();
+            inner.bytes -= attachment.as_ref().map_or(0, |attachment| attachment.bytes);
             inner.uploads += 1;
             inner.upload_bytes += uploaded;
-            Some(retained)
+            Some(attachment)
         })?;
-        drop(retained);
+        drop(attachment);
         Some(texture)
     }
 
@@ -658,19 +674,29 @@ impl<K: TextureKey> TextureStore<K> {
 
     /// Records that `key` has no picture at `revision` (state `Empty`); frees its texture.
     pub fn put_empty(&self, ctx: &Context, key: K, revision: Revision) {
-        self.put_marker(ctx, key, revision, Picture::Empty);
+        self.put_empty_guarded(ctx, key, revision, None);
     }
 
     /// Records that making `key`'s picture at `revision` failed (state `Failed`), so nothing asks for it again
     /// until the revision changes; frees its texture.
     pub fn put_failure(&self, ctx: &Context, key: K, revision: Revision, failure: LoadFailure) {
-        self.put_marker(ctx, key, revision, Picture::Failed(failure));
+        self.put_failure_guarded(ctx, key, revision, failure, None);
     }
 
-    fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture) {
+    /// Keeps an empty revision's identity reserved until its cache entry leaves.
+    pub(super) fn put_empty_guarded(&self, ctx: &Context, key: K, revision: Revision, guard: RevisionGuard) {
+        self.put_marker(ctx, key, revision, Picture::Empty, Attachment::guarded(guard));
+    }
+
+    /// Keeps a failed revision's identity reserved until its cache entry leaves.
+    pub(super) fn put_failure_guarded(&self, ctx: &Context, key: K, revision: Revision, failure: LoadFailure, guard: RevisionGuard) {
+        self.put_marker(ctx, key, revision, Picture::Failed(failure), Attachment::guarded(guard));
+    }
+
+    fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture, attachment: Option<Attachment>) {
         let frame = pass::root_frame_nr(ctx);
         self.with(ctx, |inner| {
-            inner.store(key, Entry { revision, picture, retained: None, seen: frame });
+            inner.store(key, Entry { revision, picture, attachment, seen: frame });
             inner.evict(frame);
         });
     }
@@ -907,7 +933,7 @@ impl<K: TextureKey> Inner<K> {
         self.bytes += entry.bytes();
         if let Some(old) = self.entries.insert(key, entry) {
             self.bytes -= old.bytes();
-            self.doomed.push((old.picture, old.retained));
+            self.doomed.push((old.picture, old.attachment));
         }
     }
 
@@ -916,7 +942,7 @@ impl<K: TextureKey> Inner<K> {
             return false;
         };
         self.bytes -= entry.bytes();
-        self.doomed.push((entry.picture, entry.retained));
+        self.doomed.push((entry.picture, entry.attachment));
         true
     }
 
@@ -944,7 +970,7 @@ impl<K: TextureKey> Inner<K> {
             match unit {
                 Unit::Entry(key) => {
                     let page_only = self.entries.get(&key).is_some_and(|entry| {
-                        matches!(entry.picture, Picture::Packed { .. }) && entry.retained.as_ref().is_none_or(|source| source.bytes == 0)
+                        matches!(entry.picture, Picture::Packed { .. }) && entry.attachment.as_ref().is_none_or(|attachment| attachment.bytes == 0)
                     });
                     if page_only && self.bytes > self.options.budget.max_bytes {
                         continue;
