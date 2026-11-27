@@ -27,6 +27,73 @@ use std::rc::Rc;
 
 const SPEC: &str = r#"{"radius":0..100=10,"smooth":bool}"#;
 
+fn accepting_extra_form(fields: &mut DialogFields) -> ParamDialog<'_> {
+    use craft_ui::patterns::form_dialogs::ParamTab;
+    ParamDialog::new("apply", "Apply settings", Param::parse_list(SPEC))
+        .values(Bind::bound(fields))
+        .tabs(vec![ParamTab::new("First", Vec::new()), ParamTab::new("Second", Vec::new())])
+        .extra_buttons(vec![("all".to_owned(), FooterButton::new("Apply to All", DialogRole::Alternative))])
+}
+
+/// Closing alternatives preserve their semantic identity and the tab and values present at acceptance.
+#[trial]
+fn an_accepting_extra_button_closes_with_the_values_and_names_itself() {
+    for held in [false, true] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let dialog = HostedParamDialog::new(fixture.ctx(), "apply", DialogFields::new(), accepting_extra_form).tab(1);
+        let id = host.borrow_mut().open(if held { dialog.held_ok() } else { dialog });
+        fixture.settle();
+        let smooth = fixture.by_label("Smooth").expect("the edited row");
+        fixture.click(&smooth).settle();
+        let (fields, tab) = {
+            let host = host.borrow();
+            let dialog = host.get_by_id::<HostedParamDialog>(id).expect("open");
+            (dialog.fields().clone(), dialog.shown_tab())
+        };
+        twice.set(true);
+        let apply = fixture.by_label("Apply to All").expect("the closing alternative");
+        fixture.click(&apply);
+        twice.set(false);
+        let result = if held {
+            let filed = on_dialog(&host, HostedParamDialog::take_ok).flatten().expect("the alternative files its answer");
+            assert_eq!(filed.button.as_deref(), Some("all"));
+            assert_eq!(filed.fields, fields);
+            assert_eq!(filed.tab, tab);
+            on_dialog(&host, |dialog| {
+                assert!(dialog.take_action().is_none(), "a closing button uses the result channel");
+                dialog.set_tab(0);
+                dialog.answer_ok(Ok(()));
+            });
+            fixture.settle();
+            host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(DialogResult::ok).expect("the accepted held answer closes")
+        } else {
+            host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(DialogResult::ok).expect("the alternative accepts")
+        };
+        assert_eq!(result.button.as_deref(), Some("all"));
+        assert_eq!(result.fields, fields);
+        assert_eq!(result.tab, tab, "settlement preserves the accepted tab");
+        assert!(host.borrow().is_empty());
+    }
+
+    for automation in [false, true] {
+        let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+        let mut fixture = host_fixture(&host, &twice);
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "apply", DialogFields::new(), accepting_extra_form).tab(1));
+        fixture.settle();
+        let tab = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").shown_tab();
+        if automation {
+            assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+        } else {
+            let ok = fixture.by_label("OK").expect("OK");
+            fixture.click(&ok).settle();
+        }
+        let result = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(DialogResult::ok).expect("accepted");
+        assert!(result.button.is_none(), "OK does not identify an extra button");
+        assert_eq!(result.tab, tab);
+    }
+}
+
 // A slider drag is one step and a check box click another: Undo takes them back one by one, Redo brings the drag
 // back.
 #[trial]
@@ -340,7 +407,10 @@ fn a_form_without_ok_shows_none_and_enter_picks_its_accept_extra() {
     let mut fixture = Fixture::new(move |ui| {
         let shown = FormDialog::own("Mark Entry")
             .buttons(FormButtons::Close)
-            .extra_buttons([FooterButton::new("Mark All", DialogRole::Other), FooterButton::new("Mark", DialogRole::Accept)])
+            .extra_buttons([
+                FooterButton::new("Mark All", DialogRole::Other).stays_open(true),
+                FooterButton::new("Mark", DialogRole::Accept).stays_open(true),
+            ])
             .show(ui, |ui, _, value: &mut bool| {
                 Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
                 true
@@ -467,8 +537,8 @@ fn stack_dialog(fields: &mut DialogFields) -> ParamDialog<'_> {
     ParamDialog::new("stack", "Load Files into Stack", vec![Param::files("sources", "Source Files").folder_mode(true), reload])
         .values(Bind::bound(fields))
         .extra_buttons(vec![
-            ("load".to_owned(), FooterButton::new(Label::from("Load…"), DialogRole::Other)),
-            ("save".to_owned(), FooterButton::new(Label::from("Save…"), DialogRole::Other)),
+            ("load".to_owned(), FooterButton::new(Label::from("Load…"), DialogRole::Other).stays_open(true)),
+            ("save".to_owned(), FooterButton::new(Label::from("Save…"), DialogRole::Other).stays_open(true)),
         ])
         .previews(true)
 }

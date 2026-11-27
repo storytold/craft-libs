@@ -408,6 +408,7 @@ impl PartialEq for CustomRow {
 }
 
 /// What a [`Param::custom`] row can ask of the host besides editing the values.
+/// Unparsed text holds OK and Enter until the row can accept it.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct CustomContext {
@@ -423,6 +424,7 @@ pub struct CustomContext {
     /// The ids of the actions the row asked the host to run ([`CustomContext::request_action`]).
     actions: Vec<String>,
     action: Option<String>,
+    unparsed: bool,
 }
 
 /// One edit event of a custom row's control with its value erased.
@@ -449,19 +451,18 @@ impl CustomContext {
             gestures: Vec::new(),
             actions: Vec::new(),
             action: None,
+            unparsed: false,
         }
     }
 
     /// Makes OK and Enter wait while a custom row holds text that does not parse.
     pub fn unparsed(&mut self, unparsed: bool) {
-        let _ = unparsed;
-        todo!("dl.F7")
+        self.unparsed |= unparsed;
     }
 
     /// Whether a custom row holds text that does not parse.
-    #[allow(dead_code)] // P3(dialogs-w1): dl.F7
     pub(crate) fn is_unparsed(&self) -> bool {
-        todo!("dl.F7")
+        self.unparsed
     }
 
     /// The gesture steps the row reported, once.
@@ -584,7 +585,7 @@ pub(crate) struct RowOptions {
     options_in_row: bool,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
     stacked_options: bool,
-    /// The option of the radio row before this one that the row stands under ([`Param::under_option`]).
+    /// The radio option or Bool row this row stands under ([`Param::under_option`], [`Param::under_row`]).
     under_option: Option<String>,
     not_remembered: bool,
     /// The lines a multi-line text row shows.
@@ -610,6 +611,9 @@ pub(crate) struct RowOptions {
     separated_at: Vec<usize>,
     /// The keys a change of the row's value removes ([`Param::resets`]).
     resets: Vec<String>,
+    on_change: Option<ChangeHook>,
+    /// All text controls in a hosted row share its draft owner, including custom controls.
+    draft_owner: Option<egui::Id>,
     /// The row takes input only while the number under the key is above the bound ([`Param::enabled_above`]).
     enabled_above: Option<(String, f64)>,
     /// The row takes input only while the values under the two keys differ ([`Param::enabled_when_differs`]).
@@ -730,8 +734,6 @@ pub enum Enable {
     /// Always.
     #[default]
     Always,
-    /// While `fields[key]` equals one of the values.
-    When(String, Vec<FieldValue>),
     /// Never.
     Off,
 }
@@ -748,7 +750,7 @@ pub struct Param {
     pub kind: ParamKind,
     /// Shown after the number (`px`, `%`, `°`); formats through the locale.
     pub unit: Option<UnitKind>,
-    /// When the row takes input: always, while `fields[key]` equals one of the values, or never.
+    /// Whether the row may take input, subject to its conditions.
     pub enable: Enable,
     /// The row is shown only while every condition holds: `fields[key]` equals the value, or one of the values
     /// ([`Param::visible_when`]). A hidden row takes no space; its value stays in the fields and in the result.
@@ -768,10 +770,50 @@ pub struct Param {
 }
 
 /// A rule run after a changed value drops its dependent keys.
-#[allow(dead_code)] // P3(dialogs-w1): dl.F2
 pub(crate) type ChangeRule = fn(&mut DialogFields);
 
+#[derive(Clone, Copy, Debug)]
+struct ChangeHook(ChangeRule);
+
+impl PartialEq for ChangeHook {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
 impl Param {
+    /// The stable draft owner of a hosted parameter row.
+    pub(crate) fn draft_owner(dialog: egui::Id, key: &str) -> egui::Id {
+        dialog.with(("param", key))
+    }
+
+    /// Attributes every text control drawn by this row to its hosted identity.
+    pub(crate) fn own_drafts(&mut self, dialog: egui::Id) {
+        self.options.get_or_insert_default().draft_owner = Some(Self::draft_owner(dialog, &self.key));
+    }
+
+    /// The draft owner attributed to this row's text controls, when hosted.
+    pub(crate) fn owned_drafts(&self) -> Option<egui::Id> {
+        self.options.as_deref().and_then(|options| options.draft_owner)
+    }
+
+    /// Runs a row under its draft owner without changing the component ids of its controls.
+    pub(crate) fn with_draft_owner<R>(&self, ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
+        match self.owned_drafts() {
+            Some(owner) => {
+                let ctx = ui.ctx().clone();
+                // PLAN: assumed runtime::focus::with_draft_owner<R>(ctx: &Context, owner: Id, f: impl FnOnce() -> R) -> R (shell-w2)
+                crate::runtime::focus::with_draft_owner(&ctx, owner, || draw(ui))
+            }
+            None => draw(ui),
+        }
+    }
+
+    /// Whether an external field names this row or one of its editable companions.
+    pub(crate) fn owns_field(&self, key: &str) -> bool {
+        self.key == key || self.unit_key() == Some(key) || matches!(&self.kind, ParamKind::Custom(row) if row.has_companion(key))
+    }
+
     /// A row with the field `key`, the `label` and the control `kind`.
     pub fn new(key: impl Into<String>, label: impl Into<Label>, kind: ParamKind) -> Self {
         Self {
@@ -781,7 +823,7 @@ impl Param {
             unit: None,
             enable: Enable::Always,
             visible_when: Vec::new(),
-            enabled_when: Default::default(), // P3(dialogs-w1): dl.F1
+            enabled_when: Vec::new(),
             shown: true,
             browse: None,
             texts: None,
@@ -791,23 +833,30 @@ impl Param {
 
     /// Runs the rule after a changed value drops its reset keys for user, automation and host edits.
     #[must_use]
-    pub fn on_change(self, rule: fn(&mut DialogFields)) -> Self {
-        let _ = rule;
-        todo!("dl.F2")
+    pub fn on_change(mut self, rule: fn(&mut DialogFields)) -> Self {
+        self.options.get_or_insert_default().on_change = Some(ChangeHook(rule));
+        self
     }
 
     /// Drops reset keys and runs the rule when the row's value changed.
-    #[allow(dead_code)] // P3(dialogs-w1): dl.F2
     pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
-        let _ = (before, fields);
-        todo!("dl.F2")
+        if fields.get(&self.key) == before {
+            return;
+        }
+        if let Some(options) = self.options.as_deref() {
+            for key in &options.resets {
+                fields.remove(key);
+            }
+            if let Some(ChangeHook(rule)) = options.on_change {
+                rule(fields);
+            }
+        }
     }
 
-    /// Indents the row under the preceding check row through the same nesting path as an option.
+    /// Indents the row under the preceding Bool row `key`, keeping its own enable conditions.
     #[must_use]
     pub fn under_row(self, key: impl Into<String>) -> Self {
-        let _ = key;
-        todo!("dl.F21")
+        self.under_option(key)
     }
 
     /// A row of files or one folder: a [`ParamKind::Files`] list the user fills with Browse.
@@ -915,21 +964,11 @@ impl Param {
         self
     }
 
-    /// Removes the keys the row [`resets`](Param::resets) when its value in `fields` differs from `before`, the value
-    /// it held before the write.
-    pub(crate) fn drop_dependents(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
-        let Some(options) = self.options.as_deref().filter(|options| !options.resets.is_empty()) else { return };
-        if fields.get(&self.key) != before {
-            for key in &options.resets {
-                fields.remove(key);
-            }
-        }
-    }
-
-    /// The row takes input only while `fields[key]` equals one of `values`; otherwise it is shown disabled.
+    /// Adds a condition: the row takes input only while `fields[key]` equals one of `values` and every other enable
+    /// condition holds; otherwise it is shown disabled.
     #[must_use]
     pub fn enabled_when_in(mut self, key: impl Into<String>, values: impl IntoIterator<Item = impl Into<FieldValue>>) -> Self {
-        self.enable = Enable::When(key.into(), values.into_iter().map(Into::into).collect());
+        self.enabled_when.push((key.into(), values.into_iter().map(Into::into).collect()));
         self
     }
 
@@ -988,6 +1027,7 @@ impl Param {
     /// it opens with no value unless [`opens_with`](Param::opens_with) gives one. `draw` reads and writes the
     /// [`DialogFields`] under its key and the keys [`companions`](Param::companions) declares; automation
     /// (`set_json_field`) sets any of those keys to a JSON value, kept as [`FieldValue::Json`] (`null` removes it).
+    /// A row with text that does not parse calls [`CustomContext::unparsed`] to hold OK and Enter.
     pub fn custom(
         key: impl Into<String>,
         label: impl Into<Label>,
@@ -1198,9 +1238,8 @@ impl Param {
     /// The row takes input only while `fields[key]` equals `value`; otherwise it is shown disabled. The one-value case
     /// of [`enabled_when_in`](Param::enabled_when_in).
     #[must_use]
-    pub fn enabled_when(mut self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
-        self.enable = Enable::When(key.into(), vec![value.into()]);
-        self
+    pub fn enabled_when(self, key: impl Into<String>, value: impl Into<FieldValue>) -> Self {
+        self.enabled_when_in(key, [value])
     }
 
     /// A Browse button after the field of a [`ParamKind::Text`] row. The press comes back as
@@ -1513,10 +1552,10 @@ impl Param {
         let options = self.options.as_deref();
         let enabled = match &self.enable {
             Enable::Always => true,
-            Enable::When(key, values) => fields.get(key).is_some_and(|held| values.contains(held)),
             Enable::Off => false,
         };
         enabled
+            && self.enabled_when.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held)))
             && options.and_then(|options| options.enabled_above.as_ref()).is_none_or(|(key, bound)| fields.number(key).is_some_and(|n| n > *bound))
             && options.and_then(|options| options.enabled_when_differs.as_ref()).is_none_or(|(a, b)| fields.get(a) != fields.get(b))
     }

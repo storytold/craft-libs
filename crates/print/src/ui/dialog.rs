@@ -1120,7 +1120,7 @@ impl<'a> PrintDialog<'a> {
         let titles: Vec<String> = sections.iter().map(|section| section.title.as_str().to_owned()).collect();
         let mut form = FormDialog::new(title, fields).ok_label(ok).ok_enabled(editor || (ready && !busy)).accept_stays_open(hold_ok).answers(answers);
         if !editor && !document {
-            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other)]);
+            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)]);
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
