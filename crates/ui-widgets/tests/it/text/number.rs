@@ -663,6 +663,62 @@ fn arrow_keys_step_from_a_typed_sum() {
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
 }
 
+/// The inline scrub underline follows the installed face's descent, not the bottom of its line box.
+#[trial]
+fn an_inline_scrub_underline_sits_at_the_fonts_descent() {
+    use craft_ui::testing::{Fixture, pointer};
+    use egui::Shape;
+    let mut fixture = Fixture::new(|ui| {
+        NumberField::new("Size", Bind::given(Some(10.0))).look(FieldLook::Inline).show(ui);
+    });
+    fixture.settle();
+    // Give the installed test face a generous line gap in memory. Its existing font bytes remain the fixture; the gap
+    // makes the line-box bottom observably different from the baseline plus descent.
+    let mut definitions = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+    let name = definitions.families.get(&egui::FontFamily::Proportional).and_then(|names| names.first()).expect("a proportional face").clone();
+    let face = definitions.font_data.get_mut(&name).expect("the leading face");
+    let data = std::sync::Arc::make_mut(face);
+    let mut bytes = data.bytes().to_vec();
+    let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let offset = |tag: &[u8; 4]| {
+        (0..tables).find_map(|i| {
+            let at = 12 + i * 16;
+            (&bytes[at..at + 4] == tag).then(|| u32::from_be_bytes(bytes[at + 8..at + 12].try_into().expect("offset")) as usize)
+        })
+    };
+    let head = offset(b"head").expect("font head");
+    let hhea = offset(b"hhea").expect("font horizontal metrics");
+    let os2 = offset(b"OS/2");
+    let em = u16::from_be_bytes([bytes[head + 18], bytes[head + 19]]).min(i16::MAX as u16) as i16;
+    bytes[hhea + 8..hhea + 10].copy_from_slice(&em.to_be_bytes());
+    if let Some(os2) = os2 {
+        bytes[os2 + 72..os2 + 74].copy_from_slice(&em.to_be_bytes());
+    }
+    data.font = std::sync::Arc::new(bytes);
+    fixture.ctx().set_fonts(definitions);
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the inline field is accessible");
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(field.center())]);
+    let text = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.text().contains("10") => Some(text),
+        _ => None,
+    }).expect("the value is painted");
+    let row = text.galley.rows.first().expect("the value has a row");
+    let glyph = row.row.glyphs.first().expect("the value has glyphs");
+    let font = &text.galley.job.sections.first().expect("the run has a format").format.font_id;
+    let descent = craft_ui::testing::text::font_descent(fixture.ctx(), font).expect("the face has vertical metrics");
+    let baseline = text.pos.y + row.pos.y + glyph.pos.y;
+    let bounds = text.galley.rect.translate(text.pos.to_vec2());
+    assert!((bounds.bottom() - baseline - descent).abs() > 0.5, "the fixture separates the line bottom from the font descent");
+    let underline = shapes.iter().find_map(|shape| match shape {
+        Shape::LineSegment { points: [a, b], .. }
+            if (a.x - bounds.left()).abs() < 1.0 && (b.x - bounds.right()).abs() < 1.0 && (a.y - b.y).abs() < 0.5 => Some(a.y),
+        _ => None,
+    }).expect("hover paints the value underline");
+    assert!(descent > 0.0, "the face descends below its baseline");
+    assert!((underline - baseline - descent).abs() < 0.5, "underline {underline}, baseline {baseline}, descent {descent}");
+}
+
 #[trial]
 fn an_inline_field_opens_with_its_value_selected_and_keeps_its_arrows_until_enter() {
     use craft_ui::testing::Fixture;

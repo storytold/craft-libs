@@ -188,9 +188,9 @@ impl StripRow {
 
     /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`.
     pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) {
-        let estimate = Env::of(ui).tokens.size.control.md;
+        // An unseen strip is a column of fields, so estimate its width by the field-width token until it runs.
+        let estimate = Env::of(ui).tokens.size.length.field.md;
         let row = Row::new().label(self.label).gap(Gap::Tight);
-        // PLAN: Filling the row alone does not make its callback's strips participate in fill sharing.
         let row = if self.share { row.fill_width() } else { row };
         row.show(ui, |ui, _| {
             for (index, id) in ids.iter().enumerate() {

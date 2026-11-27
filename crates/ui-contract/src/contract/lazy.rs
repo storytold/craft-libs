@@ -253,7 +253,16 @@ fn skip_child(ui: &mut Ui, env: &Env, child: SkipChild) -> bool {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let took = if env.shrink.is_some() { place_unit(ui, (env.shrink, None), id, at(size), rtl) } else { take_in_flow(ui, size).0 };
+                let took = if let Some(shrink) = env.shrink {
+                    let rect = at(size);
+                    let took = place_view(ui, rect);
+                    if let Shrink::Count(row) = shrink {
+                        crate::layout::report_shrink(&ctx, row, id, size.x, size.x, Some((size.x, size.x)), (false, None));
+                    }
+                    took
+                } else {
+                    take_in_flow(ui, size).0
+                };
                 if real {
                     layout_memory::backstop(&ctx, id, size);
                     lazy::replay(&ctx, id);
