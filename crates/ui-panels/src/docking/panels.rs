@@ -149,16 +149,25 @@ pub trait DockPanels<P> {
 
 /// Where the host's header items sit in a group's header.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub enum HeaderPlace {
     /// Before the tab strip.
     #[default]
     Start,
     /// After the tab strip and before the panel-menu button, at their own widths where the tabs at their ideal widths
     /// leave the room, else in at most `share` of the header's line.
+    #[non_exhaustive]
     End {
         /// The most of the line the items take when the tabs need the room, between 0 and 1.
         share: f32,
     },
+}
+
+impl HeaderPlace {
+    /// Places the host's items after the tabs, within `share` of a crowded header.
+    pub const fn end(share: f32) -> Self {
+        Self::End { share }
+    }
 }
 
 /// Opens the panel menu of the group holding `panel` at `at`, once, as a context request on one of its tabs does.

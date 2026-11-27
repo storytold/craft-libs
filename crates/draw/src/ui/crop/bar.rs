@@ -182,9 +182,11 @@ impl<'a> CropBar<'a> {
             report.pick_color = CropOptionsMenu::new(settings).show(ui).pick_color;
             Checkbox::new(Bind::bound(&mut settings.delete_pixels)).label(words.delete_pixels.clone()).show(ui);
             let background = if settings.delete_pixels { words.fill_background.clone() } else { words.fill_transparent.clone() };
+            let selected_fill = if settings.fill == CropFill::Background { &background } else { &words.fill_content_aware };
+            let fill_description = selected_fill.as_str().to_owned();
             let fills = [Entry::new(CropFill::Background, background), Entry::new(CropFill::ContentAware, words.fill_content_aware.clone())];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
-                let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).show(ui);
+                let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).description(fill_description.clone()).show(ui);
                 if let Some(fill) = pick.value().copied() {
                     settings.fill = fill;
                 }

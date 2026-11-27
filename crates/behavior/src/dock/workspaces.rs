@@ -74,6 +74,7 @@ impl WorkspaceKeeps {
 
 /// How long a workspace keeps the edits made to its layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorkspaceEdits {
     /// A workspace keeps its edits when it is left, until Reset or Delete.
     #[default]

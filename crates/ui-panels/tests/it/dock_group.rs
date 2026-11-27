@@ -317,7 +317,7 @@ fn an_end_placed_header_takes_its_share_only_when_the_tabs_need_the_room() {
     };
     let few = || vec!["Layers".to_owned(), "Pages".to_owned()];
 
-    let (item, tabs, menu) = placed(HeaderPlace::End { share }, few());
+    let (item, tabs, menu) = placed(HeaderPlace::end(share), few());
     assert_eq!(tabs.len(), 2, "both tabs show");
     assert!(item.width() >= own - 0.5, "with few tabs the end item {item:?} keeps its own {own}-point width");
     assert!(item.width() > share * width, "with few tabs the end item {item:?} takes more than its share {share} of the {width}-point line");
@@ -327,7 +327,7 @@ fn an_end_placed_header_takes_its_share_only_when_the_tabs_need_the_room() {
     assert!(item.right() <= menu.left() + 0.5, "the end items {item:?} are before the panel menu button {menu:?}");
 
     let many: Vec<String> = (1..=10).map(|at| format!("Panel number {at}")).collect();
-    let (item, tabs, menu) = placed(HeaderPlace::End { share }, many);
+    let (item, tabs, menu) = placed(HeaderPlace::end(share), many);
     assert!(item.width() > 0.0, "the end items show beside many tabs: {item:?}");
     assert!(item.width() <= share * width + 0.5, "with many tabs the end items {item:?} take at most {share} of the {width}-point line");
     for tab in &tabs {

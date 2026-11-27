@@ -41,6 +41,7 @@ impl ScrollSpan {
 
 /// Which thumb end a press holds, in content order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ThumbEnd {
     /// The end at the start of the content.
     Start,
