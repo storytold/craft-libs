@@ -129,6 +129,13 @@ pub trait StackDialog: Any + Send {
     /// dialog's own Cancel button does this itself before it returns. Does nothing by default.
     fn cancelled(&mut self, _ctx: &Context) {}
 
+    /// The requests the dialog raised for its app since the last call (a list edit that takes effect at once, say),
+    /// each taken once. The host keeps what is undelivered when the dialog closes, however it closes
+    /// ([`DialogHost::take_actions`]). Empty by default.
+    fn take_actions(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// Shows `color` live in the dialog's colour row `key` while a child picker edits it (`None` ends the preview).
     /// Hosted dialogs with colour rows override it; does nothing by default.
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
@@ -269,6 +276,8 @@ trait AnyStackDialog: Send {
     fn cancelled(&self) -> Box<dyn Any + Send>;
     /// [`StackDialog::cancelled`].
     fn release(&mut self, ctx: &Context);
+    /// [`StackDialog::take_actions`].
+    fn take_actions(&mut self) -> Vec<Value>;
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>);
     fn take_color_request(&mut self) -> Option<ColorRequest>;
     fn answer_color(&mut self, key: &str, color: craft_theme::Srgba);
@@ -330,6 +339,10 @@ impl<D: StackDialog> AnyStackDialog for D {
 
     fn release(&mut self, ctx: &Context) {
         StackDialog::cancelled(self, ctx);
+    }
+
+    fn take_actions(&mut self) -> Vec<Value> {
+        StackDialog::take_actions(self)
     }
 
     fn cancelled(&self) -> Box<dyn Any + Send> {
@@ -422,6 +435,8 @@ pub struct DialogHost {
     /// Dialogs [`close_by_id`](DialogHost::close_by_id) asked to close, closed by the next `run`
     /// (which has the `Context` a close needs).
     closing: Vec<DialogId>,
+    /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
+    kept_actions: Vec<(DialogId, Vec<Value>)>,
 }
 
 /// One open dialog as automation sees it ([`DialogHost::open_dialogs`]).
@@ -541,9 +556,9 @@ impl DialogHost {
                 continue;
             };
             self.remove_tree(id);
-            let dialog = self.open.remove(at);
+            let mut dialog = self.open.remove(at);
             crate::runtime::overlay::end_stack_dialog(&ctx, id);
-            self.store_result(dialog.as_ref(), result);
+            self.store_result(&mut *dialog, result);
             self.cancel_orphans(Some(&ctx));
         }
         if self.open_next_queued() {
@@ -632,9 +647,9 @@ impl DialogHost {
         let Some(result) = self.open[at].confirm_erased(ctx) else { return false };
         let id = self.open[at].id();
         self.remove_tree(id);
-        let dialog = self.open.remove(at);
+        let mut dialog = self.open.remove(at);
         crate::runtime::overlay::end_stack_dialog(ctx, id);
-        self.store_result(dialog.as_ref(), result);
+        self.store_result(&mut *dialog, result);
         self.cancel_orphans(Some(ctx));
         true
     }
@@ -680,7 +695,8 @@ impl DialogHost {
         let mut dialog = self.open.remove(at);
         crate::runtime::overlay::end_stack_dialog(ctx, id);
         dialog.release(ctx);
-        self.store_result(dialog.as_ref(), dialog.cancelled());
+        let result = dialog.cancelled();
+        self.store_result(&mut *dialog, result);
         self.cancel_orphans(Some(ctx));
         true
     }
@@ -793,7 +809,33 @@ impl DialogHost {
         self.open.iter().position(|dialog| dialog.id() == id)
     }
 
-    fn store_result(&mut self, dialog: &dyn AnyStackDialog, result: Box<dyn Any + Send>) {
+    /// The actions the app has not taken yet, of the open dialog `id` names and of earlier dialogs of that id that
+    /// closed, oldest first, each once. A dialog's actions survive its close (finish, confirm, cancel, a replacing open
+    /// or its parent closing), so the app drains them before it settles the dialog's result.
+    pub fn take_actions(&mut self, id: DialogId) -> Vec<Value> {
+        let mut actions = Vec::new();
+        self.kept_actions.retain_mut(|(kept, list)| {
+            if *kept == id {
+                actions.append(list);
+            }
+            *kept != id
+        });
+        if let Some(dialog) = self.open.iter_mut().find(|dialog| dialog.id() == id) {
+            actions.extend(dialog.take_actions());
+        }
+        actions
+    }
+
+    /// Moves what a dialog leaving the host still holds for the app into `kept_actions`.
+    fn keep_actions(&mut self, dialog: &mut dyn AnyStackDialog) {
+        let actions = dialog.take_actions();
+        if !actions.is_empty() {
+            self.kept_actions.push((dialog.id(), actions));
+        }
+    }
+
+    fn store_result(&mut self, dialog: &mut dyn AnyStackDialog, result: Box<dyn Any + Send>) {
+        self.keep_actions(dialog);
         let (type_id, instance) = (dialog.result_type(), dialog.instance());
         self.results.retain(|stored| stored.type_id != type_id || stored.instance != instance);
         self.results.push(StoredResult { type_id, id: dialog.id(), instance, key: dialog.key(), result });
@@ -812,8 +854,9 @@ impl DialogHost {
         self.results.retain(|stored| stored.type_id != type_id || stored.instance != instance);
         if let Some(at) = self.open.iter().position(|open| open.result_type() == type_id && open.instance() == instance) {
             self.remove_tree(self.open[at].id());
-            let old = self.open.remove(at);
-            self.store_result(old.as_ref(), old.cancelled());
+            let mut old = self.open.remove(at);
+            let result = old.cancelled();
+            self.store_result(&mut *old, result);
             self.replaced.push(old);
             self.cancel_orphans(None);
         }
@@ -833,11 +876,13 @@ impl DialogHost {
         let (kept, orphans): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open).into_iter().partition(|dialog| self.stack.contains(dialog.id()));
         self.open = kept;
         for mut dialog in orphans {
-            self.store_result(dialog.as_ref(), dialog.cancelled());
+            let result = dialog.cancelled();
+            self.store_result(&mut *dialog, result);
             match ctx {
                 Some(ctx) => {
                     crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
                     dialog.release(ctx);
+                    self.keep_actions(&mut *dialog);
                 }
                 None => self.replaced.push(dialog),
             }
@@ -849,6 +894,7 @@ impl DialogHost {
         for mut dialog in std::mem::take(&mut self.replaced) {
             crate::runtime::overlay::end_stack_dialog(ctx, dialog.id());
             dialog.release(ctx);
+            self.keep_actions(&mut *dialog);
         }
     }
 
