@@ -854,7 +854,13 @@ fn an_independent_split_menu_keeps_its_actions_reachable_without_enabling_the_ma
         assert_eq!(actions.get().0, 0, "neither pointer nor keyboard enables the main command");
         fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
         assert!(!fixture.by_role(Role::MENU).is_empty(), "Down reaches the independent menu");
-        let disabled = fixture.by_label(if body { "Trace" } else { "Unavailable" }).expect("the unavailable row");
+        // The body's unavailable row shares the split's own name, so it is looked up among the menu's rows.
+        let disabled = if body {
+            fixture.by_role(Role::MENU_ITEM).into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Trace"))
+        } else {
+            fixture.by_label("Unavailable")
+        };
+        let disabled = disabled.expect("the unavailable row");
         assert!(fixture.tree().is_disabled_key(disabled.node), "each menu row retains its own eligibility");
         let alternate = fixture.by_label("Alternative").expect("the available alternative");
         fixture.click(&alternate).settle();

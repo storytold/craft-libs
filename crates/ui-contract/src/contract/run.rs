@@ -1368,8 +1368,11 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     tooltip::run(e.core_ref(), tip_in);
     // Activations accumulate across the passes of a viewport mount; step 17 fires the bound command once, with the
     // injected source when there is one.
-    let natural = e.activated() && resolved.enabled;
-    let injected = e.core().injected.take().filter(|_| resolved.enabled);
+    // A component that stays enabled for an action of its own (`Component::command_enabled`) never fires a disabled
+    // bound command.
+    let fires = resolved.enabled && resolved.command_enabled();
+    let natural = e.activated() && fires;
+    let injected = e.core().injected.take().filter(|_| fires);
     if (natural || injected.is_some()) && !e.core_ref().keep_open {
         crate::runtime::overlay::note_activated(ctx, id);
     }

@@ -286,7 +286,7 @@ impl Component for Bar<'_> {
     type Output = BarOutput;
 
     fn style(cx: &StyleCx<'_>, key: BarStyleKey) -> BarStyle {
-        let surface = (key.look == BarLook::OverPicture).then(|| cx.over_picture());
+        let surface = (key.look == BarLook::OverPicture).then(|| cx.over_picture_surface());
         BarStyle { metrics: Metrics::new(), surface }
     }
 

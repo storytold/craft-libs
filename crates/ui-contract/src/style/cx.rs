@@ -481,8 +481,9 @@ impl<'a> StyleCx<'a> {
         surface_style(self.tokens, kind)
     }
 
-    /// A pill scrim over picture content, shared by bars and painted hints. Its surface kind supplies on-dark ink.
-    pub fn over_picture(&self) -> SurfaceLook {
+    /// The surface of content over a picture: a pill scrim, shared by `BarLook::OverPicture` bars and hints painted
+    /// with `Draw::surface_look`. Its Scrim kind resolves on-dark ink for what it holds.
+    pub fn over_picture_surface(&self) -> SurfaceLook {
         SurfaceLook::new(Stateful::new(self.color(self.tokens.color.surface.scrim)))
             .kind(SurfaceKind::Scrim)
             .radius(UiTokens::corner(self.tokens.shape.radius.pill))
