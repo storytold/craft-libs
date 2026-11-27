@@ -20,6 +20,9 @@ impl PanelSession for ColorPanel {
     }
 }
 
+/// How often an open session is read, in seconds: the system panel does not wake the app for its colour changes.
+const POLL_INTERVAL: f64 = 0.033;
+
 type Opener = Box<dyn FnMut([u8; 3]) -> Result<Box<dyn PanelSession>, String>>;
 
 /// The host-held session slot: the open panel, if any, and what opens one.
@@ -78,9 +81,12 @@ impl SystemPanel {
     }
 
     /// The open session's state: the colour the user chose and whether the panel is still open; `None` with no open
-    /// session.
-    pub fn poll(&self) -> Option<Result<SystemPanelState, String>> {
-        self.session.as_ref().map(|session| session.poll())
+    /// session. While a session is open it asks `ctx` for another pass after 33 ms, so the panel keeps
+    /// being read: the system does not wake the app while the user changes the colour in its panel.
+    pub fn poll(&self, ctx: &egui::Context) -> Option<Result<SystemPanelState, String>> {
+        let session = self.session.as_ref()?;
+        craft_ui::runtime::frame::request_repaint_after(ctx, POLL_INTERVAL);
+        Some(session.poll())
     }
 
     /// Whether a session is open.

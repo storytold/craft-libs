@@ -505,7 +505,7 @@ impl<'a> Run<'_, 'a> {
         // Each pass polls its own reading; AppKit does not wake egui while its panel changes.
         let mut panel_color = None;
         if let Some(slot) = self.system_panel.as_mut() {
-            match slot.poll() {
+            match slot.poll(ui.ctx()) {
                 Some(Ok(state)) => {
                     if !state.open && (state.color.is_none() || ui.input(|input| input.focused)) {
                         slot.close();
@@ -525,11 +525,6 @@ impl<'a> Run<'_, 'a> {
         if let Some(color) = panel_color {
             let next = self.latest.with_color(color, rules);
             self.set(body, next);
-        }
-        if self.system_panel.as_ref().is_some_and(|slot| slot.is_open()) {
-            // AppKit does not wake the app for colour changes; poll at a typical frame interval.
-            const PANEL_POLL_INTERVAL: f64 = 1.0 / 60.0;
-            craft_ui::runtime::frame::request_repaint_after(ui.ctx(), PANEL_POLL_INTERVAL);
         }
     }
 
@@ -595,7 +590,7 @@ impl<'a> Run<'_, 'a> {
         {
             let [r, g, b, _] = self.latest.color.to_rgba().0;
             if let Err(error) = slot.set([r, g, b]) {
-                if !matches!(slot.poll(), Some(Ok(state)) if !state.open && state.color.is_none()) {
+                if !matches!(slot.poll(ui.ctx()), Some(Ok(state)) if !state.open && state.color.is_none()) {
                     slot.error = Some(error);
                 }
                 slot.close();

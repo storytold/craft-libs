@@ -32,6 +32,29 @@ impl PanelSession for ScriptedPanel {
     }
 }
 
+/// An open session keeps itself read: each poll asks for a later pass, a short wait away, as the system panel wakes
+/// nothing; with the session closed a poll asks for none.
+#[trial]
+fn an_open_system_panel_asks_for_a_later_pass_and_a_closed_one_does_not() {
+    let reading = Rc::new(RefCell::new(Ok(SystemPanelState { color: None, open: true })));
+    let source = reading.clone();
+    let slot = Rc::new(RefCell::new(SystemPanel::with(move |_| Ok(Box::new(ScriptedPanel(source.clone()))))));
+    let polled = slot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = polled.borrow().poll(ui.ctx());
+    });
+    fixture.settle();
+    let settled = fixture.repaint_delay();
+    slot.borrow_mut().open([0, 0, 0]).expect("the scripted panel opens");
+    fixture.idle(1);
+    let wait = fixture.repaint_delay().expect("an open session asks for a later pass");
+    assert!(wait > std::time::Duration::ZERO && wait < std::time::Duration::from_millis(100), "a short wait, not at once: {wait:?}");
+    assert_ne!(Some(wait), settled, "the wait is the session's, not the settled frame's");
+    slot.borrow_mut().close();
+    fixture.settle();
+    assert_eq!(fixture.repaint_delay(), settled, "a closed session asks for nothing more than a settled frame does");
+}
+
 #[trial]
 fn a_hidden_system_panel_keeps_its_draft_until_the_session_ends() {
     let reading = Rc::new(RefCell::new(Ok(SystemPanelState { color: Some([30, 60, 90]), open: true })));
