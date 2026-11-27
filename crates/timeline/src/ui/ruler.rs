@@ -363,6 +363,7 @@ pub struct TimelineRuler<'a> {
     playhead_key: Option<std::sync::Arc<str>>,
     /// The In and Out ends' whole automation keys (a host's `source.range.in` and `source.range.out`).
     range_keys: Option<(std::sync::Arc<str>, std::sync::Arc<str>)>,
+    range_body_key: Option<std::sync::Arc<str>>,
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
@@ -387,6 +388,7 @@ impl<'a> TimelineRuler<'a> {
             work_area_key: None,
             playhead_key: None,
             range_keys: None,
+            range_body_key: None,
             look: RulerLook::Timeline,
             work: None,
             in_out_drag: None,
@@ -409,6 +411,14 @@ impl<'a> TimelineRuler<'a> {
     #[must_use]
     pub fn range_keys(mut self, start: impl Into<std::sync::Arc<str>>, end: impl Into<std::sync::Arc<str>>) -> Self {
         self.range_keys = Some((start.into(), end.into()));
+        self
+    }
+
+    /// Names the body of the monitor look's marked range, the band between its In and Out ends that a drag moves
+    /// whole, for automation with `key`, a whole key the host supplies, in place of `<key>.inOutBand`.
+    #[must_use]
+    pub fn range_body_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.range_body_key = Some(key.into());
         self
     }
 
@@ -1011,6 +1021,7 @@ impl Component for TimelineRuler<'_> {
                 let whole = match &self.range_keys {
                     Some((start, _)) if part == IN_END => Some(start),
                     Some((_, end)) if part == OUT_END => Some(end),
+                    _ if part == IN_OUT_BAND => self.range_body_key.as_ref(),
                     _ => None,
                 };
                 if let Some(key) = whole {

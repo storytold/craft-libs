@@ -187,7 +187,8 @@ fn ruler_with(setup: Setup) -> Ruler {
                 .in_out(setup.in_out)
                 .automation_key("ruler")
                 .playhead_key("source.playhead")
-                .range_keys("source.range.in", "source.range.out");
+                .range_keys("source.range.in", "source.range.out")
+                .range_body_key("source.range.body");
             let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
@@ -213,17 +214,21 @@ fn a_keyed_ruler_exposes_the_work_area_parts() {
     }
 }
 
-/// The host's whole keys replace the part keys of the monitor look's marked ends, and name the playhead's head.
+/// The host's whole keys replace the part keys of the monitor look's marked ends and its body, and name the
+/// playhead's head.
 #[trial]
 fn a_monitor_ruler_takes_the_hosts_keys_for_its_head_and_marked_ends() {
     let rig = ruler_with(Setup { look: RulerLook::Monitor, in_out: (Some(secs(2.0)), Some(secs(6.0))), playhead: secs(4.0), ..Setup::default() });
     let tree = rig.fixture.tree();
-    let keys = ["source.playhead", "source.range.in", "source.range.out", "ruler.inOutBand"];
+    let keys = ["source.playhead", "source.range.in", "source.range.out", "source.range.body"];
     let nodes: Vec<_> = keys.iter().map(|key| tree.find_key(key)).collect();
     for (key, found) in keys.iter().zip(&nodes) {
         assert_eq!(found.len(), 1, "{key}");
     }
-    assert!(tree.find_key("ruler.inEnd").is_empty() && tree.find_key("ruler.outEnd").is_empty(), "the whole keys replace the part keys");
+    assert!(
+        ["ruler.inEnd", "ruler.outEnd", "ruler.inOutBand"].iter().all(|key| tree.find_key(key).is_empty()),
+        "the whole keys replace the part keys"
+    );
     let left = |at: usize| tree.bounds_of(nodes[at][0]).map(|rect| rect.center().x);
     assert!(left(1) < left(0) && left(0) < left(2), "the head stands between the In and Out ends");
 }
