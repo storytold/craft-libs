@@ -125,7 +125,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.header.read(stage, id, comp.items(), bound, hosted);
         self.drags = stage.session::<Drags<C::Key>>(sub(id, "drags")).clone();
         self.lead = stage.session::<Lead<C::Key>>(sub(id, "lead")).clone();
-        // PLAN: plan error: the bound keyboard-lead input on Collection is not present (panels-w12)
         // A collection in a layer starts from `lead_on_open` at every opening of the layer, not only the first.
         if overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer)) {
             self.lead = Lead::default();
@@ -142,6 +141,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A selection can hold items this source does not show; a lead that was never a shown row is not a lead that left.
         if self.lead.key.is_none() {
             self.lead.key = self.selection.lead().filter(|key| self.index_of(key).is_some()).cloned();
+        }
+        if comp.items().keyboard_lead.is_some() {
+            self.follow_lead_source(comp);
         }
         (self.lead_at_read, self.renaming_at_read) = (self.lead.key.clone(), self.renaming.key.clone());
         let scrolled = match comp.scroll() {
