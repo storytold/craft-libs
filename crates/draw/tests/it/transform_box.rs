@@ -932,6 +932,50 @@ fn the_session_boxs_snap_lines_reach_the_tool_host() {
     assert_eq!(step(Vec::new()), 0, "the lines end with the drag");
 }
 
+/// The shapes of the frame in which a box shown straight in a canvas body has its corner dragged onto a layer edge at
+/// x 310, with the canvas's smart guides `smart` on or off; no host draws the lines.
+fn shapes_of_a_snapped_corner(smart: bool) -> usize {
+    let state = Rc::new(RefCell::new(BoxState::from_rect(RECT)));
+    let view = Rc::new(RefCell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+    let snapped = Rc::new(Cell::new(0));
+    let (shown_state, shown_view, seen) = (Rc::clone(&state), Rc::clone(&view), Rc::clone(&snapped));
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(craft_behavior::Axis::Y, 310.0, SnapKind::LayerEdge));
+    let mut options = SnapOptions::default();
+    options.smart_guides = smart;
+    let snap = Snap::new(Arc::new(targets), options);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let at = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        *shown_view.borrow_mut() = at;
+        let mut state = shown_state.borrow_mut();
+        let canvas = Canvas::new("Document")
+            .view(at)
+            .snap(snap.clone())
+            .show(ui, |ui, body| TransformBox::new("Box", Bind::bound(&mut *state), RECT, 0.0).show_at(ui, body.rect));
+        if let Some(out) = canvas.inner {
+            seen.set(seen.get().max(out.snapped.len()));
+        }
+    });
+    fixture.settle();
+    let from = view.borrow().to_screen(Point::new(300.0, 220.0));
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + by(4.0, 0.0))]);
+    snapped.set(0);
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(from + by(7.0, 0.0))]).len();
+    assert!(snapped.get() > 0, "the corner snapped to the layer edge");
+    fixture.frame(vec![pointer::release(from + by(7.0, 0.0))]);
+    shapes
+}
+
+/// A box shown straight in a canvas body hands the lines it snaps to to the canvas, which draws them over the body
+/// while its smart guides are on.
+#[trial]
+fn the_canvas_draws_the_lines_a_body_box_snaps_to() {
+    assert!(shapes_of_a_snapped_corner(true) > shapes_of_a_snapped_corner(false), "the smart line is drawn only with smart guides on");
+}
+
 /// The Ellipse tool's centre mark is drawn only: whatever a press at the middle of the box took without it, it takes
 /// with it (the tool's with the inside off, the move with it on).
 #[trial]

@@ -1,12 +1,15 @@
 //! [`VideoScopes`]: the video scopes of a monitor, one framed cell each, in a grid nearest 4:3.
 
-use craft_ui::contract::{Pad, Props as _, Show as _, ShowContainer as _};
+use craft_behavior::{Metrics, Sense};
+use craft_theme::variant::Tone;
+use craft_ui::contract::{Common, Component, Cx, Input, MeasureCx, Pad, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
+use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{SurfaceKind, TypeRole};
-use egui::{Rect, Response};
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use egui::{CornerRadius, Rect, Response};
 
 use super::levels::{LevelFrame, LevelPlot, LevelScale};
 use super::panel::{COLORS_CHANNEL, HistogramSet};
@@ -135,16 +138,28 @@ pub struct VideoScopes<'a> {
     /// The scopes' script name; each cell's frame is `<key>.view.<kind>`.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
+    /// Strokes the scopes' whole area outside its edge in this tone's ink, as a monitor's picture outline does.
+    #[prop]
+    outline: Option<Tone>,
 }
 
 impl<'a> VideoScopes<'a> {
     /// The scopes `shown`, named `label`, drawn from `frame`.
     pub fn new(label: impl Into<Label>, shown: &'a [VideoScope], frame: &'a VideoScopeFrame<'a>) -> Self {
-        Self { label: label.into(), shown, frame, automation_key: None }
+        Self { label: label.into(), shown, frame, automation_key: None, outline: None }
     }
 
     /// Shows the scopes.
     pub fn show(self, ui: &mut egui::Ui) -> Response {
+        let outline = self.outline;
+        let response = self.show_cells(ui);
+        if outline.is_some() {
+            let _ = ScopesOutline { common: Common::new(), tone: outline }.show_at(ui, response.rect);
+        }
+        response
+    }
+
+    fn show_cells(self, ui: &mut egui::Ui) -> Response {
         let words = Env::of(ui).words::<ScopeWords>();
         Stack::new()
             .label(self.label)
@@ -222,5 +237,54 @@ impl<'a> VideoScopes<'a> {
                 }
             })
             .output
+    }
+}
+
+/// The scopes' outline: the area's edge stroked outside in a tone's ink. Not interactive, and no node of its own.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+struct ScopesOutline {
+    #[common]
+    common: Common,
+    #[style_key]
+    tone: Option<Tone>,
+}
+
+/// The ink of a [`ScopesOutline`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct ScopesOutlineStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    ink: Option<StyleColor>,
+}
+
+impl Component for ScopesOutline {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = ScopesOutlineStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, key: ScopesOutlineStyleKey) -> ScopesOutlineStyle {
+        ScopesOutlineStyle { metrics: Metrics::new(), ink: key.tone.map(|tone| cx.tone(tone)) }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+        egui::Vec2::ZERO
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(ink) = cx.style.ink {
+            ui.draw().stroke_placed(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Medium, ink);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }

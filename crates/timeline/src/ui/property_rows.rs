@@ -305,7 +305,8 @@ impl<'a> PropertyRows<'a> {
 
         let overlay = Overlay::keyed(None);
         let area = TimelineView::new(label.clone(), view, format, end).header_extent(list_width).overlay(&overlay);
-        let mut shown: Option<(CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<EditEvent<f32>>)> = None;
+        type Shown = (CollectionResponse<RowKey, RowEvent>, KeyEvents, Option<(KeyframeId, Response)>, Option<EditEvent<f32>>);
+        let mut shown: Option<Shown> = None;
         let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             let mut response = show_rows(ui, rows, &label, list_width, &heights, sizes);
             let mut gathered = Gathered::default();
@@ -361,15 +362,15 @@ impl<'a> PropertyRows<'a> {
                 _ => None,
             });
             let list = resized.map(|width| set_event(list_width, width, label.as_str()));
-            shown = Some((response, gathered.keys, list));
+            shown = Some((response, gathered.keys, gathered.context_opener, list));
         };
         area.show(ui, body);
-        let (items, keys, list_width) = match shown {
+        let (items, keys, context_opener, list_width) = match shown {
             Some(done) => done,
             // The view did not run its body (nothing to show in it): the rows alone, with no lanes.
-            None => (show_rows(ui, rows, &label, list_width, &heights, sizes), KeyEvents::default(), None),
+            None => (show_rows(ui, rows, &label, list_width, &heights, sizes), KeyEvents::default(), None, None),
         };
-        PropertyRowsOutput { items, keys, list_width }
+        PropertyRowsOutput { items, keys, context_opener, list_width }
     }
 }
 
@@ -377,6 +378,7 @@ impl<'a> PropertyRows<'a> {
 #[derive(Default)]
 struct Gathered {
     keys: KeyEvents,
+    context_opener: Option<(KeyframeId, Response)>,
     marquee: Option<MarqueeSelect<KeyframeId>>,
     ended: bool,
     places: Vec<(KeyframeId, Rect)>,
@@ -386,7 +388,24 @@ struct Gathered {
 impl Gathered {
     /// Merges one lane's output.
     fn take(&mut self, out: KeyframeLaneOutput) {
-        let KeyframeLaneOutput { delta, select, double_clicked, context, delete, clicked, marquee, marquee_ended, snapped_at, places, .. } = out;
+        let KeyframeLaneOutput {
+            response,
+            delta,
+            select,
+            double_clicked,
+            context,
+            context_held,
+            delete,
+            clicked,
+            marquee,
+            marquee_ended,
+            snapped_at,
+            places,
+            ..
+        } = out;
+        if self.context_opener.is_none() {
+            self.context_opener = context_held.map(|key| (key, response));
+        }
         self.keys.delta = self.keys.delta.take().or(delta);
         self.keys.select = self.keys.select.take().or(select);
         self.keys.clicked = self.keys.clicked.or(clicked);
@@ -1022,6 +1041,9 @@ pub struct PropertyRowsOutput {
     pub items: CollectionResponse<RowKey, RowEvent>,
     /// The lanes' events.
     pub keys: KeyEvents,
+    /// The key whose context menu is open and the response its menu hangs from (`Menu::context`): in the pass
+    /// [`KeyEvents::context`] asks, then every pass until that menu closes.
+    pub context_opener: Option<(KeyframeId, Response)>,
     /// The `LIST` column's resize, for the host to clamp and store.
     pub list_width: Option<EditEvent<f32>>,
 }

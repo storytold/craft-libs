@@ -7,8 +7,9 @@ use craft_behavior::{ColumnKey, EditEvent, Selection, SelectionModel};
 use craft_timeline::ui::property_rows::{LANE, LIST};
 use craft_timeline::ui::{Cell, KeyframeId, KeyframeInterpolation, KeyframeMark, PropertyRowInfo, PropertyRows, RowEvent, RowKey, RowKind};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
-use craft_ui::contract::{Bind, CollectionEvent, Role};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::contract::{Bind, CollectionEvent, Role, Show as _, ShowContainer as _};
+use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 
 const POINTS_PER_SECOND: f64 = 50.0;
@@ -47,6 +48,8 @@ struct Seen {
     gesture: Vec<EditEvent<Tick>>,
     events: Vec<(RowKey, RowEvent)>,
     rows: Vec<SeenRow>,
+    /// Each output's open context menu key; a key's menu hangs from its opener while it is reported.
+    opener: Vec<Option<u64>>,
 }
 
 impl Seen {
@@ -59,6 +62,7 @@ impl Seen {
             gesture: Vec::new(),
             events: Vec::new(),
             rows: Vec::new(),
+            opener: Vec::new(),
         }
     }
 
@@ -127,6 +131,12 @@ fn rows_in(specs: Vec<Spec>, selected: &[u64], detail_height: f32) -> (Fixture, 
             }
         }
         seen.rows = out.items.shown.iter().map(|row| (row.key, row.rect, row.cells.clone())).collect();
+        seen.opener.push(out.context_opener.as_ref().map(|(key, _)| key.get()));
+        if let Some((_, opener)) = &out.context_opener {
+            Menu::context("Keyframe", opener).show(ui, |ui, _| {
+                MenuItem::new("Delete").show(ui);
+            });
+        }
     });
     fixture.room(ROOM);
     fixture.settle();
@@ -149,6 +159,29 @@ fn a_marquee_over_three_rows_selects_keys_of_all_three() {
     };
     fixture.drag_at(from, to - from);
     assert_eq!(seen.borrow().selected(), vec![11, 12, 21, 22, 31, 32], "every key inside the sweep, in every row; 33 lies outside it");
+}
+
+/// A secondary click on a key reports it with the response its menu hangs from, and every later frame reports it again
+/// while that menu stays open, input or none; once Escape closes the menu nothing is reported.
+#[trial]
+fn a_keys_menu_opener_is_reported_each_pass_until_its_menu_closes() {
+    let (mut fixture, seen) = rows_in(vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 4.0)])], &[], 0.0);
+    let at = seen.borrow().key_at(2, 4.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame_held(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    assert!(fixture.by_label("Delete").is_some(), "the key's menu opened");
+    seen.borrow_mut().opener.clear();
+    fixture.frame(Vec::new());
+    fixture.frame(vec![pointer::moved(at + vec2(5.0, 0.0))]);
+    let held = std::mem::take(&mut seen.borrow_mut().opener);
+    assert!(!held.is_empty() && held.iter().all(|key| *key == Some(21)), "each output while the menu is open names the key: {held:?}");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("Delete").is_none(), "Escape closed the menu");
+    seen.borrow_mut().opener.clear();
+    fixture.frame(Vec::new());
+    assert!(seen.borrow().opener.iter().all(Option::is_none), "a closed menu has no opener");
 }
 
 /// Two rows with a selected key each, and a third row's key as a snap target.

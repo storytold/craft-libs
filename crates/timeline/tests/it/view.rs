@@ -367,3 +367,42 @@ fn the_zoom_bar_shows_the_resize_cursor_over_its_thumb_ends_and_keeps_it_through
     }
     rig.fixture.frame(vec![pointer::middle(at + vec2(24.0, 0.0), false)]);
 }
+
+/// The view a fitted strip over a 10 s to 30 s source settles at, and the strip's width; with `origin` the fit starts
+/// there.
+fn fitted_strip(origin: Option<Tick>) -> (TimeView, f32) {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 100.0)));
+    let width = Rc::new(Cell::new(0.0));
+    let (kept, seen) = (view.clone(), width.clone());
+    let mut fitted = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = kept.borrow_mut();
+        let strip = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(30.0))
+            .strip()
+            .fitted(Bind::bound(&mut fitted));
+        let strip = match origin {
+            Some(origin) => strip.fit_origin(origin),
+            None => strip,
+        };
+        let out = strip.show(ui, |ui, _| {
+            ui.allocate_space(vec2(ui.available_width(), 20.0));
+        });
+        seen.set(out.output.view.response.rect.width());
+    });
+    fixture.room(vec2(600.0, 80.0)).settle();
+    let settled = *view.borrow();
+    (settled, width.get())
+}
+
+/// A fitted strip given its source's origin shows exactly the origin to the end, with no room past it; without one it
+/// shows the whole sequence from zero.
+#[trial]
+fn a_fitted_strip_from_an_origin_shows_exactly_its_span() {
+    let (exact, width) = fitted_strip(Some(seconds(10.0)));
+    assert_eq!(exact.start, seconds(10.0), "the fit starts at the origin");
+    let shown = f64::from(width) / exact.points_per_second;
+    assert!((shown - 20.0).abs() < 0.05, "the strip's width holds exactly the 20 s span: {shown}");
+    let (whole, _) = fitted_strip(None);
+    assert_eq!(whole.start, Tick::ZERO, "the plain fit starts at zero");
+    assert!(whole.points_per_second < exact.points_per_second, "the plain fit shows more time");
+}

@@ -64,11 +64,16 @@ fn scroll_the_time_area(fixture: &mut Fixture) {
     fixture.idle(2);
 }
 
-/// A strip view with its zoom bar around a ruler at the start, its fit bound to the story's when `fitted`.
-fn strip_with_bar_around_a_ruler(ui: &mut Ui, data: &mut StoryData, fitted: bool) -> StoryOutput {
+/// A strip view with its zoom bar around a ruler at the start, its fit bound to the story's when `fitted`, fitting
+/// exactly from `origin` to the end when one is given.
+fn strip_with_bar_around_a_ruler(ui: &mut Ui, data: &mut StoryData, fitted: bool, origin: Option<Tick>) -> StoryOutput {
     let ((view, view_at), (fit, fit_at)) = data.pair_at(("view", TimeView::new(Tick::ZERO, POINTS_PER_SECOND)), ("fitted", fitted));
     let strip = TimelineView::new("Time", view_at.bind(view), format(), Tick::from_seconds_f64(END_SECONDS)).strip().bar();
     let strip = if fitted { strip.fitted(fit_at.bind(fit)) } else { strip };
+    let strip = match origin {
+        Some(origin) => strip.fit_origin(origin),
+        None => strip,
+    };
     let out = strip.show(ui, |ui, _| {
         TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
     });
@@ -77,12 +82,18 @@ fn strip_with_bar_around_a_ruler(ui: &mut Ui, data: &mut StoryData, fitted: bool
 
 #[story(TimelineView<'static>, covers = [], title = "Strip with bar", drive = Drive::Custom(zoom_the_time_area))]
 fn strip_with_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    strip_with_bar_around_a_ruler(ui, data, false)
+    strip_with_bar_around_a_ruler(ui, data, false, None)
 }
 
 #[story(TimelineView<'static>, covers = [], title = "Strip fitted", drive = Drive::Never)]
 fn strip_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    strip_with_bar_around_a_ruler(ui, data, true)
+    strip_with_bar_around_a_ruler(ui, data, true, None)
+}
+
+/// A monitor's strip: fitted exactly from its source's origin, 10 s, to the end.
+#[story(TimelineView<'static>, covers = [], title = "Strip fitted from an origin", drive = Drive::Never)]
+fn strip_fitted_from_an_origin(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip_with_bar_around_a_ruler(ui, data, true, Some(Tick::from_seconds_f64(10.0)))
 }
 
 /// A ruler in the time area shows the times the wheel scrolled to.

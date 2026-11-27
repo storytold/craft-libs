@@ -338,6 +338,8 @@ pub struct TimelineView<'a> {
     fitted: Option<Bind<'a, bool>>,
     /// `TimeCommand::Fit` ran this pass.
     fit_asked: bool,
+    /// Where an exact fit starts ([`fit_origin`](Self::fit_origin)).
+    fit_origin: Option<Tick>,
     /// The time area's whole automation key (a host's `timeline.tracks`).
     track_key: Option<Arc<str>>,
 }
@@ -389,6 +391,7 @@ impl<'a> TimelineView<'a> {
             bar: false,
             fitted: None,
             fit_asked: false,
+            fit_origin: None,
             track_key: None,
         }
         .label(label)
@@ -451,9 +454,21 @@ impl<'a> TimelineView<'a> {
     /// `next` fitted to the whole sequence, with the room the fit leaves past its end: the one fit of
     /// [`TimeCommand::Fit`] and of a [`fitted`](Self::fitted) view.
     fn fit_all(&mut self, next: &mut TimeView, width: f32) {
-        let margin = width * FIT_MARGIN_SHARE;
-        *next = TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, margin);
+        *next = match self.fit_origin {
+            // A monitor's strip shows exactly its span, from its origin to its end.
+            Some(origin) => TimeView::fit(TimeRange::from_bounds(origin, self.end.max(origin)), width, 0.0),
+            None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * FIT_MARGIN_SHARE),
+        };
         self.anim.anchor = None;
+    }
+
+    /// The fit ([`TimeCommand::Fit`] and a [`fitted`](Self::fitted) view) shows exactly `origin` to the end, with no
+    /// room past it: a monitor's strip, whose time starts at its source's origin. Without it the fit shows the whole
+    /// sequence from zero with room past its end.
+    #[must_use]
+    pub fn fit_origin(mut self, origin: Tick) -> Self {
+        self.fit_origin = Some(origin);
+        self
     }
 
     /// The time area while a gesture a descendant holds (a lane drag, a marquee, a ruler scrub) runs near one of its

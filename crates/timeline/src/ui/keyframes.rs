@@ -194,6 +194,10 @@ pub struct KeyframeLane<'a> {
     report: Report,
 }
 
+/// The key whose context menu is open, kept while the menu hung from the lane is.
+#[derive(Clone, Copy, Debug, Default)]
+struct MenuKey(Option<KeyframeId>);
+
 /// What the lane reports besides the delta.
 #[derive(Clone, Debug, Default)]
 struct Report {
@@ -481,14 +485,27 @@ impl Component for KeyframeLane<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> KeyframeLaneOutput {
-        let Report { delta, select, double_clicked, context, delete, clicked, marquee, marquee_ended, snapped_at, places } = self.report;
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> KeyframeLaneOutput {
+        let context = self.report.context;
+        // The key whose menu is open: this pass's request, else the last one while a menu hung from the lane's response
+        // stays open. The menu a request asks for opens after the lane shows, so the request's own pass counts as open.
+        let open = craft_ui::contract::overlay::opened_from(&cx.response.ctx, cx.response.id);
+        let menu = &mut cx.memory::<MenuKey>().0;
+        if context.is_some() {
+            *menu = context;
+        } else if !open {
+            *menu = None;
+        }
+        let context_held = *menu;
+        let Report { delta, select, double_clicked, delete, clicked, marquee, marquee_ended, snapped_at, places, .. } =
+            std::mem::take(&mut self.report);
         KeyframeLaneOutput {
             response: cx.response.clone(),
             delta,
             select,
             double_clicked,
             context,
+            context_held,
             delete,
             clicked,
             marquee,
@@ -553,6 +570,9 @@ pub struct KeyframeLaneOutput {
     pub double_clicked: Option<KeyframeId>,
     /// The key that asked for its menu; the app opens it.
     pub context: Option<KeyframeId>,
+    /// The key whose menu is open: [`context`](Self::context) in the pass it asks, then every pass while a menu hung
+    /// from [`response`](Self::response) (`Menu::context`) stays open; `None` once it closes.
+    pub context_held: Option<KeyframeId>,
     /// Delete or Backspace was pressed with keys selected.
     pub delete: bool,
     /// A press and release on a key without a drag sets it; a drag never does.

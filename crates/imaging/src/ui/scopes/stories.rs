@@ -14,6 +14,7 @@ use crate::scopes::{ChannelMask, ClippingMask, HUES, SATURATIONS, Vectorscope, h
 use crate::ui::histogram::ChannelColor;
 use crate::ui::mock_image::{MockImage, StoryView, story_canvas};
 use craft_behavior::Mixed;
+use craft_theme::variant::Tone;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::env::{Label, Message};
@@ -268,6 +269,10 @@ fn vectorscope_targets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 fn video_story(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale) -> StoryOutput {
+    video_story_outlined(ui, shown, scale, None)
+}
+
+fn video_story_outlined(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale, outline: Option<Tone>) -> StoryOutput {
     let counts: Vec<u32> = (0..256).map(|i| ((i * 17) % 73) as u32).collect();
     let vectors = Vectorscope::from_rgba(&scope_pixels());
     let vector = VectorscopeFrame::new(&vectors.counts, HUES, SATURATIONS, None);
@@ -280,7 +285,18 @@ fn video_story(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale) -> StoryOut
         .histogram(&histogram)
         .yuv(&vector)
         .hls(&vector);
-    VideoScopes::new("Video scopes", shown, &frame).show(ui).into()
+    let scopes = VideoScopes::new("Video scopes", shown, &frame);
+    let scopes = match outline {
+        Some(tone) => scopes.outline(tone),
+        None => scopes,
+    };
+    scopes.show(ui).into()
+}
+
+/// A monitor's scopes while ganged: outlined in the accent's ink.
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_outlined(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story_outlined(ui, &[VideoScope::Waveform], LevelScale::percent((0.0, 1.0), LevelCodes::Bits8), Some(Tone::Accent))
 }
 
 #[story(VideoScopes<'static>, covers = [Default], drive = Drive::Never)]

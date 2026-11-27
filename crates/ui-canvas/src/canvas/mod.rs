@@ -10,6 +10,7 @@
 
 pub(crate) mod crop;
 // The full-window dialog family; `dialog` re-exports it.
+mod display_part;
 pub(crate) mod full_window;
 pub(crate) mod full_window_parts;
 mod march;
@@ -28,6 +29,7 @@ mod tool_host;
 pub use crate::canvas_data::{Guide, GuideColor, GuideDrag, GuideKey, GuideLine, NavigatorOptions, NavigatorSettings, ProxyColor};
 pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
+pub use display_part::CanvasBody;
 pub(crate) use march::{MARCH_SECONDS, MARCH_TICK, march_shift};
 pub use readout::{ShowReadouts, hud, readout};
 pub use space::{CanvasSpace, RulerText, canvas_space, pixel_aligned, ruler_guide, with_canvas_space};
@@ -101,6 +103,7 @@ pub use navigator::NavigatorStyle;
 #[doc(hidden)]
 pub mod navigator_panel;
 
+use crate::canvas_controls::{SmartGuides, SmartLine};
 use crate::contract::{
     Bind, Common, Component, Container, ContainerProps, Cx, EditorHandle, Focus as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
     Role, Sizing,
@@ -833,6 +836,25 @@ impl<'a> Canvas<'a> {
     }
 
     /// The tool host's input of this pass: settled in `update`, so the body and `finish` read the same.
+    /// The smart kinds of the snap lines the body's canvas controls snapped to in this pass, over the body, while the
+    /// canvas's snap shows smart guides: the one drawing of a control's snapped lines, as the tool host draws a tool's.
+    fn paint_snapped(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let lines = space::take_snapped(&cx.response.ctx, cx.response.id);
+        if lines.is_empty() {
+            return;
+        }
+        let pass = self.tool_pass(cx);
+        let (Some(space), Some(snap)) = (pass.space, pass.snap) else { return };
+        if !snap.options().smart_guides {
+            return;
+        }
+        let visible = space.view.visible();
+        let smart: Vec<SmartLine> = lines.iter().filter(|line| line.kind.is_smart()).map(|line| SmartLine::of(line, visible)).collect();
+        if !smart.is_empty() {
+            ui.child("snapped", cx.content_rect, SmartGuides::new(&smart, &[]).on_canvas(space));
+        }
+    }
+
     fn tool_pass(&self, cx: &Cx<'_, Self>) -> ToolPass {
         // A press that stopped an autoscroll is the autoscroll's until its release.
         let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
@@ -1040,12 +1062,15 @@ impl Component for Canvas<'_> {
 
     /// The mark of a running middle-button autoscroll, over the body's picture and controls, clipped to the canvas.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.paint_snapped(ui, cx);
         let (Some(at), Some((fill, ink))) = (self.settled.and_then(|settled| settled.mark), cx.style.mark) else { return };
         ui.clipped(cx.content_rect, |ui| navigate::paint_mark(&ui.draw(), at, fill, ink));
     }
 
     /// The view of this pass, kept for the body and `finish`.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The body hands its controls' snap lines to this pass afresh.
+        let _ = space::take_snapped(&cx.response.ctx, cx.response.id);
         // Taken once: `Cx::editor_input` empties the pass's inputs, and the body reads them from the `ToolPass`.
         self.editor_input = cx.editor_input().collect::<Vec<_>>().into();
         self.pasted = match cx.clipboard().paste() {
