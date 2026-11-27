@@ -256,7 +256,6 @@ struct ResetDemo {
 impl PreferencesModel for ResetDemo {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let page = PageSpec::new("general", "General", vec![RowSpec::new("snap", "Snap to grid", RowKind::Bool(self.snap))]);
-        // PLAN: assumed PageSpec::resettable(self, on: bool) -> Self (dialogs-w17)
         vec![if self.resettable { page } else { page.resettable(false) }]
     }
 

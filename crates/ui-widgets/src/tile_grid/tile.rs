@@ -63,6 +63,17 @@ pub enum TileActionPlace {
     Band,
 }
 
+/// How a text glyph sizes its cell.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlyphLayout {
+    /// A square cell, like an icon.
+    #[default]
+    Square,
+    /// A cell as wide as the text needs, retaining at least the usual icon height and width.
+    Wide,
+}
+
 /// How a stacked tile shows its stack.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -470,6 +481,9 @@ pub struct Tile<'a> {
     picture: Option<Picture<'a>>,
     icon: Option<IconSpec<'static>>,
     glyph: Option<String>,
+    /// The glyph's cell shape; wide cells fit the text at the usual icon height.
+    #[prop]
+    glyph_layout: GlyphLayout,
     badges: Vec<TileBadge>,
     marks: Vec<TileMark>,
     pills: Vec<TileBadge>,
@@ -523,6 +537,7 @@ impl<'a> Tile<'a> {
             folder: false,
             icon: None,
             glyph: None,
+            glyph_layout: GlyphLayout::default(),
             renaming: false,
             check: None,
             action_place: TileActionPlace::Corner,
@@ -971,6 +986,14 @@ impl Component for Tile<'_> {
             (_, Proposal::Min) => sizes.thumbs[0],
             (_, _) => sizes.thumbs[1],
         };
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            let text = cx.layout_at(&Self::glyph_run(glyph, self.glyph_layout).role(cx.style.glyph.role), f32::INFINITY).size();
+            let natural = Vec2::splat(side).max(text);
+            let width = cx.room.map_or(natural.x + column, |room| room.min(natural.x + column));
+            return Vec2::new(width, natural.y + caption);
+        }
         let width = cx.room.map_or(side + column, |room| room.min(side + column));
         Vec2::new(width, ((width - column).max(0.0) / ratio) + caption)
     }
@@ -1078,6 +1101,12 @@ impl Component for Tile<'_> {
         let words = cx.words::<TileWords>();
         let label = cx.resolved.label;
         access.name(Name::Text(self.full_name(cx, &words)));
+        // A wide face is a text sample a narrow cell cuts, so the reader gets it whole.
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            access.description(glyph.clone());
+        }
         if self.check.is_some() {
             access.node(CHECK, Role::CHECK_BOX).name = Name::Text(words.select.fill(&[("name", label)]));
         }
@@ -1149,8 +1178,8 @@ impl Component for Tile<'_> {
         };
         {
             let draw = ui.draw();
-            if let Some(glyph) = self.glyph.take() {
-                Self::paint_glyph(&draw, cx, picture, &glyph);
+            if let Some(glyph) = &self.glyph {
+                Self::paint_glyph(&draw, cx, picture, glyph, self.glyph_layout);
             } else if let Some(face) = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder")))) {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
@@ -1205,9 +1234,17 @@ impl Component for Tile<'_> {
 }
 
 impl Tile<'_> {
-    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str) {
+    /// A wide face is a text sample: it reads in its own direction, not the interface's, so a right-to-left
+    /// interface neither reorders nor remeasures "1. 2. 3.".
+    fn glyph_run(glyph: &str, layout: GlyphLayout) -> TextRun<'_> {
+        let mut run = TextRun::new(glyph);
+        run.ltr = layout == GlyphLayout::Wide && craft_i18n::base_direction(glyph) != Some(craft_i18n::Direction::Rtl);
+        run
+    }
+
+    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
         let look = &cx.style.glyph;
-        let run = TextRun::new(glyph).role(look.role).color(cx.resolve(&look.color)).elide();
+        let run = Self::glyph_run(glyph, layout).role(look.role).color(cx.resolve(&look.color)).elide();
         let layout = draw.layout(&run, area.width());
         draw.galley(area.center() - layout.size() / 2.0, &layout);
     }
@@ -1229,8 +1266,8 @@ impl Tile<'_> {
             let cell = flow.span(0.0, icon_side);
             Rect::from_min_size(cell.min, Vec2::splat(icon_side))
         };
-        if let Some(glyph) = self.glyph.take() {
-            Self::paint_glyph(&draw, cx, icon, &glyph);
+        if let Some(glyph) = &self.glyph {
+            Self::paint_glyph(&draw, cx, icon, glyph, self.glyph_layout);
         } else if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }
