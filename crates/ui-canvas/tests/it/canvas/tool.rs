@@ -1923,8 +1923,8 @@ fn a_drag_held_in_the_band_inside_the_canvas_edge_scrolls_the_view() {
 }
 
 /// A canvas whose app reads the window's intents after the tool host, last in its UI: returns the fixture and how many
-/// Cancels the window took.
-fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u32>>) {
+/// of `intent` the window took.
+fn window_reading_canvas(tool: impl CanvasTool + 'static, intent: craft_behavior::Intent) -> (Fixture, Rc<Cell<u32>>) {
     let tool = RefCell::new(tool);
     let cancels = Rc::new(Cell::new(0));
     let seen = Rc::clone(&cancels);
@@ -1936,7 +1936,7 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u
             }
         });
         craft_ui::runtime::keys::with_window_intents(ui.ctx(), false, |window| {
-            let took = window.take(craft_behavior::Intent::Cancel);
+            let took = window.take(intent.clone());
             seen.set(seen.get() + u32::from(took));
             took
         });
@@ -1950,14 +1950,32 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static) -> (Fixture, Rc<Cell<u
 #[trial]
 fn a_focused_canvas_leaves_the_cancel_no_tool_took_to_the_window() {
     for takes in [false, true] {
+        let cancel = craft_behavior::Intent::Cancel;
         let (mut fixture, cancels) =
-            if takes { window_reading_canvas(Recorder::default()) } else { window_reading_canvas(Probe::new("main", &Log::default())) };
+            if takes { window_reading_canvas(Recorder::default(), cancel) } else { window_reading_canvas(Probe::new("main", &Log::default()), cancel) };
         let canvas = fixture.by_role(Role::CANVAS).remove(0);
         fixture.click(&canvas).settle();
         cancels.set(0);
         fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]).settle();
         let want = if takes { 0 } else { 1 };
         assert_eq!(cancels.get(), want, "the window sees the Escape only when the tool leaves it (tool takes it: {takes})");
+    }
+}
+
+/// On a canvas focused by a click, a plain Enter the tool does not take reaches the window's intents once, as its
+/// Escape does, and one the tool takes does not: the page around the canvas acts on the Enter its tool leaves.
+#[trial]
+fn a_focused_canvas_leaves_the_submit_no_tool_took_to_the_window() {
+    for takes in [false, true] {
+        let submit = craft_behavior::Intent::Submit;
+        let (mut fixture, submits) =
+            if takes { window_reading_canvas(Recorder::default(), submit) } else { window_reading_canvas(Probe::new("main", &Log::default()), submit) };
+        let canvas = fixture.by_role(Role::CANVAS).remove(0);
+        fixture.click(&canvas).settle();
+        submits.set(0);
+        fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]).settle();
+        let want = if takes { 0 } else { 1 };
+        assert_eq!(submits.get(), want, "the window sees the Enter only when the tool leaves it (tool takes it: {takes})");
     }
 }
 
