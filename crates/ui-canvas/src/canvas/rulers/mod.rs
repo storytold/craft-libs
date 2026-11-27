@@ -487,8 +487,7 @@ impl Component for Rulers<'_> {
         if started.is_some() && !self.origin_locked {
             // Every step of the drag proposes where it lands, its start and its release too: a drag of one move lands.
             // A release lands only while the drag's edit is open: a cancelled drag stays cancelled.
-            let land =
-                |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, zero) };
+            let land = |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, zero) };
             match press.phase {
                 PressPhase::DragStart { pos, .. } => {
                     *cx.press_slot::<Point>() = Some(zero);

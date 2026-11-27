@@ -187,12 +187,8 @@ fn scaled_top_reach(scale: f64) -> (f64, Fixture) {
     fixture.room(room).settle();
     let top = fixture.tree().find_key("rulers.top");
     let strip = top.first().and_then(|node| fixture.tree().bounds_of(*node)).expect("the keyed top strip");
-    let reach = fixture
-        .texts()
-        .iter()
-        .filter(|run| strip.contains_rect(run.rect))
-        .filter_map(|run| run.text.parse::<f64>().ok())
-        .fold(f64::MIN, f64::max);
+    let reach =
+        fixture.texts().iter().filter(|run| strip.contains_rect(run.rect)).filter_map(|run| run.text.parse::<f64>().ok()).fold(f64::MIN, f64::max);
     (reach, fixture)
 }
 

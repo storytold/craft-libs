@@ -593,17 +593,17 @@ impl<'a> ParamDialog<'a> {
                 && param.footer_on().is_none()
                 && (param.remembers_text() && matches!(param.kind, ParamKind::Text { .. })
                     || matches!(
-                    param.kind,
-                    ParamKind::Range { .. }
-                        | ParamKind::Angle { .. }
-                        | ParamKind::Int { .. }
-                        | ParamKind::Number { .. }
-                        | ParamKind::Bool { .. }
-                        | ParamKind::Choice { .. }
-                        | ParamKind::Radio { .. }
-                        | ParamKind::Color { .. }
-                        | ParamKind::Blend { .. }
-                        | ParamKind::Pattern { .. }
+                        param.kind,
+                        ParamKind::Range { .. }
+                            | ParamKind::Angle { .. }
+                            | ParamKind::Int { .. }
+                            | ParamKind::Number { .. }
+                            | ParamKind::Bool { .. }
+                            | ParamKind::Choice { .. }
+                            | ParamKind::Radio { .. }
+                            | ParamKind::Color { .. }
+                            | ParamKind::Blend { .. }
+                            | ParamKind::Pattern { .. }
                     ))
         };
         let units = params.iter().filter(|param| param.is_remembered()).filter_map(Param::unit_key);

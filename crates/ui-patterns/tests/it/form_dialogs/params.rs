@@ -1245,8 +1245,7 @@ fn a_missing_choice_stays_visible_until_an_available_option_is_picked() {
 /// Free text is left out of the remembered values unless its row opts in.
 #[trial]
 fn a_text_row_is_remembered_only_when_it_opts_in() {
-    let params =
-        vec![Param::new("pattern", "Pattern", ParamKind::text("")).remembered_text(), Param::new("note", "Note", ParamKind::text(""))];
+    let params = vec![Param::new("pattern", "Pattern", ParamKind::text("")).remembered_text(), Param::new("note", "Note", ParamKind::text(""))];
     let mut fields = DialogFields::new();
     fields.set("pattern", "Shot {n}");
     fields.set("note", "draft");
