@@ -231,6 +231,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     #[prop]
     resizable: Option<SaveKey>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
+    /// Names the picker field for automation.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
@@ -327,12 +329,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             opened_at: None,
             automation_key: None,
         }
-    }
-
-    /// Names the picker field for automation.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
     }
 
     /// Opens the popover at `at`, a point in the parent's layer space, while `open` is true, and shows no field: the

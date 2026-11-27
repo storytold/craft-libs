@@ -490,7 +490,9 @@ pub struct TransportBar<'a> {
     /// The bar's script name; each button is keyed under it.
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
-    /// Keys only the buttons, `<prefix>.<id>` ([`button_keys`](TransportBar::button_keys)).
+    /// Keys only the buttons, each `<prefix>.<id>` (its [`id`](TransportButton::id) or its `ids` entry), and leaves the
+    /// bar's own node unkeyed: for a bar under a picture that already holds the host's key, so no two nodes share it.
+    #[prop(into)]
     button_keys: Option<std::sync::Arc<str>>,
     /// A group filling the bar's start region.
     #[prop(boxed)]
@@ -519,14 +521,6 @@ impl<'a> TransportBar<'a> {
             leading: None,
             trailing: None,
         }
-    }
-
-    /// Keys only the buttons, each `<prefix>.<id>` (its [`id`](TransportButton::id) or its `ids` entry), and leaves the
-    /// bar's own node unkeyed: for a bar under a picture that already holds the host's key, so no two nodes share it.
-    #[must_use]
-    pub fn button_keys(mut self, prefix: impl Into<std::sync::Arc<str>>) -> Self {
-        self.button_keys = Some(prefix.into());
-        self
     }
 
     /// Shows the row and reports the button pressed.

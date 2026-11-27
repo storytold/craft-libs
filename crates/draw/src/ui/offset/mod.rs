@@ -125,7 +125,9 @@ pub struct OffsetHandles<'a> {
     common: Common,
     outline: &'a [Point],
     handles: Bind<'a, Vec<OffsetHandle>>,
-    /// The outline's own coordinates to the document's ([`object_transform`](Self::object_transform)).
+    /// The outline is in an object's own coordinates (a clip's), which `transform` maps to the document: the offsets and
+    /// their drags are measured there, and the handles are drawn and hit through it. Snapping stays the canvas's.
+    #[prop(name = "object_transform")]
     object: Affine,
     changed: Option<(u64, f64)>,
 }
@@ -143,13 +145,6 @@ impl<'a> OffsetHandles<'a> {
     /// Handles named `label` over `outline`, editing `handles`.
     pub fn new(label: impl Into<Label>, outline: &'a [Point], handles: Bind<'a, Vec<OffsetHandle>>) -> Self {
         Self { common: Common::new(), outline, handles, object: Affine::IDENTITY, changed: None }.label(label)
-    }
-
-    /// The outline is in an object's own coordinates (a clip's), which `transform` maps to the document: the offsets and
-    /// their drags are measured there, and the handles are drawn and hit through it. Snapping stays the canvas's.
-    pub fn object_transform(mut self, transform: Affine) -> Self {
-        self.object = transform;
-        self
     }
 }
 

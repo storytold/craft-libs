@@ -91,7 +91,9 @@ pub struct Picture<'a> {
     /// a picture that is a mask on the surface it sits on, such as an equation.
     #[prop]
     checker: bool,
-    /// A caption over the content ([`placeholder`](Picture::placeholder)).
+    /// Paints `text` as a muted caption centred in the picture's rect, over what the content paints, and gives it to a
+    /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
+    #[prop(into)]
     placeholder: Option<Label>,
 }
 
@@ -134,14 +136,6 @@ impl<'a> Picture<'a> {
             placeholder: None,
         }
         .label(label)
-    }
-
-    /// Paints `text` as a muted caption centred in the picture's rect, over what the content paints, and gives it to a
-    /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
-    #[must_use]
-    pub fn placeholder(mut self, text: impl Into<Label>) -> Self {
-        self.placeholder = Some(text.into());
-        self
     }
 
     /// The width of the picture's rect at `height`: the set aspect, else the SVG's own, else a square.

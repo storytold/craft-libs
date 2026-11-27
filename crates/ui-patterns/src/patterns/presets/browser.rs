@@ -384,7 +384,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
     search_first: bool,
-    /// The search field's automation key, a whole key the host supplies.
+    /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
     search_key: Option<Arc<str>>,
     /// A footer under the presets, made from these options with the browser's zoom bound to its slider and the count
     /// of presets.
@@ -473,12 +474,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// Makes the search field, when shown, its scope's default stop.
     pub(super) fn search_first(mut self) -> Self {
         self.search_first = true;
-        self
-    }
-
-    /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
-    pub fn search_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.search_key = Some(key.into());
         self
     }
 

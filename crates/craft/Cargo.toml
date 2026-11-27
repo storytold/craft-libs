@@ -560,6 +560,8 @@ heif-metadata = ["heif", "craft-heif/metadata"]
 heif-test-support = ["heif", "craft-heif/test-support"]
 heif-testdata = ["heif", "craft-heif/testdata"]
 
+host-winit-adapter = ["craft-host/winit-adapter"]
+
 html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]

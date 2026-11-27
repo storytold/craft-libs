@@ -82,7 +82,9 @@ pub struct CornerWidgets<'a> {
     /// The widgets' outline and dot in the host's colour, else `overlay.line`.
     #[prop]
     color: Option<DataColor>,
-    /// The targets' own coordinates to the document's ([`object_transform`](Self::object_transform)).
+    /// The targets are in an object's own coordinates (a clip's), which `transform` maps to the document: the corners,
+    /// their radii and the drags are measured there, and the widgets are drawn and hit through it.
+    #[prop(name = "object_transform")]
     object: Affine,
     report: Report,
 }
@@ -101,13 +103,6 @@ impl<'a> CornerWidgets<'a> {
             report: Report::default(),
         }
         .label(label)
-    }
-
-    /// The targets are in an object's own coordinates (a clip's), which `transform` maps to the document: the corners,
-    /// their radii and the drags are measured there, and the widgets are drawn and hit through it.
-    pub fn object_transform(mut self, transform: Affine) -> Self {
-        self.object = transform;
-        self
     }
 
     /// The widest inner angle, in degrees, a widget shows at unless [`hide_above`](Self::hide_above) says otherwise.

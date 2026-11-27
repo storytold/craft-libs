@@ -359,10 +359,15 @@ pub struct TimelineRuler<'a> {
     /// The work-area bar's full automation key.
     #[prop(into)]
     work_area_key: Option<std::sync::Arc<str>>,
-    /// The playhead head's whole automation key (a host's `source.playhead`).
+    /// Names the playhead's head, the part a drag grabs, for automation with `key`, a whole key the host supplies (a
+    /// host's `source.playhead`).
+    #[prop(into)]
     playhead_key: Option<std::sync::Arc<str>>,
     /// The In and Out ends' whole automation keys (a host's `source.range.in` and `source.range.out`).
     range_keys: Option<(std::sync::Arc<str>, std::sync::Arc<str>)>,
+    /// Names the body of the monitor look's marked range, the band between its In and Out ends that a drag moves
+    /// whole, for automation with `key`, a whole key the host supplies, in place of `<key>.inOutBand`.
+    #[prop(into)]
     range_body_key: Option<std::sync::Arc<str>>,
     /// How the ruler looks.
     #[prop]
@@ -399,26 +404,11 @@ impl<'a> TimelineRuler<'a> {
         .ltr_axis()
     }
 
-    /// Names the playhead's head, the part a drag grabs, for automation with `key`, a whole key the host supplies.
-    #[must_use]
-    pub fn playhead_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.playhead_key = Some(key.into());
-        self
-    }
-
     /// Names the In and Out ends of the monitor look's marked range for automation with `start` and `end`, whole keys
     /// the host supplies, in place of `<key>.inEnd` and `<key>.outEnd`.
     #[must_use]
     pub fn range_keys(mut self, start: impl Into<std::sync::Arc<str>>, end: impl Into<std::sync::Arc<str>>) -> Self {
         self.range_keys = Some((start.into(), end.into()));
-        self
-    }
-
-    /// Names the body of the monitor look's marked range, the band between its In and Out ends that a drag moves
-    /// whole, for automation with `key`, a whole key the host supplies, in place of `<key>.inOutBand`.
-    #[must_use]
-    pub fn range_body_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.range_body_key = Some(key.into());
         self
     }
 

@@ -242,11 +242,19 @@ impl<'a> VideoScopes<'a> {
 
 /// The scopes' outline: the area's edge stroked outside in a tone's ink. Not interactive, and no node of its own.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(sample = ScopesOutline::sample)]
 struct ScopesOutline {
     #[common]
     common: Common,
     #[style_key]
     tone: Option<Tone>,
+}
+
+impl ScopesOutline {
+    /// The outline of a ganged monitor's scopes, in the accent's ink.
+    fn sample() -> Self {
+        ScopesOutline { common: Common::new(), tone: Some(Tone::Accent) }
+    }
 }
 
 /// The ink of a [`ScopesOutline`].

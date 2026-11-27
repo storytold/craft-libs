@@ -347,8 +347,11 @@ impl ParamKind {
                 number(v).is_some_and(|n| n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m))
             }
             (ParamKind::Bool { .. }, FieldValue::Bool(_)) => true,
-            (ParamKind::Choice { .. }, FieldValue::Text(_)) => true,
-            (ParamKind::Radio { options, .. }, FieldValue::Text(id)) => options.iter().any(|(option, _)| option == id),
+            // A host's current value that the list lacks still shows, marked missing (the rows add it), but a saved or
+            // set value fits only where the row offers it.
+            (ParamKind::Choice { options, .. } | ParamKind::Radio { options, .. }, FieldValue::Text(id)) => {
+                options.iter().any(|(option, _)| option == id)
+            }
             (ParamKind::Color { alpha: None, .. }, FieldValue::Color(c)) => c.iter().all(|v| v.is_finite()),
             (ParamKind::Color { alpha: Some(_), .. }, FieldValue::Rgba([r, g, b, a])) => {
                 [r, g, b].iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(a)

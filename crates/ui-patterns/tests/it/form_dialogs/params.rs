@@ -1224,13 +1224,13 @@ fn a_short_slider_row_is_as_wide_as_its_content() {
     assert!(narrow <= wide, "the short row's number field ({narrow}) is no wider than the unmarked one's ({wide})");
 }
 
+/// A host's current choice that the list no longer offers (a saved device that is gone) stays the value and shows
+/// marked missing until the user picks an offered option.
 #[trial]
 fn a_missing_choice_stays_visible_until_an_available_option_is_picked() {
     let params = vec![Param::new("device", "Device", ParamKind::choice(vec![("live".into(), "Available".into())], None))];
     let values = Rc::new(RefCell::new(DialogFields::new()));
     values.borrow_mut().set("device", FieldValue::Text("Disconnected".into()));
-    let restored = ParamDialog::remembered(&params, &values.borrow());
-    assert_eq!(restored.text("device"), Some("Disconnected"));
     let mut fixture = rows(params, &values);
     fixture.settle();
     assert_eq!(values.borrow().text("device"), Some("Disconnected"));

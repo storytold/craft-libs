@@ -453,7 +453,10 @@ pub struct BezierOverlay<'a> {
     /// the marquee.
     #[prop]
     body_drag: bool,
-    /// The paths' own coordinates to the document's ([`object_transform`](Self::object_transform)).
+    /// The paths are in an object's own coordinates (a clip's), which `transform` maps to the document: the overlay
+    /// draws and hits them through it, and its edits, values and proposals come back in the object's coordinates.
+    /// Snapping stays the canvas's, in the document; the AccessKit values are document positions.
+    #[prop(name = "object_transform")]
     object: Affine,
     report: Report,
     marquee: Option<DocRect>,
@@ -481,13 +484,6 @@ impl<'a> BezierOverlay<'a> {
         .label(label)
     }
 
-    /// The paths are in an object's own coordinates (a clip's), which `transform` maps to the document: the overlay
-    /// draws and hits them through it, and its edits, values and proposals come back in the object's coordinates.
-    /// Snapping stays the canvas's, in the document; the AccessKit values are document positions.
-    pub fn object_transform(mut self, transform: Affine) -> Self {
-        self.object = transform;
-        self
-    }
 
     /// The canvas view the paths are seen through.
     fn view_of(&self, space: &CanvasSpace) -> ObjectView {
