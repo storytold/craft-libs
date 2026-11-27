@@ -213,7 +213,7 @@ impl Component for SmartGuides<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(space) = self.space.clone().or_else(|| canvas_space(&cx.env)) else { return };
+        let Some(space) = self.space.or_else(|| canvas_space(&cx.env)) else { return };
         let view = &space.view;
         let style = &cx.style;
         let fill = self.color.map_or(style.smart.egui(), |color| color.0);

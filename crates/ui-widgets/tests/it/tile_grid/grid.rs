@@ -80,7 +80,7 @@ fn a_given_thumbnail_slider_shows_its_drag_value_while_held() {
         }
     });
     fixture.settle();
-    let slider = fixture.by_role(craft_ui::contract::Role::SLIDER).first().expect("slider").clone();
+    let slider = *fixture.by_role(craft_ui::contract::Role::SLIDER).first().expect("slider");
     let before = fixture.tree().value_of(slider.node).map(str::to_owned);
     let from = slider.rect.center();
     let to = egui::pos2(slider.rect.right() - slider.rect.width() * 0.1, from.y);

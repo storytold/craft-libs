@@ -7,7 +7,7 @@ use super::words::CanvasWords;
 use crate::contract::BodyCx;
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
 use crate::runtime::memory::key_salt;
-use craft_behavior::{PartKey, PartRef};
+use craft_behavior::PartKey;
 use egui::Rect;
 
 /// The part of a display part: `DISPLAY_PART.at(<key's salt>)`.
@@ -27,7 +27,7 @@ impl CanvasBody for BodyCx<'_> {
     fn display_part(&mut self, key: impl Into<Arc<str>>, rect: Rect) {
         let Some(canvas) = canvas_space(&self.env).and_then(|space| space.canvas()) else { return };
         let key = key.into();
-        let mut node = SubNode::new(PartRef::from(DISPLAY_PART.at(key_salt(&key))), Role::GRAPHICS_OBJECT);
+        let mut node = SubNode::new(DISPLAY_PART.at(key_salt(&key)), Role::GRAPHICS_OBJECT);
         node.name = Name::Text(self.env.words::<CanvasWords>().display_part.as_str().to_owned());
         node.full_key(key);
         let decl = SubDecl {

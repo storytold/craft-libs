@@ -477,7 +477,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     }
 
     /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
-    #[must_use]
     pub fn search_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.search_key = Some(key.into());
         self
