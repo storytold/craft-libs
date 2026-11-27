@@ -354,6 +354,28 @@ pub fn parse_strict_counted(bytes: &[u8], max: usize) -> Result<(El, usize), Doc
     parse_with(bytes, &[], true, max)
 }
 
+/// Whether `bytes` is one XML document by a strict read (`craft_xml::Options::strict`): a root
+/// element, end tags that match their start tags, no entity reference but XML's five and
+/// character references, and nothing outside the root but white space, comments, processing
+/// instructions and a document type declaration, which the read skips (XML 1.0 (Fifth Edition)
+/// §2.1). Read as a stream, without a tree, within the depth and attribute limits of [`parse`].
+/// For bytes kept from a file to be written back as they are: the reader's lenient read reads
+/// past some damage.
+pub(crate) fn well_formed(bytes: &[u8]) -> bool {
+    let limits = craft_xml::Limits { max_input: 2 << 30, max_depth: MAX_DEPTH + 1, max_attrs: MAX_ATTRS, ..craft_xml::Limits::DEFAULT };
+    let text = craft_xml::to_utf8(bytes);
+    let mut events = craft_xml::Options::default().with_limits(limits).strict().events(&text);
+    let mut root = false;
+    loop {
+        match events.next() {
+            Ok(Some(craft_xml::Event::Start { .. })) => root = true,
+            Ok(Some(_)) => {}
+            Ok(None) => return root,
+            Err(_) => return false,
+        }
+    }
+}
+
 /// [`parse`] with `extra` namespaces (prefix, URI) mapped to canonical prefixes first, so a
 /// related vocabulary (WordprocessingML 2003) reads with the prefixes the reader knows.
 pub fn parse_ns(bytes: &[u8], extra: &[(&'static str, &str)]) -> Result<El, DocxError> {
