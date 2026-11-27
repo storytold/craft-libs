@@ -614,7 +614,7 @@ impl<'m> ToolHost<'m> {
             ended_session: false,
             hovered: false,
         };
-        run.call(None, |tool, cx| tool.each_pass(cx));
+        run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.hover_scrolls = run.pick_as(None).autoscrolls_on_hover();
         run.lent = lent;
         run.glide();

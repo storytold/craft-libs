@@ -1,6 +1,6 @@
 //! The Color Picker dialog, the droppers, the eyedropper, the colour samplers and the screen pick.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -8,11 +8,12 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_cms::convert::CmykConverter;
 use craft_color_ui::ui::{
-    CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, MAX_SAMPLERS, PickedColor,
-    SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords, StillCapture,
+    CaptureResult, CaptureSource, ColorPicker, ColorPickerLayout, ColorSamplerPass, ColorSamplerTool, ColorSamplers, DropperMode, DropperTool,
+    MAX_SAMPLERS, PickedColor, SamplerCache, SamplerEvent, SamplerReadouts, ScreenColorPicker, ScreenPick, ScreenPickerWords, StillCapture,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::Bind;
+use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Context, Modifiers, Pos2, Rect, vec2};
 
@@ -133,6 +134,157 @@ impl CaptureSource for Late {
 }
 
 const PICKED: Srgba = Srgba { r: 0.25, g: 0.5, b: 0.75, a: 1.0 };
+
+#[trial]
+fn a_pick_dropper_picks_once_and_ends_on_escape_a_secondary_press_or_a_press_off_the_document() {
+    let make = |mode| {
+        let reads = Rc::new(Cell::new(0));
+        let sampled = Rc::clone(&reads);
+        let dropper = DropperTool::new(move |at| {
+            sampled.set(sampled.get() + 1);
+            (at[0] >= 0.0 && at[1] >= 0.0 && at[0] < f64::from(SIZE[0]) && at[1] < f64::from(SIZE[1])).then_some(PICKED)
+        })
+        .mode(mode);
+        let rerun = Rc::new(Cell::new(false));
+        let discard = Rc::clone(&rerun);
+        let mut tool = ToolFixture::with_view("Dropper", dropper, sampler_view, move |ui, _| {
+            if frame::discardable(ui.ctx()) && discard.replace(false) {
+                frame::discard_pass(ui.ctx(), "rerun a dropper pass");
+            }
+        });
+        tool.fixture().room(vec2(800.0, 600.0)).settle();
+        (tool, rerun, reads)
+    };
+    let inside = |tool: &ToolFixture<DropperTool<'static>>| tool.canvas().rect.min + vec2(100.5, 50.5);
+
+    let (mut tool, rerun, reads) = make(DropperMode::Pick);
+    let at = inside(&tool);
+    let without_loupe = tool.fixture().texts().to_vec();
+    tool.move_to(at);
+    let loupe = tool.fixture().texts().to_vec();
+    assert!(loupe.len() > without_loupe.len(), "hover paints the colour readout");
+    assert_eq!(tool.fixture().cursor_icon(), egui::CursorIcon::Crosshair);
+    let after_hover = reads.get();
+    tool.fixture().frame(Vec::new());
+    assert_eq!(tool.fixture().texts(), loupe.as_slice(), "a resting pointer keeps the loupe");
+    assert_eq!(tool.fixture().cursor_icon(), egui::CursorIcon::Crosshair);
+    rerun.set(true);
+    tool.fixture().frame(Vec::new());
+    assert_eq!(tool.fixture().texts(), loupe.as_slice(), "an input-free rerun keeps the loupe");
+    assert_eq!(tool.fixture().cursor_icon(), egui::CursorIcon::Crosshair);
+    assert_eq!(reads.get(), after_hover, "resting passes and a rerun do not resample");
+    tool.fixture().frame(vec![egui::Event::PointerGone]);
+    assert_eq!(tool.fixture().texts(), without_loupe.as_slice(), "a departed pointer clears the loupe");
+    assert_ne!(tool.fixture().cursor_icon(), egui::CursorIcon::Crosshair);
+    rerun.set(true);
+    tool.fixture().frame(Vec::new());
+    assert_eq!(tool.fixture().texts(), without_loupe.as_slice(), "a rerun cannot restore a departed pointer's loupe");
+    assert_eq!(reads.get(), after_hover, "pointer departure and its idle passes do not sample");
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.take_at().is_none() && !dropper.ended(), "hover never picks or disarms");
+    }
+
+    let (mut tool, rerun, reads) = make(DropperMode::Pick);
+    let at = inside(&tool);
+    tool.press_at(at);
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.take().is_none() && !dropper.ended(), "the press only arms a click");
+    }
+    let release = at + vec2(1.0, 0.0);
+    let expected = sampler_view(tool.canvas().rect).to_doc(release);
+    rerun.set(true);
+    tool.release_at(release);
+    assert_eq!(
+        tool.tool_mut().take_at(),
+        Some(([expected.x, expected.y], PICKED)),
+        "the release point travels with its colour"
+    );
+    assert!(tool.tool().ended(), "taking the answer leaves the arming ended");
+    let after_pick = reads.get();
+    tool.press_at(at).release_at(at);
+    assert!(tool.tool_mut().take().is_none(), "another press cannot pick from the same arming");
+    assert_eq!(reads.get(), after_pick, "an ended tool stops sampling");
+
+    let (mut tool, _, _) = make(DropperMode::Pick);
+    let at = inside(&tool);
+    tool.press_at(at).release_at(at);
+    assert_eq!(tool.tool_mut().take(), Some(PICKED), "the colour-only reader consumes the same sample");
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.take_at().is_none() && dropper.ended());
+    }
+
+    // Both Escape routes are real host input: a key while idle and a cancellation during a held press.
+    for during_press in [false, true] {
+        let (mut tool, _, _) = make(DropperMode::Pick);
+        let at = inside(&tool);
+        if during_press {
+            tool.press_at(at);
+        }
+        tool.escape();
+        if during_press {
+            tool.release_at(at);
+        }
+        {
+            let mut dropper = tool.tool_mut();
+            assert!(dropper.ended() && dropper.take().is_none(), "Escape ends either phase without a pick");
+        }
+        assert!(tool.tool_mut().cancelled(), "the cancellation remains available to its reader");
+        assert!(tool.tool().ended(), "reading cancellation cannot rearm the tool");
+    }
+
+    let (mut tool, _, _) = make(DropperMode::Pick);
+    let at = inside(&tool);
+    tool.secondary_drag_from(at, vec2(0.0, 0.0));
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.ended() && dropper.take().is_none(), "the secondary press cancels instead of picking");
+    }
+
+    let (mut tool, _, _) = make(DropperMode::Pick);
+    let outside = tool.canvas().rect.min + vec2(SIZE[0] as f32 + 20.0, 50.5);
+    tool.press_at(outside);
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.ended() && dropper.take().is_none(), "a press outside the sampled document cancels immediately");
+    }
+    tool.release_at(outside);
+
+    let (mut tool, rerun, _) = make(DropperMode::Pick);
+    let at = inside(&tool);
+    tool.drag_from(at, vec2(60.0, 20.0));
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(!dropper.ended() && dropper.take().is_none(), "crossing the click distance leaves the pick armed");
+    }
+    tool.press_at(at);
+    rerun.set(true);
+    tool.release_at(at);
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.ended() && dropper.take().is_some(), "a later click still picks after a discarded pass");
+    }
+
+    let (mut tool, rerun, reads) = make(DropperMode::Sample);
+    let at = inside(&tool);
+    tool.press_at(at);
+    assert_eq!(tool.tool_mut().take(), Some(PICKED), "sample mode samples on press");
+    tool.move_to(at + vec2(60.0, 20.0));
+    assert_eq!(tool.tool_mut().take(), Some(PICKED), "sample mode samples during a drag");
+    let before_release = reads.get();
+    rerun.set(true);
+    tool.release_at(at + vec2(60.0, 20.0));
+    assert_eq!(reads.get(), before_release + 1, "a second pass in one frame does not repeat the release sample");
+    assert_eq!(tool.tool_mut().take(), Some(PICKED));
+    assert!(!tool.tool().ended(), "sample mode stays armed after release");
+    tool.escape();
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.cancelled() && !dropper.ended(), "sample cancellation never becomes a pick ending");
+    }
+}
 
 #[trial]
 fn a_screen_pick_cancelled_while_queued_or_beaten_by_a_cancel_or_a_target_change_answers_nothing() {
