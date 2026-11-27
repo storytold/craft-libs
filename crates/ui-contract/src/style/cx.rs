@@ -372,6 +372,11 @@ impl<'a> StyleCx<'a> {
         ))
     }
 
+    /// A track fill keeps its base colour while hovered or pressed and uses disabled text ink when disabled.
+    pub fn track_fill(&self, base: StyleColor) -> Stateful<StyleColor> {
+        Stateful::new(base).off(States::new(base, base, base, self.color(self.tokens.color.text.disabled)))
+    }
+
     /// The look of a value track: a groove of `size.groove` with the part a value fills over it, in the scope's
     /// [`TrackFill`], and its marks.
     pub fn track(&self) -> TrackLook {
@@ -383,7 +388,7 @@ impl<'a> StyleCx<'a> {
         let (groove, fill) = (self.color(groove), self.color(fill));
         TrackLook {
             unfilled: Stateful::new(groove),
-            filled: Stateful::new(fill).off(States::new(fill, fill, fill, self.color(colors.text.disabled))),
+            filled: self.track_fill(fill),
             edge: Stateful::new(self.color(colors.line.control_edge)),
             edge_width: self.tokens.stroke.thin,
             thickness: self.tokens.size.groove,

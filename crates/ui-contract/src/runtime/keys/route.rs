@@ -864,7 +864,7 @@ fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, rou
             Some(rec) => route_activate(ctx, &rec, routed, activated),
             None => push(routed, owner, Intent::Activate, false),
         },
-        ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && !node.focusable => {
+        ActionKind::Increment | ActionKind::Decrement if node.part.is_some() => {
             push(routed, owner, Intent::Access(request.request(node.part)), false)
         }
         ActionKind::Increment => push(routed, owner, Intent::Move(NavMove::Forward, MoveMods::PLAIN), false),

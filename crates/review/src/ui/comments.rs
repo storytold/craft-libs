@@ -33,7 +33,7 @@ use egui::{Pos2, Response, Ui};
 
 use super::annotate::{AnnotateWords, PALETTE};
 use crate::annotate::AnnotationKind;
-use crate::comments::{CommentFilter, CommentSort, CommentThread, PageOrder, ReviewStatus, ThreadId, matches, sort_threads};
+use crate::comments::{CommentAnchor, CommentFilter, CommentSort, CommentThread, PageOrder, ReviewStatus, ThreadId, matches, sort_threads};
 
 use list::{CardKey, CommentList, RowEntry, Rows};
 use menus::{card_menu, filter_menu, pages_menu, sort_menu};
@@ -84,6 +84,7 @@ craft_ui::words! {
         locked: "comments.locked" = "Locked";
         unknown_author: "comments.unknownAuthor" = "Unknown author";
         page: template "comments.page" = "Page {label}";
+        slide: template "comments.slide" = "Slide {label}";
         card_name: template "comments.cardName" = "{author}: {text}";
         reviewer_status: template "comments.reviewerStatus" = "{reviewer}: {status}";
         plain_kind: "comments.plainKind" = "Comment";
@@ -272,7 +273,7 @@ pub(crate) fn age_text(env: &EnvView<'_>, then: i64, now: i64) -> String {
 /// The host's own menu rows for a thread's message at an index.
 type HostRows<'a, H> = Box<dyn Fn(&CommentThread, usize) -> Vec<Entry<H>> + 'a>;
 
-/// Acrobat's right-hand comment list.
+/// A grouped comment list with full editing controls or the [`CommentsForm::Replies`] form's reply actions.
 ///
 /// - Header ([`CommentsHeader::Own`]) "Comments N" with "N replies" under it, search, the Sort by menu, the funnel
 ///   menu ([`CommentFilter`]: Type, Author, Status, Color, Checkmark rows that hide what they name) and, under the
@@ -307,6 +308,7 @@ pub struct CommentsPanel<'a, H: Value = NoHostRow> {
     now: i64,
     page_label: Option<Box<dyn Fn(usize) -> String + 'a>>,
     header: CommentsHeader,
+    form: CommentsForm,
     page_order: PageOrder,
     reply_submit: SubmitKey,
     select_mode: SelectMode,
@@ -338,6 +340,7 @@ pub enum CommentsForm {
     Full,
     /// Reply, resolve or reopen, and delete buttons, without an add box or inline editing.
     /// An empty panel shows its whole empty message alone; read-only hides editing controls.
+    /// Slide anchors use a translated slide heading with the caller's page label.
     Replies,
 }
 
@@ -353,6 +356,7 @@ impl<'a> CommentsPanel<'a> {
             now: 0,
             page_label: None,
             header: CommentsHeader::Own,
+            form: CommentsForm::Full,
             page_order: PageOrder::default(),
             reply_submit: SubmitKey::default(),
             select_mode: SelectMode::Single,
@@ -363,7 +367,9 @@ impl<'a> CommentsPanel<'a> {
     /// The rows a card's menu appends behind a separator, from the thread and the card's message index; a row the
     /// user picks is reported as `CommentsPanelOutput::host`.
     pub fn card_rows<H: Value>(self, rows: impl Fn(&CommentThread, usize) -> Vec<Entry<H>> + 'a) -> CommentsPanel<'a, H> {
-        let CommentsPanel { label, threads, state, read_only, now, page_label, header, page_order, reply_submit, select_mode, host_rows: _ } = self;
+        let CommentsPanel {
+            label, threads, state, read_only, now, page_label, header, form, page_order, reply_submit, select_mode, host_rows: _,
+        } = self;
         CommentsPanel {
             label,
             threads,
@@ -372,6 +378,7 @@ impl<'a> CommentsPanel<'a> {
             now,
             page_label,
             header,
+            form,
             page_order,
             reply_submit,
             select_mode,
@@ -383,8 +390,8 @@ impl<'a> CommentsPanel<'a> {
 impl<'a, H: Value> CommentsPanel<'a, H> {
     /// Chooses the panel's form, keeping the full controls by default.
     pub fn form(mut self, form: CommentsForm) -> Self {
-        let _ = (&mut self, form);
-        todo!("pn.F23")
+        self.form = form;
+        self
     }
 
     /// Who draws the header.
@@ -619,9 +626,14 @@ fn group_of(
     page_label: &dyn Fn(usize) -> String,
     thread: &CommentThread,
     sort: CommentSort,
+    form: CommentsForm,
 ) -> Option<Heading> {
     match sort {
-        CommentSort::Page => thread.anchor.page().map(|page| (words.page.fill(&[("label", &page_label(page))]), Some(page))),
+        CommentSort::Page => thread.anchor.page().map(|page| {
+            let word =
+                if form == CommentsForm::Replies && matches!(thread.anchor, CommentAnchor::Slide { .. }) { &words.slide } else { &words.page };
+            (word.fill(&[("label", &page_label(page))]), Some(page))
+        }),
         CommentSort::Author => {
             Some((thread.messages.first().map_or_else(|| words.unknown_author.as_str().to_owned(), |first| first.author.clone()), None))
         }
@@ -634,7 +646,9 @@ fn group_of(
 impl<H: Value> CommentsPanel<'_, H> {
     /// Shows the panel and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> CommentsPanelOutput<H> {
-        let CommentsPanel { label, threads, state, read_only, now, page_label, header, page_order, reply_submit, select_mode, host_rows } = self;
+        let CommentsPanel {
+            label, threads, state, read_only, now, page_label, header, form, page_order, reply_submit, select_mode, host_rows,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<CommentsWords>();
         let kinds = env.words::<AnnotateWords>();
@@ -671,7 +685,7 @@ impl<H: Value> CommentsPanel<'_, H> {
                     }
                 }
             }
-            if !read_only {
+            if !read_only && form == CommentsForm::Full {
                 let field = TextField::new(words.add_comment.clone(), Bind::bound(&mut state.new_comment))
                     .placeholder(words.add_comment.clone())
                     .submits()
@@ -683,6 +697,12 @@ impl<H: Value> CommentsPanel<'_, H> {
                 }
             }
             if threads.is_empty() {
+                if form == CommentsForm::Replies {
+                    return Notice::new(craft_theme::variant::Tone::Neutral, words.empty.clone())
+                        .layout(NoticeLayout::Centred)
+                        .show(ui)
+                        .response;
+                }
                 // A comment icon over what is missing and what to do about it.
                 return Notice::new(craft_theme::variant::Tone::Neutral, words.empty_hint.clone())
                     .title(words.empty.clone())
@@ -704,13 +724,17 @@ impl<H: Value> CommentsPanel<'_, H> {
             }
             let by_page = state.sort == CommentSort::Page;
             let grouped = state.sort != CommentSort::Date;
-            let heading_of = |thread: &CommentThread| group_of(&words, &kinds, &*page_label, thread, state.sort);
+            let heading_of = |thread: &CommentThread| group_of(&words, &kinds, &*page_label, thread, state.sort, form);
             let source = Rows { entries: row_entries(threads, &shown, state.sort, &state.collapsed_pages, &heading_of, &digits) };
             let lead = state.selected.lead;
             let chosen = state.selected.items.clone();
             let mut selection = card_selection(&state.selected);
             let reply: &str = &state.reply;
-            let editing = state.editing.as_ref().map(|(thread, index, text)| (*thread, *index, text.as_str()));
+            let editing = state
+                .editing
+                .as_ref()
+                .filter(|_| form == CommentsForm::Full && !read_only)
+                .map(|(thread, index, text)| (*thread, *index, text.as_str()));
             let mut openers = Vec::new();
             let list = CommentList::new(label.clone(), Some(Bind::bound(&mut selection)), grouped, select_mode);
             let list = match revealing {
@@ -726,12 +750,14 @@ impl<H: Value> CommentsPanel<'_, H> {
                         .map_or_else(String::new, |first| words.card_name.fill(&[("author", &first.author), ("text", &first.text)]));
                     let is_lead = lead == Some(thread.id);
                     let editing = editing.filter(|(id, ..)| *id == thread.id).map(|(_, index, text)| (index, text));
-                    if is_lead {
+                    if is_lead && form == CommentsForm::Full {
                         openers.extend((0..thread.messages.len()).map(|index| (index, item.part_opener(MORE.at(index as u64)))));
                     }
                     CommentRow::card(thread, name)
                         .state(chosen.contains(&thread.id), !read_only && !thread.locked, now)
                         .lead(is_lead)
+                        .actions(if form == CommentsForm::Replies { CardActions::Buttons } else { CardActions::Menu })
+                        .checkmark(form == CommentsForm::Full)
                         .focus_reply(is_lead && item.row.activated_by_key)
                         .submit_key(reply_submit)
                         .drafts(editing, if is_lead { reply } else { "" })
@@ -774,7 +800,7 @@ impl<H: Value> CommentsPanel<'_, H> {
                         }
                     }
                     // A double click on a card edits its comment in place.
-                    CollectionEvent::Activate(CardKey::Thread(id)) if clicks == 2 && !read_only => {
+                    CollectionEvent::Activate(CardKey::Thread(id)) if clicks == 2 && !read_only && form == CommentsForm::Full => {
                         if let Some(thread) = threads.iter().find(|thread| thread.id == id && !thread.locked) {
                             let text = thread.messages.first().map(|message| message.text.clone()).unwrap_or_default();
                             state.edit(id, 0, text);
