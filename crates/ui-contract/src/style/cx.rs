@@ -481,6 +481,13 @@ impl<'a> StyleCx<'a> {
         surface_style(self.tokens, kind)
     }
 
+    /// A pill scrim over picture content, shared by bars and painted hints. Its surface kind supplies on-dark ink.
+    pub fn over_picture(&self) -> SurfaceLook {
+        SurfaceLook::new(Stateful::new(self.color(self.tokens.color.surface.scrim)))
+            .kind(SurfaceKind::Scrim)
+            .radius(UiTokens::corner(self.tokens.shape.radius.pill))
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so

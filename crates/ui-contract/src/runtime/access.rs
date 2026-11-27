@@ -512,6 +512,8 @@ pub(crate) struct RunFacts {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SubNode {
+    /// Whether this part's action is available. The owner's disabled state still takes precedence.
+    pub enabled: bool,
     /// How the sub-node is named.
     pub name: Name,
     /// A description.
@@ -558,6 +560,7 @@ impl SubNode {
     #[doc(hidden)]
     pub fn new(part: PartRef, role: Role) -> Self {
         SubNode {
+            enabled: true,
             name: Name::FromLabel,
             description: None,
             numeric: None,

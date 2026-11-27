@@ -6,7 +6,7 @@ use craft_behavior::CanvasView;
 use craft_behavior::IconId;
 use craft_behavior::kurbo::{Point, Size};
 use craft_theme::variant::Tone;
-use craft_ui::bars::{Bar, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
+use craft_ui::bars::{Bar, BarKind, BarLook, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -24,6 +24,44 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 const SLACK: f32 = 0.5;
+
+/// Painted hints and over-picture bars must resolve one surface in the current theme, rather than maintaining two
+/// scrim recipes which can drift when the theme changes. Chrome bars keep their existing props surface.
+#[trial]
+fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::style::{Ink, StateSet};
+    use std::cell::RefCell;
+
+    let hint_look = Rc::new(RefCell::new(None));
+    let shown_hint = Rc::clone(&hint_look);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Chrome tools", BarKind::Tool).show(ui, |ui, _| {
+            Button::new("Chrome action").show(ui);
+        });
+        let bar = Bar::new("Picture tools", BarKind::Tool).look(BarLook::OverPicture).show(ui, |ui, _| {
+            Button::new("Picture action").show(ui);
+        });
+        let env = Env::of(ui);
+        let content = ContentPainterCx::new(ui.painter().clone(), &env, Ink::OnDark);
+        let look = content.style_cx().over_picture();
+        let hint = bar.response.rect.translate(egui::vec2(0.0, bar.response.rect.height()));
+        content.with_draw(|draw| draw.surface_look(hint, &look, &StateSet::default()));
+        *shown_hint.borrow_mut() = Some(look);
+    });
+    for mode in [Mode::Light, Mode::Dark] {
+        fixture.theme(mode, Contrast::Standard).settle();
+        let styles = fixture.styles_of(std::any::type_name::<Bar<'static>>());
+        let hint = hint_look.borrow();
+        let hint = hint.as_ref().expect("the hint resolved its surface");
+        let bar = styles.iter().find_map(|style| style.looks.surface.as_ref()).expect("the picture bar resolved its surface");
+        assert_eq!(bar, hint, "bars and painted hints use the same current surface");
+        assert!(styles.iter().any(|style| style.looks.surface.is_none()), "Chrome keeps its existing props surface");
+        assert!(hint.radius.nw > egui::CornerRadius::ZERO.nw, "a painted hint keeps the rounded pill surface");
+    }
+}
 
 /// The rects of a select and of the last of `buttons` buttons after it, in an options bar `width` wide.
 fn bar(width: f32, buttons: usize) -> (Rect, Rect) {
