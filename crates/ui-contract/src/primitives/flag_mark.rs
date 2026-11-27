@@ -79,7 +79,7 @@ pub fn paint_galley_flags(
 }
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
-mod trials {
+pub(crate) mod trials {
     use super::*;
     use crate::primitives::{Draw, DrawEnv, PaintRecord, Span, TextLayout, TextRun, Wrap};
     use crate::style::Ink;
