@@ -469,34 +469,9 @@ fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: 
     }
 }
 
-/// Runs the text widget for one pass.
-pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
-    let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
-    let focused_before = input.focused;
-    restore_held_selection(state, &input, widget);
-    // An idle part shows its resting text, if it has one; focus (or the edit menu holding it) and any draft show the
-    // value's own text. A pass that edits an idle part's text (the host replacing its selection, or putting a draft in)
-    // edits the value's own text, not the resting text drawn in its place.
-    let edits_idle = input.options.replace_selection.is_some() || state.change.is_some();
-    let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle);
-    let mut base =
-        state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
-    let mut edited = apply(&mut input, state, &mut base, widget);
-    if let Some((range, insert)) = state.completions.take(&base) {
-        let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
-        let selection = (chars(range.start), chars(range.end));
-        replace_selection(ctx, widget, &mut base, selection, &insert);
-        edited = true;
-    }
-    match state.change.take() {
-        Some(DraftChange::Text(text)) => {
-            let all = (0, base.chars().count());
-            replace_selection(ctx, widget, &mut base, all, &text);
-            edited = true;
-        }
-        Some(DraftChange::Revert) => state.end = Some(End::Revert),
-        None => {}
-    }
+/// Applies the field and dialog Escape rules before the widget consumes input.
+fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, widget: egui::Id, focused_before: bool) {
+    let ctx = input.ctx;
     // A clearing field takes Escape while it shows text, with or without a draft, and passes it on once it is empty:
     // a list open on it (a search box's results) then gets the Escape that finds the field empty and closes.
     // A draft in a dialog whose Escape closes it does not take the Escape: the one Escape cancels the dialog and
@@ -535,6 +510,37 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         }
         state.preedit = None;
     }
+ }
+
+/// Runs the text widget for one pass.
+pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
+    let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
+    let focused_before = input.focused;
+    restore_held_selection(state, &input, widget);
+    // An idle part shows its resting text, if it has one; focus (or the edit menu holding it) and any draft show the
+    // value's own text. A pass that edits an idle part's text (the host replacing its selection, or putting a draft in)
+    // edits the value's own text, not the resting text drawn in its place.
+    let edits_idle = input.options.replace_selection.is_some() || state.change.is_some();
+    let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle);
+    let mut base =
+        state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
+    let mut edited = apply(&mut input, state, &mut base, widget);
+    if let Some((range, insert)) = state.completions.take(&base) {
+        let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
+        let selection = (chars(range.start), chars(range.end));
+        replace_selection(ctx, widget, &mut base, selection, &insert);
+        edited = true;
+    }
+    match state.change.take() {
+        Some(DraftChange::Text(text)) => {
+            let all = (0, base.chars().count());
+            replace_selection(ctx, widget, &mut base, all, &text);
+            edited = true;
+        }
+        Some(DraftChange::Revert) => state.end = Some(End::Revert),
+        None => {}
+    }
+    handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();
     let preedit = state.preedit.as_ref().map(|p| {
         let at = byte_of(&display, p.at);

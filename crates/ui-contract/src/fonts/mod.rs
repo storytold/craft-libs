@@ -123,3 +123,5 @@ pub(crate) mod facts_tests {
         assert!(definitions.families.contains_key(&title), "a title draws in a family the definitions have, not {title:?}");
     }
 }
+
+pub(crate) use stack::descent;

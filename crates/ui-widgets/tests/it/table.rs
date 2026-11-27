@@ -536,6 +536,30 @@ fn host_command_rows_lead_the_header_menu_and_run_their_command() {
     }
 }
 
+/// A story sees an app command once without taking the host's frame output.
+#[trial]
+fn story_commands_are_delivered_without_consuming_the_host_output() {
+    use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, FireSource, Scope, fire};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::{Story, StoryData, StoryOutput};
+    const EDIT: &str = "trial.story_edit_columns";
+    fn story(ui: &mut egui::Ui, data: &mut StoryData) -> StoryOutput {
+        let count = data.take_commands(ui).into_iter().filter(|fired| fired.command.id == EDIT).count();
+        *data.value("received", 0_usize) += count;
+        StoryOutput::default()
+    }
+    let mut fixture = Fixture::story(&Story::new("host command", story));
+    let catalog = AppCatalog::new(vec![CommandDef::new(EDIT, "Edit Columns", Scope::app())], 1).expect("catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    assert!(fire(fixture.ctx(), EDIT, FireSource::Menu));
+    fixture.frame(vec![]).settle();
+    assert_eq!(*fixture.data().present::<usize>("received").expect("story ran"), 1);
+    assert_eq!(take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command.id == EDIT).count(), 1);
+    fixture.frame(vec![]).settle();
+    assert_eq!(*fixture.data().present::<usize>("received").expect("story ran"), 1);
+}
+
 /// A narrow sorted header elides its label while keeping room for its sort mark.
 #[trial]
 fn a_sorted_headers_label_ends_before_its_sort_mark() {

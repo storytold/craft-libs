@@ -256,7 +256,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     };
     if inline_underline && !output.galley.rows.is_empty() {
         let bounds = output.galley.rect.translate(output.galley_pos.to_vec2());
-        ui.painter().line_segment([bounds.left_bottom(), bounds.right_bottom()], egui::Stroke::new(tokens.stroke.thin, ink));
+        let baseline = output.galley.rows.first().and_then(|row| row.row.glyphs.first().map(|glyph| output.galley_pos.y + row.pos.y + glyph.pos.y));
+        let y = baseline.zip(crate::fonts::descent(ui.ctx(), &font_id)).map_or(bounds.bottom(), |(baseline, descent)| baseline + descent);
+        ui.painter().line_segment([egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)], egui::Stroke::new(tokens.stroke.thin, ink));
     }
     // A multi-line text taller than its part scrolls inside it: the part is the view, and the text, which the clip
     // above cuts to the view, the content (S-L186: the text adapter owns the offset).

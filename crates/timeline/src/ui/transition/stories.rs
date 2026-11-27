@@ -56,7 +56,6 @@ fn lane(ui: &mut Ui, data: &mut StoryData, ends: TransitionEnds, short: bool) ->
             match value {
                 TransitionEdit::Span { span: next, .. } => *span = *next,
                 TransitionEdit::Roll { delta, .. } => *cut = seconds(5.0) + *delta,
-                _ => {}
             }
         }
     }
