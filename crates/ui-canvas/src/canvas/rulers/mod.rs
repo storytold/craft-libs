@@ -30,6 +30,7 @@ use craft_keymap::Mods;
 use craft_theme::Stateful;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::{Deref, Range};
+use std::sync::Arc;
 
 /// The strips: `STRIP.at(0)` along the top, `STRIP.at(1)` along the left.
 const STRIP: PartKey = PartKey::new("strip");
@@ -228,6 +229,11 @@ pub struct Rulers<'a> {
     guide: Option<GuideDrag>,
     picked: Option<UnitKind>,
     context: Option<RulerPart>,
+    /// Whole automation keys of the top and left strips ([`Rulers::top_key`], [`Rulers::left_key`]).
+    top_key: Option<Arc<str>>,
+    left_key: Option<Arc<str>>,
+    /// What the rulers count per ruler unit of the canvas, along x and y ([`Rulers::unit_scale`]).
+    unit_scale: (f64, f64),
 }
 
 impl<'a> Rulers<'a> {
@@ -247,9 +253,45 @@ impl<'a> Rulers<'a> {
             guide: None,
             picked: None,
             context: None,
+            top_key: None,
+            left_key: None,
+            unit_scale: (1.0, 1.0),
         }
         .label(label)
         .ltr_axis()
+    }
+
+    /// Keys the top strip (the x axis' ruler) for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn top_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.top_key = Some(key.into());
+        self
+    }
+
+    /// Keys the left strip (the y axis' ruler) for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn left_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.left_key = Some(key.into());
+        self
+    }
+
+    /// The rulers count `x` and `y` of their units for each ruler unit of the canvas along that axis: their ticks,
+    /// labels, readouts and Shift's snap, while guides and the canvas keep the canvas's units. A monitor whose pixels are
+    /// not square passes `1 / pixel_aspect` for `x`, so its top ruler counts frame pixels. A scale that is not finite
+    /// and positive counts as 1.
+    #[must_use]
+    pub fn unit_scale(mut self, x: f64, y: f64) -> Self {
+        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.unit_scale = (valid(x), valid(y));
+        self
+    }
+
+    /// The canvas's ruler units in `space` as these rulers count them, after [`Rulers::unit_scale`].
+    fn counted(&self, space: &CanvasSpace) -> CanvasRulers {
+        let mut rulers = space.rulers();
+        rulers.x.units.per_doc *= self.unit_scale.0;
+        rulers.y.units.per_doc *= self.unit_scale.1;
+        rulers
     }
 
     /// The part of the canvas's rect `full` inside the strips: where the view lies.
@@ -290,14 +332,15 @@ impl<'a> Rulers<'a> {
 
     /// The units the canvas published, whatever the pass.
     fn published(&self) -> CanvasRulers {
-        self.space.map(|space| space.rulers()).unwrap_or_default()
+        self.space.map(|space| self.counted(&space)).unwrap_or_default()
     }
 
     /// Where the zero point lands for the pointer at `pos`: on the nearest tick of the rulers with Shift, else where
     /// the canvas's snap puts it.
-    fn landing(space: &CanvasSpace, snap: Option<&Snap>, pos: Pos2, mods: Mods, zero: Point) -> Point {
+    fn landing(&self, space: &CanvasSpace, pos: Pos2, mods: Mods, zero: Point) -> Point {
         let doc = space.view.to_doc(pos);
-        let rulers = space.rulers();
+        let rulers = self.counted(space);
+        let snap = self.snap.as_ref();
         let (x, y) = if mods.shift {
             (
                 rulers.x.units.snap_to_tick(doc.x, zero.x, space.view.zoom_x(), LABEL_STEP_MIN),
@@ -328,7 +371,7 @@ impl<'a> Rulers<'a> {
         let at = (phase != GesturePhase::Cancel && (press.double_pressed() || content.contains(pos))).then(|| {
             let across = coordinate_across(along, space.view.to_doc(pos));
             if press.mods.shift {
-                let (text, _) = space.rulers().across(along);
+                let (text, _) = self.counted(space).across(along);
                 let (origin, zoom) = match along {
                     Axis::X => (zero.y, space.view.zoom),
                     _ => (zero.x, space.view.zoom_x()),
@@ -445,7 +488,7 @@ impl Component for Rulers<'_> {
             // Every step of the drag proposes where it lands, its start and its release too: a drag of one move lands.
             // A release lands only while the drag's edit is open: a cancelled drag stays cancelled.
             let land =
-                |pos: Pos2, start: Point| if corner.contains(pos) { start } else { Self::landing(&space, self.snap.as_ref(), pos, press.mods, zero) };
+                |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, zero) };
             match press.phase {
                 PressPhase::DragStart { pos, .. } => {
                     *cx.press_slot::<Point>() = Some(zero);
@@ -530,7 +573,7 @@ impl Component for Rulers<'_> {
             }
             if let Some(at) = crate::runtime::pointer::frame(&cx.core.ctx).pos {
                 let numbers = cx.env.units();
-                let rulers = space.rulers();
+                let rulers = self.counted(&space);
                 let rows = [
                     (Label::from("X"), rulers.x.format_value(&numbers, zero.x, 0.0)),
                     (Label::from("Y"), rulers.y.format_value(&numbers, zero.y, 0.0)),
@@ -548,7 +591,7 @@ impl Component for Rulers<'_> {
         };
         let face = style.face;
         let level = space.view.level(zero);
-        let rulers = space.rulers();
+        let rulers = self.counted(&space);
         let text_of = |part: RulerPart| if part == RulerPart::Vertical { rulers.y } else { rulers.x };
         // The divider is painted inside each strip's inner edge; the ticks keep clear of it so they keep their full
         // length, and the centred face's bar is inset in what is left.
@@ -683,7 +726,16 @@ impl Component for Rulers<'_> {
             (RulerPart::Corner, Role::BUTTON, &words.ruler_origin),
         ];
         for (part, role, name) in names {
-            access.node(part.part(), role).name = Name::Text(name.as_str().to_owned());
+            let node = access.node(part.part(), role);
+            node.name = Name::Text(name.as_str().to_owned());
+            let key = match part {
+                RulerPart::Horizontal => self.top_key.clone(),
+                RulerPart::Vertical => self.left_key.clone(),
+                _ => None,
+            };
+            if let Some(key) = key {
+                node.full_key(key);
+            }
         }
     }
 

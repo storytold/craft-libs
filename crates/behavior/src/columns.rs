@@ -48,6 +48,12 @@ impl ColumnKey {
         ColumnKey(KeyRepr::Name(Cow::Borrowed(key)))
     }
 
+    /// A key named `name`, borrowed or owned: a column whose name is known only at run time (a metadata field). It
+    /// equals the [`ColumnKey::new`] key of the same name.
+    pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
+        ColumnKey(KeyRepr::Name(name.into()))
+    }
+
     /// The key of the column at `column` in a sheet whose columns are numbered rather than named
     /// (`SheetLayout::lines`). Keys of equal positions are equal; no allocation.
     pub const fn index(column: u32) -> Self {
