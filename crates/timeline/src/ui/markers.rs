@@ -14,7 +14,7 @@ use craft_behavior::{
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     SetPosition, WordSetCx as _, clicked,
 };
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
@@ -544,6 +544,10 @@ impl Component for MarkerStrip<'_> {
                 let node = access.node(MARKER_END.at(marker.id.0), Role::SLIDER);
                 node.name = Name::Text(cx.words::<MarkerWords>().end_of.fill(&[("name", marker.name.as_str())]));
                 node.automation_key(&format!("markerEnd.{}", marker.id.0));
+                // The end slides from the marker's start to the sequence's end, or to its own end where that is later.
+                let end = marker.start + marker.duration;
+                let range = marker.start.seconds()..=axis.end.max(end).seconds();
+                node.numeric = Some(Numeric::new(end.seconds(), range).text(format_time(end, &axis.format)));
             }
         }
         if self.bin {
