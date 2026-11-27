@@ -100,6 +100,8 @@ pub struct Panel<'a> {
     pickable: bool,
     framed: bool,
     strength: HeaderStrength,
+    /// Names the title row for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
     header_key: Option<std::sync::Arc<str>>,
 }
 
@@ -141,13 +143,6 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn titled(mut self) -> Self {
         self.props.header = Some(HeaderRegion::new().rule(self.strength.ruled()).heads(true));
-        self
-    }
-
-    /// Names the title row for automation with `key`, a whole key the host supplies.
-    #[must_use]
-    pub fn header_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.header_key = Some(key.into());
         self
     }
 

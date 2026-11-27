@@ -134,7 +134,9 @@ pub struct SmartGuides<'a> {
     /// The document bounds of the object being moved, drawn as an outline under the lines.
     #[prop]
     bounds: Option<DocRect>,
-    /// The space of the canvas that shows the guides over its body from outside it (its body's snapped lines).
+    /// The guides of the canvas that publishes `space`, shown by the canvas itself over its body from outside it (its
+    /// body's snapped lines).
+    #[prop(name = "on_canvas", vis = "pub(crate)")]
     space: Option<CanvasSpace>,
 }
 
@@ -142,12 +144,6 @@ impl<'a> SmartGuides<'a> {
     /// Shows `lines` and `measures`; both are in document coordinates.
     pub fn new(lines: &'a [SmartLine], measures: &'a [Measure]) -> Self {
         SmartGuides { common: Common::new(), lines, measures, color: None, bounds: None, space: None }
-    }
-
-    /// The guides of the canvas that publishes `space`, shown by the canvas itself over its body.
-    pub(crate) fn on_canvas(mut self, space: CanvasSpace) -> Self {
-        self.space = Some(space);
-        self
     }
 }
 

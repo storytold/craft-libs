@@ -70,7 +70,9 @@ pub struct FramePreview<'a> {
     #[common]
     common: Common,
     frame: Option<(TextureId, Vec2)>,
-    /// The host's frame for the laid-out picture area, asked in place of `frame` each time the preview paints.
+    /// Asks `provider` for the frame, with the size in points of the area the frame fits in as this pass lays it out,
+    /// so the host decodes at the size shown; its answer takes the place of the `frame` given to `new`.
+    #[prop(name = "frame_provider", boxed = "FnMut(Vec2) -> Option<(TextureId, Vec2)> + 'a")]
     provider: Option<FrameProvider<'a>>,
     /// How the frame fits its box; letterbox by default.
     #[prop]
@@ -94,14 +96,6 @@ impl<'a> FramePreview<'a> {
     /// A preview named `label` of `frame` (texture and size in pixels); `None` shows the status alone.
     pub fn new(label: impl Into<Label>, frame: Option<(TextureId, Vec2)>) -> Self {
         FramePreview { common: Common::new(), frame, provider: None, fit: FrameFit::Letterbox, status: None, outline: None }.label(label)
-    }
-
-    /// Asks `provider` for the frame, with the size in points of the area the frame fits in as this pass lays it out,
-    /// so the host decodes at the size shown; its answer takes the place of the `frame` given to `new`.
-    #[must_use]
-    pub fn frame_provider(mut self, provider: impl FnMut(Vec2) -> Option<(TextureId, Vec2)> + 'a) -> Self {
-        self.provider = Some(Box::new(provider));
-        self
     }
 
     fn status_text(&self) -> Option<&str> {

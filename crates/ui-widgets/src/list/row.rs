@@ -329,6 +329,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_keys: Vec<(usize, Arc<str>)>,
     /// Whole automation keys of trailing items, by position in `trailing`.
     pub(super) trailing_keys: Vec<(usize, Arc<str>)>,
+    /// Names the lead column for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
     pub(super) lead_key: Option<Arc<str>>,
     /// The label in the strong weight (`body_strong`), for a row that heads the others.
     #[style_key]
@@ -861,13 +863,6 @@ impl<'a> ListRow<'a> {
             self.trailing_keys.retain(|(held, _)| *held != at);
             self.trailing_keys.push((at, key.into()));
         }
-        self
-    }
-
-    /// Names the lead column for automation with `key`, a whole key the host supplies.
-    #[must_use]
-    pub fn lead_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.lead_key = Some(key.into());
         self
     }
 

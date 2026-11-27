@@ -153,7 +153,10 @@ pub struct TrimMonitor<'a> {
     /// The monitor's script name; each child is keyed under it.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
-    /// The host's frame of each picture at its laid-out size, asked in place of the pictures' own.
+    /// Asks `provider` for each picture's frame, with the picture's index (0 outgoing, 1 incoming) and its size in
+    /// points as this pass lays it out, so the host decodes at the size shown; an answer takes the place of that
+    /// picture's [`TrimPicture::frame`].
+    #[prop(name = "frame_provider", boxed = "FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a")]
     provider: Option<PictureProvider<'a>>,
 }
 
@@ -173,15 +176,6 @@ impl<'a> TrimMonitor<'a> {
             automation_key: None,
             provider: None,
         }
-    }
-
-    /// Asks `provider` for each picture's frame, with the picture's index (0 outgoing, 1 incoming) and its size in
-    /// points as this pass lays it out, so the host decodes at the size shown; an answer takes the place of that
-    /// picture's [`TrimPicture::frame`].
-    #[must_use]
-    pub fn frame_provider(mut self, provider: impl FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a) -> Self {
-        self.provider = Some(Box::new(provider));
-        self
     }
 
     /// Shows the monitor.

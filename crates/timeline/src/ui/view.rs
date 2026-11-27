@@ -340,13 +340,20 @@ pub struct TimelineView<'a> {
     fitted: Option<Bind<'a, bool>>,
     /// `TimeCommand::Fit` ran this pass.
     fit_asked: bool,
-    /// Where an exact fit starts ([`fit_origin`](Self::fit_origin)).
+    /// The fit ([`TimeCommand::Fit`] and a [`fitted`](Self::fitted) view) shows exactly `origin` to the end, with no
+    /// room past it: a monitor's strip, whose time starts at its source's origin. Without it the fit shows the whole
+    /// sequence from zero with room past its end.
+    #[prop]
     fit_origin: Option<Tick>,
-    /// The time area's whole automation key (a host's `timeline.tracks`).
+    /// Names the time area, where the tracks' lanes lie right of the headers and above the bar, for automation with
+    /// `key`, a whole key the host supplies (a host's `timeline.tracks`).
+    #[prop(into)]
     track_key: Option<Arc<str>>,
     /// The bar's thumb and track whole keys ([`bar_keys`](Self::bar_keys)).
     bar_keys: Option<(Arc<str>, Arc<str>)>,
-    /// What the view shows while a gesture runs ([`press_view`](Self::press_view)).
+    /// What the view shows while a gesture a descendant holds in its time area runs (a lane drag, a ruler scrub):
+    /// [`PressView::Follow`] (the default) the bound view, [`PressView::Held`] the view it showed at the press.
+    #[prop]
     press_view: PressView,
     /// Under [`PressView::Held`], the view this pass shows in place of the bound one.
     held_view: Option<TimeView>,
@@ -432,22 +439,6 @@ impl<'a> TimelineView<'a> {
         self
     }
 
-    /// What the view shows while a gesture a descendant holds in its time area runs (a lane drag, a ruler scrub):
-    /// [`PressView::Follow`] (the default) the bound view, [`PressView::Held`] the view it showed at the press.
-    #[must_use]
-    pub fn press_view(mut self, hold: PressView) -> Self {
-        self.press_view = hold;
-        self
-    }
-
-    /// Names the time area, where the tracks' lanes lie right of the headers and above the bar, for automation with
-    /// `key`, a whole key the host supplies.
-    #[must_use]
-    pub fn track_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.track_key = Some(key.into());
-        self
-    }
-
     /// The full panel owns clip-move captures even when embedded in another arena.
     pub(super) fn capture_clip_moves(mut self) -> Self {
         self.props.arena = true;
@@ -503,15 +494,6 @@ impl<'a> TimelineView<'a> {
             None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * FIT_MARGIN_SHARE),
         };
         self.anim.anchor = None;
-    }
-
-    /// The fit ([`TimeCommand::Fit`] and a [`fitted`](Self::fitted) view) shows exactly `origin` to the end, with no
-    /// room past it: a monitor's strip, whose time starts at its source's origin. Without it the fit shows the whole
-    /// sequence from zero with room past its end.
-    #[must_use]
-    pub fn fit_origin(mut self, origin: Tick) -> Self {
-        self.fit_origin = Some(origin);
-        self
     }
 
     /// The time area while a gesture a descendant holds (a lane drag, a marquee, a ruler scrub) runs near one of its

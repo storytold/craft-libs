@@ -229,8 +229,11 @@ pub struct Rulers<'a> {
     guide: Option<GuideDrag>,
     picked: Option<UnitKind>,
     context: Option<RulerPart>,
-    /// Whole automation keys of the top and left strips ([`Rulers::top_key`], [`Rulers::left_key`]).
+    /// Keys the top strip (the x axis' ruler) for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
     top_key: Option<Arc<str>>,
+    /// Keys the left strip (the y axis' ruler) for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
     left_key: Option<Arc<str>>,
     /// What the rulers count per ruler unit of the canvas, along x and y ([`Rulers::unit_scale`]).
     unit_scale: (f64, f64),
@@ -259,20 +262,6 @@ impl<'a> Rulers<'a> {
         }
         .label(label)
         .ltr_axis()
-    }
-
-    /// Keys the top strip (the x axis' ruler) for automation with `key`, a whole key the host supplies.
-    #[must_use]
-    pub fn top_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.top_key = Some(key.into());
-        self
-    }
-
-    /// Keys the left strip (the y axis' ruler) for automation with `key`, a whole key the host supplies.
-    #[must_use]
-    pub fn left_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.left_key = Some(key.into());
-        self
     }
 
     /// The rulers count `x` and `y` of their units for each ruler unit of the canvas along that axis: their ticks,

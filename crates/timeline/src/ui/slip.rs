@@ -105,7 +105,10 @@ pub struct SlipMonitor<'a> {
     /// Whether the slip is at its limit.
     #[prop]
     at_limit: bool,
-    /// The host's frame of each picture at its laid-out size, asked in place of the frames' own.
+    /// Asks `provider` for each picture's frame, with the picture's index (0 before, 1 the new In, 2 the new Out, 3
+    /// after) and its size in points as this pass lays it out, so the host decodes at the size shown; an answer takes
+    /// the place of that picture's [`SlipFrame::frame`]. The layout keeps the aspect of the frames given to `new`.
+    #[prop(name = "frame_provider", boxed = "FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a")]
     provider: Option<PictureProvider<'a>>,
 }
 
@@ -113,15 +116,6 @@ impl<'a> SlipMonitor<'a> {
     /// A monitor named `label` of the neighbour before, the new In, the new Out and the neighbour after.
     pub fn new(label: impl Into<Label>, before: SlipFrame, new_in: SlipFrame, new_out: SlipFrame, after: SlipFrame) -> Self {
         Self { common: Common::new(), frames: [before, new_in, new_out, after], offset: ("".into(), 0), at_limit: false, provider: None }.label(label)
-    }
-
-    /// Asks `provider` for each picture's frame, with the picture's index (0 before, 1 the new In, 2 the new Out, 3
-    /// after) and its size in points as this pass lays it out, so the host decodes at the size shown; an answer takes
-    /// the place of that picture's [`SlipFrame::frame`]. The layout keeps the aspect of the frames given to `new`.
-    #[must_use]
-    pub fn frame_provider(mut self, provider: impl FnMut(usize, Vec2) -> Option<(TextureId, Vec2)> + 'a) -> Self {
-        self.provider = Some(Box::new(provider));
-        self
     }
 }
 

@@ -257,6 +257,9 @@ pub struct NamedPresetRow<'a, K: Value + Eq + Hash + crate::contract::MemoProps 
     /// How the commands are laid out.
     #[prop]
     style: NamedPresetStyle,
+    /// Names the row's parts for automation under `key`: `<key>.save` (New… or Save as New Preset…), `<key>.delete`,
+    /// and the name prompt's `<key>.name` field and `<key>.ok` button.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
@@ -273,13 +276,6 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
             style: NamedPresetStyle::default(),
             automation_key: None,
         }
-    }
-
-    /// Names the row's parts for automation under `key`: `<key>.save` (New… or Save as New Preset…), `<key>.delete`,
-    /// and the name prompt's `<key>.name` field and `<key>.ok` button.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
     }
 
     /// Shows the row and reports what the host carries out.
