@@ -12,7 +12,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::runtime::env::{Env, Message};
 use craft_ui::testing::canvas_story::{FontOutline, StoryPicture, paint_shapes, show_document, text_shapes};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, stage_fitting, story};
-use egui::{Color32, Pos2, Rect, Ui, Vec2};
+use egui::{Pos2, Rect, Ui, Vec2};
 
 use super::{CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
 
@@ -237,7 +237,9 @@ fn over_canvas(ui: &mut Ui, text: &mut String, mut bind: Bind<'_, TextSelection>
             return StoryOutput::default().readout(error.to_string());
         }
     };
-    let ink = craft_ui::style::rgba_color(Env::of(ui).tokens.color.text.normal);
+    let env = Env::of(ui);
+    let ink = craft_ui::style::rgba_color(env.tokens.color.text.normal);
+    let surface = craft_ui::style::rgba_color(env.tokens.color.surface.panel);
     let shown = Canvas::new("Document").view(view).show_at(ui, room, |ui, _| {
         let bounds = Rect::from_min_size(view.to_screen(Point::ZERO), host.extent_with_caret_cell());
         let rows = host.row_texts();
@@ -247,10 +249,9 @@ fn over_canvas(ui: &mut Ui, text: &mut String, mut bind: Bind<'_, TextSelection>
             Ok(shapes) => shapes,
             Err(error) => return StoryOutput::default().readout(error.to_string()),
         };
-        let revision = super::fingerprint(&format!("{content}:{ink:?}")).1;
+        let revision = super::fingerprint(&format!("{content}:{ink:?}:{surface:?}")).1;
         let extent = host.extent_with_caret_cell();
-        let picture =
-            StoryPicture::new(extent.x.ceil() as u32, extent.y.ceil() as u32, |p| paint_shapes(&shapes, Color32::TRANSPARENT, p)).revision(revision);
+        let picture = StoryPicture::new(extent.x.ceil() as u32, extent.y.ceil() as u32, |p| paint_shapes(&shapes, surface, p)).revision(revision);
         show_document(ui, room, &picture);
         let editor = TextEditor::new("Text", &mut host, bind.reborrowed()).mode(mode).click_runs(click_runs);
         StoryOutput::from(if masked { editor.masked() } else { editor }.show_at(ui, bounds))
