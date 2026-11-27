@@ -109,7 +109,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     *core.value_text.borrow_mut() = value_text;
-    let role = access.role.unwrap_or(facts.role);
+    let role = access.role.unwrap_or(facts.role).keyed(core.resolved.automation_key.is_some());
     debug_assert!(access.role.is_none_or(|alt| facts.alt_roles.contains(&alt)), "`Access::role` picks one of `ALT_ROLES`");
     let flags = core.state.flags;
     let resolved = core.resolved;
@@ -197,7 +197,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         role,
         rect: if core.env.facts_of(id).is_some() && core.visible.is_positive() { core.visible } else { core.rect },
         label: resolved.label,
-        automation_key: resolved.automation_key,
+        automation_key: resolved.automation_key.filter(|_| !access.key_moved),
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
         tooltip,
         elided: paint.elided.as_deref(),

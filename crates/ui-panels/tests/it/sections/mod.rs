@@ -8,4 +8,5 @@ pub(crate) mod layout;
 pub(crate) mod panel_header;
 pub(crate) mod reorderable;
 pub(crate) mod rhythm;
+pub(crate) mod section_key;
 pub(crate) mod stack;

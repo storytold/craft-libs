@@ -84,6 +84,15 @@ pub enum Role {
 }
 
 impl Role {
+    /// The role a component of this role reports when it is `keyed` (has an automation key): a component with no node
+    /// gets a plain group node to carry the key, so no key is silently dropped.
+    pub(crate) const fn keyed(self, keyed: bool) -> Role {
+        match self {
+            Role::None if keyed => Role::GROUP,
+            role => role,
+        }
+    }
+
     /// The role of a message of `tone`: status for the neutral tones, alert for a warning or a failure.
     pub const fn of_tone(tone: Tone) -> Role {
         match tone {
@@ -313,9 +322,18 @@ pub struct Access {
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
     /// The own node's rectangle, when the drawn content is smaller than the component's rect.
     pub(crate) bounds: Option<egui::Rect>,
+    /// The own node reports no automation key: a part or a child the component shows carries it.
+    pub(crate) key_moved: bool,
 }
 
 impl Access {
+    /// The component's own node reports no automation key, because the component gave its key to one of its parts
+    /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
+    pub fn key_moved(&mut self) -> &mut Self {
+        self.key_moved = true;
+        self
+    }
+
     /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
     /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
     pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {

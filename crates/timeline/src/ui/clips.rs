@@ -6,20 +6,29 @@
 
 use std::rc::Rc;
 
+use std::sync::Arc;
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
 use craft_behavior::{
-    CursorIcon, CursorPriority, EditEvent, HitLevel, HitPriority, Intent, MarqueeMode, MarqueeSelect, PartKey, PartRef, PointerButton, PressPhase,
-    PressState, SelectionChange, Sense,
+    Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, Intent, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
+    PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Access, Component, ContentPainter, Cx, Edit as _, Focus as _, Name, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Styled as _,
+    Access, Common, Component, ContentPainter, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Styled as _,
 };
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
-use craft_ui::style::{DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, Vec2, pos2};
+use craft_ui::runtime::edit::next_gesture_id;
+use craft_ui::runtime::env::{Label, WordSet as _};
+use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
+use super::view::{TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
 use crate::markers::MarkerColor;
@@ -393,11 +402,27 @@ impl ClipLook {
     }
 }
 
-/// What the lane reports in a pass. The drags are the host's gesture (its `ClipEdit` value).
+/// A step of the lane's clip gesture in a pass. A track row runs it as its bound gesture; a lane on its own reports
+/// it as edit events with its own gesture ids.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum LaneStep {
+    /// A one-step edit (the Razor's cut on the press).
+    Set(ClipEdit),
+    /// The drag's edit now, beginning the gesture if none runs.
+    Propose(ClipEdit),
+    /// The drag was released.
+    Commit,
+    /// The press ended without a release.
+    Cancel(PressCancel),
+}
+
+/// What the lane reports in a pass.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ClipLaneEvents {
     pub(super) move_start: Option<MoveStart>,
+    /// The step of the clip gesture, for the host to run.
+    pub(super) step: Option<LaneStep>,
     /// A click's, a keyboard activation's or a drag start's selection change.
     pub select: Option<SelectionChange<ClipId>>,
     /// The linked partners stay out of the pick: Cmd/Ctrl on a click, Alt on a marquee.
@@ -549,36 +574,77 @@ impl Default for Pressed {
 ///   drag of an editing tool starts no gesture and is reported as [`refused`](ClipLaneEvents::refused).
 /// - Each clip is a focusable part: Enter and Space pick it. AccessKit: a button per clip, named by its name, valued by
 ///   its start and duration.
+///
+/// A track row hosts the lane and runs its drags as the row's own gesture. Shown on its own in a `TimelineView`, the
+/// lane reports its drag in [`ClipLaneOutput::edit`] and binds no value. It reads the view's time axis, which runs left
+/// to right in every layout direction.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(content_painter)]
 #[non_exhaustive]
 pub struct ClipLane<'a> {
+    #[common]
+    common: Common,
     clips: &'a [ClipInfo<'a>],
+    /// The track the lane shows: a gap's menu and the track's value line name it. Without it the lane names no gap and
+    /// hosts no track line.
+    #[prop]
     track: Option<TrackId>,
     tool: TimelineTool,
+    /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
+    #[prop]
     no_modifier_trims: bool,
+    /// The snap targets for drags; `None` turns snapping off.
+    #[prop(optional)]
     snap: Option<&'a SnapTargets>,
+    /// Whether the track is locked: clips draw hatched, and their drags are refused while clicks still pick.
+    #[prop]
     locked: bool,
+    /// The selected clips; none selected without it.
+    #[prop]
     selection: &'a [ClipId],
+    /// The track's colour label: it tints the lane.
+    #[prop(optional)]
     track_label: Option<MarkerColor>,
+    /// Paints a clip's content into its body.
+    #[prop]
     content: Option<ClipContent<'a>>,
+    /// The selected edit points, drawn as brackets.
+    #[prop]
     edit_points: &'a [EditPointInfo],
+    /// The selected gap, drawn filled.
+    #[prop(optional)]
     gap: Option<TimeRange>,
+    /// The In/Out range, drawn as a wash.
+    #[prop(optional)]
     in_out: Option<TimeRange>,
     clip_line: Option<&'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>>,
     track_line: Option<ValueLineInfo<'a>>,
+    /// The transitions over the lane's cuts, run by [`TransitionSpans`] with the lane's snap targets.
+    #[prop]
     transitions: &'a [TransitionInfo],
+    /// The panel's automation key: each clip's node is keyed `<key>.clip.<id>`, not under its track row's key.
+    #[prop(optional)]
     panel_key: Option<&'a str>,
-    /// The word a clip's key has after the panel's: `clip`, or `caption` on a caption track.
+    /// The word a clip's key has after the panel's key (`<key>.<word>.<id>`); `clip` by default, `caption` on a
+    /// caption track.
+    #[prop]
     clip_word: &'a str,
     /// The trim edges reach only into their clip, as a caption's do: a press just outside a caption is the lane's.
     edges_inside: bool,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
+    /// What the lane on its own reported in its pass.
+    events: ClipLaneEvents,
+    /// The lane on its own's gesture event of the pass.
+    edit: Option<EditEvent<ClipEdit>>,
 }
 
 impl<'a> ClipLane<'a> {
     /// A lane for the `clips` of one track, those that overlap the visible time.
     pub fn new(clips: &'a [ClipInfo<'a>]) -> Self {
+        let label = TimelineWords::word(CLIP_LANE_WORD).map_or(Label::Empty, Label::Word);
         Self {
+            common: Common::new(),
             clips,
             track: None,
             tool: TimelineTool::Selection,
@@ -598,31 +664,16 @@ impl<'a> ClipLane<'a> {
             clip_word: "clip",
             edges_inside: false,
             editing: true,
+            events: ClipLaneEvents::default(),
+            edit: None,
         }
+        .label(label)
+        .ltr_axis()
     }
 
     /// The trim edges reach only into their clip, not past it, so a press just outside the clip sweeps a box.
     pub(super) fn edges_inside(mut self, inside: bool) -> Self {
         self.edges_inside = inside;
-        self
-    }
-
-    /// The word a clip's key has after the panel's key (`<key>.<word>.<id>`); `clip` by default.
-    pub fn clip_word(mut self, word: &'a str) -> Self {
-        self.clip_word = word;
-        self
-    }
-
-    /// The panel's automation key: each clip's node is keyed `<key>.clip.<id>`, not under its track row's key.
-    pub fn panel_key(mut self, key: Option<&'a str>) -> Self {
-        self.panel_key = key;
-        self
-    }
-
-    /// The track the lane shows: a gap's menu and the track's value line name it. Without it the lane names no gap and
-    /// hosts no track line.
-    pub fn track(mut self, track: TrackId) -> Self {
-        self.track = Some(track);
         self
     }
 
@@ -636,77 +687,10 @@ impl<'a> ClipLane<'a> {
         self
     }
 
-    /// Shows the lane on its own in the `TimelineView` around it, which gives the time axis; without one it shows
-    /// nothing. The lane's edits come back in the output, with its other events.
-    pub fn show(self, ui: &mut egui::Ui) -> super::ClipLaneHostOutput {
-        let label = craft_ui::runtime::env::Env::of(ui).words::<super::TimelineWords>().clip_lane.clone();
-        craft_ui::contract::Show::show(super::ClipLaneHost::new(label, self, craft_ui::contract::Bind::kept()), ui)
-    }
-
-    /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
-    pub fn no_modifier_trims(mut self, on: bool) -> Self {
-        self.no_modifier_trims = on;
-        self
-    }
-
-    /// The snap targets for drags; `None` turns snapping off.
-    pub fn snap(mut self, targets: Option<&'a SnapTargets>) -> Self {
-        self.snap = targets;
-        self
-    }
-
-    /// Whether the track is locked: clips draw hatched, and their drags are refused while clicks still pick.
-    pub fn locked(mut self, locked: bool) -> Self {
-        self.locked = locked;
-        self
-    }
-
-    /// The selected clips; none selected without it.
-    pub fn selection(mut self, selection: &'a [ClipId]) -> Self {
-        self.selection = selection;
-        self
-    }
-
-    /// The track's colour label: it tints the lane.
-    pub fn track_label(mut self, label: Option<MarkerColor>) -> Self {
-        self.track_label = label;
-        self
-    }
-
-    /// Paints a clip's content into its body.
-    pub fn content(mut self, content: ClipContent<'a>) -> Self {
-        self.content = Some(content);
-        self
-    }
-
-    /// The selected edit points, drawn as brackets.
-    pub fn edit_points(mut self, points: &'a [EditPointInfo]) -> Self {
-        self.edit_points = points;
-        self
-    }
-
-    /// The selected gap, drawn filled.
-    pub fn gap(mut self, gap: Option<TimeRange>) -> Self {
-        self.gap = gap;
-        self
-    }
-
-    /// The In/Out range, drawn as a wash.
-    pub fn in_out(mut self, range: Option<TimeRange>) -> Self {
-        self.in_out = range;
-        self
-    }
-
     /// The value lines the host gives: one per clip, and the track's own, which hides the clip lines.
     pub fn lines(mut self, clip: &'a dyn Fn(ClipId) -> Option<ValueLineInfo<'a>>, track: Option<ValueLineInfo<'a>>) -> Self {
         self.clip_line = Some(clip);
         self.track_line = track;
-        self
-    }
-
-    /// The transitions over the lane's cuts, run by [`TransitionSpans`] with the lane's snap targets.
-    pub fn transitions(mut self, transitions: &'a [TransitionInfo]) -> Self {
-        self.transitions = transitions;
         self
     }
 
@@ -755,7 +739,7 @@ impl<'a> ClipLane<'a> {
     /// Registers the clips as parts of the lane cell: each visible body, and its two edges above it when the tool
     /// trims; the value lines and the transition spans above them. A locked track registers the bodies only, which a
     /// click picks and a drag is refused on.
-    pub fn parts<C: Component>(&self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
+    pub(super) fn lane_parts<C: Component>(&self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
         if !self.editing {
             return;
         }
@@ -844,7 +828,7 @@ impl<'a> ClipLane<'a> {
 
     /// One AccessKit button per visible clip, and the nodes of the value lines whose parts [`parts`](Self::parts)
     /// declares.
-    pub fn access(&self, access: &mut Access, lane: Rect, axis: &TimeAxis, look: &ClipLook) {
+    pub(super) fn lane_access(&self, access: &mut Access, lane: Rect, axis: &TimeAxis, look: &ClipLook) {
         let geometry = self.geometry(axis, lane, look);
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
@@ -873,12 +857,8 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// Turns the pass's presses on the clips into the host's gesture and the lane's events.
-    pub fn update<C>(&mut self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> ClipLaneEvents
-    where
-        C: Component,
-        C::Output: Outcome<Value = ClipEdit>,
-    {
+    /// Turns the pass's presses on the clips into the step of the clip gesture and the lane's other events.
+    pub(super) fn lane_update<C: Component>(&mut self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> ClipLaneEvents {
         let mut events = ClipLaneEvents::default();
         if !self.editing {
             return events;
@@ -958,11 +938,7 @@ impl<'a> ClipLane<'a> {
     /// The phases of the press on `clip`'s parts, or on the empty lane space when `clip` is `None`: the pan of a middle
     /// or Hand drag, the Zoom click, the Track Select press, the grab at the press and the gesture along the drag. On a
     /// locked track an editing tool's drag starts nothing and is refused.
-    fn run_press<C>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, clip: Option<ClipId>, press: PressState, events: &mut ClipLaneEvents)
-    where
-        C: Component,
-        C::Output: Outcome<Value = ClipEdit>,
-    {
+    fn run_press<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, clip: Option<ClipId>, press: PressState, events: &mut ClipLaneEvents) {
         let (phase, mods) = (press.phase, press.mods);
         let Some(start) = phase.start() else { return };
         let track_select = self.tool.track_select();
@@ -994,6 +970,10 @@ impl<'a> ClipLane<'a> {
         if !gestures {
             return;
         }
+        if let PressPhase::Cancel { reason, .. } = phase {
+            events.step = Some(LaneStep::Cancel(reason));
+            return;
+        }
         let at = match phase {
             PressPhase::Down { start, .. } => start.origin,
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos,
@@ -1006,7 +986,7 @@ impl<'a> ClipLane<'a> {
                 let Some(clip) = clip else { return };
                 let (at, snapped) = geometry.snapped(geometry.rate_snap(from), &[]);
                 events.snapped_at = snapped;
-                cx.set(ClipEdit::Cut { clip, at, all_tracks: mods.shift });
+                events.step = Some(LaneStep::Set(ClipEdit::Cut { clip, at, all_tracks: mods.shift }));
                 return;
             }
             let grab = match track_select {
@@ -1047,15 +1027,15 @@ impl<'a> ClipLane<'a> {
                 {
                     events.select = Some(SelectionChange::Set(vec![clip]));
                 }
-                cx.propose(rest);
+                events.step = Some(LaneStep::Propose(rest));
             }
             PressPhase::Drag { .. } => {
                 if let Some((edit, snapped)) = geometry.edit(&pressed, x, mods) {
-                    cx.propose(edit);
+                    events.step = Some(LaneStep::Propose(edit));
                     events.snapped_at = snapped;
                 }
             }
-            PressPhase::Release { click: false, .. } => cx.commit(),
+            PressPhase::Release { click: false, .. } => events.step = Some(LaneStep::Commit),
             _ => {}
         }
     }
@@ -1199,7 +1179,7 @@ impl<'a> ClipLane<'a> {
     /// Paints the lane: the label tint, the selected gap, each clip with its content, the In/Out wash, the names, the
     /// stripes of a locked track, the value lines, the transitions, and the brackets of the selected edit points and of
     /// the edge under the pointer.
-    pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
+    pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
         let palette = label_palette(&cx.env);
         let fill_of = |clip: &ClipInfo<'_>| DataColor::new(palette.0[usize::from(clip.label.unwrap_or_default().0) % palette.0.len()]);
         let geometry = self.geometry(axis, lane, look);
@@ -1275,6 +1255,138 @@ impl<'a> ClipLane<'a> {
                 }
             }
         }
+    }
+
+    /// The lane on its own turns the step of its clip gesture into an edit event under its own gesture id: the drag
+    /// begins from the edit its start proposes, each changed proposal updates it, the release commits the last one and
+    /// a cancelled press cancels it. A read-only or disabled lane edits nothing.
+    fn own_edit(step: LaneStep, cx: &mut Cx<'_, Self>) -> Option<EditEvent<ClipEdit>> {
+        if cx.resolved.read_only || !cx.resolved.enabled {
+            return None;
+        }
+        let held = cx.press_slot::<OwnGesture>().clone();
+        let running = held.as_ref().and_then(|gesture| Some((gesture.id?, gesture.before.clone()?, gesture.now.clone()?)));
+        let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
+        match (step, running) {
+            // As on a track row, whose idle value is an edit of no clips.
+            (LaneStep::Set(edit), _) => Some(EditEvent::set(Mixed::Same(ClipEdit::Select { clips: Vec::new(), add: false }), edit, label, None)),
+            (LaneStep::Propose(edit), None) => {
+                let id = next_gesture_id(&cx.response.ctx);
+                let event = EditEvent::begin(id, Mixed::Same(edit.clone()), label, None);
+                *cx.press_slot::<OwnGesture>() = Some(OwnGesture { id: Some(id), before: Some(edit.clone()), now: Some(edit) });
+                Some(event)
+            }
+            (LaneStep::Propose(edit), Some((_, _, now))) if now == edit => None,
+            (LaneStep::Propose(edit), Some((id, _, _))) => {
+                if let Some(gesture) = cx.press_slot::<OwnGesture>().as_mut() {
+                    gesture.now = Some(edit.clone());
+                }
+                Some(EditEvent::update(id, edit))
+            }
+            (LaneStep::Commit, Some((id, before, now))) => {
+                *cx.press_slot::<OwnGesture>() = None;
+                Some(EditEvent::commit(id, Mixed::Same(before), now))
+            }
+            (LaneStep::Cancel(reason), Some((id, before, _))) => {
+                *cx.press_slot::<OwnGesture>() = None;
+                Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(before))))
+            }
+            (LaneStep::Commit | LaneStep::Cancel(_), None) => None,
+        }
+    }
+}
+
+/// The word that names a lane shown on its own.
+const CLIP_LANE_WORD: &str = "timeline.clipLane";
+
+/// The running gesture of a lane shown on its own, kept from the drag's start to its release.
+#[derive(Clone, Debug, Default)]
+struct OwnGesture {
+    id: Option<GestureId>,
+    before: Option<ClipEdit>,
+    now: Option<ClipEdit>,
+}
+
+/// The style of a clip lane shown on its own.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct ClipLaneStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    clip: ClipLook,
+    height: f32,
+}
+
+/// What a clip lane shown on its own reports in a pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ClipLaneOutput {
+    /// The lane's response.
+    pub response: Response,
+    /// The clip edit of the lane's drag, including its begin, updates, commit and cancellation.
+    pub edit: Option<EditEvent<ClipEdit>>,
+    /// Its selection, context and other events.
+    pub events: ClipLaneEvents,
+}
+
+impl Outcome for ClipLaneOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+impl Component for ClipLane<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = ClipLaneStyle;
+    type Output = ClipLaneOutput;
+
+    fn style(cx: &StyleCx<'_>, _: ClipLaneStyleKey) -> ClipLaneStyle {
+        ClipLaneStyle { metrics: Metrics::new(), clip: ClipLook::of(cx), height: cx.control().height }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn fills(&self) -> Option<Axis> {
+        Some(Axis::X)
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(0.0, cx.style.height)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if let Some(axis) = time_axis(&cx.env) {
+            let look = cx.style.clip.clone();
+            self.lane_parts(rect, &axis, &look, cx);
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let look = cx.style.clip.clone();
+        let mut events = self.lane_update(cx.rect, &axis, &look, cx);
+        self.edit = events.step.take().and_then(|step| Self::own_edit(step, cx));
+        self.events = events;
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if let Some(axis) = time_axis(&cx.env) {
+            self.lane_access(access, cx.rect, &axis, &cx.style.clip);
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some(axis) = time_axis(&cx.env) {
+            self.lane_paint(ui, cx.rect, &axis, &cx.style.clip, cx);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> ClipLaneOutput {
+        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events }
     }
 }
 

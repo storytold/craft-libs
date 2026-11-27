@@ -181,7 +181,7 @@ fn scaled_top_reach(scale: f64) -> (f64, Fixture) {
     let text = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)).with_labels(TickLabels::Signed), UnitKind::Pixels);
     let mut zero = Point::ZERO;
     let mut fixture = Fixture::new(move |ui| {
-        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).top_key("rulers.top").left_key("rulers.left").unit_scale(scale, 1.0);
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).top_key("rulers.top").left_key("rulers.left").unit_scale((scale, 1.0));
         let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
     });
     fixture.room(room).settle();

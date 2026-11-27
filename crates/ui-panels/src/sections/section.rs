@@ -7,7 +7,7 @@ use super::title_row::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pointer as _,
+    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pointer as _,
     Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
@@ -74,6 +74,8 @@ pub struct Section<'a> {
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     nudged: Option<reorder::ItemMove>,
+    /// The section's resolved key, which its header's disclosure carries.
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> Section<'a> {
@@ -101,6 +103,7 @@ impl<'a> Section<'a> {
             taken: None,
             menu_opener: None,
             nudged: None,
+            key: None,
         }
         .label(title)
     }
@@ -197,7 +200,15 @@ impl Component for Section<'_> {
         Sense::empty()
     }
 
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        // The header's disclosure carries the key (`Container::header`).
+        if self.collapsible {
+            access.key_moved();
+        }
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.key = cx.resolved.automation_key.map(std::sync::Arc::from);
         if self.props.header.is_some_and(|header| header.band == DragBand::Reorder) {
             self.nudged = reorder::take_move_item(&mut cx.core.intents);
         }
@@ -229,7 +240,12 @@ impl Container for Section<'_> {
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let row = TitleRow::new(cx.label()).strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
-        let row = if self.collapsible { row.disclosure(Bind::bound(cx.open())) } else { row };
+        // A collapsible section's key names its disclosure, the part a click opens and closes it by.
+        let row = match (self.collapsible, self.key.clone()) {
+            (true, Some(key)) => row.disclosure(Bind::bound(cx.open())).lead_key(key),
+            (true, None) => row.disclosure(Bind::bound(cx.open())),
+            (false, _) => row,
+        };
         let shown = row.show(ui);
         if let Some(action) = shown.action {
             self.taken = Some(action);

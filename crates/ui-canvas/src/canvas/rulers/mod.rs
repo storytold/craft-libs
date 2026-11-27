@@ -235,7 +235,11 @@ pub struct Rulers<'a> {
     /// Keys the left strip (the y axis' ruler) for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     left_key: Option<Arc<str>>,
-    /// What the rulers count per ruler unit of the canvas, along x and y ([`Rulers::unit_scale`]).
+    /// The rulers count `x` and `y` of their units for each ruler unit of the canvas along that axis: their ticks,
+    /// labels, readouts and Shift's snap, while guides and the canvas keep the canvas's units. A monitor whose pixels are
+    /// not square passes `1 / pixel_aspect` for `x`, so its top ruler counts frame pixels. A scale that is not finite
+    /// and positive counts as 1.
+    #[prop(quantity = "ruler units per canvas unit")]
     unit_scale: (f64, f64),
 }
 
@@ -264,22 +268,13 @@ impl<'a> Rulers<'a> {
         .ltr_axis()
     }
 
-    /// The rulers count `x` and `y` of their units for each ruler unit of the canvas along that axis: their ticks,
-    /// labels, readouts and Shift's snap, while guides and the canvas keep the canvas's units. A monitor whose pixels are
-    /// not square passes `1 / pixel_aspect` for `x`, so its top ruler counts frame pixels. A scale that is not finite
-    /// and positive counts as 1.
-    #[must_use]
-    pub fn unit_scale(mut self, x: f64, y: f64) -> Self {
-        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        self.unit_scale = (valid(x), valid(y));
-        self
-    }
-
-    /// The canvas's ruler units in `space` as these rulers count them, after [`Rulers::unit_scale`].
+    /// The canvas's ruler units in `space` as these rulers count them, after [`Rulers::unit_scale`]; a scale that is
+    /// not finite and positive counts as 1.
     fn counted(&self, space: &CanvasSpace) -> CanvasRulers {
+        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let mut rulers = space.rulers();
-        rulers.x.units.per_doc *= self.unit_scale.0;
-        rulers.y.units.per_doc *= self.unit_scale.1;
+        rulers.x.units.per_doc *= valid(self.unit_scale.0);
+        rulers.y.units.per_doc *= valid(self.unit_scale.1);
         rulers
     }
 

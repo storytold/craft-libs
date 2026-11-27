@@ -622,7 +622,7 @@ impl Component for TransitionLane<'_> {
                 } else {
                     TimeRange::from_bounds((clip.range.start + roll).min(clip.range.end()), clip.range.end())
                 };
-                ClipLane::new(std::slice::from_ref(&shown)).paint(ui, row, &axis, &cx.style.clip, cx);
+                ClipLane::new(std::slice::from_ref(&shown)).lane_paint(ui, row, &axis, &cx.style.clip, cx);
             }
         }
         let info = self.transition.clone();
