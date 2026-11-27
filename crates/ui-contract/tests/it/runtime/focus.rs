@@ -26,7 +26,7 @@ fn any_focus_includes_framework_and_foreign_widgets() {
     let observed = Cell::new(false);
     let mut text = String::new();
     let mut show = |ui: &mut Ui| {
-        let response = Probe::new(&seen).sense(Sense::CLICK | Sense::FOCUS).id_salt("control").show(ui);
+        let response = Probe::new(&seen).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).id_salt("control").show(ui);
         control.set(response.rect);
         let field = ui.add(egui::TextEdit::singleline(&mut text));
         foreign.set(field.rect);
