@@ -35,8 +35,9 @@ pub struct InstallSpec {
     /// The saved placement the root window was opened at, as `place` gave it: `shell::app::run` sets the one
     /// `native_options` opens the window at, and an app that builds its root window from the placement store itself
     /// sets the one it used. Once the window shows, the runtime finishes the restore where the platform did not: on
-    /// X11, where the window manager ignores a maximize asked of the hidden window, it maximizes the window again.
-    /// `None`: the root window opened at the app's defaults.
+    /// macOS, where AppKit opens a window that nearly fills its screen smaller than asked, it asks for the saved size
+    /// again; on X11, where the window manager ignores a maximize asked of the hidden window, it maximizes the window
+    /// again. `None`: the root window opened at the app's defaults.
     pub restored: Option<Placement>,
     /// Where the root's `System` choices read the OS's appearance. `new` gives a reader with no desktop watcher,
     /// which answers only the colour scheme egui's integration reports; a host passes one it started.

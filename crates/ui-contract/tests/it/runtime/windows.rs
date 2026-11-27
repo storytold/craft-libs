@@ -4,9 +4,10 @@
 //! content-sized window, the app id of child windows, a palette's level under a modal and its visibility while the main
 //! window is minimized, injected keys across a focus loss, non-finite injected points, a repeated injected press, the
 //! window that has the keys, a wheel with no known pointer, what a layer in a popup window keeps while it is open, the
-//! placement of a minimized window, the placement in zoom-1 points through changes of zoom and starts and without a
-//! position, the maximize again for a window restored maximized on X11, the root frame decided again, a held close,
-//! `act`, and a hosted window's Control-click and window-input policy.
+//! placement of a minimized window, the saved size again for a restored Mac window that opened smaller, the placement
+//! in zoom-1 points through changes of zoom and starts and without a position, the maximize again for a window restored
+//! maximized on X11, the root frame decided again, a held close, `act`, and a hosted window's Control-click and
+//! window-input policy.
 
 use craft_behavior::placement::Placement;
 use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
@@ -167,9 +168,136 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
 }
 
+/// A window saved filling a 1920 × 1080 Mac screen below its menu bar, at (0, 30).
+fn filled_mac_window() -> Placement {
+    let mut saved = Placement::new([1920.0, 976.0], 1.0);
+    saved.position_px = Some([0, 30]);
+    saved
+}
+
+/// A root window on macOS restored at `saved` (`InstallSpec::restored`), as it reports itself.
+fn restored_mac_window(saved: &Placement) -> Windows {
+    let mac = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    Windows::with(InstallSpec::new(mac, Arc::new(FakeSystem::new())).restored(saved.clone()))
+}
+
+/// The root window opened with its contents at `corner` and of `size`, under a title bar `bar` high, on a
+/// 1920 × 1080 monitor, in the points of the interface `zoom`.
+fn opened_at(corner: Pos2, size: Vec2, bar: f32, zoom: f32) -> ViewportInfo {
+    let inner = Rect::from_min_size(corner, size);
+    let outer = Rect::from_min_max(inner.min - Vec2::new(0.0, bar), inner.max);
+    ViewportInfo {
+        inner_rect: Some(inner / zoom),
+        outer_rect: Some(outer / zoom),
+        monitor_size: Some(Vec2::new(1920.0, 1080.0) / zoom),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    }
+}
+
+/// The size and position commands one frame sends the root window.
+fn regrown(windows: &Windows) -> Vec<ViewportCommand> {
+    let out = windows.frame(vec![], vec![], |_| {});
+    let placing = |command: &ViewportCommand| matches!(command, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_));
+    out.commands.into_iter().filter(|(id, command)| *id == ViewportId::ROOT && placing(command)).map(|(_, command)| command).collect()
+}
+
 /// The `main` entry of `store`.
 fn main_entry(store: &Mutex<Store>) -> Option<Placement> {
     store.lock().unwrap().get(craft_window::restore::MAIN)
+}
+
+/// AppKit opens a window that nearly fills its screen smaller than asked (1900 × 956 for a saved 1920 × 976). A Mac
+/// root window restored at a saved placement that came out smaller at its saved outer corner gets its saved size, then
+/// that corner again, once, and not in the hidden frame before eframe shows the window; under a title bar too. A window
+/// at its saved size gets nothing, nor does a saved frame larger than the monitor, nor a window the system moved.
+#[trial]
+fn a_restored_mac_window_that_opened_smaller_gets_its_saved_size_once_shown() {
+    let frames = |saved: &Placement, opened: ViewportInfo| {
+        let windows = restored_mac_window(saved);
+        windows.root_info(opened);
+        (0..4).map(|_| regrown(&windows)).collect::<Vec<_>>()
+    };
+    let saved = filled_mac_window();
+    let corner = Pos2::from(saved.position().expect("the saved corner"));
+    let size = Vec2::from(saved.normal.size);
+    let trimmed = Vec2::new(1900.0, 956.0);
+    let sent = frames(&saved, opened_at(corner, trimmed, 0.0, 1.0));
+    assert!(sent[0].is_empty(), "nothing while the window is hidden: {sent:?}");
+    let expected = vec![ViewportCommand::InnerSize(size), ViewportCommand::OuterPosition(corner)];
+    assert_eq!(sent.concat(), expected, "the saved size, then the saved corner, once: {sent:?}");
+    // egui-winit gives a window with a title bar its saved outer corner, so its contents open a title bar lower.
+    let titled = opened_at(corner + Vec2::new(0.0, 28.0), trimmed, 28.0, 1.0);
+    assert_eq!(frames(&saved, titled).concat(), expected, "the saved outer corner, under a title bar too");
+    assert_eq!(frames(&saved, opened_at(corner + Vec2::splat(10.0), trimmed, 0.0, 1.0)).concat(), vec![], "a window the system moved stays");
+    assert_eq!(frames(&saved, opened_at(corner, size, 0.0, 1.0)).concat(), vec![], "a window at its saved size keeps it");
+    let mut larger = saved.clone();
+    larger.normal.size = [2000.0, 1100.0];
+    assert_eq!(frames(&larger, opened_at(corner, trimmed, 0.0, 1.0)).concat(), vec![], "no size past the monitor");
+    // Saved on a monitor to the right that is gone: the system opened the window on this one.
+    let mut gone = saved.clone();
+    gone.position_px = Some([1920, 30]);
+    assert_eq!(frames(&gone, opened_at(corner, trimmed, 0.0, 1.0)).concat(), vec![], "a window the system put elsewhere stays there");
+}
+
+/// A restored Mac window gets its saved size again in the first frame after the hidden one also when that frame changes
+/// the interface zoom, in the points of the frame's own zoom: egui-winit measured the frame's window facts before it,
+/// at the zoom then in force. Here the app's hidden first frame runs at zoom 3 and its second at zoom 1.5, as in an app
+/// that reads the display's scale only once a pass has run.
+#[trial]
+fn a_restored_mac_window_gets_its_saved_size_once_shown_through_a_change_of_zoom() {
+    let saved = filled_mac_window();
+    let windows = restored_mac_window(&saved);
+    let corner = Pos2::from(saved.position().expect("the saved corner"));
+    let trimmed = Vec2::new(1900.0, 956.0);
+    let mut sent = Vec::new();
+    for (measured, zoom) in [(1.0, 3.0), (3.0, 1.5), (1.5, 1.5)] {
+        windows.root_info(opened_at(corner, trimmed, 0.0, measured));
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        sent.push(regrown(&windows));
+    }
+    let expected = vec![ViewportCommand::InnerSize(Vec2::from(saved.normal.size) / 1.5), ViewportCommand::OuterPosition(corner / 1.5)];
+    assert_eq!(sent, vec![vec![], expected, vec![]], "the saved size and corner in points at zoom 1.5, in the frame after the hidden one");
+}
+
+/// A placement keeps its outer corner from record to restore, under a native title bar and with the contents filling
+/// the frame: the window egui-winit opens at that corner and AppKit trims is asked for the saved size and the same
+/// outer corner, the store keeps the placement it opened at meanwhile, and once the window has them the store holds
+/// the placement it started with.
+#[trial]
+fn a_mac_window_keeps_its_outer_corner_from_record_to_restore() {
+    for bar in [28.0, 0.0] {
+        let store = Arc::new(Mutex::new(Store::in_memory()));
+        let mac = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+        let first = Windows::with(InstallSpec::new(mac.clone(), Arc::new(FakeSystem::new())).placement(store.clone()));
+        first.root_info(opened_at(Pos2::new(0.0, 30.0 + bar), Vec2::new(1920.0, 976.0), bar, 1.0));
+        regrown(&first);
+        let saved = main_entry(&store).expect("the recorded placement");
+        let corner = Pos2::from(saved.position().expect("the recorded outer corner"));
+        assert_eq!(corner, Pos2::new(0.0, 30.0), "the store keeps the outer corner, title bar {bar}");
+        let second = Windows::with(InstallSpec::new(mac, Arc::new(FakeSystem::new())).placement(store.clone()).restored(saved.clone()));
+        second.root_info(opened_at(corner + Vec2::new(0.0, bar), Vec2::new(1900.0, 956.0), bar, 1.0));
+        let mut sent = regrown(&second);
+        assert_eq!(main_entry(&store), Some(saved.clone()), "the hidden frame records nothing, title bar {bar}");
+        sent.extend((0..2).flat_map(|_| regrown(&second)));
+        assert_eq!(sent, vec![ViewportCommand::InnerSize(Vec2::new(1920.0, 976.0)), ViewportCommand::OuterPosition(corner)], "title bar {bar}");
+        second.root_info(opened_at(corner + Vec2::new(0.0, bar), Vec2::new(1920.0, 976.0), bar, 1.0));
+        regrown(&second);
+        let kept = main_entry(&store).expect("the placement after the restore");
+        assert_eq!((kept.position_px, kept.normal.size), (saved.position_px, saved.normal.size), "the round trip, title bar {bar}");
+    }
+}
+
+/// A window saved on a wider desktop (1920 × 976 at x = 800) that the system opened on a 1920-wide monitor at x = 0
+/// stays where the system put it: moving it back would put its right edge at 2720.
+#[trial]
+fn a_restored_mac_window_the_system_moved_after_a_display_change_stays_there() {
+    let mut saved = filled_mac_window();
+    saved.position_px = Some([800, 30]);
+    let windows = restored_mac_window(&saved);
+    windows.root_info(opened_at(Pos2::new(0.0, 30.0), Vec2::new(1900.0, 956.0), 0.0, 1.0));
+    let sent = (0..3).flat_map(|_| regrown(&windows)).collect::<Vec<_>>();
+    assert_eq!(sent, vec![], "the system's place is kept");
 }
 
 /// The store keeps sizes in points at zoom 1 and positions in physical pixels, while egui reports a window in points

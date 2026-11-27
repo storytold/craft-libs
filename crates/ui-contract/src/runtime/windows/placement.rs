@@ -7,10 +7,10 @@ use crate::runtime::egui::{pass, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::{Placement, monitor_of};
 use craft_host::target::{Backend, Os, ShellInfo};
-use egui::{Context, Rect, Vec2, ViewportId};
+use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 
-/// The least a restored window can come out off its saved size, in points, that is not the rounding of its size to
-/// whole pixels.
+/// The least a restored window can come out off its saved size or corner, in points, that is not the rounding of its
+/// size to whole pixels.
 const SHORT_LEAST: f32 = 1.0;
 
 /// How long the window manager has to maximize a root window the runtime maximizes again on X11 before the request
@@ -21,6 +21,9 @@ const MAXIMIZE_WAIT: f64 = 2.0;
 /// shows ([`follow_restore`]). Until it is done, the root window's placement is not recorded, so the store keeps the
 /// placement the window opened at.
 pub(super) enum Restore {
+    /// macOS: AppKit opens a window that nearly fills its screen smaller than asked, and lets it grow once it shows, so
+    /// the saved size is asked again ([`regrow`]).
+    Regrow(Placement),
     /// X11: eframe shows the root window after its first frame, and the window manager ignores a maximize asked of a
     /// hidden window, so the window is maximized again once it shows ([`maximize`]). `size` is the saved normal size,
     /// in points at zoom 1; `asked` the pass time the maximize was asked at.
@@ -28,12 +31,15 @@ pub(super) enum Restore {
 }
 
 impl Restore {
-    /// What a root window opened at `placed` on `shell` still needs once it shows: a window opened maximized is
-    /// maximized again on X11. A full-screen placement opens at the system's size, and so does a maximized window on
-    /// macOS.
+    /// What a root window opened at `placed` on `shell` still needs once it shows; `None` where it opens as asked. A
+    /// full-screen placement opens at the system's size. On macOS a maximized window takes the system's size too, and
+    /// one with no saved position opens where the system puts it.
     pub(super) fn of(shell: &ShellInfo, placed: Placement) -> Option<Restore> {
-        if placed.fullscreen || shell.os == Os::Mac {
+        if placed.fullscreen {
             return None;
+        }
+        if shell.os == Os::Mac {
+            return (!placed.maximized && placed.position_px.is_some()).then_some(Restore::Regrow(placed));
         }
         (shell.backend == Backend::X11 && placed.maximized).then_some(Restore::Maximize { size: placed.normal.size, asked: None })
     }
@@ -59,6 +65,12 @@ fn settled_zoom(ctx: &Context) -> Option<f32> {
     let zoom = ctx.zoom_factor();
     let measured = shared(ctx, |shared| shared.facts_zoom).unwrap_or(zoom);
     (measured == zoom).then_some(zoom)
+}
+
+/// The interface zoom the running frame's window facts were measured at, read in `set_input`: egui-winit measures them
+/// before the frame, at the zoom then in force, so in the frame of a change of zoom it is the zoom before.
+fn measured_zoom(ctx: &Context) -> f32 {
+    shared(ctx, |shared| shared.facts_zoom).unwrap_or_else(|| ctx.zoom_factor())
 }
 
 /// Keeps the window's placement in the store, as [`placement_of`] records it, in the store's points at zoom 1
@@ -126,12 +138,54 @@ pub(super) fn follow_restore(ctx: &Context) -> bool {
     }
     let Some(mut restore) = shared(ctx, |shared| shared.restore.take()) else { return false };
     let done = match &mut restore {
+        Restore::Regrow(saved) => regrow(ctx, saved),
         Restore::Maximize { size, asked } => maximize(ctx, *size, asked),
     };
     if !done {
         shared(ctx, |shared| shared.restore = Some(restore));
     }
     !done
+}
+
+/// The Mac restore: asks again for the saved size of a root window that came out smaller. Only a window whose outer
+/// corner is still the saved one, and only to a size whose outer frame fits its monitor: a window the system moved (a
+/// monitor gone or smaller) stays where the system put it, because the monitor's place on the desktop is not known
+/// here to check the saved frame against. The saved corner is sent again after the size, since winit places a Mac
+/// window's frame from its current size. Decided once, in the first frame after eframe's hidden first one, before the
+/// user can have resized the window it shows; that frame's window facts are taken at the zoom they were measured at,
+/// so a change of zoom in the frame does not put the decision off. Nothing for a window that is maximized, full screen
+/// or minimized by then. Returns whether it is decided.
+fn regrow(ctx: &Context, saved: &Placement) -> bool {
+    if pass::root_frame_nr(ctx) == 0 {
+        // The next frame decides.
+        ctx.request_repaint();
+        return false;
+    }
+    let facts = viewports::current(ctx);
+    if facts.maximized || facts.fullscreen || facts.minimized {
+        return true;
+    }
+    let monitor = ctx.input(|input| input.viewport().monitor_size).filter(|monitor| monitor.is_finite());
+    let (Some(inner), Some(monitor), Some(corner)) = (facts.inner.filter(|inner| inner.is_finite()), monitor, saved.position()) else {
+        return true;
+    };
+    // The facts are points at the zoom they were measured at, the commands points at the frame's own zoom, and the
+    // store keeps the outer corner and the inner size in points at zoom 1.
+    let zoom = ctx.zoom_factor();
+    let to_frame = measured_zoom(ctx) / zoom;
+    let (inner, monitor) = (inner * to_frame, monitor * to_frame);
+    let outer = facts.outer.filter(|outer| outer.is_finite()).map_or(inner, |outer| outer * to_frame);
+    let corner = Pos2::from(corner) / zoom;
+    let size = Vec2::from(saved.normal.size) / zoom;
+    let frame = (outer.size() - inner.size()).max(Vec2::ZERO);
+    let short = (size - inner.size()).max_elem() > SHORT_LEAST;
+    let in_place = (outer.min - corner).abs().max_elem() <= SHORT_LEAST;
+    let fits = size.x + frame.x <= monitor.x && size.y + frame.y <= monitor.y;
+    if short && in_place && fits {
+        act(ctx, ViewportId::ROOT, WindowAction::SetInnerSize(size));
+        act(ctx, ViewportId::ROOT, WindowAction::SetOuterPosition(corner));
+    }
+    true
 }
 
 /// The X11 restore: maximizes the root window again in the first frame after eframe's hidden first one, once. Done
