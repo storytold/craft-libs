@@ -82,11 +82,7 @@ impl Connection {
 
     fn state(&self) -> LinkState {
         let state = self.state.borrow();
-        if state.counterpart.as_ref().is_some_and(|window| window.closed().unwrap_or(true)) {
-            LinkState::Closed
-        } else {
-            state.state
-        }
+        if state.counterpart.as_ref().is_some_and(|window| window.closed().unwrap_or(true)) { LinkState::Closed } else { state.state }
     }
 
     fn send(&self, kind: EnvelopeKind, payload: Option<&str>) -> Result<(), LinkError> {

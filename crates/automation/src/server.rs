@@ -79,12 +79,7 @@ pub fn serve_with(
             }
             let Some(permit) = limiter.try_acquire() else {
                 if configure_stream(&stream).is_err()
-                    || write_reply(
-                        &mut stream,
-                        &json!({"id": null, "ok": false, "error": "connection limit reached"}),
-                        limits.max_response,
-                    )
-                    .is_err()
+                    || write_reply(&mut stream, &json!({"id": null, "ok": false, "error": "connection limit reached"}), limits.max_response).is_err()
                     || stream.flush().is_err()
                 {
                     continue;

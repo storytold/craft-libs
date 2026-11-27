@@ -129,9 +129,8 @@ pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme:
 /// The variant a push or split button that asks for none takes in `env` (`Component::default_variant`): the filled one
 /// under [`PushButtonLook::Filled`], outside a ribbon or picture overlay.
 pub(crate) fn push_default(env: &crate::runtime::env::Env) -> Option<craft_theme::Variant> {
-    (env.get::<PushButtonLook>() == PushButtonLook::Filled
-        && !matches!(env.get::<ControlPlace>(), ControlPlace::Ribbon | ControlPlace::OverPicture))
-    .then_some(FILLED)
+    (env.get::<PushButtonLook>() == PushButtonLook::Filled && !matches!(env.get::<ControlPlace>(), ControlPlace::Ribbon | ControlPlace::OverPicture))
+        .then_some(FILLED)
 }
 
 /// The style context a push, split or labelled toggle button draws in: in a ribbon or over a picture the secondary

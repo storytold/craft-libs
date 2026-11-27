@@ -299,12 +299,7 @@ impl Component for RangeSlider<'_> {
             let xs = [lower, upper].map(|value| along.x(scale.position(value)));
             let bar = Rect::from_x_y_ranges(xs[0].min(xs[1])..=xs[0].max(xs[1]), along.area.y_range());
             for (key, rect) in [(TRACK, bar), (UPPER, along.thumb_rect(scale.position(upper)))] {
-                let part = cx
-                    .part(key, rect)
-                    .sense(Sense::DRAG | Sense::TAKE_FOCUS)
-                    .focus_shape(FocusShape::Rect)
-                    .value_part()
-                    .focusable();
+                let part = cx.part(key, rect).sense(Sense::DRAG | Sense::TAKE_FOCUS).focus_shape(FocusShape::Rect).value_part().focusable();
                 let part = if key == UPPER { part.priority(HitPriority::new(HitLevel::Handle, 0)) } else { part };
                 if let Some(readout) = &self.readout {
                     part.tooltip(readout.clone());
@@ -534,7 +529,16 @@ impl Component for RangeSlider<'_> {
             let (low, high) = bounds.unwrap_or((scale.min, scale.max));
             let end = if upper { &pair.1 } else { &pair.0 };
             let mut numeric = match end.same() {
-                Some(&value) => Numeric::new(if self.min_span.is_some() { value } else if upper { shown.1 } else { shown.0 }, low..=high),
+                Some(&value) => Numeric::new(
+                    if self.min_span.is_some() {
+                        value
+                    } else if upper {
+                        shown.1
+                    } else {
+                        shown.0
+                    },
+                    low..=high,
+                ),
                 None => Numeric::empty(low..=high),
             };
             if bounds.is_some() {

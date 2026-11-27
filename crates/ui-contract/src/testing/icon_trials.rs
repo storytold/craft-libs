@@ -191,12 +191,9 @@ fn an_accent_part_paints_in_the_accent_ink_a_fixed_part_as_drawn_and_both_take_t
     assert!(layered.is_some(), "the layered icon resolves");
     let Some(layered) = layered else { return };
     let (body, nib, cap) = ((9, 12), (16, 12), (3, 12));
-    let [plain, accent, fixed] = [
-        Layer::Run { run: 0, class: Class::Ink },
-        Layer::Run { run: 1, class: Class::Accent },
-        Layer::Run { run: 2, class: Class::Fixed },
-    ]
-    .map(|layer| layered.layer(24.0, 1.0, layer));
+    let [plain, accent, fixed] =
+        [Layer::Run { run: 0, class: Class::Ink }, Layer::Run { run: 1, class: Class::Accent }, Layer::Run { run: 2, class: Class::Fixed }]
+            .map(|layer| layered.layer(24.0, 1.0, layer));
     assert!(texel(&plain, body.0, body.1).a() > 0 && texel(&plain, nib.0, nib.1).a() == 0, "the ink layer holds the plain body only");
     assert!(texel(&accent, nib.0, nib.1).a() > 0 && texel(&accent, body.0, body.1).a() == 0, "the accent layer holds the nib only");
     let red = texel(&fixed, cap.0, cap.1);

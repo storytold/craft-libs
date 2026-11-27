@@ -371,7 +371,8 @@ impl<'a> CommandPalette<'a> {
                 }
                 let session = inner.memory::<Session>();
                 let query_before = shared.query.clone();
-                let field = TextField::search(label.clone(), Bind::bound(&mut shared.query)).placeholder(face_hint.clone()).id(field_id).show(ui).response;
+                let field =
+                    TextField::search(label.clone(), Bind::bound(&mut shared.query)).placeholder(face_hint.clone()).id(field_id).show(ui).response;
                 if shared.query != query_before {
                     shared.selected = None;
                 }

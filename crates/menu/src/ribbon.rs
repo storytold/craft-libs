@@ -193,7 +193,6 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
             (strip, region)
         });
 
-
         let mut chosen: Option<T> = None;
         let mut toggle = false;
         let mut picked: Option<T> = None;

@@ -196,11 +196,7 @@ fn a_pick_dropper_picks_once_and_ends_on_escape_a_secondary_press_or_a_press_off
     let expected = sampler_view(tool.canvas().rect).to_doc(release);
     rerun.set(true);
     tool.release_at(release);
-    assert_eq!(
-        tool.tool_mut().take_at(),
-        Some(([expected.x, expected.y], PICKED)),
-        "the release point travels with its colour"
-    );
+    assert_eq!(tool.tool_mut().take_at(), Some(([expected.x, expected.y], PICKED)), "the release point travels with its colour");
     assert!(tool.tool().ended(), "taking the answer leaves the arming ended");
     let after_pick = reads.get();
     tool.press_at(at).release_at(at);

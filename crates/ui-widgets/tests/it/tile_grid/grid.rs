@@ -34,10 +34,8 @@ fn a_renamed_group_header_reports_its_title_once() {
         let keys = [0usize, 1];
         let source = keyed(&keys, |key: &usize| *key);
         let groups = [TileGroup::new(100, 0, 2, "Album")];
-        let out = TileGrid::new("Library")
-            .groups(&groups)
-            .can_rename_groups()
-            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        let out =
+            TileGrid::new("Library").groups(&groups).can_rename_groups().show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
         if !out.events.is_empty() {
             craft_ui::runtime::frame::discard_pass(ui.ctx(), "show the host after a group edit");
         }
@@ -87,13 +85,11 @@ fn a_dragged_group_header_reports_its_move_once() {
                 TileGroup::new(101, 1, 1, format!("{name} second")),
                 TileGroup::new(102, 2, 1, format!("{name} third")),
             ];
-            let out = TileGrid::new(name)
-                .id_salt(name)
-                .groups(&groups)
-                .can_move_groups()
-                .zoom(GridZoom::Fixed(0.25))
-                .max_rows(20)
-                .show_items(ui, &source, &mut |key, _| Tile::new(format!("{name} tile {key}")));
+            let out = TileGrid::new(name).id_salt(name).groups(&groups).can_move_groups().zoom(GridZoom::Fixed(0.25)).max_rows(20).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("{name} tile {key}")),
+            );
             if !out.events.is_empty() {
                 craft_ui::runtime::frame::discard_pass(ui.ctx(), "show a group move");
             }
@@ -187,14 +183,14 @@ fn a_column_rule_shares_the_width_between_its_columns() {
         let keys: Vec<_> = (0usize..48).collect();
         let source = keyed(&keys, |key: &usize| *key);
         held.borrow_mut().tiles.clear();
-        let out = TileGrid::new("Library")
-            .rows_stamp(1)
-            .column_rule(policy.get())
-            .zoom(GridZoom::Fixed(factor.get()))
-            .show_items(ui, &source, &mut |key, cx| {
+        let out = TileGrid::new("Library").rows_stamp(1).column_rule(policy.get()).zoom(GridZoom::Fixed(factor.get())).show_items(
+            ui,
+            &source,
+            &mut |key, cx| {
                 held.borrow_mut().tiles.insert(*key, cx.rect);
                 Tile::new(format!("Tile {key}"))
-            });
+            },
+        );
         held.borrow_mut().view = out.response.response.rect;
     });
     for width in [480.0, 840.0] {
@@ -250,10 +246,7 @@ fn fit_to_view_tiles_stay_in_view_and_fewer_tiles_are_larger() {
         let keys: Vec<_> = (0..count).collect();
         let source = keyed(&keys, |key: &usize| *key);
         let split = count / 2;
-        let groups = [
-            TileGroup::new(1000, 0, split, "First"),
-            TileGroup::new(1001, split, count - split, "Second").open(!closed.get()),
-        ];
+        let groups = [TileGroup::new(1000, 0, split, "First"), TileGroup::new(1001, split, count - split, "Second").open(!closed.get())];
         let tails = [TailRow::new(1002, "Add photo")];
         held.borrow_mut().tiles.clear();
         let out = TileGrid::new("Library")

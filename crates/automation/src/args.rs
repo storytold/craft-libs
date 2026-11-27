@@ -291,7 +291,13 @@ pub(crate) mod tests {
             let looked_up = RefCell::new(Vec::new());
             let resolved = ControlOptions::resolve_with(flags.clone(), &names, false, |name| {
                 looked_up.borrow_mut().push(name.to_owned());
-                if name == names.token { Some("env token".into()) } else if name == names.token_file { Some("env path".into()) } else { None }
+                if name == names.token {
+                    Some("env token".into())
+                } else if name == names.token_file {
+                    Some("env path".into())
+                } else {
+                    None
+                }
             });
             let expected = ControlOptions {
                 token: Some(if token_flag { "flag token" } else { "env token" }.into()),

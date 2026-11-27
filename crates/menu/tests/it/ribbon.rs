@@ -409,10 +409,7 @@ fn an_untitled_ribbon_draws_no_group_titles_and_keeps_their_names() {
         let plain = fixture.by_label("Plain").expect("the untitled group retains its name").rect;
         let group = fixture.by_label("Launched").expect("the launcher group retains its name").rect;
         assert!(titled.height() > plain.height(), "omitting titles frees their line");
-        assert!(
-            (titled.height() - plain.height() - title_line.get()).abs() < 0.5,
-            "the freed height is the title line, rather than content height"
-        );
+        assert!((titled.height() - plain.height() - title_line.get()).abs() < 0.5, "the freed height is the title line, rather than content height");
         assert!(fixture.texts().iter().all(|run| run.text != "Plain" && run.text != "Launched"), "group titles are not painted");
         let launcher = fixture.by_label(launcher_name.borrow().as_str()).expect("the named launcher").rect;
         let control = fixture.by_label("Final action").expect("the final full-height control").rect;

@@ -517,10 +517,8 @@ fn a_fitted_document_shows_no_bar_and_a_zoomed_one_shows_its_overflowing_axes() 
     let (shown, owner) = (Rc::clone(&view), Rc::clone(&id));
     let mut fixture = Fixture::new(move |ui| {
         let mut next = shown.get();
-        let output = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc)
-            .bars(ShownBars::Overflowing)
-            .document_chrome()
-            .show_at(ui, VIEW);
+        let output =
+            CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc).bars(ShownBars::Overflowing).document_chrome().show_at(ui, VIEW);
         owner.set(output.response.id);
         shown.set(next);
     });

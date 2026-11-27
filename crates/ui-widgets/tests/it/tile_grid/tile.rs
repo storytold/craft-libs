@@ -417,8 +417,8 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
 #[trial]
 fn an_items_painted_tip_shows_after_the_pointer_rests_on_it() {
     use craft_behavior::keyed;
-    use craft_ui::contract::tooltip::DELAY;
     use craft_ui::contract::ShowCollection as _;
+    use craft_ui::contract::tooltip::DELAY;
     use craft_ui::display::Text;
     use craft_ui::runtime::env::Label;
     use craft_ui::runtime::overlay::{self, OpenFilter};

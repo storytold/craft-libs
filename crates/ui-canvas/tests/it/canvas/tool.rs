@@ -1785,12 +1785,7 @@ fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun(
         main.cancel_urls = urls.clone();
         let rerun = Rc::new(Cell::new(false));
         let cancel = Rc::new(Cell::new(false));
-        let mut rig = Rig::with(
-            main,
-            &log,
-            None,
-            Setup { rerun: Rc::clone(&rerun), cancel: Rc::clone(&cancel), ..Setup::default() },
-        );
+        let mut rig = Rig::with(main, &log, None, Setup { rerun: Rc::clone(&rerun), cancel: Rc::clone(&cancel), ..Setup::default() });
         let at = rig.centre();
         rig.fixture.frame(vec![pointer::press(at)]);
         rerun.set(true);

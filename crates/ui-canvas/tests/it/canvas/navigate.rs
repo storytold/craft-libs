@@ -912,13 +912,8 @@ fn a_zoom_command_keeps_the_middle_and_only_user_input_reports_zoomed() {
         // A queue belongs to the pass that receives it, as do the frame's pointer events.
         let requests = std::mem::take(&mut *asked.borrow_mut());
         let given = shown.get();
-        let output = Canvas::new("Document")
-            .document(Size::new(4000.0, 4000.0))
-            .view(given)
-            .navigation(options)
-            .queued(&requests)
-            .show(ui, |_, _| {})
-            .output;
+        let output =
+            Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).navigation(options).queued(&requests).show(ui, |_, _| {}).output;
         let next = output.view.unwrap_or(given);
         shown.set(next);
         seen.borrow_mut().push((next, output.zoomed));

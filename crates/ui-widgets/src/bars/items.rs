@@ -3,8 +3,8 @@
 use super::words::BarWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::contract::{
-    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _,
-    Role, Show as _, ShowContainer as _, WordSetCx as _,
+    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role,
+    Show as _, ShowContainer as _, WordSetCx as _,
 };
 use crate::display::Divider;
 use crate::menu::{Menu, MenuItem};
@@ -516,9 +516,10 @@ impl Component for BarItems {
         if request.is_some() || !open {
             *held = request;
         }
-        if held.as_ref().is_some_and(|request| {
-            !self.laid.as_ref().is_some_and(|laid| laid.present.iter().any(|present| present.item.command == request.key))
-        }) {
+        if held
+            .as_ref()
+            .is_some_and(|request| !self.laid.as_ref().is_some_and(|laid| laid.present.iter().any(|present| present.item.command == request.key)))
+        {
             *held = None;
         }
         let menu = held.clone();

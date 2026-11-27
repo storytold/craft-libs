@@ -80,14 +80,14 @@ fn bar_background_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         stage_clicks += 1;
     }
     let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(stage));
-    let shown = Bar::new("Absorbing bar", BarKind::Tool)
-        .look(BarLook::OverPicture)
-        .background_press(BarBackgroundPress::Absorb)
-        .show(&mut overlay, |ui, _| {
+    let shown = Bar::new("Absorbing bar", BarKind::Tool).look(BarLook::OverPicture).background_press(BarBackgroundPress::Absorb).show(
+        &mut overlay,
+        |ui, _| {
             if Button::new("Member").show(ui).clicked() {
                 member_clicks += 1;
             }
-        });
+        },
+    );
     *data.value("stage clicks", 0usize) = stage_clicks;
     *data.value("member clicks", 0usize) = member_clicks;
     StoryOutput::from(shown).readout(format!("Stage activations: {stage_clicks}; member activations: {member_clicks}"))

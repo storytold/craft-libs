@@ -242,13 +242,9 @@ fn an_over_long_request_is_refused_and_closes_the_connection() {
 #[trial]
 fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
     let cap = MAX_REQUEST_BYTES + 256;
-    let (rx, server) = server::serve_with(
-        TcpListener::bind("127.0.0.1:0").expect("bound"),
-        TOKEN.into(),
-        host(),
-        ServerLimits::default().max_request(cap),
-    )
-    .expect("started");
+    let (rx, server) =
+        server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().max_request(cap))
+            .expect("started");
     let handler = std::thread::spawn(move || {
         let req = rx.recv_timeout(Duration::from_secs(5)).expect("the request at the cap reaches the app");
         assert_eq!(req.method, "test.boundary");

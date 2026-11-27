@@ -322,11 +322,7 @@ impl CanvasTool for DropperTool<'_> {
     /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box).
     fn cursor(&self, _: &ToolContext<'_>) -> Cursor {
         if self.mode == DropperMode::Pick {
-            return Cursor::System(if self.hover.is_some_and(|(_, color)| color.is_some()) {
-                CursorIcon::Crosshair
-            } else {
-                CursorIcon::NotAllowed
-            });
+            return Cursor::System(if self.hover.is_some_and(|(_, color)| color.is_some()) { CursorIcon::Crosshair } else { CursorIcon::NotAllowed });
         }
         PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
     }

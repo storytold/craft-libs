@@ -191,12 +191,9 @@ fn edge_to_edge_fitting_fills_within_the_scoped_zoom_room_and_preserves_editor_f
     let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 320.0));
     for ppp in [1.0, 2.0] {
         let mut fitted = Vec::new();
-        for (fit, ceiling, max) in [
-            (ViewFit::Editor, 1.0, 128.0),
-            (ViewFit::Editor, 16.0, 128.0),
-            (ViewFit::EdgeToEdge, 1.0, 128.0),
-            (ViewFit::EdgeToEdge, 1.0, 3.0),
-        ] {
+        for (fit, ceiling, max) in
+            [(ViewFit::Editor, 1.0, 128.0), (ViewFit::Editor, 16.0, 128.0), (ViewFit::EdgeToEdge, 1.0, 128.0), (ViewFit::EdgeToEdge, 1.0, 3.0)]
+        {
             let mut scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
             scheme.max = max;
             let target = ViewTarget::new(document).fit_ceiling(ceiling);

@@ -1144,13 +1144,9 @@ impl ResetFooter {
         let pick = self.clone();
         let settle = self.clone();
         dialog
-            .buttons(
-                self.buttons(accept, false)
-                    .into_iter()
-                    .chain(self.extra.iter().cloned().map(|button| {
-                        if self.holding && accepts_button(&button) { button.stays_open(true) } else { button }
-                    })),
-            )
+            .buttons(self.buttons(accept, false).into_iter().chain(
+                self.extra.iter().cloned().map(|button| if self.holding && accepts_button(&button) { button.stays_open(true) } else { button }),
+            ))
             .settle_buttons(move |cx, buttons| {
                 let footing = *cx.memory::<Footing>();
                 settle.settle(buttons, footing.changed);

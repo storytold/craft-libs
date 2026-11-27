@@ -543,9 +543,8 @@ fn a_fill_column_takes_the_spare_width_and_gives_it_up_first() {
             ColumnSpec::new(DATE, "Date", ColumnWidth::Content),
         ];
         let source = keyed(&[0_usize], |key: &usize| *key);
-        Table::new("Files", columns).show_items(ui, &source, &mut |_, icx| {
-            ListRow::new("A").cells(icx.cells()).cell(SIZE, "123456789 bytes").cell(DATE, "2026-10-01")
-        });
+        Table::new("Files", columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "123456789 bytes").cell(DATE, "2026-10-01"));
     });
     let room = egui::Vec2::new(900.0, 240.0);
     fixture.room(room).settle();
@@ -589,9 +588,8 @@ fn a_dragged_column_width_stays_through_sideways_scrolling() {
             ColumnSpec::new(DATE, "Date", ColumnWidth::Controls(6.0)).resizable(),
         ];
         let source = keyed(&[0_usize], |key: &usize| *key);
-        let out = Table::new("Files", columns).show_items(ui, &source, &mut |_, icx| {
-            ListRow::new("A").cells(icx.cells()).cell(SIZE, "12").cell(DATE, "2026-10-01")
-        });
+        let out = Table::new("Files", columns)
+            .show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "12").cell(DATE, "2026-10-01"));
         // Each pass consumes only the column events it receives; the rerun has no resize to replay.
         for event in out.events {
             if let CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) = event

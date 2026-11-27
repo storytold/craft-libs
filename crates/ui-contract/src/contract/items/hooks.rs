@@ -464,9 +464,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     let key = self.source.key(at);
                     if self.renaming.key.as_ref() == Some(&key) {
                         comp.renaming_section(&key);
-                        let label = cx
-                            .part_if_declared(section_part(&key))
-                            .map_or_else(|| self.screen(&layout, rect, at, offset, rtl), |part| part.rect);
+                        let label =
+                            cx.part_if_declared(section_part(&key)).map_or_else(|| self.screen(&layout, rect, at, offset, rtl), |part| part.rect);
                         self.rename_row(comp, ui, (&ctx, id, rtl), (at, &key), label);
                     }
                     continue;

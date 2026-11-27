@@ -433,11 +433,8 @@ impl CheckSpellingDialog {
             }
             Some(Press::Change) => {
                 if let Some(item) = item {
-                    self.action = Some(if repeated {
-                        SpellingAction::Delete { item }
-                    } else {
-                        SpellingAction::Change { item, to: self.change_to.clone() }
-                    });
+                    self.action =
+                        Some(if repeated { SpellingAction::Delete { item } } else { SpellingAction::Change { item, to: self.change_to.clone() } });
                 }
             }
             Some(Press::ChangeAll) => {
