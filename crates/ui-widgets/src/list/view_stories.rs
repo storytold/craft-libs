@@ -7,8 +7,8 @@ use super::{
 };
 use crate::buttons::Button;
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, Entry, Props as _, ScrollAnchor, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit,
-    WordSetCx as _, request_rename,
+    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, Props as _, ReorderRule, ScrollAnchor, Show as _, ShowCollection as _,
+    ShowContainer as _, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
 };
 use crate::layout_components::Stack;
 use crate::menu::Menu;
@@ -439,6 +439,82 @@ fn list_tree_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     for event in &out.events {
         if let CollectionEvent::Open(change) = event {
             data.value("open", first_open()).apply(&change.key, change.open, change.all, &groups);
+        }
+    }
+    out.into()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SiblingRows {
+    order: Vec<usize>,
+    open: OpenSet<usize>,
+    selection: Selection<usize>,
+}
+
+impl SiblingRows {
+    fn new() -> Self {
+        Self { order: (0..TREE.len()).collect(), open: first_open(), selection: Selection::new(vec![1, 2], Some(2), Some(1)) }
+    }
+
+    fn shown(&self) -> Vec<usize> {
+        let mut closed = None;
+        self.order
+            .iter()
+            .copied()
+            .filter(|&key| {
+                let depth = TREE[key].1;
+                if closed.is_some_and(|held| depth > held) {
+                    return false;
+                }
+                closed = (is_group(key) && !self.open.is_open(&key)).then_some(depth);
+                true
+            })
+            .collect()
+    }
+
+    fn reorder(&mut self, key: usize, to: usize, shown: &[usize]) {
+        let Some(from) = self.order.iter().position(|held| *held == key) else { return };
+        let depth = TREE[key].1;
+        let end = (from + 1..self.order.len()).find(|&at| TREE[self.order[at]].1 <= depth).unwrap_or(self.order.len());
+        let next = shown.iter().copied().filter(|held| *held != key).nth(to);
+        // The flattened destination can name a descendant carried by its group's block: that is no move.
+        if next.is_some_and(|next| self.order[from..end].contains(&next)) {
+            return;
+        }
+        let block: Vec<_> = self.order.drain(from..end).collect();
+        let insert = next.and_then(|key| self.order.iter().position(|held| *held == key)).unwrap_or(self.order.len());
+        self.order.splice(insert..insert, block);
+    }
+}
+
+/// A layers tree that clamps drops to sibling subtrees, selects an unselected row at drag start and carries only
+/// the grabbed row even in a multiple selection. The ordinary tree and layers stories retain their default policies.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, group = "Drag policies", title = "Sibling reorder")]
+fn list_sibling_reorder(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = data.value("siblings", SiblingRows::new());
+    let shown = rows.shown();
+    let out = List::<usize>::new("Layers")
+        .tree(true)
+        .natural_height(true)
+        .reorder(ReorderRule::new().siblings_only())
+        .drag_selection(DragSelection::SelectUnselected)
+        .drag_scope(DragScope::Grabbed)
+        .selection(Bind::bound(&mut rows.selection))
+        .show_items(ui, &TreeNodes { shown: &shown, open: &rows.open }, &mut |key, icx| {
+            let (name, depth) = TREE[*key];
+            let row = ListRow::new(name).depth(depth);
+            if is_group(*key) { row.group(icx.row.open) } else { row }
+        });
+    let groups: Vec<_> = (0..TREE.len()).filter(|&key| is_group(key)).collect();
+    for event in &out.events {
+        match event {
+            CollectionEvent::Open(change) => rows.open.apply(&change.key, change.open, change.all, &groups),
+            CollectionEvent::Reorder(edit) => {
+                if let Some(moved) = edit.value() {
+                    rows.reorder(moved.key, moved.to, &shown);
+                }
+            }
+            _ => {}
         }
     }
     out.into()
