@@ -343,7 +343,7 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
             let title_line = if icons.untitled { 0.0 } else { launcher_side };
             let start = cx.style::<Region>().map_or(0.0, |style| style.start);
             // The row moves through the slide container's own offset, which places its body on a layer of its own.
-            let shown = Region::slide(lead)
+            let _ = Region::slide(lead)
                 .show(ui, |ui, _| {
                     // The row's line is as high as its tallest group, at least the body's least height over a title line:
                     // every group fills the line, so the titles at the groups' feet share one line.
@@ -355,26 +355,23 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                         body(&mut row, key);
                         row.groups
                     });
-                    (row.output.id, row.output.rect, row.inner.unwrap_or_default())
+                    chevrons(ui, row.output.id, row.output.rect, &row.inner.unwrap_or_default(), chevron);
                 })
                 .inner;
-            if let Some((owner, view, groups)) = shown {
-                chevrons(ui, owner, view, &groups, chevron, lead);
-            }
         })
         .output
 }
 
 /// The edge chevrons of a row `view` whose `groups` do not all show: one at each edge that has a group past it, each
 /// stepping the scrolling body `owner` by one group toward its side (`contract::scroll_step`). `view` and `groups` are
-/// in the points of the row's layer, which the slide offsets by `lead`; the chevrons sit at the edges as they show.
+/// in the points of the row's layer; the chevrons share that layer so they paint and take input above its content.
 /// `width` is a chevron's width.
-fn chevrons(ui: &mut Ui, owner: Id, view: Rect, groups: &[Rect], width: f32, lead: f32) {
+fn chevrons(ui: &mut Ui, owner: Id, view: Rect, groups: &[Rect], width: f32) {
     // Half a point past the edge counts as inside: less than a pixel shows at any scale.
     let left = groups.iter().any(|group| group.min.x < view.min.x - 0.5);
     let right = groups.iter().any(|group| group.max.x > view.max.x + 0.5);
     let words = Env::of(ui).words::<RibbonWords>();
-    let edges = view.translate(vec2(lead, 0.0));
+    let edges = view;
     let size = Vec2::new(width, view.height());
     for (on, right_side, icon, name) in
         [(left, false, "chevron_left", words.scroll_left.clone()), (right, true, "chevron_right", words.scroll_right.clone())]
