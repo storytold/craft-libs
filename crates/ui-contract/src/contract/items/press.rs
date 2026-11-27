@@ -311,7 +311,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
         let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
             && cx.core.response.hovered()
-            && hover.find(|hit| hit.part.is_some() && hit.sense.contains(Sense::CONTEXT_CLICK) && !hit.sense.contains(Sense::PICKS_ITEM)).is_none()
+            && hover
+                .find(|hit| {
+                    hit.part.is_some()
+                        && hit.sense.contains(Sense::CONTEXT_CLICK)
+                        && !hit.sense.contains(Sense::PICKS_ITEM)
+                        && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
+                })
+                .is_none()
         {
             released.pos.filter(|pos| rect.contains(xf.map_or(*pos, |map| map.to_layer(*pos))))
         } else {

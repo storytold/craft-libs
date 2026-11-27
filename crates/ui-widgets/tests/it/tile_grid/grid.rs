@@ -25,6 +25,65 @@ const INSET: f32 = 4.0;
 const HEADER: f32 = 30.0;
 const EPS: f32 = 0.01;
 
+/// The cap counts complete visual rows, including their measured captions, and keeps the remaining tiles reachable
+/// through the collection's scroll owner. Counting item indices instead clips the second row in multiple columns.
+#[craft_ui::testing::trial]
+fn a_tile_grid_caps_visual_rows_and_scrolls_to_later_tiles() {
+    use craft_ui::contract::Sizing;
+    let reveal = Rc::new(Cell::new(None));
+    let requested = reveal.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..12).collect();
+        let source = keyed(&keys, |key| *key);
+        let grid = TileGrid::new("Library").sizing(Sizing::Content).column_rule(ColumnRule::Exactly(2)).zoom(GridZoom::Fixed(0.25)).max_rows(2);
+        let grid = if let Some(key) = requested.get() { grid.reveal(key) } else { grid };
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        Button::new("After grid").show(ui);
+    });
+    fixture.room(Vec2::new(500.0, 900.0)).settle();
+    let first = fixture.by_label("Tile 0").expect("first row").rect;
+    let second = fixture.by_label("Tile 3").expect("second row").rect;
+    let after = fixture.by_label("After grid").expect("following control").rect;
+    assert!(second.top() > first.top() && second.bottom() <= after.top(), "two whole rows precede the next control");
+    assert!(fixture.by_label("Tile 11").is_none(), "later rows are outside the capped viewport");
+    reveal.set(Some(11));
+    fixture.settle();
+    let last = fixture.by_label("Tile 11").expect("revealed last row").rect;
+    assert!(last.bottom() <= after.top(), "the grid scrolls the revealed row into its capped viewport");
+}
+
+/// Pointer and keyboard requests for a group share the collection's held request, so a host can keep building the
+/// menu after the triggering event has gone, and forget its group when the menu closes.
+#[craft_ui::testing::trial]
+fn a_group_menu_keeps_its_key_until_the_menu_closes() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::menu::Menu;
+    let request = Rc::new(Cell::new(None));
+    let held = request.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0usize, 1];
+        let source = keyed(&keys, |key| *key);
+        let groups = [TileGroup::new(100, 0, 2, "Album")];
+        let out = TileGrid::new("Library").groups(&groups).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        held.set(out.response.menu.as_ref().map(|request| request.key));
+        if out.response.menu.is_some() {
+            Menu::context("Group", &out.response.response).pick(ui, &[Entry::new("inspect".to_owned(), "Inspect group")]);
+        }
+    });
+    fixture.room(Vec2::new(500.0, 500.0)).settle();
+    let header = fixture.by_label("Album").expect("group header");
+    fixture.frame(vec![pointer::moved(header.center()), pointer::secondary(header.center(), true)]);
+    fixture.frame(vec![pointer::secondary(header.center(), false)]).settle();
+    assert_eq!(request.get(), Some(100), "the held request names the group key");
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "the request opens the real context menu");
+    fixture.idle(3);
+    assert_eq!(request.get(), Some(100), "later passes retain the group while the menu is open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::MENU).is_empty() && request.get().is_none(), "closing the menu clears the held group");
+    fixture.click(&header).key(Key::F10, Modifiers::SHIFT).settle();
+    assert_eq!(request.get(), Some(100), "keyboard requests use the same lifecycle");
+}
+
 /// The title edit goes through the section's F2 path and the real text field; rejected drafts never reach the host.
 #[craft_ui::testing::trial]
 fn a_renamed_group_header_reports_its_title_once() {
