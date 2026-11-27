@@ -44,3 +44,39 @@ fn the_category_row_filters_the_grid_and_search_stays_inside_it() {
     fixture.click(&all).settle();
     assert!(!shows(&fixture, "Move"), "the search still applies under All");
 }
+
+/// A wide face must survive both the tile's measurement and the grid's cell fitting without being elided or
+/// becoming a tall square. The default keeps the compact cells used by symbol pickers.
+#[trial]
+fn wide_glyph_cells_fit_the_text_without_growing_into_squares() {
+    use craft_ui::tile_grid::GlyphLayout;
+    use egui::Vec2;
+
+    const GLYPH: &str = "1. 2. 3.";
+    let shown = |layout| {
+        let mut fixture = Fixture::new(move |ui| {
+            let groups = [IconPickerGroup::new(
+                "",
+                vec![
+                    IconPickerItem::new(1u8, "Sequence").glyph(GLYPH).glyph_layout(layout),
+                    IconPickerItem::new(2u8, "Alternative").glyph("a. b. c.").glyph_layout(layout),
+                ],
+            )];
+            IconPicker::new("Sequences", Bind::given(Some(1)), &groups).search(craft_ui::pickers::IconPickerSearch::None).show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 400.0)).settle();
+        fixture
+    };
+    let square = shown(GlyphLayout::Square);
+    let wide = shown(GlyphLayout::Wide);
+    let cell = wide.by_label("Sequence").expect("the wide tile is accessible").rect;
+    let compact = square.by_label("Sequence").expect("the default tile is accessible").rect;
+    assert!(cell.width() > compact.width(), "the wide face gets more room than a square glyph");
+    assert!(cell.width() > cell.height(), "the grid preserves the wide face's measured shape");
+    assert!((cell.height() - compact.height()).abs() < 0.5, "widening does not make the row taller");
+    let text = wide.texts().iter().find(|painted| painted.text == GLYPH).expect("the glyph is painted");
+    assert!(!text.elided, "the full sequence fits");
+    assert!(cell.contains_rect(text.rect), "the glyph stays inside its cell");
+    let next = wide.by_label("Alternative").expect("the adjacent tile is accessible").rect;
+    assert!(cell.intersect(next).area() <= 0.0, "neighbouring cells do not overlap");
+}

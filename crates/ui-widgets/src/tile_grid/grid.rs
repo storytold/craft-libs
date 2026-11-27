@@ -615,7 +615,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
-        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
+        let aspect = self.picture_aspect(item, around);
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
         let rule = if self.justified { ColumnRule::Zoom } else { self.column_rule };
@@ -700,6 +700,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             Some(item) => (item.x - around.size().x).max(1.0),
             None => style.picture_side(self.factor as f32, self.thumb_size),
         }
+    }
+
+    /// Content cells preserve the measured picture's shape as well as its width.
+    fn picture_aspect(&self, item: Option<Vec2>, around: Around) -> f32 {
+        if let Some(item) = item.filter(|_| self.content_cells) {
+            let picture = item - around.size();
+            if picture.x > 0.0 && picture.y > 0.0 {
+                return picture.x / picture.y;
+            }
+        }
+        if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 }
     }
 
     /// The row that holds the lead while the grid has focus, when the grid has an arrangement.
@@ -1225,8 +1236,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     /// The width of the requested card columns, their gaps and the content inset.
     fn ideal_width(&self, item: Option<Vec2>, _rows: usize, cx: &StyleCx<'_>) -> f32 {
         let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
-        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
         let around = style.around.get(self.caption, self.detail_line);
+        let aspect = self.picture_aspect(item, around);
         let card = style.card(self.picture_side(&style, item, around), aspect, around).x;
         // At least one card: in a narrower column the cards shrink, and the grid would measure shorter than it shows
         // in the wider column it is given.

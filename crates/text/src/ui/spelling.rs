@@ -216,6 +216,7 @@ pub enum SpellingScope {
 /// - Automation fields: `word` and `count` (read only), `changeTo`, and `allLayers` under [`SpellingScope::Layers`].
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::Pattern)]
 pub struct CheckSpellingDialog {
+    key: Option<String>,
     items: Vec<SpellingItem>,
     index: usize,
     /// Ignore All words for this check.
@@ -230,6 +231,13 @@ pub struct CheckSpellingDialog {
 }
 
 impl CheckSpellingDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// Chooses the check's scope; Document hides and refuses the allLayers field.
     #[must_use]
     pub fn scope(mut self, scope: SpellingScope) -> Self {
@@ -270,6 +278,7 @@ impl CheckSpellingDialog {
     pub fn new(items: Vec<SpellingItem>) -> Self {
         let change_to = items.first().and_then(|i| i.suggestions.first()).cloned().unwrap_or_default();
         CheckSpellingDialog {
+            key: None,
             items,
             index: 0,
             ignored: Vec::new(),
@@ -460,6 +469,10 @@ impl CheckSpellingDialog {
 
 impl StackDialog for CheckSpellingDialog {
     type Result = ();
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     /// Whether the document stays editable behind the dialog.
     fn modeless(&self) -> bool {

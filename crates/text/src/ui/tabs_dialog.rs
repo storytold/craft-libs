@@ -111,6 +111,7 @@ pub enum TabStopsParts {
 /// - Keys: Enter is OK unless a field owns it, Escape is Cancel.
 #[derive(craft_ui::contract::Pattern)]
 pub struct TabStopsDialog {
+    key: Option<String>,
     stops: Vec<TabStop>,
     /// The positions the paragraph's stops began at: one that no stop holds any more is cleared in the result.
     basis: Vec<f32>,
@@ -130,6 +131,13 @@ pub struct TabStopsDialog {
 }
 
 impl TabStopsDialog {
+    /// Associates the host's result, including cancellation, with this command key.
+    #[must_use]
+    pub fn key(mut self, key: String) -> Self {
+        self.key = Some(key);
+        self
+    }
+
     /// Chooses the dialog's parts; Basic uses the text-box ruler's alignments without leaders.
     #[must_use]
     pub fn parts(mut self, parts: TabStopsParts) -> Self {
@@ -142,6 +150,7 @@ impl TabStopsDialog {
         stops.retain(|stop| stop.position.is_finite());
         stops.truncate(MAX_STOPS);
         TabStopsDialog {
+            key: None,
             basis: stops.iter().map(|stop| stop.position).collect(),
             stops,
             cleared: Vec::new(),
@@ -354,6 +363,10 @@ impl TabStopsDialog {
 
 impl StackDialog for TabStopsDialog {
     type Result = TabStopsResult;
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
 
     /// The stops, default interval and selected index for automation.
     fn json_fields(&self) -> Option<serde_json::Value> {

@@ -33,7 +33,6 @@ impl Model {
 impl PreferencesModel for Model {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         let page = PageSpec::new("general", "General", vec![RowSpec::new("snap", "Snap", RowKind::Bool(self.draft))]);
-        // PLAN: assumed PageSpec::resettable(self, on: bool) -> Self (dialogs-w17)
         vec![if self.reset_disabled { page.resettable(false) } else { page }]
     }
     fn set(&mut self, _: &str, value: PrefValue) {

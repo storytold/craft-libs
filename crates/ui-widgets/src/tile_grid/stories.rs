@@ -1,8 +1,8 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark, TilePartEvent,
-    TileStatus, TileZoom,
+    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark,
+    TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};
@@ -43,6 +43,18 @@ fn tile_glyphs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Circle").glyph("●").show(ui);
     Tile::new("Selected square").glyph("■").selected(true).show(ui);
     Tile::new("Unavailable triangle").glyph("▲").enabled(false).show(ui).into()
+}
+
+/// A wide glyph cell fits a multi-character face.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wide_glyph(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Decimal sequence").glyph("1. 2. 3.").glyph_layout(GlyphLayout::Wide).show(ui).into()
+}
+
+/// A selected wide glyph cell keeps the resolved state ink.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wide_glyph_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Letter sequence").glyph("a. b. c.").glyph_layout(GlyphLayout::Wide).selected(true).show(ui).into()
 }
 
 #[story(Tile<'static>, covers = [LongText], drive = Drive::Never)]

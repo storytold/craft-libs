@@ -16,7 +16,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
 use crate::tabs::{Tab, TabKind, TabStrip};
 use crate::text::TextField;
-use crate::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
+use crate::tile_grid::{CaptionPlace, GlyphLayout, GridEvent, Tile, TileGrid, TileGroup};
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange, keyed};
 use craft_i18n::matcher::Matcher;
 use egui::{Response, Ui};
@@ -42,12 +42,15 @@ pub struct IconPickerItem<K> {
     /// The cell shows this text instead of an icon; search also matches the glyph.
     #[prop(into)]
     pub glyph: Option<String>,
+    /// The glyph cell's layout; square unless a wider text face is requested.
+    #[prop]
+    pub glyph_layout: GlyphLayout,
 }
 
 impl<K> IconPickerItem<K> {
     /// A cell that picks `key`, named `label`, found by no other words.
     pub fn new(key: K, label: impl Into<String>) -> Self {
-        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: None }
+        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: None, glyph_layout: GlyphLayout::default() }
     }
 
     /// Whether the name, glyph or a keyword matches `matcher`.
@@ -289,7 +292,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             .empty(empty.cloned().unwrap_or_else(|| words.icon_no_match.clone()))
             .show_items(ui, &source, &mut |at, _| {
                 let item = source.items[*at];
-                let tile = Tile::new(item.label.clone());
+                let tile = Tile::new(item.label.clone()).glyph_layout(item.glyph_layout);
                 match (&item.glyph, &item.icon) {
                     (Some(glyph), _) => tile.glyph(glyph.clone()),
                     (None, Some(icon)) => tile.icon(icon.clone()),

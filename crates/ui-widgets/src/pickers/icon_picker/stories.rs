@@ -6,6 +6,7 @@ use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::layout_components::Stack;
 use crate::popover::Popover;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use crate::tile_grid::GlyphLayout;
 use craft_behavior::IconId;
 use egui::Ui;
 
@@ -74,6 +75,20 @@ fn icon_picker_glyphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ],
     )];
     opened_picker(ui, data, &groups, IconPickerSearch::Field)
+}
+
+/// Wide text faces, including the selected and unavailable picker states.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_wide_glyphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = vec![IconPickerGroup::new(
+        "Sequences",
+        vec![
+            IconPickerItem::new(1, "Decimal sequence").glyph("1. 2. 3.").glyph_layout(GlyphLayout::Wide),
+            IconPickerItem::new(2, "Letter sequence").glyph("a. b. c.").glyph_layout(GlyphLayout::Wide),
+            IconPickerItem::new(3, "Numeral sequence").glyph("i. ii. iii.").glyph_layout(GlyphLayout::Wide),
+        ],
+    )];
+    opened_picker(ui, data, &groups, IconPickerSearch::None)
 }
 
 /// A picker whose host supplies the context without a search field.
