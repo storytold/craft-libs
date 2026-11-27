@@ -100,6 +100,8 @@ pub struct PassPointer {
     pub focus_lost: bool,
     /// Whether the real pointer moved or entered, or a held modifier or key changed, in the pass.
     pub stirred: bool,
+    /// A pointer move or entry in this pass's events; false on a rerun even while a position is held.
+    pub moved: bool,
     /// A finger landed in the pass while another was down: a press open now is a gesture's.
     pub gesture: bool,
 }
@@ -338,6 +340,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         slop: hit.slop,
         target: hit.target,
     };
+    // input::pointer_read emits Moved for Event::PointerMoved, including entry into the window. Its event
+    // list is empty on a rerun; a button or modifier at a held position cannot become movement.
+    let moved = read.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }));
     let pass_pointer = PassPointer {
         frame: Some(frame),
         events,
@@ -346,6 +351,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press_targets: targets,
         focus_lost: read.focus_lost,
         stirred: read.stirred,
+        moved,
         gesture: touched.landed,
     };
     let hover_at = pass_pointer.hover;

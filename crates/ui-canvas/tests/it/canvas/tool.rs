@@ -260,7 +260,7 @@ fn a_gesture_cancelled_by_the_app_starts_no_new_one_while_the_button_stays_down(
     let from = fixture.canvas().center();
     fixture.press_at(from);
     let (ctx, id) = (fixture.fixture().ctx().clone(), fixture.canvas_id());
-    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed), "a gesture was running");
+    assert!(ToolHost::new().cancel(&ctx, id, &mut *fixture.tool_mut(), CancelReason::Dismissed).cancelled, "a gesture was running");
 
     fixture.move_to(from + BY).move_to(from + BY * 2.0).release_at(from + BY * 2.0);
     assert_eq!(fixture.tool().calls, [Call::Press, Call::Cancel(CancelReason::Dismissed)], "the held button is not the tool's any more");
@@ -580,6 +580,11 @@ struct Probe {
     /// Whether Space was held at each drag.
     space_drags: Vec<bool>,
     pass_time: f64,
+    movement: Vec<bool>,
+    press_urls: Vec<String>,
+    cancel_urls: Vec<String>,
+    secondary_presses: usize,
+    release_count: usize,
     log: Log,
 }
 
@@ -595,6 +600,11 @@ impl Probe {
             drags: Vec::new(),
             space_drags: Vec::new(),
             pass_time: 0.0,
+            movement: Vec::new(),
+            press_urls: Vec::new(),
+            cancel_urls: Vec::new(),
+            secondary_presses: 0,
+            release_count: 0,
             log: Rc::clone(log),
         }
     }
@@ -615,13 +625,18 @@ fn holds(key: Option<StandInKey>, mods: Mods) -> bool {
 impl CanvasTool for Probe {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.pass_time = cx.time;
+        self.movement.push(cx.pointer_moved());
         if self.snaps {
             let _ = cx.snap_rect(craft_behavior::kurbo::Rect::new(98.0, 40.0, 198.0, 90.0));
         }
     }
 
-    fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.note("press");
+        self.secondary_presses += usize::from(pointer.button == PointerButton::Secondary);
+        for url in &self.press_urls {
+            cx.open_url(url.clone());
+        }
         if holds(self.ignores, pointer.mods) { ToolAction::Ignored } else { ToolAction::Claimed }
     }
 
@@ -633,14 +648,18 @@ impl CanvasTool for Probe {
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
         self.note("release");
+        self.release_count += 1;
     }
 
     fn hover(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
         self.note("hover");
     }
 
-    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
+    fn cancel(&mut self, _: CancelReason, cx: &mut ToolContext<'_>) {
         self.note("cancel");
+        for url in &self.cancel_urls {
+            cx.open_url(url.clone());
+        }
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -673,6 +692,8 @@ struct Setup {
     smart_color: Option<DataColor>,
     /// Set by a trial: the next pass is discarded after the host ran, so egui runs it again in the same frame.
     rerun: Rc<Cell<bool>>,
+    /// Requests explicit cancellation through the host on the next canvas body pass.
+    cancel: Rc<Cell<bool>>,
 }
 
 /// A canvas at 100 % with a `Probe` as the selected tool and two stand-in probes, `command` and `alt`.
@@ -718,7 +739,15 @@ impl Rig {
                     if let Some(momentary) = setup.momentary.as_mut() {
                         host = host.momentary(momentary);
                     }
-                    reply = Some(host.run(ui, &pass, &mut *shown_main.borrow_mut()));
+                    let response = if setup.cancel.replace(false) {
+                        host.cancel(ui.ctx(), pass.id, &mut *shown_main.borrow_mut(), CancelReason::HostChanged)
+                    } else {
+                        host.run(ui, &pass, &mut *shown_main.borrow_mut())
+                    };
+                    for url in &response.urls {
+                        body.open_url(url, true);
+                    }
+                    reply = Some(response);
                 }
             });
             shown_canvas.set(shown.output.response.id);
@@ -862,7 +891,7 @@ fn a_gesture_a_stand_in_holds_is_cancelled_on_the_stand_in() {
             CancelReason::HostChanged,
         )
     };
-    assert!(cancelled, "the Command stand-in's gesture was running");
+    assert!(cancelled.cancelled, "the Command stand-in's gesture was running");
     assert_eq!(rig.calls(), ["command cancel"], "the stand-in that holds the gesture is cancelled, the selected tool is not");
 }
 
@@ -1709,6 +1738,98 @@ fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let at = rect.get().center();
     fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
     assert_eq!(contexts.borrow().len(), 1, "{:?}", contexts.borrow());
+}
+
+#[trial]
+fn an_ignored_secondary_press_selects_before_its_release_requests_context() {
+    let log = Log::default();
+    let mut main = Probe::new("main", &log);
+    main.secondary = true;
+    main.ignores = Some(StandInKey::Alt);
+    let mut rig = Rig::new(main, &log, None);
+    // The Alt stand-in takes primary presses only, so the secondary press remains with the selected tool.
+    let at = rig.centre();
+    rig.log.borrow_mut().clear();
+    rig.fixture.hold(Modifiers::ALT).frame_held(vec![pointer::secondary(at, true)]);
+    assert!(rig.main.borrow().secondary_presses > 0, "selection receives the secondary press");
+    assert!(rig.contexts.borrow().is_empty(), "the menu waits for release");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::secondary(at, false)]);
+    let contexts = rig.contexts.borrow();
+    assert!(contexts.first().is_some_and(|request| request.at == at && request.mods.alt));
+    assert!(rig.main.borrow().drags.is_empty() && rig.main.borrow().release_count == 0, "an ignored press starts no gesture");
+}
+
+#[trial]
+fn tool_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
+    let log = Log::default();
+    let urls = vec![String::from("https://example.invalid/first"), String::from("https://example.invalid/second")];
+    let mut main = Probe::new("main", &log);
+    main.press_urls = urls.clone();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(main, &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    rerun.set(true);
+    rig.fixture.frame(vec![pointer::press(at)]);
+    let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+    assert_eq!(opened, urls, "the input pass delivers ordered requests once");
+    rig.fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(rig.fixture.opened().len(), opened.len(), "release and idle passes replay no URL requests");
+}
+
+#[trial]
+fn tool_cancellation_urls_keep_call_order_and_are_delivered_once_across_a_rerun() {
+    for explicit in [false, true] {
+        let log = Log::default();
+        let urls = vec![String::from("https://example.invalid/cancel-first"), String::from("https://example.invalid/cancel-second")];
+        let mut main = Probe::new("main", &log);
+        main.cancel_urls = urls.clone();
+        let rerun = Rc::new(Cell::new(false));
+        let cancel = Rc::new(Cell::new(false));
+        let mut rig = Rig::with(
+            main,
+            &log,
+            None,
+            Setup { rerun: Rc::clone(&rerun), cancel: Rc::clone(&cancel), ..Setup::default() },
+        );
+        let at = rig.centre();
+        rig.fixture.frame(vec![pointer::press(at)]);
+        rerun.set(true);
+        if explicit {
+            cancel.set(true);
+            rig.fixture.frame(Vec::new());
+        } else {
+            rig.fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        }
+        let opened: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(opened, urls, "cancellation delivers its ordered requests once, including across a rerun");
+        rig.fixture.frame(vec![pointer::release(at)]).settle();
+        let after: Vec<_> = rig.fixture.opened().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(after, opened, "release and idle passes do not replay cancellation requests");
+        assert_eq!(rig.calls().iter().filter(|call| call.as_str() == "main cancel").count(), 1, "the gesture is cancelled once");
+    }
+}
+
+#[trial]
+fn tool_movement_reads_only_move_events_and_never_the_rerun_or_rehover() {
+    let log = Log::default();
+    let rerun = Rc::new(Cell::new(false));
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup { rerun: Rc::clone(&rerun), ..Setup::default() });
+    let at = rig.centre();
+    rig.main.borrow_mut().movement.clear();
+    rerun.set(true);
+    rig.fixture.frame(vec![pointer::moved(at)]);
+    {
+        let main = rig.main.borrow();
+        assert!(main.movement.first().copied().unwrap_or(false), "entry is a move even without a previous position");
+        assert!(main.movement.iter().skip(1).all(|moved| !moved), "reruns have no move event");
+    }
+    rig.main.borrow_mut().movement.clear();
+    rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);
+    rig.fixture.key(Key::A, Modifiers::SHIFT).settle();
+    assert!(rig.main.borrow().movement.iter().all(|moved| !moved), "presses, keys, modifiers and rehover do not move the pointer");
+    rig.main.borrow_mut().movement.clear();
+    rig.fixture.frame(vec![pointer::moved(at + BY)]);
+    assert!(rig.main.borrow().movement.iter().any(|moved| *moved), "real motion reaches the tool");
 }
 
 /// With Space held a secondary click asks for the menu with the momentary Hand, whose secondary drag pans.
