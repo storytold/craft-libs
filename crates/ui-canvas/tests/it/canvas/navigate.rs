@@ -1123,6 +1123,20 @@ fn pinch_and_rotation_follow_the_gesture_options_and_the_flip() {
     assert!(wrapped > -180.0 && wrapped <= 180.0 && (wrapped + 177.0).abs() < 0.05, "178° turned 5° more is -177°: {wrapped}");
 }
 
+/// Zoom with Trackpad Pinch off refuses the pinch but not the wheel under the zoom modifier, which the input layer
+/// hands over as a zoom factor like a pinch's: a slide show that refuses pinch still zooms with Ctrl+wheel.
+#[trial]
+fn the_zoom_modifier_wheel_zooms_with_trackpad_pinch_off() {
+    for held in [Modifiers::CTRL, Modifiers::COMMAND] {
+        let wheel: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![line_event(4.0, held)]];
+        let (before, after) = views_after(navigation(false, true, false), 0.0, false, held, wheel);
+        assert!(after.zoom > before.zoom, "{held:?} + wheel zooms in with pinch off: {} -> {}", before.zoom, after.zoom);
+        let pinch: &dyn Fn(Pos2) -> Vec<Vec<egui::Event>> = &|_| vec![vec![egui::Event::Zoom(1.2)]];
+        let (before, after) = views_after(navigation(false, true, false), 0.0, false, Modifiers::NONE, pinch);
+        assert!((after.zoom / before.zoom - 1.0).abs() < 1e-4, "the pinch stays refused");
+    }
+}
+
 #[trial]
 fn two_fingers_moving_together_pan_the_view_only_with_enable_gestures_and_before_the_modifier_rules() {
     let shift = Vec2::new(30.0, 0.0);
