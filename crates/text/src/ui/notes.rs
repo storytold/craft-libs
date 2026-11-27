@@ -10,14 +10,17 @@ pub(crate) mod stories;
 
 mod text;
 
-use craft_behavior::{EditCommand, EditorInput, Granularity, Insets, Metrics, NavMove, PointerButton, PressPhase, Sense, TextPos};
+use craft_behavior::{EditCommand, EditorInput, Granularity, Insets, Intent, Metrics, NavMove, PointerButton, PressPhase, Sense, TextPos};
 use craft_theme::variant::Tone;
+use craft_ui::canvas::context_click;
 use craft_ui::contract::{
     Animate as _, Commands as _, Common, Component, Cx, Focus as _, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
     Remember as _, Role, WordSetCx as _,
 };
 use craft_ui::fonts::FontRef;
-use craft_ui::primitives::{DocRun, DocText, EditorLine, EditorPurpose, EditorRun, EditorState, PaintShape, StrokeWidth, TextLayout, TextRun};
+use craft_ui::primitives::{
+    DocRun, DocText, EditorLine, EditorPurpose, EditorRun, EditorState, FlagMark, PaintShape, StrokeWidth, TextLayout, TextRun, paint_galley_flags,
+};
 use craft_ui::runtime::commands::ClipItem;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
@@ -39,9 +42,10 @@ const MAX_INDENT: f32 = 400.0;
 const DOCUMENT_SIZE: f32 = 12.0;
 /// The width the editor measures at its zoom of 1 when its parent gives no room, document points.
 const DEFAULT_WIDTH: f32 = 168.0;
-/// The lines of the body role the editor measures at least.
-const MIN_LINES: f32 = 4.0;
-
+/// The document form's minimum number of zoomed body-role lines.
+const DOCUMENT_MIN_LINES: f32 = 4.0;
+/// The pane form's minimum number of zoomed body-role lines.
+const PANE_MIN_LINES: f32 = 2.0;
 craft_ui::words! {
     /// The notes pane's words (PowerPoint's).
     #[non_exhaustive]
@@ -87,8 +91,7 @@ pub struct NotesFlag {
 impl NotesFlag {
     /// A flagged character range painted in `tone`.
     pub fn new(range: Range<usize>, tone: Tone) -> Self {
-        let _ = (range, tone);
-        todo!("pn.F10")
+        Self { range, tone }
     }
 }
 
@@ -98,9 +101,9 @@ impl NotesFlag {
 pub struct NotesContext {
     /// Where the context menu hangs.
     pub at: Pos2,
-    /// The character under the context request.
+    /// The character under a pointer request, or the live caret offset for a keyboard request.
     pub char: usize,
-    /// The index of the flag containing that character.
+    /// The first containing flag's original input index, including flags hidden by the paint policy.
     pub flag: Option<usize>,
 }
 
@@ -189,9 +192,13 @@ impl Cursor {
 ///
 /// - Text at the body type role × [`zoom`](NotesEditor::zoom), wrapped to the width; each paragraph laid out at its
 ///   indent, its marker ([`crate::lists::markers`]) drawn at its first line's start.
-/// - An empty editor shows the placeholder; the editor is named by the notes word.
+/// - An empty editor shows the placeholder, or the empty word when read-only; the editor is named by the notes word.
 /// - Read-only (`Props::read_only`) it filters input to what changes no text and is the presenter's view.
 /// - Bold, italic and underline toggles are the app's commands, not the editor's.
+/// - [`flags`](NotesEditor::flags) paint character ranges with their tone and the environment's [`FlagMark`];
+///   [`flag_policy`](NotesEditor::flag_policy) can hide flags containing the focused live caret.
+/// - Pointer and keyboard context requests report their character and the first containing flag's original index
+///   through [`NotesEditorOutput::context`], including in read-only editors.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct NotesEditor<'a> {
@@ -212,13 +219,12 @@ pub struct NotesEditor<'a> {
     #[prop(quantity = "zoom factor")]
     zoom: f32,
     changed: bool,
+    context: Option<NotesContext>,
 }
 
 impl<'a> NotesEditor<'a> {
     /// An editor named `label` over `notes`, shown at the body size.
     pub fn new(label: impl Into<Label>, notes: &'a mut NotesText) -> Self {
-        // P3(panels-w1): pn.F11
-        // P3(panels-w1): pn.F32
         NotesEditor {
             common: Common::new(),
             notes,
@@ -227,11 +233,16 @@ impl<'a> NotesEditor<'a> {
             form: Default::default(),
             zoom: 1.0,
             changed: false,
+            context: None,
         }
         .label(label)
     }
 }
 impl NotesEditor<'_> {
+    fn context_at(&self, at: Pos2, char: usize) -> NotesContext {
+        NotesContext { at, char, flag: self.flags.iter().position(|flag| flag.range.contains(&char)) }
+    }
+
     /// The char of the notes under `pos`: the paragraph whose rows hold the point (the last one below them all), then
     /// the galley's character at the point, laid out as `paint` lays it out.
     fn char_at(&self, cx: &Cx<'_, Self>, pos: Pos2) -> usize {
@@ -253,6 +264,27 @@ impl NotesEditor<'_> {
             at += length + 1;
         }
         hit
+    }
+
+    /// A keyboard anchor uses the owned character offset, avoiding a hit test at a soft wrap or a dependency on paint.
+    fn position_of_char(&self, cx: &Cx<'_, Self>, char: usize) -> Pos2 {
+        let style = &cx.style;
+        let area = cx.content_rect;
+        let size = style.body_size * self.zoom;
+        let marks = markers_of(self.notes);
+        let mut y = area.top();
+        let mut at = 0usize;
+        for (paragraph, marker) in self.notes.paragraphs.iter().zip(&marks) {
+            let laid = lay_out(style, paragraph, marker.as_deref(), size, area.width(), &|text| cx.layout_doc(text));
+            let length: usize = paragraph.runs.iter().map(|run| run.text.chars().count()).sum();
+            if (at..=at + length).contains(&char) {
+                let cursor = laid.text.galley.pos_from_cursor(egui::text::CCursor::new(char - at));
+                return Pos2::new(area.left() + laid.margin, y) + cursor.left_bottom().to_vec2();
+            }
+            y += laid.text.size().y.max(size);
+            at += length + 1;
+        }
+        area.min + Vec2::new(0.0, size)
     }
 
     /// Applies one input to the notes' plain text and the cursor; returns whether the text changed.
@@ -399,7 +431,7 @@ impl Component for NotesEditor<'_> {
     }
 
     fn sense(&self) -> Sense {
-        Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS
+        Sense::CLICK | Sense::CONTEXT_CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -417,7 +449,11 @@ impl Component for NotesEditor<'_> {
                 laid.text.size().y.max(size)
             })
             .sum();
-        Vec2::new(width, height.max(style.line_height * self.zoom * MIN_LINES))
+        let lines = match self.form {
+            NotesEditorForm::Document => DOCUMENT_MIN_LINES,
+            NotesEditorForm::Pane => PANE_MIN_LINES,
+        };
+        Vec2::new(width, height.max(style.line_height * self.zoom * lines))
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -427,6 +463,9 @@ impl Component for NotesEditor<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let inputs: Vec<EditorInput> = cx.editor_input().collect();
         let press = *cx.press();
+        // `context_click` reports once, in the pass that receives the press.
+        let context = context_click(&press);
+        let context_key = cx.is_focused() && cx.intents().take(Intent::ContextMenu);
         let pointed = match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 Some((self.char_at(cx, start.origin), Some((start.clicks, press.mods.shift))))
@@ -434,7 +473,7 @@ impl Component for NotesEditor<'_> {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some((self.char_at(cx, pos), None)),
             _ => None,
         };
-        if inputs.is_empty() && pointed.is_none() {
+        if inputs.is_empty() && pointed.is_none() && context.is_none() && !context_key {
             return;
         }
         let clip = if inputs.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))) {
@@ -464,6 +503,16 @@ impl Component for NotesEditor<'_> {
             *self.notes = self.notes.typed(&plain).unwrap_or_else(|| NotesText::from_plain(&plain));
             self.changed = true;
         }
+        if let Some(at) = context {
+            let char = self.char_at(cx, at);
+            if !(cursor.caret.min(cursor.anchor)..cursor.caret.max(cursor.anchor)).contains(&char) {
+                cursor.point(&plain, char, Some((1, false)));
+            }
+            self.context = Some(self.context_at(at, char));
+        } else if context_key {
+            let char = cursor.caret.min(plain.chars().count());
+            self.context = Some(self.context_at(self.position_of_char(cx, char), char));
+        }
         cursor.blink_start = now;
         *cx.memory::<Cursor>() = cursor;
         if let Some(text) = copied {
@@ -481,6 +530,7 @@ impl Component for NotesEditor<'_> {
         let cursor = cx.recall::<Cursor>();
         let plain = self.notes.plain();
         let chars = plain.chars().count();
+        let caret = cursor.caret.min(chars);
         let selected = cursor.caret.min(cursor.anchor).min(chars)..cursor.caret.max(cursor.anchor).min(chars);
         let marks = markers_of(self.notes);
 
@@ -508,11 +558,38 @@ impl Component for NotesEditor<'_> {
             }
             // The notes' runs are document text, so they paint as data.
             painter.data_shapes([Shape::galley(top_left, layout.galley.clone(), ink_color)]);
+            let flags: Vec<_> = self
+                .flags
+                .iter()
+                .filter_map(|flag| {
+                    if self.flag_policy == NotesFlagPolicy::OutsideCaret
+                        && cx.is_focused()
+                        && flag.range.start <= caret
+                        && caret <= flag.range.end
+                    {
+                        return None;
+                    }
+                    let (from, to) = (flag.range.start.max(range.start), flag.range.end.min(range.end));
+                    (from < to).then(|| (from - range.start..to - range.start, painter.style_cx().tone(flag.tone).egui()))
+                })
+                .collect();
+            if !flags.is_empty() {
+                let clipped = painter.painter.with_clip_rect(painter.painter.clip_rect().intersect(area));
+                paint_galley_flags(
+                    &clipped,
+                    top_left,
+                    0.0,
+                    &layout.galley,
+                    &flags,
+                    cx.env.get::<FlagMark>(),
+                    painter.stroke_width(StrokeWidth::Thin),
+                );
+            }
             if let Some((x, marker)) = laid.marker {
                 painter.data_shapes([Shape::galley(Pos2::new(area.left() + x, y), marker.galley, ink_color)]);
             }
-            if (range.start..=range.end).contains(&cursor.caret.min(chars)) {
-                let cursor_pos = layout.galley.pos_from_cursor(egui::text::CCursor::new(cursor.caret.min(chars) - range.start));
+            if (range.start..=range.end).contains(&caret) {
+                let cursor_pos = layout.galley.pos_from_cursor(egui::text::CCursor::new(caret - range.start));
                 caret_rect = Rect::from_min_max(top_left + cursor_pos.min.to_vec2(), top_left + cursor_pos.max.to_vec2());
             }
             let height = layout.size().y;
@@ -524,10 +601,12 @@ impl Component for NotesEditor<'_> {
             y += height.max(size);
             at = range.end + 1;
         }
-        if self.notes.paragraphs.iter().all(|p| p.runs.iter().all(|r| r.text.is_empty())) && !cx.is_focused() {
+        if self.notes.paragraphs.iter().all(|p| p.runs.iter().all(|r| r.text.is_empty())) && (cx.resolved.read_only || !cx.is_focused()) {
             let words = cx.words::<NotesLabels>();
-            draw.text(area, &TextRun::new(words.placeholder.as_str()).role(TypeRole::Body).color(style.muted));
+            let empty = if cx.resolved.read_only { &words.empty } else { &words.placeholder };
+            draw.text(area, &TextRun::new(empty.as_str()).role(TypeRole::Body).color(style.muted));
         }
+
         if cx.is_focused() && selected.is_empty() && cx.blink(cursor.blink_start) {
             draw.stroke(&PaintShape::Path(vec![caret_rect.center_top(), caret_rect.center_bottom()]), StrokeWidth::Thin, style.ink);
         }
@@ -545,8 +624,7 @@ impl Component for NotesEditor<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NotesEditorOutput {
-        // P3(panels-w1): pn.F13
-        NotesEditorOutput { response: cx.response.clone(), changed: self.changed, context: Default::default() }
+        NotesEditorOutput { response: cx.response.clone(), changed: self.changed, context: self.context }
     }
 }
 
