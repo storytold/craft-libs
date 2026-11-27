@@ -797,3 +797,33 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     let default = shown(None);
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
 }
+
+/// Enter in a focused number field is the field's own commit: it never reaches the scope's default action, so a
+/// Preferences dialog stays open. Enter in a plain text field beside it still does.
+#[trial]
+fn enter_in_a_number_field_commits_and_leaves_the_default_action_alone() {
+    use craft_ui::text::TextField;
+    let value = std::rc::Rc::new(RefCell::new(Some(START)));
+    let defaults = std::rc::Rc::new(Cell::new(0u32));
+    let (held, seen) = (value.clone(), defaults.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let shown = *held.borrow();
+        if let Some(typed) = NumberField::new("Number", Bind::given(shown)).id_salt("number").show(ui).value().copied() {
+            *held.borrow_mut() = typed;
+        }
+        TextField::new("Name", Bind::given(String::from("a"))).id_salt("name").show(ui);
+        if craft_ui::testing::focus::take_submit(ui.ctx()) {
+            seen.set(seen.get() + 1);
+        }
+    });
+    fixture.settle();
+    let number = fixture.by_label("Number").expect("the number field");
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(12.0), "Enter commits the typed number");
+    assert_eq!(defaults.get(), 0, "the number field's Enter reached the default action");
+    let name = fixture.by_label("Name").expect("the text field");
+    fixture.click(&name).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(defaults.get() > 0, "Enter in a plain text field still reaches the default action");
+}

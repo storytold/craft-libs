@@ -142,7 +142,8 @@ pub struct NumberStyle {
     cell: f32,
 }
 
-/// A number field: a text part over [`NumberCodec`]; empty text is `None`.
+/// A number field: a text part over [`NumberCodec`]; empty text is `None`. Enter commits the typed value and is the
+/// field's alone: an enclosing dialog's default button never gets it.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(NumberField<'static, Option<f64>>))]
 pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
@@ -331,15 +332,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn own_context_menu(mut self) -> Self {
         self.options.own_menu = true;
-        self
-    }
-
-    /// Enter acts in the field itself (it runs a search): the field takes it, and an enclosing dialog's default button
-    /// does not. `EditResponse::submitted` and `submit_mods` tell the submitting Enter, as for
-    /// [`TextField::submits`](crate::text::TextField::submits).
-    #[must_use]
-    pub fn submits(mut self) -> Self {
-        self.options.submits = true;
         self
     }
 
@@ -787,6 +779,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             self.options.role = self.value_role();
         }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        // Enter is the field's commit: it never goes on to the scope's default action (a dialog's OK).
+        self.options.submits = true;
         let shown = cx.value();
         if self.options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
