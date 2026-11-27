@@ -519,7 +519,7 @@ pub struct SubNode {
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
     /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
     /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
-    /// requests to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
+    /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,
     /// A plain text value, for a sub-node that has one and no number.
     pub(crate) value: Option<String>,

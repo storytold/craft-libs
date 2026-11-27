@@ -772,12 +772,17 @@ pub(crate) fn paint_face<C: Show>(
     if !source.reported {
         return (baseline, None);
     }
-    let name = cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned());
     // The face's own `access` adds its facts; the composite's step 16 fills the part's sub-node from the record.
     let mut access = Access::default();
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_access_build(&ctx);
     face.access(&mut access, &cx);
+    let name = match access.name {
+        crate::runtime::access::Name::FromLabel => {
+            crate::runtime::access::Name::Text(cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()))
+        }
+        name => name,
+    };
     let record = FaceRecord {
         part,
         name,

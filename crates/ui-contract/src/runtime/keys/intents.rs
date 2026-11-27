@@ -16,6 +16,8 @@ pub struct Intents {
     /// The press or text each of `items` came from (`keys::Item::source`); read by index, so an item pushed without
     /// one has none.
     sources: Vec<Option<Source>>,
+    /// Only focusable numeric parts opt into the default move fallback; other parts have their own access actions.
+    numeric_parts: Vec<PartRef>,
     took_arrows: Vec<NavMove>,
     nudge: Option<Nudge>,
     chords: Vec<Chord>,
@@ -93,7 +95,7 @@ impl Intents {
     /// Takes the next move, whichever it is: for a component that acts on every move. A move taken is the component's,
     /// so the Page Up, Page Down, Home and End it takes never reach the scroll owner around it (a page view under a
     /// focused page part); a component that acts on some moves takes those with [`take_move_where`](Self::take_move_where)
-    /// and leaves the rest. Untaken numeric Increment and Decrement requests become plain Forward and Back moves;
+    /// and leaves the rest. Untaken focusable numeric Increment and Decrement requests become plain Forward and Back moves;
     /// components that need the requested part take those access requests first.
     pub fn take_move(&mut self) -> Option<(NavMove, MoveMods)> {
         self.take_move_where(|_, _| true)
@@ -106,7 +108,7 @@ impl Intents {
             if *taken {
                 return None;
             }
-            let (mv, mods) = move_of(item)?;
+            let (mv, mods) = move_of(item, &self.numeric_parts)?;
             wanted(mv, mods).then_some((at, mv, mods))
         })?;
         self.items[at].1 = true;
@@ -249,10 +251,10 @@ impl Intents {
 }
 
 /// Numeric requests retain their target until a component chooses default navigation.
-fn move_of(intent: &Intent) -> Option<(NavMove, MoveMods)> {
+fn move_of(intent: &Intent, numeric_parts: &[PartRef]) -> Option<(NavMove, MoveMods)> {
     match intent {
         Intent::Move(mv, mods) => Some((*mv, *mods)),
-        Intent::Access(request) => match request.action {
+        Intent::Access(request) if request.target.is_some_and(|part| numeric_parts.contains(&part)) => match request.action {
             accesskit::Action::Increment => Some((NavMove::Forward, MoveMods::PLAIN)),
             accesskit::Action::Decrement => Some((NavMove::Back, MoveMods::PLAIN)),
             _ => None,
@@ -301,6 +303,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
     Intents {
         items,
         sources,
+        numeric_parts: routed.numeric_parts,
         took_arrows: Vec::new(),
         nudge: routed.nudge,
         chords: routed.chords,
