@@ -4,8 +4,9 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
+    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout, ModelCredit,
 };
+use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
 use egui::Vec2;
 use serde_json::json;
@@ -315,6 +316,51 @@ fn sort_by(fixture: &mut Fixture, head: &str) {
         .find(|cell| fixture.tree().name_of(cell.node) == Some(head))
         .expect("the table has the column");
     fixture.click(&cell).idle(30);
+}
+
+/// Timestamps and date-only credits share a calendar day; an absent date stays visibly undated.
+#[trial]
+fn a_commit_time_shows_as_its_day_and_no_date_as_a_mark() {
+    let credits = Credits::new(
+        vec![
+            Contributor::new("timestamp").active("2026-10-07T18:45:23Z", "2026-10-07T18:45:23Z"),
+            Contributor::new("day").active("2026-10-07", "2026-10-07"),
+            Contributor::new("undated"),
+        ],
+        Vec::new(),
+        0,
+    );
+    let labels = Rc::new(RefCell::new((String::new(), String::new())));
+    let resolved = labels.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let words = Env::of(ui).words::<AboutWords>();
+        *resolved.borrow_mut() = (words.table.as_str().to_owned(), words.head_first.as_str().to_owned());
+        let _ = AboutDialog::new(&INFO, &credits).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let (table_label, first_label) = labels.borrow().clone();
+    let table = fixture.by_label(&table_label).expect("the table view choice");
+    fixture.click(&table).settle();
+    let tree = fixture.tree();
+    // Header nodes and cell indices both follow the table's declared column order.
+    let column = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .iter()
+        .position(|head| tree.name_of(head.node) == Some(first_label.as_str()))
+        .expect("the first-commit column");
+    let day_cell = |login: &str| {
+        let row = fixture.by_label(login).expect("the contributor row");
+        let cell = tree
+            .children_of(row.node)
+            .into_iter()
+            .find(|node| tree.role_of(*node) == Some(Role::CELL) && tree.grid_of(*node).column_index == Some(column))
+            .expect("the row's first-commit cell");
+        tree.name_of(cell).expect("the displayed date or mark").to_owned()
+    };
+    let (timestamp, day, undated) = (day_cell("@timestamp"), day_cell("@day"), day_cell("@undated"));
+    assert!(day.chars().any(|ch| ch.is_ascii_digit()), "a supplied day shows a date");
+    assert_eq!(timestamp, day, "the time of day does not change the displayed calendar day");
+    assert!(!undated.is_empty() && !undated.chars().any(|ch| ch.is_ascii_digit()), "an absent date shows a mark without a date");
 }
 
 /// Guards the contributors' order: names compare without the `@` and without case, a display name sorts among the

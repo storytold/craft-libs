@@ -78,8 +78,9 @@ pub struct PreferencesState {
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list.
-/// - **Live mode.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
-///   applying again. Closing the window does not cancel changes. A failed apply shows its message until another edit.
+/// - **Live modes.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
+///   applying again. [`PreferencesMode::LiveCancel`] also offers Cancel, reporting [`Closed::Cancel`] without a model
+///   call; the app owns any restoration. A failed apply shows its message until another edit.
 /// - **Nested dialogs.** While [`PreferencesModel::nested_open`] is true the window takes no input and refuses to
 ///   close; [`PreferencesModel::nested`] draws the nested dialogs with the body's `Ui`, inside the window's own
 ///   viewport.
@@ -101,14 +102,15 @@ pub struct PreferencesWindow<'a> {
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
-    /// Selects whether changes are staged or applied while the window is open.
+    /// Selects staged changes, Live with OK, or LiveCancel with OK and Cancel.
     #[prop]
     mode: PreferencesMode,
     /// Lays the page out as `layout` says ([`PreferencesPage::layout`]); the default is [`PreferencesLayout::Paged`].
     #[prop]
     layout: PreferencesLayout,
     /// Escape keeps the typing in the focused field ([`Dialog::escape_keeps_typing`]): in [`PreferencesMode::Live`]
-    /// the typed value stays applied when Escape closes the window. Off by default: Escape cancels the typing.
+    /// and [`PreferencesMode::LiveCancel`] the typed value stays applied when Escape closes the window.
+    /// Off by default: Escape cancels the typing.
     #[prop(flag)]
     escape_keeps_typing: bool,
 }
@@ -192,8 +194,13 @@ impl<'a> PreferencesWindow<'a> {
             ok = ok.disabled_reason(words.cannot_ok.clone());
         }
         let apply = FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true);
-        let buttons =
-            if mode == PreferencesMode::Live { vec![ok] } else { vec![ok, apply, FooterButton::new(common.cancel.clone(), DialogRole::Cancel)] };
+        let live = matches!(mode, PreferencesMode::Live | PreferencesMode::LiveCancel);
+        let cancel = FooterButton::new(common.cancel.clone(), DialogRole::Cancel);
+        let buttons = match mode {
+            PreferencesMode::Live => vec![ok],
+            PreferencesMode::LiveCancel => vec![ok, cancel],
+            PreferencesMode::Staged => vec![ok, apply, cancel],
+        };
 
         let (size, least) = match layout {
             PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
@@ -222,7 +229,7 @@ impl<'a> PreferencesWindow<'a> {
                     session.borrow_mut().apply(cx);
                 }
             })
-            .close_guard(|button, cx| mode == PreferencesMode::Live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
+            .close_guard(|button, cx| live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
         if !embedded {
             dialog = dialog.viewport();
         }
@@ -248,7 +255,8 @@ impl<'a> PreferencesWindow<'a> {
                     pick_color = Some(request);
                 }
                 session.host.nested(ui);
-                if mode == PreferencesMode::Live && session.work.error.is_none() && session.host.differs() {
+                // Each pass applies its own edits; a successful apply clears differs before any second pass.
+                if live && session.work.error.is_none() && session.host.differs() {
                     session.apply(cx);
                 }
                 session.page = shown.page;
