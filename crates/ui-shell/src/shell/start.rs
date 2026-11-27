@@ -29,7 +29,7 @@ use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
-use crate::tile_grid::{CaptionPlace, CardText, GridZoom, Tile, TileGrid};
+use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
 use craft_theme::{PageSizes, Rgba, Tokens, Variant};
@@ -646,7 +646,7 @@ impl<'p> Page<'p> {
             .aspect(f32::from(self.picture.0) / f32::from(self.picture.1));
         let grid = match self.card_zoom {
             Some(zoom) => grid.zoom(GridZoom::Fixed(f64::from(zoom))),
-            None => grid.zoom(GridZoom::Fixed(f64::from(CARD_ZOOM))).fill_row(),
+            None => grid.zoom(GridZoom::Fixed(f64::from(CARD_ZOOM))).column_rule(ColumnRule::FillRow),
         };
         grid.sizing(Sizing::FillWidth).natural_height(true)
     }

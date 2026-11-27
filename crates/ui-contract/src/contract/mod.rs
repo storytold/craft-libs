@@ -55,6 +55,8 @@ pub use body::REORDER_BAND;
 #[doc(hidden)]
 pub use body::grip_band;
 pub use body::pad_of;
+// PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
+pub use body::scroll::scroll_position;
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use collection::{
@@ -89,7 +91,8 @@ pub use items::item_node;
 pub use items::lead_position;
 #[doc(hidden)]
 pub use items::put_toggle_names;
-pub use items::{ColumnCommands, SweepApply, SweepStep, item_part_open, request_rename, section_part};
+// PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
+pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, request_rename, section_part};
 pub use items::{measure_item, show_item, show_item_in_flow};
 #[doc(hidden)]
 pub use label::colon_of;
@@ -655,7 +658,7 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         _item: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> Self::ItemLayout {
-        self.item_layout(source, room.x, cx) // P3(panels-w2): pn.F33
+        self.item_layout(source, room.x, cx)
     }
 
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
@@ -719,6 +722,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Whether the item `key` may be renamed; a rename request on another item does nothing.
     fn can_rename(&self, _key: &Self::Key) -> bool {
         true
+    }
+
+    /// Whether the section `key` may use the collection's rename lifecycle, while remaining outside selection.
+    fn can_rename_section(&self, _key: &Self::Key) -> bool {
+        false
+    }
+
+    /// Marks the section whose editor is being placed in this pass, so its own face can leave the editor visible.
+    fn renaming_section(&mut self, _key: &Self::Key) {}
+
+    /// The pointer of a component-owned drag that uses the collection's ordinary edge scrolling.
+    fn drag_scroll_pointer(&self, _cx: &Cx<'_, Self>) -> Option<Pos2> {
+        None
     }
 
     /// Whether the item `key` may be dragged (reordered, moved in a free layout, or dragged to another collection).

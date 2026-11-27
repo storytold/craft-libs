@@ -12,6 +12,45 @@ use std::rc::Rc;
 
 const CLEAR: PartKey = PartKey::new("clear");
 
+/// Real deletions keep reaching the text part, and an empty-field request is consumed only by an opted-in field.
+#[trial]
+fn a_reporting_field_takes_backspace_only_while_empty() {
+    let text = Rc::new(RefCell::new(String::new()));
+    let reports = Rc::new(Cell::new(0usize));
+    let enabled = Rc::new(Cell::new(true));
+    let left = Rc::new(Cell::new(false));
+    let (value, seen, option, remaining) = (text.clone(), reports.clone(), enabled.clone(), left.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let field = TextField::new("Text", Bind::bound(&mut *value.borrow_mut()));
+        let out = if option.get() { field.reports_empty_backspace() } else { field }.show(ui);
+        let backspace = craft_behavior::Intent::delete(false, craft_behavior::Granularity::Unit);
+        if craft_ui::runtime::keys::intents_of(ui.ctx(), Some(out.response.id), false).untaken(&backspace) {
+            remaining.set(true);
+        }
+        if out.empty_backspace {
+            seen.set(seen.get() + 1);
+            craft_ui::runtime::frame::discard_pass(ui.ctx(), "show the enclosing editor after an empty Backspace");
+        }
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).type_text("ab");
+    let typed = text.borrow().clone();
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert!(text.borrow().len() < typed.len(), "the first press deletes text");
+    assert_eq!(reports.get(), 0, "a deletion does not request an enclosing edit");
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert!(text.borrow().is_empty());
+    assert_eq!(reports.get(), 0, "deleting the final character is still a text edit");
+    left.set(false);
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(reports.get(), 1, "an empty press reports once, including a second pass inside the frame");
+    assert!(!left.get(), "the reporting field consumed the intent");
+    enabled.set(false);
+    fixture.settle();
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(reports.get(), 1, "the ordinary field reports nothing");
+    assert!(left.get(), "the ordinary field leaves the empty Backspace intent");
+}
+
 /// Half a point: rects compared across passes may round apart by that much.
 const SNAP: f32 = 0.5;
 

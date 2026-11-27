@@ -692,8 +692,7 @@ pub struct Hover {
 impl<T> EditResponse<T> {
     pub(crate) fn new(response: Response, events: EditEvents<T>, validity: Validity<T>) -> Self {
         EditResponse {
-            // P3(panels-w2): pn.F9
-            empty_backspace: Default::default(),
+            empty_backspace: false,
             response,
             events,
             submitted: false,
@@ -718,8 +717,7 @@ impl<T> EditResponse<T> {
     /// its children.
     pub fn lifted(response: Response, events: EditEvents<T>, shown: Option<Mixed<Arc<T>>>) -> Self {
         EditResponse {
-            // P3(panels-w2): pn.F9
-            empty_backspace: Default::default(),
+            empty_backspace: false,
             response,
             events,
             submitted: false,
@@ -762,7 +760,6 @@ impl<T: Clone> EditResponse<T> {
             Mixed::Mixed => Mixed::Mixed,
         });
         EditResponse {
-            // P3(panels-w2): pn.F9
             empty_backspace: self.empty_backspace,
             response: self.response,
             events: self.events.map(&f),

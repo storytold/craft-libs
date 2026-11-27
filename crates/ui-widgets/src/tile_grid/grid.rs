@@ -9,14 +9,16 @@
 pub(crate) mod stories;
 
 use super::headers::Outline;
-use super::layout::{Around, ArrangeSpacing, GridLayout, Recipe, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, slot_at};
+use super::layout::{
+    Around, ArrangeSpacing, GridLayout, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates, normalize_columns, slot_at,
+};
 use super::tile::AroundPicture;
 use super::{CaptionPlace, CardText, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
-    ContainerProps, Cx, DragPayload, DropKind, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props as _, Role, RowHeight, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep, ToggleColumn,
-    section_part,
+    ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowHeight, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep,
+    ToggleColumn, section_part,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowTest, ThumbSize, ToggleState};
@@ -26,8 +28,8 @@ use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx};
 use craft_behavior::{
-    ColumnKey, ColumnWidth, EditEvent, HitLevel, HitPriority, Intent, ItemLayout as _, ItemSource, Metrics, Mixed, NavShape, PartKey, PointerButton,
-    PressPhase, Roving, Selection, Sense,
+    ColumnKey, ColumnWidth, DisplayOrder as _, DropOperation, EditEvent, HitLevel, HitPriority, Intent, ItemLayout as _, ItemSource, Metrics, Mixed,
+    NavShape, PartKey, PointerButton, PressPhase, Roving, Selection, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
@@ -88,9 +90,9 @@ pub enum ColumnRule {
     Zoom,
     /// Columns that fit at the zoomed card width share the width from the start edge.
     FillRow,
-    /// Exactly this many columns share the width.
+    /// Exactly this many columns share the width; zero asks for one.
     Exactly(usize),
-    /// Centre the largest pictures that fit the view, without scrolling.
+    /// Centre the largest pictures that fit the view; fixed headers and tails that exceed it scroll normally.
     FitToView {
         /// The most columns allowed.
         most_columns: usize,
@@ -277,10 +279,6 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Tiles keep their own aspect and fill rows, instead of equal cards.
     #[prop(flag)]
     justified: bool,
-    /// Equal cards grow to fill their row: the columns are those that fit at the zoomed card width, and the cards share
-    /// the width between them. The row starts at the start edge, and what the columns leave over lies after the last card.
-    #[prop(flag)]
-    fill_row: bool,
     /// How equal cards make their columns; justified tiles ignore this rule.
     #[prop]
     column_rule: ColumnRule,
@@ -376,8 +374,11 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     placed_tail: Vec<(usize, Rect)>,
     /// The insert gaps this pass shows, in the grid's layer space: the display position and the gap's rect.
     placed_gaps: Vec<(usize, Rect)>,
+    group_gaps: Vec<[Pos2; 2]>,
     /// The tail rows clicked this pass, in order.
     tail_clicked: Vec<K>,
+    /// The section editor placed by the collection in this pass.
+    renaming_group: Option<usize>,
     events: Vec<GridEvent<K>>,
 }
 
@@ -403,17 +404,62 @@ struct Placed {
     toggle: bool,
 }
 
+/// A separate payload keeps header drags outside tile selection, marquee and tile reorder targets.
+#[derive(Clone)]
+struct GroupDrag<K> {
+    list: egui::Id,
+    key: K,
+}
+
+struct GroupDrop<K> {
+    list: egui::Id,
+    keys: Vec<K>,
+    gaps: Vec<[Pos2; 2]>,
+}
+
+impl<K: PartialEq> DropTarget<GroupDrag<K>> for GroupDrop<K> {
+    type Drop = (usize, usize, usize);
+
+    fn accept(&self, payload: &GroupDrag<K>, at: Pos2, op: DropOperation) -> Option<Self::Drop> {
+        if payload.list != self.list || op != DropOperation::Move {
+            return None;
+        }
+        let from = self.keys.iter().position(|key| *key == payload.key)?;
+        let insert =
+            self.gaps.iter().enumerate().min_by(|(_, a), (_, b)| (a[0].y - at.y).abs().total_cmp(&(b[0].y - at.y).abs()))?.0;
+        let to = insert - usize::from(insert > from);
+        // Only a release that crosses a group boundary reports; a click and a drop back in place change nothing.
+        (to != from).then_some((from, to, insert))
+    }
+
+    fn mark(&self, &(_, _, gap): &Self::Drop) -> DropMark {
+        let [from, to] = self.gaps[gap];
+        DropMark::line(from, to)
+    }
+}
+
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// Projects full-outline reorder positions to tiles after removing moved keys; headers and tails are refused.
     pub fn tile_reorder(&self, source: &dyn ItemSource<K>, movement: &crate::contract::ReorderMove<K>) -> Option<crate::contract::ReorderMove<K>> {
-        let _ = (source, movement);
-        todo!("pn.F26")
+        let outline = Outline::new(source, &self.shown_groups(), self.tail, self.collapses(), self.group_heads);
+        let tile = |key: &K| {
+            source.index_of(key).is_some()
+                && !self.groups.iter().any(|group| group.key == *key)
+                && !self.tail.iter().any(|row| row.key == *key)
+        };
+        if movement.keys.is_empty() || !tile(&movement.key) || !movement.keys.iter().all(tile) {
+            return None;
+        }
+        // `to` counts the remaining outline, including for copy; remove every moved key before projecting its prefix.
+        let remaining = (0..outline.len()).filter(|&at| !movement.keys.contains(&outline.key(at)));
+        let to = remaining.take(movement.to).filter(|&at| tile(&outline.key(at))).count();
+        Some(crate::contract::ReorderMove::new(movement.key.clone(), movement.keys.clone(), to, movement.copy).in_group(movement.parent.clone()))
     }
 
     /// Queries the grid arrangement in the supplied room through the same style and column rule.
-    pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env) -> GridLayout {
-        let _ = (source, room, env);
-        todo!("pn.F33")
+
+    pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
+        self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
     }
 
     /// A grid named `label`, with multiple selection and equal square cards of the card thumbnail. Space picks the lead and
@@ -427,8 +473,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             selection: None,
             reveal: None,
             justified: false,
-            fill_row: false,
-            // P3(panels-w2): pn.F25, pn.F3, pn.F5
             column_rule: Default::default(),
             can_rename_groups: Default::default(),
             can_move_groups: Default::default(),
@@ -460,7 +504,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             placed: Vec::new(),
             placed_tail: Vec::new(),
             placed_gaps: Vec::new(),
+            group_gaps: Vec::new(),
             tail_clicked: Vec::new(),
+            renaming_group: None,
             events: Vec::new(),
         }
         .label(label)
@@ -564,59 +610,91 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         }
     }
 
-    /// The layout of this pass: `previous` when it was made from the same recipe, else a new arrangement. A card is
-    /// the picture plus what the tile adds around it in every tiling.
-    fn laid_out(&self, previous: Option<GridLayout>, source: &dyn ItemSource<K>, width: f32, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
+    /// A card is the picture plus what the tile adds around it in every tiling.
+    fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
+        let width = room.x.max(1.0);
         let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
-        let spacing = style.spacing(self.caption);
+        let mut spacing = style.spacing(self.caption);
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
-        if self.fill_row && !self.justified {
-            let (free, gap, card) = (width, spacing.gap, side + around.size().x);
-            let columns = ((free + gap) / (card + gap)).floor().max(1.0);
-            side = ((free - (columns - 1.0) * gap) / columns - around.size().x).max(1.0);
-        }
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
-        let recipe = self.items.rows_stamp.map(|stamp| Recipe {
-            stamp,
-            width,
-            tiles: source.len(),
-            side,
-            aspect,
-            justified: self.justified,
-            around,
-            group_header: spacing.group_header,
-            groups: groups.iter().map(|group| (group.start, group.count, group.open)).collect(),
-            tail: (self.tail.len(), tail_height),
-        });
-        if let (Some(previous), Some(recipe)) = (previous, &recipe)
-            && previous.is_made_from(recipe)
-        {
-            *self.laid.borrow_mut() = Some(previous.clone());
-            return previous;
+        let rule = if self.justified { ColumnRule::Zoom } else { self.column_rule };
+        let arranged = self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
+        let aspects = if arranged { aspects_of(source) } else { Vec::new() };
+        let mut columns = None;
+        let mut fitted = false;
+        match rule {
+            ColumnRule::Zoom => {}
+            ColumnRule::FillRow | ColumnRule::Exactly(_) => {
+                let count = match rule {
+                    ColumnRule::Exactly(count) => normalize_columns(count),
+                    _ => columns_in(width, side + around.width(), spacing.gap),
+                };
+                side = ((width - (count - 1) as f32 * spacing.gap) / count as f32 - around.width()).max(1.0);
+                spacing.inset = 0.0;
+                columns = Some(count);
+            }
+            ColumnRule::FitToView { most_columns } => {
+                spacing.inset = 0.0;
+                let (count, fit) = fit_candidates(aspects.len(), most_columns, |count| {
+                    let mut minimum = arrange(&aspects, &groups, width, Tiling::columns(1.0, aspect, count), spacing, around);
+                    minimum.add_tail(self.tail.len(), tail_height, width, spacing);
+                    let rows = minimum.rows.len();
+                    let fixed = minimum.height - rows as f32 / aspect;
+                    let across = (width - (count - 1) as f32 * spacing.gap) / count as f32 - around.width();
+                    let down = if room.y < fixed {
+                        0.0
+                    } else if rows == 0 {
+                        across
+                    } else {
+                        (room.y - fixed) * aspect / rows as f32
+                    };
+                    across.min(down)
+                });
+                if fit >= 1.0 && room.y.is_finite() {
+                    side = fit;
+                    columns = Some(count);
+                    fitted = true;
+                } else {
+                    // Fixed headers and tails can exceed the room; ordinary scrolling keeps them reachable.
+                    spacing = style.spacing(self.caption);
+                }
+            }
         }
-        let layout = if self.justified || !self.groups.is_empty() || !self.tail.is_empty() {
-            let tiling = if self.justified { Tiling::justified(side) } else { Tiling::cards(side, aspect) };
-            let mut arrangement = arrange(&aspects_of(source), &groups, width, tiling, spacing, around);
+        if self.justified || !self.groups.is_empty() || !self.tail.is_empty() || columns.is_some() {
+            let tiling = if self.justified {
+                Tiling::justified(side)
+            } else if let Some(columns) = columns {
+                Tiling::columns(side, aspect, columns)
+            } else {
+                Tiling::cards(side, aspect)
+            };
+            let mut arrangement = arrange(&aspects, &groups, width, tiling, spacing, around);
             arrangement.add_tail(self.tail.len(), tail_height, width, spacing);
+            if fitted {
+                let occupied = columns.unwrap_or(1) as f32 * (side + around.width())
+                    + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
+                let by = vec2((width - occupied).max(0.0) / 2.0, (room.y - arrangement.height).max(0.0) / 2.0);
+                for picture in &mut arrangement.tiles {
+                    if *picture != Rect::NOTHING {
+                        *picture = picture.translate(by);
+                    }
+                }
+                for row in &mut arrangement.rows {
+                    row.top += by.y;
+                }
+                for rect in arrangement.headers.iter_mut().chain(&mut arrangement.tails) {
+                    *rect = rect.translate(vec2(0.0, by.y));
+                }
+                arrangement.height += by.y;
+            }
             GridLayout::arranged(arrangement, width, around)
         } else {
-            if self.fill_row {
-                // The columns fill the whole width, and the row starts at the start edge.
-                GridLayout::equal(source, width, 0.0, style.card(side, aspect, around), spacing.gap)
-            } else {
-                GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
-            }
-        };
-        let layout = match recipe {
-            Some(recipe) => layout.made_from(recipe),
-            None => layout,
-        };
-        *self.laid.borrow_mut() = Some(layout.clone());
-        layout
+            GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
+        }
     }
 
     /// The side of a card's picture: the largest tile's (`item`, as the items step measured it) less what a tile adds
@@ -741,6 +819,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         self.placed.clear();
         self.placed_tail.clear();
         self.placed_gaps.clear();
+        self.group_gaps.clear();
         self.place_gaps(area, cx);
         let Some(arrangement) = self.laid.borrow().as_ref().and_then(|layout| layout.arrangement().cloned()) else { return };
         let (view, offset, rtl) = (cx.content_rect, cx.offset(), cx.flow.is_rtl());
@@ -748,6 +827,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         // A rule has nothing to pin.
         let pinned = if rule { None } else { arrangement.pinned(offset.y as f32) };
         let shift = view.min.to_vec2() - vec2(offset.x as f32, offset.y as f32);
+        if self.can_move_groups && !rule {
+            self.group_gaps.extend(arrangement.headers.iter().map(|header| {
+                let y = header.top() + shift.y;
+                [pos2(view.left(), y), pos2(view.right(), y)]
+            }));
+            let bottom = arrangement.tails.first().map_or(arrangement.height, Rect::top) + shift.y;
+            self.group_gaps.push([pos2(view.left(), bottom), pos2(view.right(), bottom)]);
+        }
         let clip = area;
         for (group, header) in arrangement.headers.iter().enumerate() {
             let (rect, held) = match pinned {
@@ -769,8 +856,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 .header_row(declared, RowState::default())
                 .disclosure_at(&cx.style.header, rect, rtl, &|run| cx.layout_at(run, f32::INFINITY).size().x);
             self.placed.push(Placed { group, rect, pinned: held, toggle: column.is_some() });
+            if self.renaming_group == Some(group) {
+                cx.part(section_part(&declared.key), rect);
+                continue;
+            }
             let priority = HitPriority::new(HitLevel::Edge, 0);
-            let sense = Sense::CLICK | Sense::TAKE_FOCUS;
+            let sense = Sense::CLICK | Sense::TAKE_FOCUS | if self.can_move_groups { Sense::DRAG } else { Sense::empty() };
             cx.part(section_part(&declared.key), rect).sense(sense).priority(priority).over().pointer_only(HEADER_KEYS);
             if let Some(column) = column {
                 cx.part(TOGGLE.at(group as u64), column).sense(Sense::CLICK).priority(priority).over().pointer_only(HEADER_KEYS);
@@ -788,6 +879,28 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.can_move_groups && self.group_heads == GroupHeads::Titled {
+            for placed in &self.placed {
+                let group = &self.groups[placed.group];
+                if cx.part_if_declared(section_part(&group.key)).is_some_and(|part| {
+                    matches!(part.press.phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
+                }) {
+                    // DragStart starts the drag once; a rerun receives only its own input.
+                    cx.start_drag(GroupDrag { list: cx.core.id, key: group.key.clone() }, DragPreview::Named(group.title.clone().into()));
+                }
+            }
+            let target = (!self.group_gaps.is_empty()).then(|| GroupDrop {
+                list: cx.core.id,
+                keys: self.groups.iter().map(|group| group.key.clone()).collect(),
+                gaps: self.group_gaps.clone(),
+            });
+            if let Some(target) = target
+                && let Some((group, to, _)) = cx.drop_target::<GroupDrag<K>, _>(&target)
+            {
+                // A drop is taken once; Escape cancels before targets run.
+                self.events.push(GridEvent::GroupMoved { group, to });
+            }
+        }
         for rating in 0..=MAX_RATING {
             let mut pressed = 0;
             match self.rating_keys {
@@ -812,7 +925,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 }
             }
         }
-        if matches!(self.zoom, GridZoom::Bound(..)) {
+        if self.zooms() {
             // A chord is input: a second pass of the frame takes none, so it neither steps again nor names a point.
             let reset = (self.rating_keys != RatingKeys::CommandDigits).then_some((Key::Num0, ZoomStep::Reset));
             let label = cx.core.label_arc();
@@ -839,6 +952,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             if let Some(result) = cx.part_if_declared(part)
                 && let PressPhase::Release { start, click: true, .. } = result.press.phase
             {
+                if start.button == PointerButton::Primary && start.clicks == 2 && self.can_rename_section(&declared.key) {
+                    crate::contract::request_rename(&cx.core.ctx, cx.core.id, &declared.key);
+                    continue;
+                }
                 let mods = crate::runtime::pointer::frame(&cx.core.ctx).pick_mods;
                 self.events.push(match start.button {
                     PointerButton::Secondary => {
@@ -917,6 +1034,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         let lead = self.lead_slot(cx);
         for placed in &self.placed {
             let Some(group) = self.groups.get(placed.group) else { continue };
+            if self.renaming_group == Some(placed.group) {
+                continue;
+            }
             let rect = placed.rect;
             if self.group_heads == GroupHeads::Rule {
                 if placed.group > 0 {
@@ -997,6 +1117,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 CollectionEvent::Activate(key) => group_of(key),
                 CollectionEvent::ContextMenu(request) => group_of(&request.key),
                 CollectionEvent::Open(change) => group_of(&change.key),
+                CollectionEvent::Rename(edit) => match edit {
+                    EditEvent::Begin { before: Mixed::Same(rename), .. } => group_of(&rename.key),
+                    _ => edit.landed().and_then(|rename| group_of(&rename.key)),
+                },
                 _ => None,
             };
             if let Some(group) = header {
@@ -1004,6 +1128,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                     CollectionEvent::Activate(_) => events.push(GridEvent::GroupPicked { group, mods }),
                     CollectionEvent::ContextMenu(request) => events.push(GridEvent::GroupMenu { group, at: request.at }),
                     CollectionEvent::Open(change) => events.push(GridEvent::GroupOpen { group, open: change.open }),
+                    CollectionEvent::Rename(EditEvent::Commit { before: Mixed::Same(before), after, .. }) => {
+                        let title = after.name.trim();
+                        if !title.is_empty() && title != before.name {
+                            events.push(GridEvent::GroupRenamed { group, title: title.to_owned() });
+                        }
+                    }
                     _ => {}
                 }
                 continue;
@@ -1062,16 +1192,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     /// A bound zoom takes the wheel's zoom share; a fixed one is the host's.
     fn zooms(&self) -> bool {
-        matches!(self.zoom, GridZoom::Bound(..))
+        matches!(self.zoom, GridZoom::Bound(..)) && (self.justified || !matches!(self.column_rule, ColumnRule::FitToView { .. }))
     }
 
     /// While the zoom is bound: the point of this pass's wheel or pinch zoom, else the pointer a zoom chord was taken
     /// at in this pass's `update`; `None` keeps the first row in view.
     fn zoom_anchor(&self, wheel: Option<Pos2>) -> Option<Pos2> {
-        match self.zoom {
-            GridZoom::Bound(..) => wheel.or(self.chord_at),
-            GridZoom::Fixed(_) => None,
-        }
+        if self.zooms() { wheel.or(self.chord_at) } else { None }
     }
 
     /// The tiles with a header row before each group, then the tail rows: the rows the item step walks and the layout
@@ -1083,7 +1210,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> GridLayout {
-        self.laid_out(None, source, width, None, cx)
+        let layout = self.laid_out(source, vec2(width, f32::INFINITY), None, cx);
+        *self.laid.borrow_mut() = Some(layout.clone());
+        layout
     }
 
     fn measures_items(&self) -> bool {
@@ -1099,7 +1228,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         hasher.finish()
     }
 
-    /// The last layout again while the width, the rows stamp and everything the arrangement reads are the same.
+    /// The width of the requested card columns, their gaps and the content inset.
     fn ideal_width(&self, item: Option<Vec2>, _rows: usize, cx: &StyleCx<'_>) -> f32 {
         let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
@@ -1115,13 +1244,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     fn item_layout_in_room(
         &self,
-        previous: Option<GridLayout>,
+        _previous: Option<GridLayout>,
         source: &dyn ItemSource<K>,
         room: Vec2,
         item: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> GridLayout {
-        self.laid_out(previous, source, room.x, item, cx) // P3(panels-w2): pn.F33
+        let layout = self.laid_out(source, room, item, cx);
+        *self.laid.borrow_mut() = Some(layout.clone());
+        layout
     }
 
     /// Every tile gets the grid's caption place, detail line and actions' place, the card look, and its row's rename
@@ -1135,6 +1266,24 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     fn can_rename(&self, key: &K) -> bool {
         self.can_rename.as_ref().is_none_or(|test| test.passes(key))
+    }
+
+    fn can_rename_section(&self, key: &K) -> bool {
+        self.can_rename_groups
+            && self.group_heads == GroupHeads::Titled
+            && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
+    }
+
+    fn rename_draft(&self, key: &K) -> Option<String> {
+        self.groups.iter().find(|group| group.key == *key).map(|group| group.title.clone())
+    }
+
+    fn renaming_section(&mut self, key: &K) {
+        self.renaming_group = self.groups.iter().position(|group| group.key == *key);
+    }
+
+    fn drag_scroll_pointer(&self, cx: &Cx<'_, Self>) -> Option<Pos2> {
+        cx.dragging::<GroupDrag<K>>().filter(|(drag, _)| drag.list == cx.core.id).map(|(_, point)| point)
     }
 
     fn can_drag(&self, key: &K) -> bool {

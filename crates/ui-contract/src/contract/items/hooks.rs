@@ -61,7 +61,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             .reorderable(props.reorder.map(|rule| rule.keys))
             .reorder_axis(props.overflow)
             .pages(props.pages)
-            .rename(props.rename)
+            .rename(props.rename || self.lead.key.as_ref().is_some_and(|key| comp.can_rename_section(key)))
             .type_ahead(props.type_ahead)
             .digits(props.digit_keys)
             .space(true)
@@ -110,6 +110,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         {
             self.source = Source::Filtered(view);
         }
+        if let Some(key) = self.renaming.key.as_ref()
+            && self.source.index_of(key).is_some_and(|at| self.source.is_section(at))
+        {
+            comp.renaming_section(key);
+        }
         self.previous = stage.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0.take();
         let bound = comp.column_layout().map(|bind| match bind.get() {
             Some(Mixed::Same(layout)) => layout,
@@ -120,6 +125,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.header.read(stage, id, comp.items(), bound, hosted);
         self.drags = stage.session::<Drags<C::Key>>(sub(id, "drags")).clone();
         self.lead = stage.session::<Lead<C::Key>>(sub(id, "lead")).clone();
+        // PLAN: plan error: the bound keyboard-lead input on Collection is not present (panels-w12)
         // A collection in a layer starts from `lead_on_open` at every opening of the layer, not only the first.
         if overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer)) {
             self.lead = Lead::default();
@@ -301,6 +307,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.drag_select(comp, cx, &layout, seen);
             }
             self.drag_step(comp, cx, &layout, (rect, offset, rtl), &props);
+            if let Some(point) = comp.drag_scroll_pointer(cx) {
+                self.edge_scroll(cx, &layout, rect.height(), Self::logical(&layout, rect, rtl, point).y);
+            }
             self.marquee_step(comp, cx, &layout, (rect, offset, rtl), &props);
         }
         if props.hover_lead != HoverLead::Off {
@@ -329,7 +338,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.toggle_by_access(cx, &layout, at);
         self.node_by_access(comp, cx, &props, &layout, at);
         self.reorder_and_rename(comp, cx, &props, lead_at);
-        self.requested_rename(comp, cx, &props, &layout);
+        self.requested_rename(comp, cx, &layout);
         self.requested_reveal(comp, &layout);
         self.type_ahead(comp, cx, &layout, lead_at);
         self.rest_lead(cx, &layout, seen);
@@ -452,6 +461,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let mut members = Vec::new();
             for (place, at) in order.into_iter().enumerate() {
                 if self.source.section_stop(at) {
+                    let key = self.source.key(at);
+                    if self.renaming.key.as_ref() == Some(&key) {
+                        comp.renaming_section(&key);
+                        let label = cx
+                            .part_if_declared(section_part(&key))
+                            .map_or_else(|| self.screen(&layout, rect, at, offset, rtl), |part| part.rect);
+                        self.rename_row(comp, ui, (&ctx, id, rtl), (at, &key), label);
+                    }
                     continue;
                 }
                 let key = self.source.key(at);
@@ -960,7 +977,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     ) {
         let len = self.source.len();
         let mut draft = std::mem::take(&mut self.renaming.draft);
-        let name = self.source.text(at).map(|text| text.into_owned()).unwrap_or_default();
+        let name = self.rename_name(comp, at).unwrap_or_default();
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
@@ -1023,7 +1040,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // Tab continues the rename on the next renamable row; past the last one focus returns to the collection.
-                let renamable = |row: &usize| !self.source.section_stop(*row) && comp.can_rename(&self.source.key(*row));
+                let renamable = |row: &usize| self.can_rename_at(comp, *row);
                 let next = if forward { (at + 1..len).find(renamable) } else { (0..at).rev().find(renamable) };
                 self.refocus = next.is_none();
                 if let Some(next) = next {
@@ -1176,7 +1193,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         };
         let previous = self.layout.take().or_else(|| self.previous.take()).map(|held| Arc::try_unwrap(held).unwrap_or_else(|held| (*held).clone()));
-        // P3(panels-w2): pn.F33
         let mut layout = comp.item_layout_in_room(previous, &*self.source, Vec2::new(width, room.y), item, scx);
         // An auto-width layout sets its items side by side: where its width comes from its rows, it takes their run at
         // their ideal widths, not the widest one (a tab strip in a bar's unbounded row).
@@ -1185,7 +1201,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             .filter(|run| *run > width);
         let (width, asked) = match run {
             Some(run) => {
-                // P3(panels-w2): pn.F33
                 layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(run, room.y), item, scx);
                 (run, asked.map(|asked| asked.max(run)))
             }

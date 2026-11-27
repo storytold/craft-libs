@@ -190,6 +190,21 @@ fn text_field_tab_reports(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.inner.map(StoryOutput::from).unwrap_or_default()
 }
 
+/// The readout counts Backspace presses after the text has been deleted.
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_reports_empty_backspace(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((text, text_at), (reports, _)) = data.pair_at(("text", "ab".to_owned()), ("empty Backspace", 0usize));
+    let shown = Stack::new().show(ui, |ui, _| {
+        let field = TextField::new("Text", text_at.bind(&mut *text)).reports_empty_backspace().show(ui);
+        if field.empty_backspace {
+            *reports += 1;
+        }
+        Text::new(format!("Empty Backspace: {reports}")).shade(Shade::Muted).show(ui);
+        field
+    });
+    shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
 /// Completes spreadsheet functions: each candidate marked "ƒ", with what it does under the list.
 struct Functions;
 
