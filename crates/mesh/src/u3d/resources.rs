@@ -1,0 +1,399 @@
+//! U3D shading groups, lit-texture shaders, materials and encoded images (§§9.7.5, 9.8).
+use super::{Budget, bits::Reader, large, malformed, mesh::Appearance, push, reserve, unsupported};
+use crate::{AlphaMode, Image, Limits, Material, Result, Scene, TextureRef, UvTransform, Wrap};
+use std::collections::HashMap;
+
+struct Layer {
+    name: String,
+    uv_set: u32,
+    intensity: f32,
+    blend: u8,
+    mode: u8,
+    transform: [f32; 16],
+    repeat: u8,
+}
+struct Shader {
+    name: String,
+    material: String,
+    flags: u32,
+    alpha_reference: f32,
+    alpha_function: u32,
+    blend: u32,
+    layers: Vec<Layer>,
+}
+struct Texture {
+    image: Image,
+    expected: Option<usize>,
+    channels: u8,
+    urls: Vec<String>,
+}
+struct Group {
+    chain_index: u32,
+    shaders: Vec<Option<String>>,
+}
+#[derive(Default)]
+pub(super) struct Resources {
+    materials: HashMap<String, Material>,
+    shaders: Vec<Shader>,
+    shader_ids: HashMap<String, usize>,
+    textures: Vec<Texture>,
+    texture_ids: HashMap<String, usize>,
+    groups: [HashMap<String, Group>; 2],
+    declared_image_bytes: usize,
+    warnings: Vec<String>,
+}
+
+fn insert<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: K, value: V, budget: &mut Budget) -> Result<()> {
+    budget.bytes(128)?;
+    map.try_reserve(1).map_err(|_| large("resource map allocation"))?;
+    if map.insert(key, value).is_some() {
+        return Err(malformed("duplicate resource name"));
+    }
+    Ok(())
+}
+impl Resources {
+    fn warn(&mut self, message: &str, budget: &mut Budget) -> Result<()> {
+        if !self.warnings.iter().any(|w| w == message) {
+            budget.bytes(message.len())?;
+            push(&mut self.warnings, message.to_owned(), budget)?;
+        }
+        Ok(())
+    }
+    pub fn consume(&mut self, kind: u32, name: String, r: &mut Reader<'_, '_>, limits: &Limits, palette: Option<u32>) -> Result<()> {
+        match kind {
+            0xffff_ff45 => self.group(name, r, limits, palette),
+            0xffff_ff53 => self.shader(name, r, limits),
+            0xffff_ff54 => self.material(name, r, limits),
+            0xffff_ff55 => self.texture(name, r, limits),
+            0xffff_ff5c => self.continuation(&name, r),
+            _ => Err(unsupported("resource block")),
+        }
+    }
+    fn group(&mut self, name: String, r: &mut Reader<'_, '_>, limits: &Limits, palette: Option<u32>) -> Result<()> {
+        let palette = palette.filter(|p| *p < 2).ok_or_else(|| malformed("shading modifier outside a geometry/node chain"))?;
+        let chain_index = r.u32()?;
+        if chain_index == 0 {
+            return Err(malformed("shading modifier chain index"));
+        }
+        let flags = r.u32()?;
+        if flags & !15 != 0 {
+            return Err(unsupported("shading modifier attributes"));
+        }
+        let count = r.u32()? as usize;
+        if count > limits.max_parts {
+            return Err(large("shader list count"));
+        }
+        let mut shaders = Vec::new();
+        for _ in 0..count {
+            let count = r.u32()? as usize;
+            if count > limits.max_materials {
+                return Err(large("shader count"));
+            }
+            let mut first = None;
+            for i in 0..count {
+                let shader = r.string()?;
+                if i == 0 {
+                    first = Some(shader);
+                }
+            }
+            if count > 1 {
+                self.warn("U3D multiple shader passes are represented by the first shader only", r.budget)?;
+            }
+            push(&mut shaders, first, r.budget)?;
+        }
+        if flags & 1 != 0 {
+            let groups = self.groups.get_mut(palette as usize).ok_or_else(|| malformed("shading palette"))?;
+            if let Some(previous) = groups.get(&name) {
+                if chain_index <= previous.chain_index {
+                    return Err(malformed("shading modifiers out of chain order"));
+                }
+                groups.insert(name, Group { chain_index, shaders });
+            } else {
+                insert(groups, name, Group { chain_index, shaders }, r.budget)?;
+            }
+        }
+        Ok(())
+    }
+    fn material(&mut self, name: String, r: &mut Reader<'_, '_>, limits: &Limits) -> Result<()> {
+        if self.materials.len() >= limits.max_materials {
+            return Err(large("material count"));
+        }
+        let flags = r.u32()?;
+        if flags & !63 != 0 {
+            return Err(unsupported("material attributes"));
+        }
+        let ambient = r.vector::<3>()?;
+        let diffuse = r.vector::<3>()?;
+        let specular = r.vector::<3>()?;
+        let emissive = r.vector::<3>()?;
+        let reflectivity = r.f32()?;
+        let opacity = r.f32()?;
+        let rgb = if flags & 2 != 0 { diffuse } else { [0.0; 3] };
+        let alpha = if flags & 32 != 0 { opacity } else { 1.0 };
+        r.budget.bytes(name.len() + 2048)?;
+        let mut material = Material::plain(name.clone(), [rgb[0], rgb[1], rgb[2], alpha]);
+        if flags & 8 != 0 {
+            material.emissive = emissive;
+        }
+        if alpha < 1.0 {
+            material.alpha_mode = AlphaMode::Blend;
+        }
+        // The shared model is metallic/roughness, not U3D's ambient/diffuse/specular model.
+        // Preserve the authored terms instead of claiming a lossless BRDF conversion.
+        material.extras =
+            Some(serde_json::json!({"u3d": {"attributes": flags,"ambient": ambient,"specular": specular,"reflectivity": reflectivity}}));
+        if flags & (1 | 4 | 16) != 0 {
+            self.warn("U3D ambient/specular/reflectivity terms are retained in material metadata, not converted to a PBR BRDF", r.budget)?;
+        }
+        insert(&mut self.materials, name, material, r.budget)
+    }
+    fn shader(&mut self, name: String, r: &mut Reader<'_, '_>, limits: &Limits) -> Result<()> {
+        if self.shaders.len() >= limits.max_materials {
+            return Err(large("shader count"));
+        }
+        let flags = r.u32()?;
+        if flags & !7 != 0 {
+            return Err(unsupported("lit-texture shader attributes"));
+        }
+        let alpha_reference = r.f32()?;
+        let alpha_function = r.u32()?;
+        let blend = r.u32()?;
+        let passes = r.u32()?;
+        let channels = r.u32()?;
+        let alpha_channels = r.u32()?;
+        if channels & !255 != 0 || alpha_channels & !channels != 0 {
+            return Err(malformed("shader channel mask"));
+        }
+        let material = r.string()?;
+        let mut layers = Vec::new();
+        for uv_set in 0..8 {
+            if channels & (1 << uv_set) == 0 {
+                continue;
+            }
+            let texture = r.string()?;
+            let intensity = r.f32()?;
+            let texture_blend = r.u8()?;
+            let source = r.u8()?;
+            let _constant = r.f32()?;
+            let mode = r.u8()?;
+            let transform = r.vector::<16>()?;
+            let _wrap_transform = r.vector::<16>()?;
+            let repeat = r.u8()?;
+            if texture_blend > 3 || source > 1 || mode > 4 || repeat & !3 != 0 {
+                return Err(malformed("texture shader parameters"));
+            }
+            if source != 0 || texture_blend != 0 || mode != 0 || alpha_channels & (1 << uv_set) != 0 {
+                self.warn(
+                    "U3D texture blending, generated coordinates or per-layer alpha cannot be represented exactly by the shared material",
+                    r.budget,
+                )?;
+            }
+            if uv_transform(transform).is_none() {
+                self.warn("U3D texture transforms with shear or projection are not applied", r.budget)?;
+            }
+            push(&mut layers, Layer { name: texture, uv_set, intensity, blend: texture_blend, mode, transform, repeat }, r.budget)?;
+        }
+        if layers.len() > 1 {
+            self.warn("U3D additional texture layers are retained as images; only the first is mapped to the base-colour slot", r.budget)?;
+        }
+        if passes != 1 {
+            self.warn("U3D render-pass selection is not represented in the shared scene", r.budget)?;
+        }
+        r.budget.bytes(name.len())?;
+        insert(&mut self.shader_ids, name.clone(), self.shaders.len(), r.budget)?;
+        push(&mut self.shaders, Shader { name, material, flags, alpha_reference, alpha_function, blend, layers }, r.budget)
+    }
+    fn texture(&mut self, name: String, r: &mut Reader<'_, '_>, limits: &Limits) -> Result<()> {
+        if self.textures.len() >= limits.max_materials {
+            return Err(large("image count"));
+        }
+        let height = r.u32()? as usize;
+        let width = r.u32()? as usize;
+        if height == 0 || width == 0 {
+            return Err(malformed("zero texture dimension"));
+        }
+        if width.checked_mul(height).and_then(|n| n.checked_mul(4)).is_none_or(|n| n > limits.max_data_bytes) {
+            return Err(large("texture dimensions"));
+        }
+        let channels = r.u8()?;
+        if !matches!(channels, 1 | 14 | 15 | 16 | 17) {
+            return Err(malformed("texture image channels"));
+        }
+        if r.u32()? != 1 {
+            return Err(unsupported("textures composed from multiple continuation images"));
+        }
+        let compression = r.u8()?;
+        let mime = match compression {
+            1 | 3 => "image/jpeg",
+            2 => "image/png",
+            4 => "image/tiff",
+            _ => return Err(unsupported("image compression type")),
+        };
+        if r.u8()? != channels {
+            return Err(unsupported("partial-channel texture image"));
+        }
+        let flags = r.u16()?;
+        if flags & !1 != 0 {
+            return Err(unsupported("image continuation attributes"));
+        }
+        r.budget.bytes(name.len() + mime.len())?;
+        let mut image = Image { name: name.clone(), mime_type: Some(mime.to_owned()), ..Image::default() };
+        let mut urls = Vec::new();
+        let expected = if flags & 1 == 0 {
+            let count = r.u32()? as usize;
+            self.declared_image_bytes = self
+                .declared_image_bytes
+                .checked_add(count)
+                .filter(|n| *n <= limits.max_data_bytes)
+                .ok_or_else(|| large("total encoded image bytes"))?;
+            image.data = Some(Vec::new());
+            Some(count)
+        } else {
+            let count = r.u32()? as usize;
+            if count > limits.max_extras {
+                return Err(large("image URL count"));
+            }
+            for i in 0..count {
+                let uri = r.string()?;
+                if i == 0 {
+                    r.budget.bytes(uri.len())?;
+                    image.uri = Some(uri.clone());
+                }
+                push(&mut urls, uri, r.budget)?;
+            }
+            self.warn("U3D external images are listed but not loaded", r.budget)?;
+            None
+        };
+        insert(&mut self.texture_ids, name, self.textures.len(), r.budget)?;
+        push(&mut self.textures, Texture { image, expected, channels, urls }, r.budget)
+    }
+    fn continuation(&mut self, name: &str, r: &mut Reader<'_, '_>) -> Result<()> {
+        let index = *self.texture_ids.get(name).ok_or_else(|| malformed("texture continuation without a declaration"))?;
+        if r.u32()? != 0 {
+            return Err(malformed("texture continuation image index"));
+        }
+        let image = self.textures.get_mut(index).ok_or_else(|| malformed("texture index"))?;
+        let expected = image.expected.ok_or_else(|| malformed("embedded continuation for an external image"))?;
+        let data = r.raw_rest()?;
+        let out = image.image.data.as_mut().ok_or_else(|| malformed("missing texture byte buffer"))?;
+        if data.len() > expected.saturating_sub(out.len()) {
+            return Err(malformed("texture continuation exceeds declared byte count"));
+        }
+        reserve(out, data.len(), r.budget)?;
+        out.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn warn_defaults(&mut self, budget: &mut Budget) -> Result<()> {
+        let mut missing_material = false;
+        for shader in &self.shaders {
+            budget.work(1)?;
+            missing_material |= !shader.material.is_empty() && !self.materials.contains_key(&shader.material);
+        }
+        let mut missing_shader = false;
+        for name in self.groups.iter().flat_map(|groups| groups.values()).flat_map(|group| &group.shaders).flatten() {
+            budget.work(1)?;
+            missing_shader |= !name.is_empty() && !self.shader_ids.contains_key(name);
+        }
+        if missing_material {
+            self.warn("U3D undefined material references use the default material", budget)?;
+        }
+        if missing_shader {
+            self.warn("U3D undefined shader references use default shading", budget)?;
+        }
+        Ok(())
+    }
+
+    pub fn resolve(&mut self, scene: &mut Scene, limits: &Limits, budget: &mut Budget) -> Result<()> {
+        self.warn_defaults(budget)?;
+        if self.textures.iter().any(|t| t.channels == 1) {
+            self.warn("U3D alpha-only textures are retained as images, not mapped to base colour", budget)?;
+        }
+        for texture in &mut self.textures {
+            if texture.expected.is_some_and(|n| texture.image.data.as_ref().map_or(0, Vec::len) != n) {
+                return Err(malformed("incomplete texture continuation"));
+            }
+            for uri in texture.urls.drain(..) {
+                push(&mut scene.external, uri, budget)?;
+            }
+            push(&mut scene.images, std::mem::take(&mut texture.image), budget)?;
+        }
+        for shader in &self.shaders {
+            budget.bytes(4096 + shader.name.len() + self.materials.get(&shader.material).map_or(0, |m| m.name.len()))?;
+            let mut material = self.materials.get(&shader.material).cloned().unwrap_or_else(|| Material::plain("U3D default", [0.8, 0.8, 0.8, 1.0]));
+            material.name = shader.name.clone();
+            material.unlit = shader.flags & 1 == 0;
+            // U3D culling belongs to model nodes; preserve their masks separately.
+            material.double_sided = true;
+            if shader.flags & 2 != 0 {
+                if shader.alpha_function == 0x616 {
+                    material.alpha_mode = AlphaMode::Mask(shader.alpha_reference);
+                } else {
+                    budget.bytes(100)?;
+                    push(&mut scene.warnings, "U3D alpha comparison is retained in metadata, not applied".into(), budget)?;
+                }
+            }
+            if let Some(layer) = shader.layers.first() {
+                let image = *self.texture_ids.get(&layer.name).ok_or_else(|| malformed("shader references an undefined texture"))?;
+                let transform = uv_transform(layer.transform);
+                if layer.mode == 0 && self.textures.get(image).is_some_and(|t| t.channels != 1) {
+                    material.base_color_texture = Some(TextureRef {
+                        image,
+                        uv_set: layer.uv_set,
+                        wrap: [
+                            if layer.repeat & 1 != 0 { Wrap::Repeat } else { Wrap::Clamp },
+                            if layer.repeat & 2 != 0 { Wrap::Repeat } else { Wrap::Clamp },
+                        ],
+                        transform,
+                    });
+                    if layer.blend == 0 {
+                        for c in material.base_color.iter_mut().take(3) {
+                            *c *= layer.intensity;
+                        }
+                    }
+                }
+            }
+            if material.base_color.iter().any(|v| !v.is_finite()) {
+                return Err(malformed("texture intensity overflows the material colour"));
+            }
+            let old = material.extras.take();
+            material.extras = Some(
+                serde_json::json!({"u3d_material":old,"u3d_shader":{"attributes":shader.flags,"alpha_function":shader.alpha_function,"colour_blend":shader.blend,"first_texture_transform":shader.layers.first().map(|layer|layer.transform)}}),
+            );
+            if scene.materials.len() >= limits.max_materials {
+                return Err(large("resolved material count"));
+            }
+            push(&mut scene.materials, material, budget)?;
+        }
+        for warning in self.warnings.drain(..) {
+            push(&mut scene.warnings, warning, budget)?;
+        }
+        Ok(())
+    }
+    pub fn palette(&self, name: &str, palette: u32, count: usize, budget: &mut Budget) -> Result<Option<Vec<Appearance>>> {
+        let Some(group) = self.groups.get(palette as usize).and_then(|g| g.get(name)) else { return Ok(None) };
+        let mut out = Vec::new();
+        for i in 0..count {
+            let id = group.shaders.get(i).and_then(Option::as_ref).and_then(|s| self.shader_ids.get(s)).copied();
+            let vertex_colours = id.and_then(|i| self.shaders.get(i)).is_none_or(|s| s.flags & 4 != 0);
+            push(&mut out, Appearance { material: id, vertex_colours }, budget)?;
+        }
+        Ok(Some(out))
+    }
+}
+fn uv_transform(matrix: [f32; 16]) -> Option<UvTransform> {
+    let m = matrix.map(f64::from);
+    let sx = m[0].hypot(m[1]);
+    let rotation = if sx == 0.0 { (-m[4]).atan2(m[5]) } else { m[1].atan2(m[0]) };
+    let sy = if sx > 0.0 { (m[0] * m[5] - m[1] * m[4]) / sx } else { m[4].hypot(m[5]) };
+    let (sin, cos) = rotation.sin_cos();
+    let tolerance = sx.max(sy.abs()).max(f64::MIN_POSITIVE) * 1e-5;
+    let scale = [sx as f32, sy as f32];
+    let representable = (m[4] + sin * sy).abs() <= tolerance
+        && (m[5] - cos * sy).abs() <= tolerance
+        && m[3] == 0.0
+        && m[7] == 0.0
+        && m[15] == 1.0
+        && scale.iter().all(|v| v.is_finite());
+    representable.then_some(UvTransform { offset: [matrix[12], matrix[13]], rotation: rotation as f32, scale })
+}
