@@ -437,7 +437,7 @@ dpx = ["dep:craft-dpx"]
 
 draw = ["dep:craft-draw", "keymap", "color-ui", "settings"]
 
-drawingml = ["dep:craft-drawingml"]
+drawingml = ["dep:craft-drawingml", "craft-color-ui?/drawingml"]
 
 dwg = ["dep:craft-dwg"]
 
