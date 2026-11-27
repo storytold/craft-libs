@@ -43,26 +43,27 @@ pub struct PageSpec<'a> {
     pub keywords: &'a str,
     /// The host draws the whole page ([`PreferencesModel::custom_page`]).
     pub custom: bool,
+    /// Whether the page offers Reset Section.
+    pub resettable: bool,
 }
 
 impl<'a> PageSpec<'a> {
     /// Whether the page offers Reset Section (default true).
-    // P3(dialogs-w17): owed by dialogs-w17 (q222). Until it lands every page stays resettable, the behaviour before
-    // the option existed.
-    pub fn resettable(self, resettable: bool) -> Self {
-        let _ = resettable;
+    #[must_use]
+    pub fn resettable(mut self, resettable: bool) -> Self {
+        self.resettable = resettable;
         self
     }
 
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false }
+        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true }
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true }
+        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.

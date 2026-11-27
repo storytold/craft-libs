@@ -19,8 +19,7 @@ pub struct ThumbAspect(f32);
 impl ThumbAspect {
     /// Keeps a positive finite ratio, or uses a square for any other value.
     pub fn from_ratio(ratio: f32) -> Self {
-        let _ = ratio;
-        todo!("pn.F27")
+        if ratio.is_finite() && ratio > 0.0 { Self(ratio) } else { Self::SQUARE }
     }
 
     /// As wide as high.
