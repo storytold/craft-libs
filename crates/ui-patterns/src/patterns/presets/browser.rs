@@ -263,7 +263,7 @@ impl<'a> BrowserTools<'a> {
 }
 
 /// The mark column of a browser's list view.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 pub struct PresetMark {
     face: ToggleFace,
     name: Label,
@@ -281,22 +281,6 @@ impl PresetMark {
     pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
         self.tooltip = Some(text.into());
         self
-    }
-}
-
-impl MemoProps for PresetMark {
-    fn key(&self, key: &mut crate::contract::MemoKey) {
-        match &self.face {
-            ToggleFace::Icons { on, off, .. } => {
-                key.write_u32(0);
-                on.key(key);
-                off.key(key);
-            }
-            ToggleFace::Check => key.write_u32(1),
-            _ => key.changes_every_pass(),
-        }
-        self.name.key(key);
-        self.tooltip.key(key);
     }
 }
 

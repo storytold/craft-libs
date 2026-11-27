@@ -342,7 +342,7 @@ struct Shown<'s> {
 }
 
 fn open_link(ui: &Ui, url: &str) {
-    craft_ui::runtime::open::request_open(ui.ctx(), craft_ui::runtime::open::OpenRequest::Url { url: url.to_owned(), new_tab: true });
+    craft_ui::runtime::open::request_open(ui.ctx(), craft_ui::runtime::open::OpenRequest::url(url, true));
 }
 
 impl Shown<'_> {

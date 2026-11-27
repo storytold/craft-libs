@@ -88,7 +88,7 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[prop]
     header_commands: Vec<crate::runtime::commands::CommandRef>,
     /// Scale factor for row thumbnails.
-    #[prop]
+    #[prop(quantity = "scale factor")]
     thumb_zoom: f32,
 }
 

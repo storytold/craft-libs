@@ -16,6 +16,9 @@ mod intents;
 mod nodes;
 mod route;
 
+/// The access node for an item row, indexed by the hash of its key.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[doc(hidden)]
 pub use claims::capture;
 #[doc(hidden)]

@@ -89,7 +89,7 @@ impl<'a> EventsPanel<'a> {
                 if let Some(key) = &key {
                     button = button.automation_key(format!("{key}.clearAll"));
                 }
-                if button.show(ui).clicked() {
+                if crate::contract::clicked(&button.show(ui)) {
                     cleared.set(true);
                 }
             });

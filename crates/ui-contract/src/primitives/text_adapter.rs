@@ -453,10 +453,8 @@ fn held_mods(ctx: &Context) -> Mods {
     ctx.input(|input| Mods::from_egui(&input.modifiers, os))
 }
 
-/// Runs the text widget for one pass.
-pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
-    let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
-    let focused_before = input.focused;
+fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
+    let ctx = input.ctx;
     if input.keeps_selection {
         if state.held_selection.is_none() {
             state.held_selection = selection(ctx, widget);
@@ -469,6 +467,13 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         // The menu closed a pass ago and the focus went elsewhere: nothing comes back to the held selection.
         state.held_selection = None;
     }
+}
+
+/// Runs the text widget for one pass.
+pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut {
+    let (ctx, widget) = (input.ctx, text_id(input.id, input.key));
+    let focused_before = input.focused;
+    restore_held_selection(state, &input, widget);
     // An idle part shows its resting text, if it has one; focus (or the edit menu holding it) and any draft show the
     // value's own text. A pass that edits an idle part's text (the host replacing its selection, or putting a draft in)
     // edits the value's own text, not the resting text drawn in its place.

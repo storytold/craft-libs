@@ -69,7 +69,11 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
+    #[prop(into)]
     browse_key: Option<Arc<str>>,
 }
 
@@ -81,18 +85,6 @@ impl<'a> PathRow<'a> {
     /// A row over the path `value`, its field named `name`.
     pub fn new(name: impl Into<Label>, value: Bind<'a, String>) -> Self {
         PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None, automation_key: None, browse_key: None }
-    }
-
-    /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
-    }
-
-    /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
-    pub fn browse_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.browse_key = Some(key.into());
-        self
     }
 
     /// Shows the row.

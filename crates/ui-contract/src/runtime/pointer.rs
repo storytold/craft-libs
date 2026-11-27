@@ -230,6 +230,7 @@ type BodyRecord = HashMap<Layer, (Id, Layer)>;
 pub(crate) struct Shapes {
     this: LayerRecord,
     last: LayerRecord,
+    passive_layers: std::collections::HashSet<Layer>,
     this_bodies: BodyRecord,
     last_bodies: BodyRecord,
     /// The egui widgets components made for their own text (a field's text, a selection part) in the running pass and
@@ -394,6 +395,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     PerViewport::<Stamped<Arc<PassPointer>>>::with_pass(ctx, viewport, pass_nr, |_, _| {}, |record| *record = Arc::new(pass_pointer));
     PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
         shapes.last = std::mem::take(&mut shapes.this);
+        shapes.passive_layers.clear();
         shapes.last_bodies = std::mem::take(&mut shapes.this_bodies);
         shapes.last_texts = std::mem::take(&mut shapes.this_texts);
         shapes.this_made.clear();
@@ -677,6 +679,13 @@ pub(crate) fn take_multi_tap(ctx: &Context, id: Id, accepts: impl FnOnce(Pos2) -
     Some(tap)
 }
 
+/// Marks a layer whose descendants do not register pointer targets in this pass.
+pub(crate) fn passive_layer(ctx: &Context, layer: Layer) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.passive_layers.insert(layer);
+    });
+}
+
 /// Writes `shapes` of the arena rooted at `root`, shown through `clip` (layer space), into the running pass's shape
 /// record under `layer`, above every shape recorded before them in the pass. Stack positions are per arena, so each
 /// root's shapes stay apart.
@@ -699,6 +708,9 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
 /// stack positions a replay takes from the arena it joins (`sensing`), not from the recorded run.
 pub(crate) fn add_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: Vec<Shape<Id>>) {
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        if record.passive_layers.contains(&layer) {
+            return;
+        }
         let order = record.next;
         record.next += 1;
         record.this_made.insert(root);
@@ -868,9 +880,9 @@ fn owned_part_bounds(ctx: &Context, owner: impl Fn(Id) -> bool, part: craft_beha
             .last
             .values()
             .flat_map(|roots| roots.values())
-            .flat_map(|root| root.shapes.iter())
-            .find(|shape| owner(shape.owner) && shape.part == Some(part))
-            .map(|shape| shape.shape.bounds())
+            .flat_map(|root| root.shapes.iter().zip(&root.placed))
+            .find(|(shape, _)| owner(shape.owner) && shape.part == Some(part))
+            .map(|(shape, placed)| shape.shape.bounds().intersect(placed.clip))
     })
 }
 
@@ -1320,6 +1332,7 @@ pub fn press_winner_at(ctx: &Context, at: Pos2) -> Option<(Id, Option<PartRef>)>
 
 /// The open press a descendant of an owner holds: its part and where it started.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct HeldPress {
     /// The part the press holds.
     pub part: Option<PartRef>,

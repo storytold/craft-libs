@@ -444,6 +444,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("list");
         let entries = self.entries;
+        let owner_key = cx.resolved.automation_key.map(str::to_owned);
         let labels: Vec<Label> = entries.iter().map(|entry| cx.env.resolve(entry.label())).collect();
         let name = cx.label();
         let words = cx.words::<PickerWords>();
@@ -503,7 +504,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     &query,
                     |at| if kept(*at) { vec![labels[*at].clone(), Label::from(query.trim().to_owned())] } else { vec![labels[*at].clone()] },
                 )
-                .show_items(ui, &rows, &mut |at, _| rows.row(*at, held, dress, picture))
+                .show_items(ui, &rows, &mut |at, _| {
+                    let row = rows.row(*at, held, dress, picture);
+                    match (owner_key.as_deref(), entries[*at].key_text()) {
+                        (Some(owner), Some(key)) => row.automation_key(crate::runtime::access::part_key(owner, key)),
+                        _ => row,
+                    }
+                })
                 .events;
             if let Some(actions) = list_actions.as_mut() {
                 Divider::horizontal().show(ui);

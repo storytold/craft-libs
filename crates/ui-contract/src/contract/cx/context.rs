@@ -255,7 +255,7 @@ impl<C: Component> Cx<'_, C> {
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
-        crate::runtime::open::request_open(&self.core.ctx, crate::runtime::open::OpenRequest::Url { url: url.to_owned(), new_tab });
+        crate::runtime::open::request_open(&self.core.ctx, crate::runtime::open::OpenRequest::url(url, new_tab));
     }
 
     /// Makes this component a member of the roving group of the body it is shown in: its stop and its focusable parts

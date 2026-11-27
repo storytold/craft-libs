@@ -567,11 +567,8 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     });
     let registration = if options.unregistered {
         let declared = &options.declared;
-        if declared.overlay || !declared.exempt.is_empty() || declared.sample.is_some() || !options.probe.is_empty() {
-            return Err(syn::Error::new_spanned(
-                ident,
-                "`unregistered` registers nothing: `overlay`, `exempt`, `sample` and `probe` have no effect with it",
-            ));
+        if !declared.exempt.is_empty() || declared.sample.is_some() || !options.probe.is_empty() {
+            return Err(syn::Error::new_spanned(ident, "`unregistered` registers nothing: `exempt`, `sample` and `probe` have no effect with it"));
         }
         quote!()
     } else {

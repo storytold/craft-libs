@@ -213,7 +213,7 @@ fn edit_workspaces_stays_open_and_reports_rename_delete_and_restore() {
         EditWorkspacesAction::RestoreOriginal("painting".to_owned()),
         EditWorkspacesAction::Delete("review".to_owned()),
         EditWorkspacesAction::Delete("mine".to_owned()),
-        EditWorkspacesAction::Rename { id: "mine".to_owned(), name: "Mine 2".to_owned() },
+        EditWorkspacesAction::rename("mine", "Mine 2"),
     ];
     assert_eq!(*actions.borrow(), expected, "each action is reported once, with its workspace");
 }

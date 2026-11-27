@@ -102,7 +102,7 @@ fn gate(refuses: bool) -> CommandInput {
 
 /// A modal layer with an empty body.
 #[derive(craft_ui::contract::Component)]
-#[component(container, unregistered)]
+#[component(container, overlay, unregistered)]
 struct Modal {
     #[common]
     common: Common,

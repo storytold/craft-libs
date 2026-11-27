@@ -30,7 +30,7 @@ impl ToggleState {
 }
 
 /// How a toggle cell draws its state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum ToggleFace {
     /// An icon while on; the off icon shows under the pointer, or always with `always_visible`.

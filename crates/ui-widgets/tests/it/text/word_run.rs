@@ -119,9 +119,9 @@ fn shift_extends_one_range_across_runs_that_share_it() {
     let delta = fixture.by_label("Delta").expect("second run word");
     fixture.click(&bravo);
     fixture.hold(Modifiers::SHIFT).click(&delta).hold(Modifiers::NONE);
-    assert_eq!(*value.borrow(), Some(WordRange { anchor: 1, end: 3 }));
+    assert_eq!(*value.borrow(), Some(WordRange::new(1, 3)));
     fixture.key(Key::ArrowRight, Modifiers::SHIFT);
-    assert_eq!(*value.borrow(), Some(WordRange { anchor: 1, end: 4 }));
+    assert_eq!(*value.borrow(), Some(WordRange::new(1, 4)));
     fixture.click(&bravo);
     assert_eq!(*value.borrow(), Some(WordRange::one(1)));
 }

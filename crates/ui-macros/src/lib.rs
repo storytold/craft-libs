@@ -72,8 +72,9 @@ pub fn register_contract(input: TokenStream) -> TokenStream {
     expanded(component::register(input.into()))
 }
 
-/// Writes one setter per `#[prop]` field: `#[prop]`, `#[prop(into)]`, `#[prop(flag)]`, `#[prop(name = "..")]`.
-/// The field's doc comment is the setter's. `#[prop(quantity = "..")]` names what a numeric prop measures; the
+/// Writes one setter per `#[prop]` field: `#[prop]`, `#[prop(into)]`, `#[prop(optional)]`, `#[prop(flag)]`,
+/// `#[prop(name = "..")]`. An optional field normally gets a setter taking its inner value; `optional` makes the
+/// setter take the `Option` itself, so it can set or clear the value. The field's doc comment is the setter's. `#[prop(quantity = "..")]` names what a numeric prop measures; the
 /// `props/point-size` lint reads it as the declaration that the number is not a size in points, and it changes no
 /// generated code.
 ///

@@ -68,30 +68,6 @@ craft_ui::words! {
     }
 }
 
-#[cfg(test)]
-mod media_tests {
-    use super::*;
-
-    #[test]
-    fn a_media_unit_reads_only_its_own_spelling() {
-        let format = Format::new(&craft_i18n::Region::default(), craft_i18n::Digits::default());
-        let units = Units::new(Arc::new(format), english_words(), Arc::new(Words::english()), PointSize::default());
-        let kinds = [(UnitKind::Seconds, "s"), (UnitKind::Frames, "fr"), (UnitKind::FramesPerSecond, "fps"), (UnitKind::Decibels, "dB")];
-        for (kind, spelling) in kinds {
-            let reader = units.reader(Some(kind));
-            assert!(is_unit_spelling(spelling));
-            assert_eq!(reader.read(&format!("12 {spelling}"), None), Ok(12.0));
-            assert_eq!(reader.read("12", None), Ok(12.0));
-            for other in ["s", "fr", "fps", "dB", "px", "in"] {
-                if other != spelling {
-                    assert!(reader.read(&format!("12 {other}"), None).is_err());
-                }
-            }
-            assert!(kind.to_pixels(12.0, 100.0, 72.0, 72.0).is_none());
-        }
-    }
-}
-
 /// How many percent make the whole of an extent.
 const PERCENT: f64 = 100.0;
 

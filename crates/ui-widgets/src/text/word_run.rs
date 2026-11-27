@@ -22,11 +22,19 @@ const WORD: PartKey = PartKey::new("word");
 
 /// A picked span of words by key across every run of one text. Keys must be unique and increase in reading order.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct WordRange<K> {
     /// The word the pick started at.
     pub anchor: K,
     /// The word the pick was extended to.
     pub end: K,
+}
+
+impl<K> WordRange<K> {
+    /// A range with the given anchor and end.
+    pub const fn new(anchor: K, end: K) -> Self {
+        Self { anchor, end }
+    }
 }
 
 impl<K: Ord + Clone> WordRange<K> {
@@ -120,7 +128,8 @@ pub struct WordRun<'a, K: Value + 'static> {
     range: Bind<'a, Option<WordRange<K>>>,
     /// The key of the word picked this pass; set by `update`.
     picked: Option<K>,
-    /// The current word, in the accent ink.
+    /// Sets the current word, whose text uses the accent ink.
+    #[prop(optional)]
     current: Option<K>,
 }
 
@@ -128,12 +137,6 @@ impl<'a, K: Value + 'static> WordRun<'a, K> {
     /// A run named `label` of `words`; the picked span of words is `range`.
     pub fn new(label: impl Into<Label>, words: &'a [RunWord<K>], range: Bind<'a, Option<WordRange<K>>>) -> Self {
         WordRun { common: Common::new(), words, range, picked: None, current: None }.label(label)
-    }
-
-    /// Sets the current word, whose text uses the accent ink.
-    pub fn current(mut self, key: Option<K>) -> Self {
-        self.current = key;
-        self
     }
 
     fn part(at: usize) -> PartRef {
@@ -370,7 +373,8 @@ impl<K: Value + Ord + 'static> Component for WordRun<'_, K> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some((at, source)) = (0..self.words.len()).find_map(|at| cx.part_activated(Self::part(at)).map(|source| (at, source))) {
             let key = self.words[at].key.clone();
-            let extend = matches!(source, crate::runtime::commands::FireSource::Pointer) && cx.part(Self::part(at)).press.mods.shift;
+            let extend = matches!(source, crate::runtime::commands::FireSource::Pointer)
+                && craft_behavior::keys::extends_selection(cx.part(Self::part(at)).press.mods);
             let range = if extend {
                 cx.value()
                     .and_then(Option::as_ref)
@@ -380,6 +384,9 @@ impl<K: Value + Ord + 'static> Component for WordRun<'_, K> {
                 WordRange::one(key.clone())
             };
             self.picked = Some(key);
+            if matches!(source, crate::runtime::commands::FireSource::Pointer) {
+                cx.focus_part(Self::part(at));
+            }
             if cx.value() != Some(&Some(range.clone())) {
                 cx.set(Some(range));
             }

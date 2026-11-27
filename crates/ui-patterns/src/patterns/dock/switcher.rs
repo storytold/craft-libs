@@ -39,6 +39,7 @@ impl Outcome for WorkspaceSwitcherOutput {
 
 /// How a [`WorkspaceSwitcher`] shows the current workspace's name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SwitcherKind {
     /// A select showing the name as it is.
     #[default]
@@ -50,6 +51,7 @@ pub enum SwitcherKind {
 
 /// Where a [`WorkspaceSwitcher`]'s command rows show in its open list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SwitcherActions {
     /// In the menu the list's More options button opens.
     #[default]

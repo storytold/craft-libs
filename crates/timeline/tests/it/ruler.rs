@@ -514,7 +514,7 @@ fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_ope
     valid.rerun.set(true);
     valid.press("Open Link");
     assert_eq!(valid.fixture.passes(), 2, "the click's frames ran a second pass");
-    assert_eq!(valid.fixture.opened(), [OpenRequest::Url { url: url.into(), new_tab: true }], "one open, in a new tab");
+    assert_eq!(valid.fixture.opened(), [OpenRequest::url(url, true)], "one open, in a new tab");
 
     let mut refused = with_url("notes on the shared drive");
     assert!(refused.says_invalid(), "a refused URL shows the invalid-address line");

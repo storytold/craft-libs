@@ -101,10 +101,7 @@ impl Lazy {
         // new content runs it once and the discard pass its new size asks for replays that run. A view that fills the
         // row takes no part in its shrink step, as a body that fills it does not.
         let shrink = env.shrink.filter(|_| memo);
-        let cap = match shrink {
-            Some(Shrink::Apply(row)) if share.is_none() => crate::layout::shrink_cap(&ctx, row, id).filter(|cap| cap.narrowed),
-            _ => None,
-        };
+        let cap = narrowed_cap(&ctx, shrink, share.is_some(), id);
         let available = match share {
             Some((axis, share)) => share_of(flow_region(ui), rtl, axis, share),
             None => cap.map_or_else(|| flow_region(ui), |cap| at_most(flow_region(ui), rtl, cap.width)),
@@ -245,6 +242,13 @@ impl Lazy {
         // The name is read by the count trials only.
         let _ = name;
         Shown::Ran(out)
+    }
+}
+
+fn narrowed_cap(ctx: &egui::Context, shrink: Option<Shrink>, shared: bool, id: egui::Id) -> Option<crate::layout::body::ShrinkCap> {
+    match shrink {
+        Some(Shrink::Apply(row)) if !shared => crate::layout::shrink_cap(ctx, row, id).filter(|cap| cap.narrowed),
+        _ => None,
     }
 }
 

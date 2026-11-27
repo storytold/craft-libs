@@ -44,10 +44,15 @@ fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
     seen.borrow_mut().clear();
     fixture.click(&action).settle();
     let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    fixture.click(&row).settle();
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_ne!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "Tab skips the disabled action");
+    }
     let enabled = fixture.by_label("Enabled 0").expect("the enabled action is exposed");
-    fixture.click(&row).key(Key::Tab, Modifiers::NONE).settle();
+    fixture.click(&row).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), enabled.node, "Forward enters the enabled row action");
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
-    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), enabled.node);
 }
 
 /// A wrapped label field and the leading column each contribute to the row's height.
@@ -1885,10 +1890,8 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
     assert_eq!(caret(fixture.ctx(), field), Some(name.chars().count()), "the field opens with the whole name selected");
     fixture.key(Key::Home, Modifiers::NONE);
-    eprintln!("DIAG rename caret: right after Home {:?} focused {:?}", caret(fixture.ctx(), field), egui_focused(fixture.ctx()) == Some(field));
     for frame in 0..3 {
         fixture.idle(1);
-        eprintln!("DIAG rename caret: idle {frame} {:?} focused {:?}", caret(fixture.ctx(), field), egui_focused(fixture.ctx()) == Some(field));
     }
     assert_eq!(caret(fixture.ctx(), field), Some(0), "later frames keep the caret the user put");
     fixture.key(Key::Escape, Modifiers::NONE).settle();

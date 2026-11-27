@@ -360,6 +360,11 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     movement(mac, key, mods, role)
 }
 
+/// Whether these modifiers extend a selection, for keyboard moves and pointer picks alike.
+pub const fn extends_selection(mods: Mods) -> bool {
+    mods.shift
+}
+
 /// Alt with an arrow on a value role: a fine move, the same on every OS. A text role keeps Left and Right for word
 /// moves, so a text value takes the fine step on Up and Down only. Shift extends, which a value reads as the small step.
 fn fine_move(key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
@@ -373,14 +378,14 @@ fn fine_move(key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         Key::Right if !role.text => NavMove::Forward,
         _ => return None,
     };
-    Some(Intent::Move(mv, MoveMods::new(mods.shift, false, Granularity::Unit).fine(true)))
+    Some(Intent::Move(mv, MoveMods::new(extends_selection(mods), false, Granularity::Unit).fine(true)))
 }
 
 /// The move rows: arrows, Home, End and the page keys, and the deletes.
 fn movement(mac: bool, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     let by_word = if mac { mods.alt } else { mods.cmd };
     let lead = mods.cmd;
-    let moved = |mv: NavMove, by: Granularity| Some(Intent::Move(mv, MoveMods::new(mods.shift, lead, by)));
+    let moved = |mv: NavMove, by: Granularity| Some(Intent::Move(mv, MoveMods::new(extends_selection(mods), lead, by)));
     let word_or_unit = if by_word { Granularity::Word } else { Granularity::Unit };
     // The Control key on macOS belongs to the OS (Ctrl+arrow switches spaces).
     let mac_control = mac && mods.ctrl;

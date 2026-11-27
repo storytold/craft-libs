@@ -140,6 +140,10 @@ pub struct NewGuideDialog<'a> {
     /// How the guide is coloured: with a Colour row, or in the app's preference.
     #[prop]
     coloring: GuideColoring,
+    /// Gives the dialog the automation key `key`: the footer takes `<key>.ok` and `<key>.cancel`, the orientation's
+    /// entries `<key>.horizontal` and `<key>.vertical`, and the Position field `<key>.position`. Without a key nothing
+    /// is keyed.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
@@ -159,15 +163,6 @@ impl<'a> NewGuideDialog<'a> {
             coloring: GuideColoring::default(),
             automation_key: None,
         }
-    }
-
-    /// Gives the dialog the automation key `key`: the footer takes `<key>.ok` and `<key>.cancel`, the orientation's
-    /// entries `<key>.horizontal` and `<key>.vertical`, and the Position field `<key>.position`. Without a key nothing
-    /// is keyed.
-    #[must_use]
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
     }
 
     /// The key the values are remembered under: a new guide's `remember`, none for an edit.

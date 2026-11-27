@@ -779,6 +779,9 @@ impl FooterBar {
                         };
                         let live = button.live(armed_for);
                         let mut widget = Button::new(button.label.clone()).variant(variant).enabled(live).least_width(least);
+                        if let Some(key) = button.key.as_deref() {
+                            widget = widget.id_salt(key);
+                        }
                         if let Some(key) = child_key(owner_key.as_deref(), button.key.as_deref()) {
                             widget = widget.automation_key(key);
                         }
