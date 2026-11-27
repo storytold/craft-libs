@@ -14,7 +14,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
-use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, file_name, message_type};
+use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, cleaned_name, file_name, message_type};
 
 /// A file the host passes in, not yet copied into the app's memory: check its size first.
 pub enum FileData {
@@ -92,6 +92,10 @@ impl Host {
                     return None;
                 }
                 let origin = window.location().origin().ok()?;
+                // An opaque origin cannot be a postMessage target.
+                if origin == "null" {
+                    return None;
+                }
                 // Reading another origin's location throws, which is `None` too.
                 if parent.location().origin().ok()? != origin {
                     return None;
@@ -123,7 +127,7 @@ impl Host {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
                 let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-                    if event.origin() != origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
+                    if !same_source(&event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
@@ -219,10 +223,8 @@ impl Host {
 }
 
 /// Whether `event` came from `source` at `origin`.
-#[allow(dead_code)] // P3(platform-w2): ss.F12
 pub(crate) fn same_source(event: &web_sys::MessageEvent, source: &web_sys::Window, origin: &str) -> bool {
-    let _ = (event, source, origin);
-    todo!("ss.F12")
+    event.origin() == origin && event.source().is_some_and(|sender| js_sys::Object::is(&sender, source))
 }
 
 /// The message a host's object describes, or `None` when a required field is missing.
@@ -233,8 +235,8 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
             handoff: get(data, "handoff").as_bool() == Some(true),
         },
         Incoming::Open => {
-            let name = file_name(string(data, "name").as_deref(), "document");
-            Message::Open { name: Some(name), data: file_data(data)? } // P3(platform-w2): pf.F17
+            let name = cleaned_name(string(data, "name").as_deref());
+            Message::Open { name, data: file_data(data)? }
         }
         Incoming::AttachPdf => {
             let FileData::Bytes(bytes) = file_data(data)? else { return None };
@@ -284,7 +286,8 @@ fn file_data(data: &JsValue) -> Option<FileData> {
     }
 }
 
-fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
+/// Builds one message object so both window transports use the same field encoding.
+pub(crate) fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
     let m = js_sys::Object::new();
     for (key, value) in head.iter().chain(fields) {
         js_sys::Reflect::set(&m, &JsValue::from_str(key), value).map_err(|_| "couldn't build the message".to_string())?;
@@ -296,7 +299,8 @@ fn get(data: &JsValue, key: &str) -> JsValue {
     js_sys::Reflect::get(data, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
 }
 
-fn string(data: &JsValue, key: &str) -> Option<String> {
+/// Reads a string field without coercing malformed message data.
+pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
     get(data, key).as_string()
 }
 

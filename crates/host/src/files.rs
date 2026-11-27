@@ -312,8 +312,15 @@ pub trait Files: Send + Sync {
     /// Returns whether the path is a regular file and its byte length before reading.
     /// Native metadata failures are preserved; browser file systems report unsupported.
     fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
-        let _ = path;
-        todo!("sh.F16")
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::fs::metadata(path).map(|metadata| (metadata.is_file(), metadata.len())).map_err(|error| with_path(error, path))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            Err(FileError::Unsupported)
+        }
     }
 
     /// Reads the whole file at `path`.
@@ -534,8 +541,8 @@ impl ScriptedFiles {
     /// A service that stands in for a page that hosts the app and keeps its file: [`Files::saves_to_page`] answers true.
     /// Combines with [`in_browser`](ScriptedFiles::in_browser) and [`saving_suggested`](ScriptedFiles::saving_suggested).
     pub fn hosted(self) -> Self {
-        let _ = self;
-        todo!("pf.F16")
+        self.state().hosted = true;
+        self
     }
 
     /// Puts a file in memory, for [`Files::read`].
@@ -627,8 +634,7 @@ impl ScriptedFiles {
 
 impl Files for ScriptedFiles {
     fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
-        let _ = path;
-        todo!("sh.F16")
+        self.state().files.get(path).map(|bytes| (true, bytes.len() as u64)).ok_or_else(|| FileError::NotFound(path.to_owned()))
     }
 
     fn pick(&self, request: PickRequest) -> PickId {
