@@ -941,7 +941,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             }
         }
         let placed = if self.group_heads == GroupHeads::Rule { Vec::new() } else { self.placed.clone() };
-        for Placed { group, rect, .. } in placed {
+        for Placed { group, .. } in placed {
             let Some(declared) = self.groups.get(group) else { continue };
             let part = section_part(&declared.key);
             let toggle = TOGGLE.at(group as u64);
@@ -954,12 +954,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                     continue;
                 }
                 let mods = crate::runtime::pointer::frame(&cx.core.ctx).pick_mods;
-                self.events.push(match start.button {
-                    PointerButton::Secondary => {
-                        GridEvent::GroupMenu { group, at: if cx.flow.is_rtl() { rect.right_bottom() } else { rect.left_bottom() } }
-                    }
-                    _ => GridEvent::GroupPicked { group, mods },
-                });
+                if start.button == PointerButton::Primary {
+                    self.events.push(GridEvent::GroupPicked { group, mods });
+                }
             } else if cx.part_activated(part) == Some(FireSource::Access) {
                 self.events.push(GridEvent::GroupPicked { group, mods: Mods::NONE });
             }

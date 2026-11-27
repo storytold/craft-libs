@@ -59,6 +59,11 @@ fn tile_grid_one_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_capped_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::Exactly(3)).max_rows(2), 24, 1.0).into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn fit_to_view_few(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::FitToView { most_columns: 8 }), 7, 1.0).into()
 }
