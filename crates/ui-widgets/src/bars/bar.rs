@@ -11,9 +11,9 @@ use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::commands::{CommandSet as _, Commands as _};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
+use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{IconId, Metrics, NavShape, Roving, Sense};
-use craft_theme::{ControlSize, Stateful};
+use craft_theme::ControlSize;
 use egui::{Response, Ui};
 use std::num::NonZeroU8;
 
@@ -286,11 +286,7 @@ impl Component for Bar<'_> {
     type Output = BarOutput;
 
     fn style(cx: &StyleCx<'_>, key: BarStyleKey) -> BarStyle {
-        let surface = (key.look == BarLook::OverPicture).then(|| {
-            SurfaceLook::new(Stateful::new(cx.color(cx.tokens.color.surface.scrim)))
-                .kind(SurfaceKind::Scrim)
-                .radius(UiTokens::corner(cx.tokens.shape.radius.pill))
-        });
+        let surface = (key.look == BarLook::OverPicture).then(|| cx.over_picture());
         BarStyle { metrics: Metrics::new(), surface }
     }
 

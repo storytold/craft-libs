@@ -2,7 +2,7 @@
 
 use super::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, Link, LinkLook, PopupMark, PressFocus, PushButtonLook,
-    SplitButton, SplitMenu, ToggleButton,
+    SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
 use crate::contract::{Bind, BodyCx, Entry, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, Validity};
 use crate::display::{Picture, PictureSize, Shade, Text};
@@ -11,6 +11,7 @@ use crate::list::{ThumbAspect, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::{AppIcons, HAlign, IconMark, IconSpec, register_app_icons};
 use crate::runtime::commands::EditCommands;
+use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::{Message, with_env};
 use crate::style::{DataColor, SurfaceKind};
 use crate::testing::pictures::sample_picture;
@@ -563,6 +564,40 @@ fn split_button_command(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .arrangement(Arrangement::Stacked)
         .show(ui)
         .into()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::CommandSet)]
+#[command(prefix = "splitStory", scope = "splitStory")]
+enum SplitStoryCommand {
+    #[command(label = "Group")]
+    Group,
+    #[command(label = "Ungroup")]
+    Ungroup,
+}
+
+/// An available menu action stays reachable while the main command is disabled.
+#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Custom(open_menu), title = "Independent menu")]
+fn split_button_independent_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Stack::new()
+        .command_scope(SplitStoryCommand::SCOPE)
+        .show(ui, |ui, cx| {
+            cx.publish(SplitStoryCommand::Group, CommandState::new().enabled(false));
+            cx.publish(SplitStoryCommand::Ungroup, CommandState::new());
+            SplitButton::<u8>::command(
+                SplitStoryCommand::Group,
+                SplitMenu::Body(Box::new(|ui, _| {
+                    MenuItem::command(SplitStoryCommand::Group).show(ui);
+                    MenuItem::command(SplitStoryCommand::Ungroup).show(ui);
+                })),
+            )
+            .menu_enablement(SplitMenuEnablement::Independent)
+            .body_menu_available(true)
+            .icon(IconId::new("copy"))
+            .arrow_label("Group options")
+            .show(ui)
+            .into()
+        });
+    shown.inner.unwrap_or_else(|| shown.output.into())
 }
 
 #[story(Link, covers = [Default])]
