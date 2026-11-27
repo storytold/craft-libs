@@ -4,9 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
-use craft_behavior::{Axis, CanvasView};
-use craft_ui::canvas::{Canvas, CanvasScrollbars, NavigationOptions, Rulers, canvas_space};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_behavior::{Axis, CancelReason, CanvasView, PartKey, PointerButton};
+use craft_ui::canvas::{
+    Canvas, CanvasScrollbars, CanvasTool, NavigationOptions, Rulers, ShownBars, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
+    canvas_space, tool_pass,
+};
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
+use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::input::slop;
@@ -503,4 +507,162 @@ fn after_a_thumb_drag_the_bars_follow_a_new_zoom() {
     page_to_the_end(&mut fixture);
     let first = shown_range(&view.get(), Axis::X).0;
     assert!((first - fresh).abs() < 1.0, "after a thumb drag paging reaches the same end: shows from {first}, without the drag {fresh}");
+}
+
+#[trial]
+fn a_fitted_document_shows_no_bar_and_a_zoomed_one_shows_its_overflowing_axes() {
+    let doc = DocRect::new(0.0, 0.0, 800.0, 300.0);
+    let view = Rc::new(Cell::new(view_at(doc.center(), 0.4)));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown, owner) = (Rc::clone(&view), Rc::clone(&id));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut next = shown.get();
+        let output = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc)
+            .bars(ShownBars::Overflowing)
+            .document_chrome()
+            .show_at(ui, VIEW);
+        owner.set(output.response.id);
+        shown.set(next);
+    });
+    fixture.room(VIEW.size()).settle();
+    let horizontal = PartKey::new("horizontal");
+    let vertical = PartKey::new("vertical");
+    let corner = PartKey::new("corner");
+    assert!(fixture.by_role(Role::SCROLL_BAR).is_empty(), "a centred fitting document has no scroll bars");
+    assert!(fixture.part_rect(id.get(), corner).is_none(), "no bars means no corner");
+
+    let mut next = view.get();
+    next.zoom = 0.75;
+    view.set(next);
+    fixture.frame(vec![]);
+    assert!(fixture.part_rect(id.get(), horizontal).is_some(), "zooming past the width shows the horizontal bar");
+    assert!(fixture.part_rect(id.get(), vertical).is_none(), "the fitting height has no bar");
+    assert!(fixture.part_rect(id.get(), corner).is_none(), "one bar has no corner");
+
+    let mut next = view.get();
+    next.zoom = 1.5;
+    next.aspect = 0.25;
+    view.set(next);
+    fixture.frame(vec![]);
+    assert!(fixture.part_rect(id.get(), horizontal).is_none(), "the narrow pixel aspect fits horizontally");
+    assert!(fixture.part_rect(id.get(), vertical).is_some(), "the height alone overflows");
+    assert!(fixture.part_rect(id.get(), corner).is_none(), "the vertical bar alone has no corner");
+
+    let mut next = view.get();
+    next.aspect = 1.0;
+    next.zoom = 2.0;
+    view.set(next);
+    fixture.frame(vec![]);
+    assert!(fixture.part_rect(id.get(), horizontal).is_some() && fixture.part_rect(id.get(), vertical).is_some(), "both overflowing axes show");
+    assert!(fixture.part_rect(id.get(), corner).is_some(), "two document bars share a corner");
+    let thumb = fixture.part_rect(id.get(), horizontal.at(THUMB)).expect("the horizontal thumb");
+    fixture.frame(vec![pointer::moved(thumb.center())]).frame(vec![pointer::press(thumb.center())]);
+    let mut fitted = view.get();
+    fitted.zoom = 0.4;
+    fitted.center = doc.center();
+    view.set(fitted);
+    fixture.frame(vec![]);
+    assert!(fixture.part_rect(id.get(), horizontal).is_some(), "the held thumb keeps its bar when the host fits the document");
+    assert!(fixture.part_rect(id.get(), vertical).is_none(), "an unheld axis follows the fit");
+    assert!(fixture.part_rect(id.get(), corner).is_none(), "a held bar alone has no corner");
+    fixture.frame(vec![pointer::release(thumb.center())]).frame(vec![]);
+    assert!(fixture.by_role(Role::SCROLL_BAR).is_empty(), "releasing the thumb lets the fitted bar disappear");
+}
+
+/// Records tool presses, drags and releases, including secondary presses that a bar must absorb.
+struct BarTool(Rc<Cell<usize>>);
+
+impl CanvasTool for BarTool {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.0.set(self.0.get() + 1);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.0.set(self.0.get() + 1);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.0.set(self.0.get() + 1);
+    }
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn takes(&self, _: PointerButton, _: craft_keymap::Mods) -> bool {
+        true
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Select Area command")
+    }
+}
+
+#[trial]
+fn a_press_on_a_bar_never_reaches_the_tool_and_only_the_primary_button_drags_a_thumb() {
+    let doc = DocRect::new(0.0, 0.0, 1000.0, 1000.0);
+    let view = Rc::new(Cell::new(view_at(doc.center(), 1.0)));
+    let calls = Rc::new(Cell::new(0));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let dragging = Rc::new(Cell::new(None));
+    let (shown, recorded, owner, active) = (Rc::clone(&view), Rc::clone(&calls), Rc::clone(&id), Rc::clone(&dragging));
+    let mut tool = BarTool(recorded);
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown.get();
+        let mut next = current;
+        let output = Canvas::new("Document").document(Size::new(doc.width(), doc.height())).view(current).show_at(ui, VIEW, |ui, body| {
+            let bars = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut next), doc).show_at(ui, body.rect);
+            owner.set(bars.response.id);
+            active.set(bars.dragging);
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut tool);
+            }
+        });
+        shown.set(if next != current { next } else { output.output.view.unwrap_or(current) });
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the scrollbar press trial runs each frame twice");
+        }
+    });
+    fixture.room(VIEW.size()).settle();
+    // A background press proves the real host runs the recorder before bar presses are checked.
+    fixture.click_at(VIEW.center());
+    assert!(calls.get() > 0, "the background reaches the tool");
+    calls.set(0);
+    let horizontal = PartKey::new("horizontal");
+    let thumb_rect = |fixture: &Fixture| fixture.part_rect(id.get(), horizontal.at(THUMB)).expect("the thumb's input region");
+    let thumb = thumb_rect(&fixture);
+    let unchanged = view.get();
+    fixture.click_at(thumb.center());
+    assert_eq!(view.get().center, unchanged.center, "a click with no drag moves nothing");
+
+    // Start inside the thumb and release just outside it: a small drag must never become a track page.
+    let threshold = slop(fixture.ctx());
+    let from = pos2(thumb.right() - threshold * 0.5, thumb.center().y);
+    let by = vec2(3.0 * threshold, 0.0);
+    fixture.drag_at(from, by);
+    let nudged = view.get();
+    assert!(nudged.center.x > unchanged.center.x, "the primary drag nudges the view");
+    assert!(nudged.center.x - unchanged.center.x < f64::from(VIEW.width()) / unchanged.zoom, "a nudge cannot page a screen");
+    assert_eq!(nudged.center.y, unchanged.center.y, "a horizontal drag stays on its axis");
+    assert_eq!(calls.get(), 0, "the thumb's click, drag and release never reach the tool");
+
+    for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+        let before = view.get();
+        let at = thumb_rect(&fixture).center();
+        let to = at + vec2(4.0 * threshold, 0.0);
+        let event = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![event(at, true)]).frame(vec![pointer::moved(to)]);
+        assert_eq!(dragging.get(), None, "a non-primary press owns no thumb drag");
+        fixture.frame(vec![event(to, false)]);
+        assert_eq!(view.get().center, before.center, "{button:?} after a primary drag leaves the view in place");
+        assert_eq!(calls.get(), 0, "{button:?} belongs to the bar");
+    }
+    let track = fixture.part_rect(id.get(), horizontal).expect("the horizontal track");
+    let thumb = thumb_rect(&fixture);
+    let at = pos2((thumb.right() + track.right()) / 2.0, track.center().y);
+    let before = view.get();
+    fixture.click_at(at);
+    assert!(view.get().center.x > before.center.x, "a primary track press still pages");
+    assert_eq!(calls.get(), 0, "a track press never reaches the tool");
 }

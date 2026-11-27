@@ -12,12 +12,14 @@ mod keys;
 mod options;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod turn;
 mod wheel;
 
 pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
 pub use keys::PageKey;
 pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
 use super::frame_step;
@@ -326,6 +328,3 @@ fn document_bounds(view: &CanvasView, size: Size) -> Option<Rect> {
     let bounds = quad.iter().skip(1).fold(Rect::from_min_max(quad[0], quad[0]), |r, &p| r.union(Rect::from_min_max(p, p)));
     (bounds.is_finite() && view.rect.is_finite()).then_some(bounds)
 }
-
-mod turn;
-pub use turn::{TurnAxis, wheel_turn};

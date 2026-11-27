@@ -2,10 +2,10 @@
 
 use super::{
     Canvas, CanvasTool, ContextSource, CropOverlay, MiddleButton, NavigationOptions, NoTool, ToolAction, ToolContext, ToolHost, ToolPath,
-    ToolPointer, WheelScheme, tool_pass,
+    ToolPointer, ViewFit, ViewTarget, WheelScheme, tool_pass,
 };
 use crate::buttons::Button;
-use crate::canvas::testing::canvas_story::{StoryDocument, show_document};
+use crate::canvas::testing::canvas_story::{StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document};
 use crate::contract::{Bind, BodyCx, CanvasGesture, Gap, Sampler as _, Show as _, ShowContainer as _, clicked, tooltip};
 use crate::dialog::Dialog;
 use crate::display::Text;
@@ -15,9 +15,9 @@ use crate::runtime::access::Role;
 use crate::runtime::env::Env;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, stage, story};
 use craft_behavior::geometry::CropBox;
-use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, EditorInput, TextPos};
-use egui::{Key, Modifiers, Rect, Ui, vec2};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft_behavior::{CancelReason, CanvasView, EditorInput, TextPos};
+use egui::{Color32, Key, Modifiers, Rect, Ui, vec2};
 
 /// The zoomed story's zoom, in percent of one device pixel per document pixel.
 const ZOOMED: f64 = 200.0;
@@ -35,6 +35,29 @@ fn crop_tool(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         CropOverlay::new("Crop", Bind::given(crop())).show_at(ui, body.rect)
     });
     shown.output.into()
+}
+
+fn fitted_document(ui: &mut Ui, data: &mut StoryData, fit: ViewFit) -> StoryOutput {
+    let room = stage(ui);
+    let (view, view_at) = data.value_at("view", CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0));
+    let shapes = [StoryShape::filled(&DocRect::new(40.0, 40.0, 600.0, 360.0), accent(ui, 0.6))];
+    let picture = StoryPicture::new(640, 400, |p| paint_shapes(&shapes, Color32::TRANSPARENT, p));
+    Canvas::new("Document")
+        .document(ViewTarget::new(Size::new(640.0, 400.0)).fit(fit))
+        .view(view_at.bind(view))
+        .show_at(ui, room, |ui, body| show_document(ui, body.rect, &picture))
+        .output
+        .into()
+}
+
+#[story(Canvas, covers = [Default])]
+fn editor_fit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    fitted_document(ui, data, ViewFit::Editor)
+}
+
+#[story(Canvas, covers = [Default])]
+fn edge_to_edge_fit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    fitted_document(ui, data, ViewFit::EdgeToEdge)
 }
 
 #[story(Canvas, covers = [Default])]

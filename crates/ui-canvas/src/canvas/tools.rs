@@ -62,21 +62,25 @@ pub struct ViewTarget {
     /// The screen resolution Print Size shows the document at, in pixels per inch (Preferences, Units & Rulers).
     /// Default: 72.
     pub screen_ppi: f64,
-    /// The highest device zoom Fit on Screen reaches (1 = 100 %). Default: 1, so a document window never opens a small
-    /// document magnified; a full-window dialog magnifies a small image to fill its canvas.
+    /// The highest device zoom editor fitting reaches (1 = 100 %). Default: 1, so a document window never opens a small
+    /// document magnified; a full-window dialog can magnify a small image to fill its canvas. Edge-to-edge fitting uses
+    /// the scoped scheme's ceiling instead.
     pub fit_ceiling: f64,
+    /// The policy shared by initial fitting and Fit on Screen.
+    pub fit: ViewFit,
 }
 
 impl ViewTarget {
     /// Sets the single policy used by initial fitting and Fit on Screen.
-    pub fn fit(self, fit: ViewFit) -> Self {
-        let _ = (self, fit);
-        todo!("ss.F17")
+    #[must_use]
+    pub fn fit(mut self, fit: ViewFit) -> Self {
+        self.fit = fit;
+        self
     }
 
     /// A document of `size` with no artboard and no resolution.
     pub fn new(document: Size) -> Self {
-        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0 }
+        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, fit: ViewFit::Editor }
     }
 
     /// The artboard Fit Artboard on Screen shows.
@@ -100,7 +104,7 @@ impl ViewTarget {
         self
     }
 
-    /// The highest device zoom Fit on Screen reaches.
+    /// The highest device zoom editor fitting reaches.
     #[must_use]
     pub fn fit_ceiling(mut self, device: f64) -> Self {
         self.fit_ceiling = device;
@@ -219,7 +223,13 @@ impl ViewCommands {
             ViewCommands::ZoomOut => {
                 zoom::step(view, -1, size, pixels_per_point, scheme);
             }
-            ViewCommands::FitOnScreen => zoom::fit_up_to(view, size, pixels_per_point, target.fit_ceiling, FIT_MARGIN, scheme),
+            ViewCommands::FitOnScreen => {
+                let (ceiling, margin) = match target.fit {
+                    ViewFit::Editor => (target.fit_ceiling, FIT_MARGIN),
+                    ViewFit::EdgeToEdge => (scheme.max_device(), 0.0),
+                };
+                zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);
+            }
             ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
