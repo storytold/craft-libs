@@ -117,7 +117,7 @@ fn video_scope_cells_stay_nearest_four_by_three_and_inside_the_area() {
             assert_eq!(cells.len(), n);
             for (index, cell) in cells.iter().enumerate() {
                 assert!(area.contains_rect(*cell));
-                assert!(cells.iter().skip(index + 1).all(|other| !cell.intersects(*other)));
+                assert!(cells.iter().skip(index + 1).all(|other| cell.intersect(*other).area() <= 0.0));
             }
         }
     }

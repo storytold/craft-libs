@@ -40,7 +40,7 @@ fn eyedropper_dismissed_by_escape(ui: &mut Ui, data: &mut StoryData) -> StoryOut
     let mut tool = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None);
     let canvas = Canvas::new("Document").view(view).show_at(ui, room, |ui, body| {
         if let Some(pass) = tool_pass(&body.env) {
-            ToolHost::new().run(ui, &pass, &mut tool);
+            let _ = ToolHost::new().enabled(body.resolved.enabled).run(ui, &pass, &mut tool);
         }
     });
     *dismissed |= tool.cancelled();

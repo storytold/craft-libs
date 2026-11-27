@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use super::channels::primary;
 use super::wheel::{RING_RATIO, WheelGeometry, ring_mesh};
 use craft_behavior::flow::Axis;
-use craft_behavior::{HitShape, Metrics, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{AccessAction, HitShape, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Outcome, PaintUi,
     PartsCx, Pointer as _, Props as _, Role, WordSetCx as _,
@@ -190,11 +190,23 @@ impl Component for BalanceWheel<'_> {
             value = bounded(value);
             cx.set(value);
         }
+        while let Some(request) = cx.intents().take_access() {
+            if request.target != Some(WELL.into()) || running { continue; }
+            let step = match request.action {
+                AccessAction::Increment => 0.01,
+                AccessAction::Decrement => -0.01,
+                _ => continue,
+            };
+            value[0] += step;
+            value = bounded(value);
+            cx.set(value);
+        }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let node = access.node(WELL, Role::GROUP);
-        node.name = Name::Text(cx.env.resolve(&self.common.label).as_str().to_owned());
+        node.name = Name::Text(cx.resolved.label.to_owned());
+        node.steps();
         if let Some([x, y]) = cx.value().copied() {
             let words = cx.words::<BalanceWheelWords>();
             node.value(words.value.fill(&[("x", &format!("{x:.2}")), ("y", &format!("{y:.2}"))]));

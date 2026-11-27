@@ -28,9 +28,6 @@ fn show(ui: &mut Ui, data: &mut StoryData, distance: f64) -> StoryOutput {
         OffsetHandle::new(2, "Expansion", distance, distance, OffsetMark::Diamond, OffsetPlace::Bottom),
     ];
     let (handles, at) = data.value_at("handles", initial);
-    for handle in handles.iter_mut() {
-        handle.distance = if handle.key == 1 { handle.value / 2.0 } else { handle.value };
-    }
     on_picture(ui, &picture(), |ui, rect, _| OffsetHandles::new("Offsets", &OUTLINE_POINTS, at.bind(&mut *handles)).show_at(ui, rect).edit)
 }
 

@@ -210,9 +210,9 @@ impl Component for LevelPlot<'_> {
             }
             let y = plot.bottom() - fraction * plot.height();
             draw.stroke(&PaintShape::Path(vec![pos2(plot.left(), y), pos2(plot.right(), y)]), StrokeWidth::Hairline, color);
-            text(&painter, pos2(plot.left() - style.gap, y), &label, style.font, style.ring, true);
+            text(&painter, rect, pos2(plot.left() - style.gap, y), &label, style.font, style.ring, true);
             if let Some(right) = right {
-                text(&painter, pos2(plot.right() + style.gap, y), &right, style.font, style.ring, false);
+                text(&painter, rect, pos2(plot.right() + style.gap, y), &right, style.font, style.ring, false);
             }
         };
         match self.scale {
@@ -241,6 +241,7 @@ impl Component for LevelPlot<'_> {
                 }
                 text(
                     &painter,
+                    rect,
                     pos2(plot.right() + style.gap, plot.top()),
                     cx.words::<ScopeWords>().nits_unit.as_str(),
                     style.font,
@@ -278,11 +279,16 @@ fn level_image(frame: LevelFrame<'_>, gain: f32, colours: [Color32; 4]) -> Color
     ColorImage::new([width, frame.levels], pixels)
 }
 
-fn text(painter: &craft_ui::primitives::ContentPainterCx<'_>, at: Pos2, value: &str, size: f32, color: StyleColor, right: bool) {
+fn text(painter: &craft_ui::primitives::ContentPainterCx<'_>, bounds: Rect, at: Pos2, value: &str, size: f32, color: StyleColor, right: bool) {
     let runs = [DocRun::new(value, FontRef::proportional(), size, DataColor::new(color.egui()))];
     let mut document = DocText::new(&runs);
     document.align = HAlign::Center;
     let layout = painter.layout(&document);
     let offset = vec2(if right { layout.size().x } else { 0.0 }, layout.size().y / 2.0);
-    painter.painter.galley(at - offset, layout.galley.clone(), color.egui());
+    let size = layout.size();
+    if size.x <= bounds.width() && size.y <= bounds.height() {
+        let at = at - offset;
+        let at = pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        painter.painter.galley(at, layout.galley.clone(), color.egui());
+    }
 }

@@ -4,10 +4,10 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{CursorIcon, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, PressPhase, Sense, Wheel};
+use craft_behavior::{AccessAction, CursorIcon, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, PressPhase, Sense, Wheel};
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi,
+    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Numeric, Outcome, PaintUi,
     PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{Draw, Marker, PaintShape, StrokeWidth, TextRun};
@@ -645,6 +645,25 @@ impl Component for PlotHandle<'_> {
                 cx.set(next);
             }
         }
+        while let Some(request) = cx.intents().take_access() {
+            let movement = match request.action {
+                AccessAction::Increment => NavMove::Forward,
+                AccessAction::Decrement => NavMove::Back,
+                _ => continue,
+            };
+            if cx.gesture().is_none() {
+                let now = cx.value().copied().unwrap_or(ALL_MIXED);
+                if let Some(next) = self.stepped(now, movement, MoveMods::PLAIN) { cx.set(next); }
+            }
+        }
+        if let Some(x) = cx.intents().take_set_value().filter(|x| x.is_finite()) && cx.gesture().is_none() {
+            let mut now = cx.value().copied().unwrap_or(ALL_MIXED);
+            let range = self.map.x.range();
+            if range.start().is_finite() && range.end().is_finite() && range.start() <= range.end() {
+                now[0] = Mixed::Same(x.clamp(*range.start(), *range.end()));
+                cx.set(now);
+            }
+        }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -656,7 +675,7 @@ impl Component for PlotHandle<'_> {
             PlotAxis::LogFrequency => words.log_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
             PlotAxis::Linear(_) => words.linear_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
         };
-        access.value(text);
+        access.numeric(Numeric::new(x, self.map.x.range()).step(STEP_SHARE).text(text));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

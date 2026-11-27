@@ -258,10 +258,15 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
     }
 
     /// The cards a drag of `selection` moves, in display order: the selected cards and the cards of their stacks.
-    fn carried(&self, selection: &Selection<K>) -> Vec<Slot<K>> {
+    fn carried(&self, selection: &Selection<K>, lead: Option<usize>) -> Vec<Slot<K>> {
         let slots = self.slots.borrow();
-        let stacks: Vec<u32> = slots.iter().filter(|slot| selection.items.contains(&slot.key)).filter_map(|slot| slot.stack).collect();
-        slots.iter().filter(|slot| selection.items.contains(&slot.key) || slot.stack.is_some_and(|stack| stacks.contains(&stack))).cloned().collect()
+        let lead = lead.and_then(|index| slots.get(index)).map(|slot| &slot.key);
+        let selected = |key: &K| match lead {
+            Some(lead) if !selection.items.contains(lead) => key == lead,
+            _ => selection.items.contains(key),
+        };
+        let stacks: Vec<u32> = slots.iter().filter(|slot| selected(&slot.key)).filter_map(|slot| slot.stack).collect();
+        slots.iter().filter(|slot| selected(&slot.key) || slot.stack.is_some_and(|stack| stacks.contains(&stack))).cloned().collect()
     }
 
     /// How far the carried cards move for a pointer offset `raw` in screen space: the grabbed card snaps to the grid
@@ -384,10 +389,11 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
     fn finish(self, mut cx: Cx<'_, Self>) -> FreeBinOutput<K> {
         let rtl = cx.flow.is_rtl();
         let selection = cx.collection_selection().cloned().unwrap_or_default();
+        let lead = cx.collection_lead();
         let response = cx.collection_response();
-        let carried = self.carried(&selection);
-        let grabbed = selection
-            .lead
+        let carried = self.carried(&selection, lead);
+        let lead_key = lead.and_then(|index| self.slots.borrow().get(index).map(|slot| slot.key.clone()));
+        let grabbed = lead_key
             .as_ref()
             .and_then(|lead| carried.iter().find(|slot| slot.key == *lead))
             .or(carried.first())
