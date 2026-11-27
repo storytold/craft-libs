@@ -218,10 +218,10 @@ fn preset_browser_list_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .show(ui);
     let marks = data.value("marks", vec![true, false, false]);
     for event in &out.events {
-        if let PresetEvent::Mark { target, on, .. } = event {
-            if let Some(mark) = marks.get_mut((*target as usize).saturating_sub(1)) {
-                *mark = *on;
-            }
+        if let PresetEvent::Mark { target, on, .. } = event
+            && let Some(mark) = marks.get_mut((*target as usize).saturating_sub(1))
+        {
+            *mark = *on;
         }
     }
     out.into()
