@@ -45,3 +45,46 @@ fn finite_local_matrices_cannot_overflow_the_world_transform() {
     assert!(crate::u3d::read(&scaled_hierarchy(10.0), &Limits::default()).is_ok());
     assert!(crate::u3d::read(&scaled_hierarchy(1e30), &Limits::default()).is_err());
 }
+
+/// A disc of `n` faces round one centre, with normals, and one update whose normal
+/// neighbourhood includes the centre, so the centre's `n` predicted normals merge into one.
+pub(super) fn normal_fan(n: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    string(&mut b, "fan");
+    u32s(&mut b, &[0, n, n + 1, 1, 0, 0, 0]);
+    floats(&mut b, &[0.0; 3]);
+    for i in 0..n {
+        let (sin, cos) = (std::f32::consts::TAU * i as f32 / n as f32).sin_cos();
+        floats(&mut b, &[cos, sin, 0.0]);
+    }
+    floats(&mut b, &[0.0, 0.0, 1.0]);
+    for i in 0..n {
+        u32s(&mut b, &[0, 0, 0, 1 + i, 0, 1 + (i + 1) % n, 0]); // shading, then position and normal per corner
+    }
+    let mut p = Vec::new();
+    string(&mut p, "fan");
+    u32s(&mut p, &[0, n + 1, n + 2, 1]); // split rim position 1
+    for _ in 0..3 {
+        p.extend(0u16.to_le_bytes());
+    }
+    u32s(&mut p, &[0]); // no new faces
+    p.extend([0, 1, 0]); // face n - 1 stays, face 0 moves; position sign
+    u32s(&mut p, &[0, 0, 0]);
+    for faces in [1, 2, n] {
+        // The new position's neighbourhood, larger first: the new position, rim position 2, the centre.
+        u32s(&mut p, &[1]);
+        p.push(0);
+        u32s(&mut p, &[0, 0, 0]);
+        u32s(&mut p, &vec![0; faces as usize]);
+    }
+    file(
+        &[declaration_with("fan", [n, n + 2, 4, 0, 0, 0], n + 1, 0, 0, 0), node("disc", "", Some("fan"), 0.0)],
+        &[block(0xffff_ff3b, &b), block(0xffff_ff3c, &p)],
+    )
+}
+
+#[test]
+fn a_position_used_by_a_thousand_faces_gets_its_normal_within_the_default_allowance() {
+    let scene = crate::u3d::read(&normal_fan(1000), &Limits::default()).unwrap();
+    assert_eq!(scene.meshes[0].triangle_count(), 1000);
+}

@@ -53,6 +53,9 @@ impl Histogram {
     }
 
     fn add(&mut self, symbol: u32, budget: &mut Budget) -> Result<()> {
+        // §10.4.9 (normative) skips the update only for symbols above 0xFFFF; informative Annex A
+        // also skips 0xFFFF itself. This follows §10.4.9. The two differ only for a compressed U16
+        // value of 0xFFFE.
         if symbol > 0xffff {
             return Ok(());
         }

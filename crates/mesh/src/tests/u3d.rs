@@ -3,6 +3,7 @@
 use super::*;
 mod attributes;
 mod encode;
+mod encoder_output;
 mod envelope;
 mod limits;
 mod resources;
@@ -341,7 +342,8 @@ fn decoding_work_is_not_reset_between_blocks() {
 fn damaged_u3d_never_panics_or_returns_an_invalid_scene() {
     let progressive = file_profile(0, &[declaration("shape", 2, 4, 3)], &[compressed_base("shape", 1), compressed_split("shape")]);
     let limits = Limits { max_data_bytes: 1 << 20, max_vertices: 100, max_triangles: 100, max_nodes: 100, ..Limits::default() };
-    for bytes in [triangle(), progressive, resources::textured_file(&resources::png_pixel())] {
+    let encoder_shaped = encoder_output::back_to_back_from_zero();
+    for bytes in [triangle(), progressive, resources::textured_file(&resources::png_pixel()), encoder_shaped, limits::normal_fan(6)] {
         hammer(&bytes, &|b| crate::u3d::read_with_work_limit(b, &limits, 100_000));
     }
 }

@@ -4,7 +4,7 @@ use super::{
     bits::Reader,
     malformed,
     mesh::{AuthorCorner, AuthorMesh, Face},
-    push,
+    push, reserve,
 };
 use crate::{NONE, Result};
 use std::collections::BTreeMap;
@@ -133,6 +133,19 @@ impl AuthorMesh {
         }
         Ok(descending(values))
     }
+    /// The other positions of the faces that use `split`, larger indices first (§9.6.1.3.4.6.4).
+    fn split_neighbours(&self, split: u32, budget: &mut Budget) -> Result<Vec<u32>> {
+        let mut values = Vec::new();
+        for f in self.adjacent.get(split as usize).into_iter().flatten() {
+            budget.work(1)?;
+            for c in self.faces.get(*f).ok_or_else(|| malformed("adjacent face reference"))?.corners {
+                if c.position != split {
+                    push(&mut values, c.position, budget)?;
+                }
+            }
+        }
+        Ok(descending(values))
+    }
     fn pool(&self, slot: usize) -> &[[f32; 4]] {
         match slot {
             0 => &self.diffuse,
@@ -201,7 +214,11 @@ impl AuthorMesh {
             r.index(current)?
         };
         let old_faces = self.adjacent_faces(split, r.budget)?;
-        let local_positions = self.neighbours(split, r.budget)?;
+        // §9.6.1.3.4.6.4: the local third-position array holds the positions used by faces that
+        // also use the split position. It leaves out the split position itself, and the new faces
+        // read so far in this update count as such faces, so each one's third position joins the
+        // array for the next. Files from an independent encoder decode only this way.
+        let mut local_positions = self.split_neighbours(split, r.budget)?;
         let starts = [self.new_attributes(split, DIFFUSE, r)?, self.new_attributes(split, SPECULAR, r)?, self.new_attributes(split, TEXTURE, r)?];
         let count = r.compressed("cFaceCnt", 4)? as usize;
         if count > self.maximum[0].saturating_sub(self.faces.len()) {
@@ -236,9 +253,23 @@ impl AuthorMesh {
                 r.budget.bytes(64)?;
             }
             *third_orientations.entry(third).or_default() |= orientation;
+            // Larger indices first; `third` is never the split or the new position.
+            if let Err(at) = local_positions.binary_search_by(|p| third.cmp(p)) {
+                r.budget.work(local_positions.len().saturating_sub(at).max(1))?;
+                reserve(&mut local_positions, 1, r.budget)?;
+                local_positions.insert(at, third);
+            }
         }
         let mut moves = Vec::new();
-        let mut predictions = BTreeMap::<u32, u8>::new();
+        // §9.6.1.3.4.7. The direct prediction follows the text's orientation rule. In the
+        // independent encoder's output examined, the decoded value was the opposite of that
+        // prediction; swapping the two contexts consistently decodes the same symbols, so the
+        // stream cannot show which sense the encoder means. A face with no third position from a
+        // new face takes its context from the faces already read in this list that share one of
+        // its edges at the split position: from their decoded stay or move, where the text says
+        // "predicted". Files from that encoder decode only this way. Disagreeing neighbours, and
+        // a face whose third positions disagree, give no prediction.
+        let mut outcomes = BTreeMap::<u32, u8>::new();
         for index in old_faces {
             let face = *self.faces.get(index).ok_or_else(|| malformed("split face index"))?;
             let corner = face.corners.iter().position(|c| c.position == split).ok_or_else(|| malformed("split adjacency mismatch"))?;
@@ -247,11 +278,11 @@ impl AuthorMesh {
             let left = third_orientations.get(&next).copied().unwrap_or(0);
             let right = third_orientations.get(&previous).copied().unwrap_or(0);
             let direct = left | ((right & 1) << 1) | ((right & 2) >> 1);
-            let inherited = predictions.get(&next).copied().unwrap_or(0) | predictions.get(&previous).copied().unwrap_or(0);
+            let neighbours = outcomes.get(&next).copied().unwrap_or(0) | outcomes.get(&previous).copied().unwrap_or(0);
             let prediction = match direct {
                 1 => 1,
                 2 => 2,
-                0 => match inherited {
+                0 => match neighbours {
                     1 => 3,
                     2 => 4,
                     _ => 0,
@@ -263,16 +294,12 @@ impl AuthorMesh {
             if movement > 1 {
                 return Err(malformed("stay-or-move value"));
             }
-            let predicted = match prediction {
-                1 | 3 => 1,
-                2 | 4 => 2,
-                _ => 0,
-            };
+            let outcome = if movement == 1 { 1 } else { 2 };
             for position in [next, previous] {
-                if !predictions.contains_key(&position) {
+                if !outcomes.contains_key(&position) {
                     r.budget.bytes(64)?;
                 }
-                *predictions.entry(position).or_default() |= predicted;
+                *outcomes.entry(position).or_default() |= outcome;
             }
             if movement == 1 {
                 push(&mut moves, (index, corner, face), r.budget)?;
@@ -302,13 +329,15 @@ impl AuthorMesh {
                         return Err(malformed("attribute duplicate mask"));
                     }
                     for (logical, (slot, position)) in slots.into_iter().zip([split, split, *third]).enumerate() {
+                        // §9.6.1.3.4.9.1.1 names no previous face for the first new face. An
+                        // independent encoder sets the duplicate flag there, meaning index 0.
                         let value = if duplicate & (1 << logical) != 0 {
-                            self.last_attributes[a.slot][logical].ok_or_else(|| malformed("duplicate attribute without a predecessor"))?
+                            self.last_attributes[a.slot][logical]
                         } else {
                             self.new_face_attribute(position, a, layer, r)?
                         };
                         checked_index(value, self.pool(a.slot).len())?;
-                        self.last_attributes[a.slot][logical] = Some(value);
+                        self.last_attributes[a.slot][logical] = value;
                         set_attribute(&mut face.corners[slot], a.slot, layer, value);
                     }
                 }
@@ -389,25 +418,8 @@ impl AuthorMesh {
             let normal = crate::face_normal([a, b, c].map(|p| p.map(f64::from))).unwrap_or([0.0, 0.0, 1.0]);
             push(&mut predicted, (normal, 1usize), r.budget)?;
         }
-        while predicted.len() > count {
-            let mut best = None;
-            for (i, (a, _)) in predicted.iter().enumerate() {
-                for (j, (b, _)) in predicted.iter().enumerate().skip(i + 1) {
-                    r.budget.work(1)?;
-                    let closeness = dot(*a, *b);
-                    if best.is_none_or(|(_, _, d)| closeness > d) {
-                        best = Some((i, j, closeness));
-                    }
-                }
-            }
-            let Some((i, j, _)) = best else {
-                return Err(malformed("normal prediction merge"));
-            };
-            let (a, aw) = predicted[i];
-            let (b, bw) = predicted[j];
-            let weight = bw as f64 / (aw + bw) as f64;
-            predicted[i] = (spherical_average(a, b, weight), aw + bw);
-            predicted.remove(j);
+        if predicted.len() > count {
+            predicted = merge_closest(predicted, count, r.budget)?;
         }
         let first = self.normals.len();
         for (predicted, _) in predicted {
@@ -432,6 +444,85 @@ impl AuthorMesh {
         Ok(())
     }
 }
+fn closeness(a: [f64; 3], b: [f64; 3]) -> f64 {
+    // `+ 0.0` makes -0.0 and 0.0 equal, as `>` treats them; NaN cannot win a merge.
+    let value = dot(a, b) + 0.0;
+    if value.is_nan() { f64::NEG_INFINITY } else { value }
+}
+
+/// Merge the closest pair of normals, weighted by how many faces each stands for, until `count`
+/// remain (§9.6.1.3.4.11). The closest pair merges first; among equally close pairs, the one
+/// with the earlier first place in the list, then the earlier second place. Each normal keeps its
+/// closest later partner, so a merge rescans only the normals whose partner it changed; for a
+/// position used by n faces that is usually about n² work in all, where rescanning every pair
+/// after each merge costs n³.
+fn merge_closest(mut normals: Vec<([f64; 3], usize)>, count: usize, budget: &mut Budget) -> Result<Vec<([f64; 3], usize)>> {
+    let n = normals.len();
+    let mut alive = Vec::new();
+    let mut best: Vec<Option<(usize, f64)>> = Vec::new();
+    reserve(&mut alive, n, budget)?;
+    reserve(&mut best, n, budget)?;
+    alive.resize(n, true);
+    best.resize(n, None);
+    // The closest alive partner after `i`; the earliest wins a tie.
+    let partner = |i: usize, normals: &[([f64; 3], usize)], alive: &[bool], budget: &mut Budget| -> Result<Option<(usize, f64)>> {
+        let mut found: Option<(usize, f64)> = None;
+        let Some(&(a, _)) = normals.get(i) else { return Ok(None) };
+        for (j, (b, _)) in normals.iter().enumerate().skip(i + 1) {
+            if alive.get(j) == Some(&true) {
+                budget.work(1)?;
+                let c = closeness(a, *b);
+                if found.is_none_or(|(_, d)| c > d) {
+                    found = Some((j, c));
+                }
+            }
+        }
+        Ok(found)
+    };
+    for (i, slot) in best.iter_mut().enumerate() {
+        *slot = partner(i, &normals, &alive, budget)?;
+    }
+    let mut remaining = n;
+    while remaining > count {
+        budget.work(n)?;
+        let mut chosen: Option<(usize, usize, f64)> = None;
+        for (i, entry) in best.iter().enumerate() {
+            if let (true, Some((j, c))) = (alive[i], entry)
+                && chosen.is_none_or(|(_, _, d)| *c > d)
+            {
+                chosen = Some((i, *j, *c));
+            }
+        }
+        let Some((i, j, _)) = chosen else {
+            return Err(malformed("normal prediction merge"));
+        };
+        let ((a, aw), (b, bw)) = (normals[i], normals[j]);
+        normals[i] = (spherical_average(a, b, bw as f64 / (aw + bw) as f64), aw + bw);
+        alive[j] = false;
+        best[j] = None;
+        remaining -= 1;
+        best[i] = partner(i, &normals, &alive, budget)?;
+        for k in (0..n).filter(|k| *k != i && alive[*k]) {
+            match best[k] {
+                Some((p, _)) if p == i || p == j => best[k] = partner(k, &normals, &alive, budget)?,
+                // Only `i` changed: a normal before it may now prefer it.
+                Some((p, d)) if k < i => {
+                    budget.work(1)?;
+                    let c = closeness(normals[k].0, normals[i].0);
+                    if c > d || (c == d && i < p) {
+                        best[k] = Some((i, c));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    reserve(&mut out, count, budget)?;
+    out.extend(normals.into_iter().zip(alive).filter_map(|(normal, alive)| alive.then_some(normal)));
+    Ok(out)
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.into_iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -442,4 +533,65 @@ fn spherical_average(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     let v = [0, 1, 2].map(|i| wa * a[i] + wb * b[i]);
     let length = dot(v, v).sqrt();
     if length > 1e-12 { v.map(|x| x / length) } else { a }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The merge as first written: rescan every pair after each merge.
+    fn rescanned(mut normals: Vec<([f64; 3], usize)>, count: usize) -> Vec<([f64; 3], usize)> {
+        while normals.len() > count {
+            let mut best: Option<(usize, usize, f64)> = None;
+            for (i, (a, _)) in normals.iter().enumerate() {
+                for (j, (b, _)) in normals.iter().enumerate().skip(i + 1) {
+                    let closeness = dot(*a, *b);
+                    if best.is_none_or(|(_, _, d)| closeness > d) {
+                        best = Some((i, j, closeness));
+                    }
+                }
+            }
+            let (i, j, _) = best.unwrap();
+            let ((a, aw), (b, bw)) = (normals[i], normals[j]);
+            normals[i] = (spherical_average(a, b, bw as f64 / (aw + bw) as f64), aw + bw);
+            normals.remove(j);
+        }
+        normals
+    }
+
+    fn budget() -> Budget {
+        Budget { remaining_bytes: 1 << 30, remaining_work: usize::MAX, blocks: 0, pools: [0; 6], declared_parts: 0, output: [0; 5] }
+    }
+
+    #[test]
+    fn the_merge_picks_the_same_pairs_as_a_full_rescan() {
+        let mut seed = 0x2545_f491_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        for size in [2, 3, 7, 24, 61] {
+            let mut normals = Vec::new();
+            for i in 0..size {
+                // Repeats and opposites make ties, which must break the same way.
+                let normal = match i % 5 {
+                    3 => normals.last().map_or([0.0, 0.0, 1.0], |(n, _): &([f64; 3], usize)| *n),
+                    4 => normals.first().map_or([0.0, 0.0, 1.0], |(n, _): &([f64; 3], usize)| n.map(|v| -v)),
+                    _ => {
+                        let v = [next(), next(), next()];
+                        let length = dot(v, v).sqrt().max(1e-9);
+                        v.map(|x| x / length)
+                    }
+                };
+                normals.push((normal, 1));
+            }
+            for count in [1, size / 2, size - 1] {
+                let count = count.max(1);
+                let expected = rescanned(normals.clone(), count);
+                let got = merge_closest(normals.clone(), count, &mut budget()).unwrap();
+                let bits = |list: &[([f64; 3], usize)]| list.iter().map(|(n, w)| (n.map(f64::to_bits), *w)).collect::<Vec<_>>();
+                assert_eq!(bits(&got), bits(&expected), "{size} normals merged to {count}");
+            }
+        }
+    }
 }

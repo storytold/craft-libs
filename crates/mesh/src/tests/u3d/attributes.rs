@@ -50,7 +50,7 @@ fn a_progressive_split_updates_corner_colours_and_texture_seams() {
 }
 
 #[test]
-fn compressed_face_moves_follow_descending_order_and_neighbour_predictions() {
+fn compressed_face_moves_take_their_context_from_neighbours_decoded_moves() {
     let mut base = Encoder::new();
     base.string("shape");
     for v in [0, 3, 5, 0, 0, 0, 0] {
@@ -77,11 +77,12 @@ fn compressed_face_moves_follow_descending_order_and_neighbour_predictions() {
     update.dynamic("cFaceOrnt", 1, 1);
     update.dynamic("cThrdPosType", 2, 1);
     update.index(3, 5);
-    // Face 2 predicts move directly but stays. Faces 1 and 0 inherit that prediction,
-    // not its actual movement. Repeating context 3 makes a wrong context observable.
+    // Face 2 predicts move directly but stays. Face 1 has no direct prediction: it takes face 2's
+    // decoded stay (context 4), not its prediction, and moves. Face 0 then borders a stay and a
+    // move: no prediction. An independent encoder's files decode only with decoded values here.
     update.dynamic("cStayMove+1", 0, 1);
-    update.dynamic("cStayMove+3", 1, 1);
-    update.dynamic("cStayMove+3", 1, 1);
+    update.dynamic("cStayMove+4", 1, 1);
+    update.dynamic("cStayMove", 1, 1);
     update.dynamic("cPosDiffSign", 0, 1);
     for (context, value) in [("cPosDiffX", 0), ("cPosDiffY", 0), ("cPosDiffZ", 1)] {
         update.dynamic(context, value, 4);

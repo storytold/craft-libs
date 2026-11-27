@@ -121,7 +121,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
 
 /// [`read`] with a deterministic work allowance, including compressed symbols and graph work.
 /// Storage is conservatively charged cumulatively, including temporary conversion storage.
-pub fn read_with_work_limit(bytes: &[u8], limits: &Limits, work_limit: usize) -> Result<Scene> {
+pub(crate) fn read_with_work_limit(bytes: &[u8], limits: &Limits, work_limit: usize) -> Result<Scene> {
     if bytes.len() > limits.max_data_bytes {
         return Err(large("input exceeds data limit"));
     }
@@ -142,10 +142,14 @@ pub fn read_with_work_limit(bytes: &[u8], limits: &Limits, work_limit: usize) ->
         return Err(unsupported("profile flags"));
     }
     let declared = h.u32()? as usize;
-    let size = h.u64()?;
-    if size != bytes.len() as u64 || declared < first.end || declared > bytes.len() {
-        return Err(malformed("file or declaration size does not match the stream"));
-    }
+    // Bytes after the declared File Size (padding from a container, say) are reported and not
+    // read; a stream shorter than its File Size is cut and remains an error.
+    let size = usize::try_from(h.u64()?)
+        .ok()
+        .filter(|size| *size >= first.end && *size <= bytes.len() && declared >= first.end && declared <= *size)
+        .ok_or_else(|| malformed("file or declaration size does not match the stream"))?;
+    let trailing = bytes.len() - size;
+    let bytes = bytes.get(..size).ok_or_else(|| malformed("file size"))?;
     if h.u32()? != 106 {
         return Err(unsupported("string encoding other than UTF-8"));
     }
@@ -170,7 +174,13 @@ pub fn read_with_work_limit(bytes: &[u8], limits: &Limits, work_limit: usize) ->
         at = b.end;
         consume(&b, &mut state, no_compression, limits, &mut budget, None, 0)?;
     }
-    state.finish(limits, &mut budget, units)
+    let mut scene = state.finish(limits, &mut budget, units)?;
+    if trailing > 0 {
+        let message = format!("U3D: {trailing} bytes after the declared file size were not read");
+        budget.bytes(message.len())?;
+        push(&mut scene.warnings, message, &mut budget)?;
+    }
+    Ok(scene)
 }
 
 fn consume(
@@ -224,8 +234,10 @@ fn consume(
     }
     let mut r = Reader::new(b.data, plain, budget)?;
     if b.kind == 0xffff_ff15 {
-        let priority = r.u32()?;
-        state.priority(priority)?;
+        // §9.4.4 priorities order a progressive download and do not change the scene. Files from
+        // an independent encoder begin with a priority of 0, which §9.4.4.1 does not allow, so the
+        // value is read and never checked.
+        r.u32()?;
     } else {
         state.consume(b.kind, &mut r, limits, chain)?;
     }

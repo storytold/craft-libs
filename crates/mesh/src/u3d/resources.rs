@@ -1,6 +1,6 @@
 //! U3D shading groups, lit-texture shaders, materials and encoded images (§§9.7.5, 9.8).
 use super::{Budget, bits::Reader, large, malformed, mesh::Appearance, push, reserve, unsupported};
-use crate::{AlphaMode, Image, Limits, Material, Result, Scene, TextureRef, UvTransform, Wrap};
+use crate::{AlphaMode, Image, Limits, Material, Result, Scene, TextureRef, UvTransform, Wrap, srgb_to_linear};
 use std::collections::HashMap;
 
 struct Layer {
@@ -128,12 +128,15 @@ impl Resources {
         let emissive = r.vector::<3>()?;
         let reflectivity = r.f32()?;
         let opacity = r.f32()?;
-        let rgb = if flags & 2 != 0 { diffuse } else { [0.0; 3] };
+        // ECMA-363 names no colour space. Like the other Phong-style colours this crate reads
+        // (MTL, FBX, STL, 3MF), U3D material colours are taken as display values and stored
+        // linear. Ambient and specular terms stay in `extras` as written.
+        let rgb = if flags & 2 != 0 { diffuse.map(srgb_to_linear) } else { [0.0; 3] };
         let alpha = if flags & 32 != 0 { opacity } else { 1.0 };
         r.budget.bytes(name.len() + 2048)?;
         let mut material = Material::plain(name.clone(), [rgb[0], rgb[1], rgb[2], alpha]);
         if flags & 8 != 0 {
-            material.emissive = emissive;
+            material.emissive = emissive.map(srgb_to_linear);
         }
         if alpha < 1.0 {
             material.alpha_mode = AlphaMode::Blend;
@@ -381,15 +384,18 @@ impl Resources {
         Ok(Some(out))
     }
 }
+/// The U3D texture matrix (§9.8.3.10.7, column-major by §5.4) as a [`UvTransform`], whose
+/// rotation `r` maps (u, v) to (cos r·u + sin r·v, cos r·v − sin r·u): so m0 = cos r·sx,
+/// m1 = −sin r·sx, m4 = sin r·sy and m5 = cos r·sy. `None` when the matrix is not of that form.
 fn uv_transform(matrix: [f32; 16]) -> Option<UvTransform> {
     let m = matrix.map(f64::from);
     let sx = m[0].hypot(m[1]);
-    let rotation = if sx == 0.0 { (-m[4]).atan2(m[5]) } else { m[1].atan2(m[0]) };
+    let rotation = if sx == 0.0 { m[4].atan2(m[5]) } else { (-m[1]).atan2(m[0]) };
     let sy = if sx > 0.0 { (m[0] * m[5] - m[1] * m[4]) / sx } else { m[4].hypot(m[5]) };
     let (sin, cos) = rotation.sin_cos();
     let tolerance = sx.max(sy.abs()).max(f64::MIN_POSITIVE) * 1e-5;
     let scale = [sx as f32, sy as f32];
-    let representable = (m[4] + sin * sy).abs() <= tolerance
+    let representable = (m[4] - sin * sy).abs() <= tolerance
         && (m[5] - cos * sy).abs() <= tolerance
         && m[3] == 0.0
         && m[7] == 0.0

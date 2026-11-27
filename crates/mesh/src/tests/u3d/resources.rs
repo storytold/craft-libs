@@ -25,6 +25,9 @@ fn material(name: &str, colour: [f32; 3]) -> Vec<u8> {
     block(0xffff_ff54, &b)
 }
 fn shader(name: &str, material: &str, texture: Option<&str>) -> Vec<u8> {
+    shader_with_transform(name, material, texture, IDENTITY.map(|v| v as f32))
+}
+fn shader_with_transform(name: &str, material: &str, texture: Option<&str>, transform: [f32; 16]) -> Vec<u8> {
     let mut b = Vec::new();
     string(&mut b, name);
     u32s(&mut b, &[1]);
@@ -37,7 +40,7 @@ fn shader(name: &str, material: &str, texture: Option<&str>) -> Vec<u8> {
         b.extend([0, 0]);
         floats(&mut b, &[1.0]);
         b.push(0);
-        floats(&mut b, &IDENTITY.map(|v| v as f32));
+        floats(&mut b, &transform);
         floats(&mut b, &IDENTITY.map(|v| v as f32));
         b.push(3);
     }
@@ -105,12 +108,15 @@ fn shading_names_resolve_forward_to_material_colours_and_opacity() {
 }
 
 pub(super) fn textured_file(png: &[u8]) -> Vec<u8> {
+    textured_file_with(png, IDENTITY.map(|v| v as f32))
+}
+fn textured_file_with(png: &[u8], transform: [f32; 16]) -> Vec<u8> {
     let (td, tc) = texture("image", png);
     file(
         &[
             chain("shape", 1, &[declaration("shape", 1, 3, 3), shading("shape", "paint")]),
             node("part", "", Some("shape"), 0.0),
-            shader("paint", "white", Some("image")),
+            shader_with_transform("paint", "white", Some("image"), transform),
             material("white", [1.0; 3]),
             td,
         ],
@@ -126,6 +132,32 @@ fn a_texture_continuation_keeps_its_encoded_image_and_named_binding() {
     let slot = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color_texture.unwrap();
     assert_eq!(scene.images[slot.image].data.as_deref(), Some(png.as_slice()));
     assert_eq!(scene.images[slot.image].mime_type.as_deref(), Some("image/png"));
+}
+
+#[test]
+fn a_rotated_texture_transform_moves_coordinates_as_the_u3d_matrix_does() {
+    // §9.8.3.10.7 writes the matrix by columns (§5.4): +30 degrees, then an offset of (0.25, 0.5).
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    let mut m = IDENTITY.map(|v| v as f32);
+    (m[0], m[1], m[4], m[5], m[12], m[13]) = (cos, sin, -sin, cos, 0.25, 0.5);
+    let scene = crate::u3d::read(&textured_file_with(&png_pixel(), m), &Limits::default()).unwrap();
+    let slot = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color_texture.unwrap();
+    let transform = slot.transform.unwrap();
+    for [u, v] in [[1.0, 0.0], [0.0, 1.0], [0.3, 0.7]] {
+        let expected = [m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13]];
+        let got = transform.apply([u, v]);
+        assert!(got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "{got:?} is not {expected:?}");
+    }
+}
+
+#[test]
+fn material_colours_are_display_values_and_are_stored_linear() {
+    let mesh = chain("shape", 1, &[declaration("shape", 1, 3, 3), shading("shape", "paint")]);
+    let b = file(&[mesh, node("part", "", Some("shape"), 0.0), shader("paint", "grey", None), material("grey", [0.5; 3])], &[base("shape")]);
+    let scene = crate::u3d::read(&b, &Limits::default()).unwrap();
+    let colour = scene.materials[scene.meshes[0].parts[0].material.unwrap()].base_color;
+    assert!(colour[0] < 0.5, "a display grey is darker in linear terms: {colour:?}");
+    assert!((crate::linear_to_srgb(colour[0]) - 0.5).abs() < 1e-5, "it converts back to the written value: {colour:?}");
 }
 
 #[test]

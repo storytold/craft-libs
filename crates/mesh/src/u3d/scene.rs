@@ -17,19 +17,28 @@ pub(super) struct State {
     node_ids: HashMap<String, usize>,
     resources: Resources,
     omitted_presentation: bool,
-    priority: u32,
+    skipped_animation: bool,
+    skipped_extensions: bool,
 }
 
 impl State {
-    pub fn priority(&mut self, value: u32) -> Result<()> {
-        if value == 0 || value < self.priority {
-            return Err(malformed("non-increasing block priority"));
-        }
-        self.priority = value;
-        Ok(())
-    }
-
     pub fn consume(&mut self, kind: u32, r: &mut Reader<'_, '_>, limits: &Limits, chain: Option<(&str, u32)>) -> Result<()> {
+        // §9.4.1.2 asks a loader to load what it can. Animation (§9.7.3, §9.7.4, §9.8.6) and
+        // extension blocks (§9.4.5, §9.4.6) do not change the stored geometry, so they are
+        // skipped and reported. Other geometry this reader cannot build remains an error.
+        match kind {
+            0xffff_ff43 | 0xffff_ff44 | 0xffff_ff56 => {
+                self.skipped_animation = true;
+                r.raw_rest()?;
+                return Ok(());
+            }
+            0xffff_ff16 | 0x0000_0100..=0x0044_3354 | 0x0044_3356..=0x00ff_ffff => {
+                self.skipped_extensions = true;
+                r.raw_rest()?;
+                return Ok(());
+            }
+            _ => {}
+        }
         let palette = match kind {
             0xffff_ff21..=0xffff_ff24 => Some(0),
             0xffff_ff31 | 0xffff_ff3b | 0xffff_ff3c => Some(1),
@@ -119,6 +128,16 @@ impl State {
         self.resources.resolve(&mut scene, limits, budget)?;
         if self.omitted_presentation {
             let message = "U3D artwork cameras and lights were not imported";
+            budget.bytes(message.len())?;
+            push(&mut scene.warnings, message.to_owned(), budget)?;
+        }
+        if self.skipped_animation {
+            let message = "U3D animation and bone weights were not applied; the model is in its stored pose";
+            budget.bytes(message.len())?;
+            push(&mut scene.warnings, message.to_owned(), budget)?;
+        }
+        if self.skipped_extensions {
+            let message = "U3D extension blocks were skipped";
             budget.bytes(message.len())?;
             push(&mut scene.warnings, message.to_owned(), budget)?;
         }

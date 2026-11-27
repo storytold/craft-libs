@@ -48,7 +48,8 @@ pub(super) struct AuthorMesh {
     pub faces: Vec<Face>,
     pub adjacent: Vec<Vec<usize>>,
     pub base_read: bool,
-    pub last_attributes: [[Option<u32>; 3]; 3],
+    /// Attribute indices last used at a new face's split, new and third corners (§9.6.1.3.4.9).
+    pub last_attributes: [[u32; 3]; 3],
 }
 
 impl AuthorMesh {
@@ -120,7 +121,7 @@ impl AuthorMesh {
             faces: Vec::new(),
             adjacent: Vec::new(),
             base_read: minimum == 0,
-            last_attributes: [[None; 3]; 3],
+            last_attributes: [[0; 3]; 3],
         })
     }
 

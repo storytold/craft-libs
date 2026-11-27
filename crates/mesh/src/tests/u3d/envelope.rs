@@ -35,3 +35,27 @@ fn a_caller_cannot_remove_the_modifier_chain_stack_safety_limit() {
     let bytes = file(&[nested], &[base("shape")]);
     assert!(matches!(crate::u3d::read(&bytes, &Limits { max_depth: usize::MAX, ..Limits::default() }), Err(Error::TooLarge(_))));
 }
+
+#[test]
+fn animation_and_extension_blocks_are_skipped_and_reported() {
+    let mut animation = Vec::new();
+    string(&mut animation, "part");
+    u32s(&mut animation, &[0, 0]);
+    let model = resources::chain("part", 0, &[node("part", "", Some("shape"), 0.0), block(0xffff_ff43, &animation)]);
+    let b = file(&[declaration("shape", 1, 3, 3), model, block(0xffff_ff16, &[0; 8])], &[base("shape"), block(0x0000_0100, &[0; 8])]);
+    let scene = crate::u3d::read(&b, &Limits::default()).unwrap();
+    assert_eq!(scene.meshes[0].triangle_count(), 1);
+    assert!(scene.warnings.iter().any(|w| w.contains("animation")), "{:?}", scene.warnings);
+    assert!(scene.warnings.iter().any(|w| w.contains("extension")), "{:?}", scene.warnings);
+}
+
+#[test]
+fn bytes_after_the_declared_file_size_are_reported_and_not_read() {
+    let mut padded = triangle();
+    padded.extend([0xff; 8]);
+    let scene = crate::u3d::read(&padded, &Limits::default()).unwrap();
+    assert_eq!(scene.meshes[0].triangle_count(), 1);
+    assert!(scene.warnings.iter().any(|w| w.contains("after the declared file size")), "{:?}", scene.warnings);
+    let whole = triangle();
+    assert!(crate::u3d::read(&whole[..whole.len() - 4], &Limits::default()).is_err(), "a stream shorter than its file size is cut");
+}
