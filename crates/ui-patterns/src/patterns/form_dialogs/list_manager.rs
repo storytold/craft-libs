@@ -124,6 +124,15 @@ pub enum ActionEnabled {
     Never,
 }
 
+impl ActionEnabled {
+    /// When the name box names an entry, of `kind` when given: how a crate outside this one names
+    /// [`ActionEnabled::OnEntry`], which is `#[non_exhaustive]`.
+    #[must_use]
+    pub const fn on_entry(kind: Option<u32>) -> Self {
+        Self::OnEntry { kind }
+    }
+}
+
 /// One button of the column, top to bottom.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
