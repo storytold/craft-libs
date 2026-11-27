@@ -1,6 +1,6 @@
 //! Stories of `TileGrid`.
 
-use super::{GridEvent, GridZoom, RatingKeys, TileGrid, TileGridOutput, TileGroup};
+use super::{ColumnRule, GridEvent, GridZoom, RatingKeys, TileGrid, TileGridOutput, TileGroup};
 use crate::contract::{Bind, CollectionEvent, MiddleButton, ShowCollection as _, SpaceAction};
 use crate::list::ThumbAspect;
 use crate::runtime::env::Label;
@@ -15,6 +15,57 @@ use egui::{Key, Modifiers, Ui, Vec2};
 
 /// The keys of the group header rows, apart from the tiles' own.
 const GROUP_KEYS: [usize; 3] = [1000, 1001, 1002];
+
+fn editable_groups(ui: &mut Ui, data: &mut StoryData, moving: bool) -> StoryOutput {
+    let mut order = data.value("group order", vec![0usize, 1, 2]).clone();
+    let mut titles = data.value("group titles", vec!["Landscape".to_owned(), "Portrait".to_owned(), "Travel".to_owned()]).clone();
+    let groups: Vec<_> =
+        order.iter().enumerate().map(|(at, &group)| TileGroup::new(GROUP_KEYS[group], at * 3, 3, titles[group].clone())).collect();
+    let keys: Vec<_> = order.iter().flat_map(|&group| group * 3..group * 3 + 3).collect();
+    let source = craft_behavior::keyed(&keys, |key: &usize| *key);
+    let pictures = StoryPictures::of(ui.ctx());
+    let grid = TileGrid::new("Library").groups(&groups).can_rename_groups();
+    let grid = if moving { grid.can_move_groups() } else { grid };
+    let out = grid.show_items(ui, &source, &mut |key, _| photo(&pictures, *key, 0));
+    for event in &out.events {
+        match event {
+            GridEvent::GroupRenamed { group, title, .. } => titles[order[*group]] = title.clone(),
+            GridEvent::GroupMoved { group, to, .. } => {
+                let key = order.remove(*group);
+                order.insert(*to, key);
+            }
+            _ => {}
+        }
+    }
+    *data.value("group order", Vec::<usize>::new()) = order;
+    *data.value("group titles", Vec::<String>::new()) = titles;
+    out.into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_renaming_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    editable_groups(ui, data, false)
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_moving_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    editable_groups(ui, data, true)
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_one_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)), 9, 1.0).into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn fit_to_view_few(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::FitToView { most_columns: 8 }), 7, 1.0).into()
+}
+
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn fit_to_view_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::FitToView { most_columns: 8 }), 48, 1.0).into()
+}
 
 /// Tiles keyed by position, each with a picture aspect that cycles through the usual photo shapes.
 struct Photos(usize);

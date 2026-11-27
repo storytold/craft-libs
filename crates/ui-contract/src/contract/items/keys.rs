@@ -273,11 +273,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.key_reorder(comp, cx, props, at, mv);
         }
-        if props.rename
+        if let Some(at) = lead_at
+            && self.can_rename_at(comp, at)
             && cx.core.intents.take(Intent::Rename)
-            && let Some(at) = lead_at
-            && !self.source.section_stop(at)
-            && comp.can_rename(&self.source.key(at))
         {
             self.begin_rename(comp, cx, at);
         }

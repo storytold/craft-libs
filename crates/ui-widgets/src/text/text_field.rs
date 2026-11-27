@@ -6,13 +6,13 @@ pub(crate) mod stories;
 use super::adorn::{self, Adornment};
 use super::{FieldStyle, completions, lines_inset, text_part, words};
 use crate::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing,
-    Styled as _, WordSetCx as _,
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _, Role,
+    Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{Completer, IconSpec, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{Label, Message};
 use crate::style::Span;
-use craft_behavior::{Codec, EditEvent, IconId, Mixed, PartKey, PlainText, Proposal, Sense};
+use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -88,6 +88,8 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// length (`size.length.field`).
     #[style_key]
     width_chars: Option<u16>,
+    reports_empty_backspace: bool,
+    empty_backspace: bool,
 }
 
 impl<'a> TextField<'a, PlainText> {
@@ -136,6 +138,8 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             caret: None,
             max_lines: None,
             width_chars: None,
+            reports_empty_backspace: false,
+            empty_backspace: false,
         }
         .label(label)
     }
@@ -150,8 +154,8 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
     /// A focused empty field takes Backspace and reports it in `EditResponse::empty_backspace`.
     #[must_use]
     pub fn reports_empty_backspace(mut self) -> Self {
-        let _ = &mut self;
-        todo!("pn.F8")
+        self.reports_empty_backspace = true;
+        self
     }
 
     /// An icon before the text, decorative: screen readers skip it.
@@ -464,6 +468,23 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let text = cx.text(&text_part::<C::Value>());
+        let empty = match text.and_then(|text| text.draft.as_deref()) {
+            Some(draft) => draft.is_empty(),
+            None => cx.value().is_none_or(|value| self.codec.format(value).is_empty()),
+        };
+        // The editor reports composition in character coordinates; a composing Backspace belongs to it.
+        // Only this pass's untaken intent can report, so a rerun cannot repeat the report.
+        if self.reports_empty_backspace
+            && cx.is_focused()
+            && cx.active_part().is_none()
+            && text.is_none_or(|text| !text.composing)
+            && empty
+            // A deletion that emptied this pass's draft is still a real text edit, not an empty-field request.
+            && cx.edit_response().events.is_empty()
+        {
+            self.empty_backspace = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
+        }
         if let Some(list) = self.drives {
             let empty = cx.value().is_none_or(|value| self.codec.format(value).is_empty());
             crate::runtime::focus::registration::drive(&cx.core.ctx, cx.core.id, list, empty);
@@ -499,7 +520,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// The caret the user moved goes back through its binding: a caret that differs from the bound value after the
     /// pass was moved in the field, as one the app wrote differs before it.
     fn finish(mut self, mut cx: Cx<'_, Self>) -> EditResponse<C::Value> {
-        let response = cx.edit_response();
+        let mut response = cx.edit_response();
+        response.empty_backspace = self.empty_backspace;
         if let (Some(bind), Some(at)) = (self.caret.as_mut(), response.caret) {
             let before = bind.reborrow().read(&mut cx);
             if before != Some(Mixed::Same(at)) {
