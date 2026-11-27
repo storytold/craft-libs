@@ -110,9 +110,9 @@ pub enum OptionsError {
 impl ControlOptions {
     /// Resolves only token and token-file environment fallbacks, with explicit flags taking precedence.
     /// Keeps the supplied port and its source without reading the port environment variable.
+    /// Pass the resolved credentials to [`crate::security::client_token`] for validation and file reading.
     pub fn resolve_tokens(flags: Self, names: &EnvNames) -> Result<Self, OptionsError> {
-        let _ = (flags, names);
-        todo!("pf.F23")
+        Self::resolve_with(flags, names, false, |name| std::env::var_os(name))
     }
 
     /// The values from the environment alone: a blank variable is unset; a bad port is
@@ -148,13 +148,22 @@ impl ControlOptions {
     /// `flags` over the environment: each variable is looked up only when its flag is absent, so
     /// a bad exported value does not stop a launch whose flag overrides it (clap's behaviour).
     pub fn resolve(flags: Self, names: &EnvNames) -> Result<Self, OptionsError> {
-        Self::resolve_with(flags, names, |name| std::env::var_os(name))
+        Self::resolve_with(flags, names, true, |name| std::env::var_os(name))
     }
 
-    fn resolve_with(flags: Self, names: &EnvNames, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, OptionsError> {
-        let skipped = [(flags.port.is_some(), &names.port), (flags.token.is_some(), &names.token), (flags.token_file.is_some(), &names.token_file)];
+    fn resolve_with(flags: Self, names: &EnvNames, read_port: bool, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, OptionsError> {
+        let skipped = [
+            (!read_port || flags.port.is_some(), &names.port),
+            (flags.token.is_some(), &names.token),
+            (flags.token_file.is_some(), &names.token_file),
+        ];
         let env = Self::from_lookup(names, |name| if skipped.iter().any(|(given, var)| *given && var.as_str() == name) { None } else { get(name) })?;
-        Ok(Self::merged(flags, env))
+        let port = (flags.port, flags.sources.port);
+        let mut resolved = Self::merged(flags, env);
+        if !read_port {
+            (resolved.port, resolved.sources.port) = port;
+        }
+        Ok(resolved)
     }
 
     /// `flags` (what the command line gave, each with `Source::Flag`) over `env`: a flag wins
@@ -235,3 +244,93 @@ pub fn control_port(s: &str) -> Result<u16, NotAPort> {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("expected a port, 0-65535")]
 pub struct NotAPort;
+
+/// Resolver regressions with isolated environment lookups.
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::RefCell;
+    use std::ffi::OsString;
+
+    use craft_ui::testing::trial;
+
+    use super::{ControlOptions, EnvNames, OptionsError, Source, Sources};
+
+    // Client credentials must not parse or inherit an unrelated server port variable.
+    #[trial]
+    fn token_resolution_skips_the_port_and_preserves_its_source() {
+        let names = EnvNames::for_app("CRAFT_TEST");
+        for port in [None, Some(0), Some(1234)] {
+            for source in [None, Some(Source::Flag), Some(Source::Env)] {
+                let flags = ControlOptions { port, sources: Sources { port: source, ..Sources::default() }, ..ControlOptions::default() };
+                let looked_up = RefCell::new(Vec::new());
+                let resolved = ControlOptions::resolve_with(flags.clone(), &names, false, |name| {
+                    looked_up.borrow_mut().push(name.to_owned());
+                    (name == names.port).then(|| OsString::from("bad port"))
+                });
+                assert_eq!(resolved, Ok(flags));
+                assert!(!looked_up.borrow().contains(&names.port));
+            }
+        }
+        let server = ControlOptions::from_lookup(&names, |name| (name == names.port).then(|| OsString::from("bad port")));
+        assert!(matches!(server, Err(OptionsError::NotAPort { shown, .. }) if shown == names.port));
+        let server = ControlOptions::from_lookup(&names, |name| (name == names.port).then(|| OsString::from(" 42 ")));
+        assert!(matches!(server, Ok(options) if options.port == Some(42) && options.sources.port == Some(Source::Env)));
+    }
+
+    // Overrides suppress only their own lookups; the other credential still falls back field by field.
+    #[trial]
+    fn token_resolution_merges_credentials_without_reading_overridden_variables() {
+        let names = EnvNames::for_app("CRAFT_TEST");
+        for (token_flag, file_flag) in [(false, false), (true, false), (false, true), (true, true)] {
+            let flags = ControlOptions {
+                token: token_flag.then(|| "flag token".to_owned()),
+                token_file: file_flag.then(|| "flag path".into()),
+                sources: Sources { token: token_flag.then_some(Source::Flag), token_file: file_flag.then_some(Source::Flag), ..Sources::default() },
+                ..ControlOptions::default()
+            };
+            let looked_up = RefCell::new(Vec::new());
+            let resolved = ControlOptions::resolve_with(flags.clone(), &names, false, |name| {
+                looked_up.borrow_mut().push(name.to_owned());
+                if name == names.token { Some("env token".into()) } else if name == names.token_file { Some("env path".into()) } else { None }
+            });
+            let expected = ControlOptions {
+                token: Some(if token_flag { "flag token" } else { "env token" }.into()),
+                token_file: Some(if file_flag { "flag path" } else { "env path" }.into()),
+                sources: Sources {
+                    token: Some(if token_flag { Source::Flag } else { Source::Env }),
+                    token_file: Some(if file_flag { Source::Flag } else { Source::Env }),
+                    ..Sources::default()
+                },
+                ..ControlOptions::default()
+            };
+            assert_eq!(resolved, Ok(expected));
+            assert_eq!(looked_up.borrow().contains(&names.token), !token_flag);
+            assert_eq!(looked_up.borrow().contains(&names.token_file), !file_flag);
+            let blank = ControlOptions::resolve_with(flags.clone(), &names, false, |_| Some(" \t ".into()));
+            assert_eq!(blank, Ok(flags));
+        }
+    }
+
+    // Token text rejects invalid Unicode without exposing its value, while file paths retain OS bytes.
+    #[cfg(unix)]
+    #[trial]
+    fn token_resolution_keeps_os_paths_and_reports_non_unicode_token_variables() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let names = EnvNames::for_app("CRAFT_TEST");
+        let non_unicode = OsString::from_vec(vec![0xff]);
+        let resolve = |flags| ControlOptions::resolve_with(flags, &names, false, |_| Some(non_unicode.clone()));
+        assert_eq!(resolve(ControlOptions::default()), Err(OptionsError::NotUnicode { shown: names.token.clone() }));
+        let flags = ControlOptions {
+            token: Some("supplied".into()),
+            sources: Sources { token: Some(Source::Flag), ..Sources::default() },
+            ..ControlOptions::default()
+        };
+        let expected = ControlOptions {
+            token_file: Some(non_unicode.clone().into()),
+            sources: Sources { token_file: Some(Source::Env), ..flags.sources },
+            ..flags.clone()
+        };
+        assert_eq!(resolve(flags), Ok(expected));
+    }
+}

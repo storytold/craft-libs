@@ -164,6 +164,9 @@ impl ControlClient {
             if read as u64 > MAX_REPLY_BYTES {
                 return Err(Failure::Io(format!("reply longer than {MAX_REPLY_BYTES} bytes")));
             }
+            if !line.ends_with('\n') {
+                return Err(Failure::Io("reply cut off before its end".into()));
+            }
             let mut reply: Value = serde_json::from_str(&line).map_err(|e| Failure::Io(format!("bad reply: {e}")))?;
             // A reply to an earlier request.
             if reply.get("id").is_some_and(|got| !got.is_null() && got != &json!(id)) {
