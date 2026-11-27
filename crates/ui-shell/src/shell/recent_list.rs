@@ -28,12 +28,16 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+type HeaderControls<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
+
 /// The recent files as rows, with the commands of a recent file and its context menu. The files arrive in the order
 /// the app wants them shown; the list does not sort.
 #[must_use = "show the list with `show`"]
 #[derive(crate::contract::Pattern)]
 pub struct RecentList<'a> {
     recent: &'a [RecentFile],
+    heading: Option<Label>,
+    controls: Option<HeaderControls<'a>>,
     max_recent: usize,
     empty: Option<Label>,
     now: Option<i64>,
@@ -44,7 +48,29 @@ pub struct RecentList<'a> {
 impl<'a> RecentList<'a> {
     /// A list of `recent` files.
     pub fn new(recent: &'a [RecentFile]) -> Self {
-        RecentList { recent, max_recent: usize::MAX, empty: None, now: None, thumbnails: None, picture: (PICTURE_WIDE, PICTURE_HIGH) }
+        RecentList {
+            recent,
+            heading: None,
+            controls: None,
+            max_recent: usize::MAX,
+            empty: None,
+            now: None,
+            thumbnails: None,
+            picture: (PICTURE_WIDE, PICTURE_HIGH),
+        }
+    }
+
+    /// The title of the existing section, in place of its localized Recent title.
+    pub fn heading(mut self, heading: impl Into<Label>) -> Self {
+        self.heading = Some(heading.into());
+        self
+    }
+
+    /// The trailing header controls of the section, which keep their own input and focus.
+    /// The callback runs per pass; controls apply only the input delivered to that pass.
+    pub fn controls(mut self, controls: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.controls = Some(Box::new(controls));
+        self
     }
 
     /// At most this many recent files show.
@@ -81,7 +107,7 @@ impl<'a> RecentList<'a> {
 
     /// Shows the rows in their own section and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> StartOutput {
-        let RecentList { recent, max_recent, empty, now, thumbnails, picture } = self;
+        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture } = self;
         let env = Env::of(ui);
         let words = env.words::<ShellWords>();
         let actions = RefCell::new(Vec::new());
@@ -105,7 +131,13 @@ impl<'a> RecentList<'a> {
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());
-        let shown = Section::fixed(words.recent.clone()).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE).show(ui, |ui, cx| {
+        let section =
+            Section::fixed(heading.unwrap_or_else(|| words.recent.clone())).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE);
+        let section = match controls {
+            Some(controls) => section.controls(controls),
+            None => section,
+        };
+        let shown = section.show(ui, |ui, cx| {
             // A list on a page says it is empty in a muted line at the reading start under its heading, where its
             // rows would begin; the start screen's empty state stays the centred notice of `recent_body`.
             if files.is_empty() {
