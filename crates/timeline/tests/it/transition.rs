@@ -149,3 +149,48 @@ fn a_lane_shown_on_its_own_picks_with_a_tool_and_takes_nothing_without() {
         assert_eq!(seen.borrow().is_empty(), tool.is_none(), "{tool:?}: a click picks only with a tool");
     }
 }
+
+/// A pair that shows its first body alone when tight takes the second body's least height from what the ruler and the
+/// lane measure: with room for them both bodies show, and in an area shorter than that the first body alone takes the
+/// whole area, where a pair without it keeps both.
+#[trial]
+fn a_tight_pair_shows_its_first_body_alone_by_the_lanes_measured_height() {
+    use craft_timeline::ui::TimelineRuler;
+    use craft_ui::contract::SizeLimits;
+    use craft_ui::docking::tree::FrameRules;
+    use craft_ui::docking::{SplitArea, SplitFramesCx as _};
+    use std::cell::Cell;
+
+    let (height, alone, least) = (Rc::new(Cell::new(400.0_f32)), Rc::new(Cell::new(true)), Rc::new(Cell::new(0.0_f32)));
+    let shown = Rc::new(RefCell::new((egui::Rect::NOTHING, Vec::<(usize, egui::Rect)>::new())));
+    let (pass_height, pass_alone, pass_least, pass_shown) = (height.clone(), alone.clone(), least.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let info = TransitionInfo::new(1, TimeRange::from_bounds(seconds(4.0), seconds(6.0)), seconds(5.0)).name("Dissolve");
+        let ruler = TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).measure_in(ui, craft_behavior::Proposal::Ideal).y;
+        let lane = TransitionLane::new("Transition", &info, None, None).measure_in(ui, craft_behavior::Proposal::Ideal).y;
+        pass_least.set(ruler + lane);
+        let limits = move |body: &usize| if *body == 1 { SizeLimits::at_least(vec2(0.0, ruler + lane)) } else { SizeLimits::default() };
+        let rules = FrameRules::new(&limits);
+        let area = egui::Rect::from_min_size(ui.max_rect().min, vec2(600.0, pass_height.get()));
+        let pair = SplitArea::pair("Effect controls", craft_behavior::Axis::X, (0usize, 1usize), 0.5, rules);
+        let pair = if pass_alone.get() { pair.first_alone_when_tight() } else { pair };
+        let _ = pair.show_at(ui, area, |_, body| *pass_shown.borrow_mut() = (area, body.group_frames::<usize>()));
+    });
+    fixture.room(vec2(700.0, 500.0));
+    fixture.settle();
+    assert!(least.get() > 0.0, "the ruler and the lane report a least height");
+    let frames = shown.borrow().1.clone();
+    assert_eq!(frames.iter().map(|(body, _)| *body).collect::<Vec<_>>(), vec![0, 1], "with room, both bodies show");
+    assert!(frames[1].1.height() >= least.get(), "the second body's frame is at least as tall as its content");
+
+    height.set(least.get() - 1.0);
+    fixture.settle();
+    let (area, frames) = shown.borrow().clone();
+    assert_eq!(frames.len(), 1, "shorter than the lane's least height, one body shows");
+    assert_eq!(frames[0].0, 0, "the body that shows alone is the first");
+    assert!(frames[0].1.contains_rect(area), "the first body alone takes the whole area");
+
+    alone.set(false);
+    fixture.settle();
+    assert_eq!(shown.borrow().1.len(), 2, "a pair without it keeps both bodies when tight");
+}

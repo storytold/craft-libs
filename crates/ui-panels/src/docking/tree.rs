@@ -171,6 +171,19 @@ pub fn frees<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRule
     Sizer { rules, sizes }.frees((root, rect), group, axis)
 }
 
+/// Whether the split at `root` fits both its children in `rect` at their least sizes: their least extents along its
+/// axis with the divider between them, and the second child's least extent across it. A root that is no split fits.
+pub fn pair_fits<P>(root: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> bool {
+    let Node::Split { axis, second, .. } = root else { return true };
+    let sizer = Sizer { rules, sizes };
+    let (whole, second) = (sizer.bounds(root), sizer.bounds(second));
+    let across = match axis {
+        Axis::X => Axis::Y,
+        _ => Axis::X,
+    };
+    along(whole.min, *axis) <= extent(rect, *axis) && along(second.min, across) <= extent(rect, across)
+}
+
 /// Writes `sizes` (from `drag_sizes`) into the splits of `root`.
 pub fn apply_sizes<P>(root: &mut Node<P>, sizes: &[(Vec<bool>, SplitSize)]) {
     for (path, size) in sizes {

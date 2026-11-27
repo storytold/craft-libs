@@ -130,5 +130,5 @@ where
     {
         events.push(BinEvent::Drop { items, into: None });
     }
-    ViewOut { response: out.response.response, events, moving }
+    ViewOut { response: out.response.response, events, moving, menu: out.response.menu }
 }

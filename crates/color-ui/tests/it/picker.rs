@@ -728,3 +728,23 @@ fn a_request_for_the_swatches_opens_the_picker_on_its_swatch_view() {
     assert!(shows_swatches(request().on_swatches()), "the swatch view shows the library's cells");
     assert!(!shows_swatches(request()), "without it the picker opens on the Color Models");
 }
+
+/// A keyed picker names its saturation and brightness area `<key>.area`, in both layouts, and a drag found by that key
+/// moves the colour.
+#[trial]
+fn a_keyed_picker_names_its_area_and_a_drag_there_moves_the_colour() {
+    for layout in [ColorPickerLayout::Compact, ColorPickerLayout::Full] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.5, 0.25, 0.25))));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut())).automation_key("shadow.color").layout(layout).show(ui);
+        });
+        fixture.room(vec2(800.0, 700.0)).idle(2);
+        let keyed = fixture.tree().find_key("shadow.color.area");
+        assert_eq!(keyed.len(), 1, "{layout:?}: one node takes the area's key");
+        let area = fixture.target(keyed[0]).expect("the keyed area has bounds");
+        let before = value.borrow().color.to_rgba();
+        fixture.drag(&area, vec2(-area.rect.width() / 4.0, -area.rect.height() / 4.0)).settle();
+        assert_ne!(value.borrow().color.to_rgba(), before, "{layout:?}: a drag in the keyed area moves the colour");
+    }
+}

@@ -313,13 +313,17 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     source_key: Option<SourceKeyFn<'a, P>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
+    /// Whether the root split shows only its first body when both bodies' least sizes do not fit
+    /// ([`Self::first_alone_when_tight`]).
+    first_alone: bool,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
     /// A split area named `label` over `layout`, sized by `rules`. A mixed layout shows no handles.
     pub fn new(label: impl Into<Label>, layout: Bind<'a, Layout<P>>, rules: FrameRules<'a, P>) -> Self {
         let props = ContainerProps::new().arena(true).sizing(Sizing::Fill).pad(Pad::None);
-        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, source_key: None, declared: Vec::new() }.label(label)
+        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, source_key: None, declared: Vec::new(), first_alone: false }
+            .label(label)
     }
 
     /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first
@@ -329,6 +333,29 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     pub fn pair(label: impl Into<Label>, axis: Axis, bodies: (P, P), share: f32, rules: FrameRules<'a, P>) -> Self {
         let root = Node::split(axis, SplitSize::Ratio(share), Node::tabs(vec![bodies.0], 0), Node::tabs(vec![bodies.1], 0));
         Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules)
+    }
+
+    /// Shows only the first body, over the whole area and with no divider, in a pass where the bodies' least sizes
+    /// do not fit: along the axis both with the divider between them, across it the second body's. The frames take
+    /// their least sizes from the rules' limits, which the host builds from its content's measured sizes and size
+    /// tokens. The share is kept, and the pair comes back once there is room.
+    #[must_use]
+    pub fn first_alone_when_tight(mut self) -> Self {
+        self.first_alone = true;
+        self
+    }
+
+    /// The layout as shown in `rect`: with [`Self::first_alone_when_tight`] and a root split whose bodies do not fit,
+    /// the layout with only the root's first child; else `None`, the layout itself.
+    fn alone(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes) -> Option<Layout<P>> {
+        let root = layout.root.as_ref().filter(|_| self.first_alone)?;
+        let Node::Split { first, .. } = root else { return None };
+        if tree::pair_fits(root, rect, sizes, &self.rules) {
+            return None;
+        }
+        let mut shown = layout.clone();
+        shown.root = Some((**first).clone());
+        Some(shown)
     }
 }
 
@@ -437,6 +464,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
         let (sizes, rtl) = (cx.style.sizes, cx.flow.is_rtl());
+        let alone = self.alone(layout, rect, &sizes);
+        let layout = alone.as_ref().unwrap_or(layout);
         let handles = handles(layout, rect, &sizes, &self.rules, rtl);
         for (at, handle) in handles.iter().enumerate() {
             let divider = divider_of(layout, handle, rect, &sizes, &self.rules, rtl, false);
@@ -451,6 +480,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             return;
         };
         let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes, self.rules);
+        let layout = self.alone(&layout, rect, &sizes).unwrap_or(layout);
         let handles = handles(&layout, rect, &sizes, &rules, rtl);
         for (at, handle) in handles.iter().enumerate() {
             let divider = divider_of(&layout, handle, rect, &sizes, &rules, rtl, false);
@@ -476,7 +506,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 cx.set(next);
             }
         }
-        let frames = cx.value().and_then(|shown| shown.root.as_ref()).map(|root| tree::frames(root, rect, &sizes, &rules, rtl));
+        let alone = cx.value().and_then(|value| self.alone(value, rect, &sizes));
+        let frames = alone.as_ref().or(cx.value()).and_then(|shown| shown.root.as_ref()).map(|root| tree::frames(root, rect, &sizes, &rules, rtl));
         let groups = frames.iter().flat_map(|frames| frames.groups.iter()).filter_map(|group| Some((group.anchor()?.clone(), group.rect))).collect();
         let docks = frames
             .iter()
@@ -493,6 +524,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
         let (sizes, rtl) = (cx.style.sizes, cx.flow.is_rtl());
+        let alone = self.alone(layout, cx.rect, &sizes);
+        let layout = alone.as_ref().unwrap_or(layout);
         for (at, handle) in handles(layout, cx.rect, &sizes, &self.rules, rtl).iter().enumerate() {
             ui.face(HANDLE.at(at as u64), Splitter::new(handle.axis));
         }
@@ -501,6 +534,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
         let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes);
+        let alone = self.alone(layout, rect, &sizes);
+        let layout = alone.as_ref().unwrap_or(layout);
         let words = cx.words::<DockWords>();
         let given = self.divider_label.as_ref().map(|label| cx.env.resolve(label));
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);

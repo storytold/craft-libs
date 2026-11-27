@@ -12,7 +12,7 @@ pub mod freebin;
 pub mod places;
 pub mod relink;
 
-pub use bin::{BinEvent, BinState, BinWords, MediaBin};
+pub use bin::{BinEvent, BinMenu, BinMenuOn, BinState, BinWords, MediaBin};
 pub use compare::{CompareTile, CompareWords};
 pub use freebin::{FreeBin, FreeBinMove, FreeBinOutput, FreePlacement, FreeformCard};
 pub use places::{PlacesEvent, PlacesTree, PlacesWords};
