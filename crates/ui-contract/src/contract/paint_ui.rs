@@ -62,7 +62,6 @@ impl PaintUi<'_> {
     /// The content-paint API: text, rules, surfaces and shapes, recorded for the later steps. While the component
     /// paints its Disabled state (`DisabledLook::States`), its data colours paint at `Opacity::DISABLED`.
     pub fn draw(&self) -> Draw<'_> {
-        // P3(canvas-w4): cv.F5
         Draw::new(
             self.ui.painter(),
             self.record,

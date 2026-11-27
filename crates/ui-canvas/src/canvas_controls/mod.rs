@@ -34,4 +34,4 @@ pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang,
 pub mod brush;
 
 pub(crate) mod spelling_marks;
-pub use spelling_marks::SpellingMarks;
+pub use spelling_marks::{SpellingMarks, SpellingMarksStyle};

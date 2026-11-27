@@ -74,7 +74,19 @@ fn picture_svg_invalid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_painter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    Picture::painter("Swatch", ThumbAspect::new(4, 1), |cx, rect| cx.checker(rect)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui).into()
+    Picture::painter("Swatch", ThumbAspect::new(4, 1), |cx, rect| {
+        cx.checker(rect);
+        cx.clipped(rect, |cx| {
+            cx.with_draw(|draw| {
+                let shape = crate::primitives::PaintShape::Rect(rect, egui::CornerRadius::ZERO);
+                draw.stroke(&shape, crate::primitives::StrokeWidth::Thin, draw.role(|colors| colors.overlay.handle_stroke));
+                draw.text(rect, &crate::primitives::TextRun::new("Preview"));
+            });
+        });
+    })
+    .extent(PictureSize::Thumb(ThumbSize::Large))
+    .show(ui)
+    .into()
 }
 
 /// A painter preview that fills the room its parent gives, 4 wide to 1 high.

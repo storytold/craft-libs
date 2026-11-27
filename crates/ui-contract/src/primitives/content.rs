@@ -42,7 +42,8 @@ impl<'a> ContentPainterCx<'a> {
     /// content-paint kit reads.
     #[doc(hidden)]
     pub fn new(painter: Painter, env: &'a Env, ink: Ink) -> Self {
-        ContentPainterCx { painter, tokens: &env.tokens, direction: env.direction, env, ink, data: super::DataMode::Full }
+        let data = if env.enabled { super::DataMode::Full } else { super::DataMode::Dimmed };
+        ContentPainterCx { painter, tokens: &env.tokens, direction: env.direction, env, ink, data }
     }
 
     /// The same painter whose `with_draw` paints data colours in `data`.
@@ -55,14 +56,13 @@ impl<'a> ContentPainterCx<'a> {
     /// it draws the face of.
     #[doc(hidden)]
     pub fn style_cx(&self) -> StyleCx<'_> {
-        StyleCx::of_env(self.painter.ctx(), self.env)
+        StyleCx::of_env(self.painter.ctx(), self.env).surface_ink(self.ink)
     }
 
-    /// Runs `paint` with a `Draw` over this painter, in the scope's tokens and direction.
-    #[doc(hidden)]
+    /// Paints framework content with the scope's tokens, direction and surface ink. The draw inherits this
+    /// painter's clipping, fades and disabled data treatment.
     pub fn with_draw<R>(&self, paint: impl FnOnce(&Draw<'_>) -> R) -> R {
         let record = RefCell::new(PaintRecord::default());
-        // P3(canvas-w4): cv.F5
         paint(
             &Draw::new(
                 &self.painter,
