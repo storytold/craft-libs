@@ -122,6 +122,9 @@ pub struct PreferencesWindow<'a> {
     /// A Help footer button that opens `url` through `Cx::open_url`; the host opens nothing itself.
     #[prop(into)]
     help: Option<String>,
+    /// Names the window for automation (its dialog takes the key), as the suite's other patterns do (q403).
+    #[prop(into)]
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 /// What the body, the footer and the buttons' guard share during one pass: the host, the window's state as the pass
@@ -206,12 +209,13 @@ impl<'a> PreferencesWindow<'a> {
             layout: PreferencesLayout::Paged,
             escape_keeps_typing: false,
             help: None,
+            automation_key: None,
         }
     }
 
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, escape_keeps_typing, help } = self;
+        let PreferencesWindow { state, title, embedded, remember, mode, layout, escape_keeps_typing, help, automation_key } = self;
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
@@ -285,6 +289,9 @@ impl<'a> PreferencesWindow<'a> {
         }
         if let Some(key) = remember {
             dialog = dialog.remember(key);
+        }
+        if let Some(key) = automation_key {
+            dialog = dialog.automation_key(key);
         }
         let shown = dialog
             .footer(|ui, _| {
