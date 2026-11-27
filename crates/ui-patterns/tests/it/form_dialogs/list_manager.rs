@@ -43,6 +43,25 @@ fn enabled(fixture: &Fixture, label: &str) -> bool {
     !fixture.tree().is_disabled_key(button.node)
 }
 
+/// A keyed manager names each row by its position, each action by its id and its closing button `close`, all under
+/// the host's key, and each key names its own control.
+#[trial]
+fn a_keyed_manager_names_its_rows_actions_and_close_under_its_key() {
+    let mut fixture = Fixture::new(|ui| {
+        let actions = vec![ListManagerAction::new("add", "Add", ActionEnabled::OnNewName).keeps_open()];
+        let entries = vec![ListManagerEntry::new("a", "Alpha"), ListManagerEntry::new("b", "Beta")];
+        let _ = ListManager::new("Marks", "Name:", entries, actions).automation_key("marks").show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let pairs = [("marks.row.0", "Alpha"), ("marks.row.1", "Beta"), ("marks.add", "Add"), ("marks.close", "Cancel")];
+    for (key, label) in pairs {
+        let found = fixture.tree().find_key(key);
+        assert_eq!(found.len(), 1, "{key} names one node");
+        let named = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control"));
+        assert_eq!(found[0], named.node, "{key} names {label}");
+    }
+}
+
 // `OnValidName` follows the name check even for a name an entry has, where `OnNewName` refuses it; `Never` stays off
 // with its reason; `cancel_label` replaces Cancel; the `under_list` content is above the description.
 #[trial]

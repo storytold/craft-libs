@@ -252,6 +252,7 @@ pub struct HostedListManager {
     open: bool,
     /// The choice of an action that kept the dialog open, until the host takes it.
     choice: Option<ListManagerChoice>,
+    automation_key: Option<Arc<str>>,
 }
 
 impl HostedListManager {
@@ -271,7 +272,16 @@ impl HostedListManager {
             name: String::new(),
             open: true,
             choice: None,
+            automation_key: None,
         }
+    }
+
+    /// Keys the dialog `key`, as [`ListManager`]'s `automation_key`: rows `<key>.row.<index>` (from 0), actions
+    /// `<key>.<action id>` and the Cancel (or Close) button `<key>.close`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// The second button's label when it is not Cancel, as [`ListManager`]'s `cancel_label` (Close for a dialog whose
@@ -335,6 +345,10 @@ impl StackDialog for HostedListManager {
         };
         let list = match &self.cancel_label {
             Some(label) => list.cancel_label(label.clone()),
+            None => list,
+        };
+        let list = match &self.automation_key {
+            Some(key) => list.automation_key(key.clone()),
             None => list,
         };
         let shown = list.show(ui);
@@ -470,6 +484,10 @@ pub struct ListManager<'a> {
     /// Draws `content` under the list.
     #[prop(boxed = "FnMut(&mut Ui) + 'a", name = "under_list")]
     under: Option<UnderList<'a>>,
+    /// Keys the dialog `key`, its rows `<key>.row.<index>` (from 0), its actions `<key>.<action id>` and the Cancel
+    /// (or Close) button `<key>.close`.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a> ListManager<'a> {
@@ -495,6 +513,7 @@ impl<'a> ListManager<'a> {
             name_check: None,
             cancel_label: None,
             under: None,
+            automation_key: None,
         }
     }
 
@@ -515,6 +534,7 @@ impl<'a> ListManager<'a> {
             name_check,
             cancel_label,
             under,
+            automation_key,
         } = self;
         let under = RefCell::new(under);
         // The dialog keeps the text unless the caller binds it; a kept text starts each open from `name`.
@@ -533,7 +553,7 @@ impl<'a> ListManager<'a> {
             .enumerate()
             .map(|(at, action)| {
                 let role = if at == 0 { DialogRole::Accept } else { DialogRole::Other };
-                let mut button = FooterButton::new(action.label.clone(), role).stays_open(!action.closes);
+                let mut button = FooterButton::new(action.label.clone(), role).stays_open(!action.closes).key(action.id.clone());
                 if let Some(reason) = &action.reason {
                     button = button.disabled_reason(reason.clone());
                 }
@@ -543,7 +563,7 @@ impl<'a> ListManager<'a> {
                 button
             })
             .collect();
-        buttons.push(FooterButton::new(cancel_label.unwrap_or_else(|| common.cancel.clone()), DialogRole::Cancel));
+        buttons.push(FooterButton::new(cancel_label.unwrap_or_else(|| common.cancel.clone()), DialogRole::Cancel).key("close"));
         let settled = Rc::clone(&name_box);
         let mut dialog =
             Dialog::new(title.clone()).collection_body().close_on_enter(true).button_place(ButtonPlace::Side).buttons(buttons).settle_buttons(
@@ -557,6 +577,9 @@ impl<'a> ListManager<'a> {
             );
         if let Some(open) = open {
             dialog = dialog.opened(open);
+        }
+        if let Some(key) = &automation_key {
+            dialog = dialog.automation_key(key.clone());
         }
 
         let folder = env.folder();
@@ -612,6 +635,10 @@ impl<'a> ListManager<'a> {
                         .show_items(ui, &source, &mut |at, _| {
                             let entry = &entries[*at];
                             let row = ListRow::new(entry.name.clone());
+                            let row = match &automation_key {
+                                Some(key) => row.automation_key(crate::runtime::access::part_key(key, &format!("row.{at}"))),
+                                None => row,
+                            };
                             match &entry.detail {
                                 Some(detail) => row.trailing(detail.clone()).description(detail.as_str()),
                                 None => row,
