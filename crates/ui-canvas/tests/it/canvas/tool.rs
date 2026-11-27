@@ -1951,8 +1951,11 @@ fn window_reading_canvas(tool: impl CanvasTool + 'static, intent: craft_behavior
 fn a_focused_canvas_leaves_the_cancel_no_tool_took_to_the_window() {
     for takes in [false, true] {
         let cancel = craft_behavior::Intent::Cancel;
-        let (mut fixture, cancels) =
-            if takes { window_reading_canvas(Recorder::default(), cancel) } else { window_reading_canvas(Probe::new("main", &Log::default()), cancel) };
+        let (mut fixture, cancels) = if takes {
+            window_reading_canvas(Recorder::default(), cancel)
+        } else {
+            window_reading_canvas(Probe::new("main", &Log::default()), cancel)
+        };
         let canvas = fixture.by_role(Role::CANVAS).remove(0);
         fixture.click(&canvas).settle();
         cancels.set(0);
@@ -1968,8 +1971,11 @@ fn a_focused_canvas_leaves_the_cancel_no_tool_took_to_the_window() {
 fn a_focused_canvas_leaves_the_submit_no_tool_took_to_the_window() {
     for takes in [false, true] {
         let submit = craft_behavior::Intent::Submit;
-        let (mut fixture, submits) =
-            if takes { window_reading_canvas(Recorder::default(), submit) } else { window_reading_canvas(Probe::new("main", &Log::default()), submit) };
+        let (mut fixture, submits) = if takes {
+            window_reading_canvas(Recorder::default(), submit)
+        } else {
+            window_reading_canvas(Probe::new("main", &Log::default()), submit)
+        };
         let canvas = fixture.by_role(Role::CANVAS).remove(0);
         fixture.click(&canvas).settle();
         submits.set(0);

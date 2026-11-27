@@ -148,20 +148,12 @@ fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark 
 
 /// The nearest legal gap between complete sibling subtrees of `grabbed`, clamped to its parent's run.
 /// Geometry comes from the layout so the preview and release resolve the same gap even outside the run.
-pub fn sibling_gap_at(
-    outline: &dyn NavOutline,
-    grabbed: usize,
-    row_rect: impl Fn(usize) -> Rect,
-    rtl: bool,
-    step: f32,
-    at: Pos2,
-) -> Option<TreeGap> {
+pub fn sibling_gap_at(outline: &dyn NavOutline, grabbed: usize, row_rect: impl Fn(usize) -> Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
     let parent = parent_of(outline, grabbed);
     let depth = outline.depth(grabbed);
     let start = parent.map_or(0, |row| row + 1);
-    let end = parent.map_or(outline.len(), |row| {
-        (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len())
-    });
+    let end =
+        parent.map_or(outline.len(), |row| (start..outline.len()).find(|&below| outline.depth(below) <= outline.depth(row)).unwrap_or(outline.len()));
     let siblings: Vec<usize> = (start..end).filter(|&row| outline.depth(row) == depth && parent_of(outline, row) == parent).collect();
     let first = *siblings.first()?;
     let mut gaps = vec![(first, row_rect(first).top())];

@@ -336,7 +336,8 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 let mut field = self.scale_field(i, base[i], caption, shown[i]);
                 let side = self.caption_side(None, caption);
                 let size = cx.labelled(("scale", i), &side, &mut field, Proposal::Ideal);
-                let caption = if side.layout != FieldLayout::Inside { cx.layout(&TextRun::new(caption.as_str())).size().x + colon + gap } else { 0.0 };
+                let caption =
+                    if side.layout != FieldLayout::Inside { cx.layout(&TextRun::new(caption.as_str())).size().x + colon + gap } else { 0.0 };
                 cell = cell.max(Vec2::new(size.x + caption, size.y));
             }
         }
@@ -402,9 +403,13 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 } else {
                     let field = self.field(i, &group, &words, cx.format(), shown[i]);
                     match &self.captions {
-                        Some(captions) => {
-                            ui.labelled(("field", i), place(cell), captions[i].clone(), self.caption_side(Some(i), &captions[i]), field.scrub_by_label())
-                        }
+                        Some(captions) => ui.labelled(
+                            ("field", i),
+                            place(cell),
+                            captions[i].clone(),
+                            self.caption_side(Some(i), &captions[i]),
+                            field.scrub_by_label(),
+                        ),
                         None => ui.child(("field", i), place(cell), field),
                     }
                 }
