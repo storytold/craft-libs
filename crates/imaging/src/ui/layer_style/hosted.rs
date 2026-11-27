@@ -357,7 +357,7 @@ impl StackDialog for HostedLayerStyle {
             .opened(Bind::bound(open))
             .preview(Some(Bind::bound(&mut preview)))
             .button_place(ButtonPlace::Side)
-            .extra_buttons([FooterButton::new(new_style, DialogRole::Other)])
+            .extra_buttons([FooterButton::new(new_style, DialogRole::Other).stays_open(true)])
             .footer_extra(|ui| {
                 if let (Some(paint), Some(draft)) = (preview_thumb.as_deref(), snapshot.as_ref()) {
                     PreviewSwatch::new(swatch_label.clone(), paint, draft).show(ui);

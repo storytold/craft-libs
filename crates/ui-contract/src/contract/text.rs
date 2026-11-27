@@ -11,6 +11,7 @@ use crate::primitives::text_adapter::{self as adapter, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text as text_access;
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
+use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
@@ -26,6 +27,41 @@ use std::sync::Arc;
 /// and shows it from its `overlay` hook.
 pub const EDIT_MENU: &str = "edit";
 
+/// The adapter state and the row responsible for its draft share the component's shown lifetime.
+#[derive(Clone, Default)]
+struct TextMemory {
+    text: TextState,
+    owner: Option<egui::Id>,
+}
+
+/// Nested row owners exist only while their bodies run in this pass.
+#[derive(Default)]
+struct DraftOwners(Vec<egui::Id>);
+
+impl Stored for DraftOwners {}
+
+fn with_owners<R>(ctx: &egui::Context, f: impl FnOnce(&mut DraftOwners) -> R) -> R {
+    let facts = crate::runtime::frame::facts(ctx);
+    PerViewport::<Stamped<DraftOwners>>::with_pass(ctx, facts.viewport, facts.pass_nr, |owners, _| owners.0.clear(), f)
+}
+
+struct DraftOwnerGuard(egui::Context);
+
+impl Drop for DraftOwnerGuard {
+    fn drop(&mut self) {
+        with_owners(&self.0, |owners| {
+            owners.0.pop();
+        });
+    }
+}
+
+/// Attributes text registered inside `f` to `owner`; nested owners take precedence within their bodies.
+pub(crate) fn with_draft_owner<R>(ctx: &egui::Context, owner: egui::Id, f: impl FnOnce() -> R) -> R {
+    with_owners(ctx, |owners| owners.0.push(owner));
+    let _guard = DraftOwnerGuard(ctx.clone());
+    f()
+}
+
 /// The id of the text adapter's state in the component's memory.
 fn state_id(id: egui::Id) -> egui::Id {
     sub(id, "text_state")
@@ -33,17 +69,17 @@ fn state_id(id: egui::Id) -> egui::Id {
 
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
-    memory.shown::<TextState>(state_id(id)).held_selection
+    memory.shown::<TextMemory>(state_id(id)).text.held_selection
 }
 
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
 pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
-    memory.recall::<TextState>(state_id(id)).start.is_some()
+    memory.recall::<TextMemory>(state_id(id)).text.start.is_some()
 }
 
 /// The draft the text part of the component `id` holds while a typing run is open.
 pub(crate) fn draft(memory: &mut MemoryStage, id: egui::Id) -> Option<String> {
-    memory.shown::<TextState>(state_id(id)).draft.clone()
+    memory.shown::<TextMemory>(state_id(id)).text.draft.clone()
 }
 
 /// Whether a scrubbing field was in edit before the press that is now down: a press that becomes a drag scrubs and
@@ -601,7 +637,9 @@ pub(crate) fn run<C: Component>(
     let part = &decl.part;
     let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
     let state_id = state_id(id);
-    let mut state = std::mem::take(cx.core.memory.shown::<TextState>(state_id));
+    let mut memory = std::mem::take(cx.core.memory.shown::<TextMemory>(state_id));
+    memory.owner = Some(with_owners(&ctx, |owners| owners.0.last().copied()).unwrap_or(id));
+    let mut state = std::mem::take(&mut memory.text);
     // A part that was not shown last pass lost its focus, and its typing run with it: the run is forgotten (step 4
     // ended its gesture without putting back the value from before it), and the part starts afresh from its value.
     if !crate::runtime::memory::shown_last_pass(&ctx, id) {
@@ -652,7 +690,8 @@ pub(crate) fn run<C: Component>(
     let completions = state.completions.items.clone();
     // The caret after every move of this pass, which a bound caret is written back from.
     let caret = adapter::caret_byte(&ctx, widget, state.draft.as_deref().unwrap_or(out.layout.full()));
-    *cx.core.memory.shown::<TextState>(state_id) = state;
+    memory.text = state;
+    *cx.core.memory.shown::<TextMemory>(state_id) = memory;
     let mut outcome = resolved.outcome;
     outcome.layout = Some(out.layout);
     outcome.caret_visible = caret_visible;
@@ -667,7 +706,7 @@ pub(crate) fn run<C: Component>(
     cx.core.texts =
         Some((part.key, Box::new(RecordedText { outcome, submit_mods: resolved.submit_mods, left_by_tab, tab: out.tab, caret, text_lost_focus })));
     apply_events(cx, resolved.events);
-    cx.core.memory.shown::<TextState>(state_id).seen = shown_copy(cx);
+    cx.core.memory.shown::<TextMemory>(state_id).text.seen = shown_copy(cx);
     cx.core.submitted |= resolved.submitted;
     // A read-only multi-line part makes no line break, so its Enter goes on to the default button.
     if keys.submits && !(read_only && part.options.multiline()) {
@@ -682,7 +721,7 @@ impl<C: Component> Cx<'_, C> {
     /// before it, without the run's Escape reaching the host. A combo box's keys in its open list put the active
     /// option's text in, and its list's Escape puts the typed text back.
     pub fn set_draft(&mut self, text: Option<String>) {
-        self.core.memory.shown::<TextState>(state_id(self.core.id)).change =
+        self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.change =
             Some(text.map_or(adapter::DraftChange::Revert, adapter::DraftChange::Text));
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
@@ -690,14 +729,14 @@ impl<C: Component> Cx<'_, C> {
     /// Selects the whole text of the text part at the start of the next pass, as a field that takes focus with
     /// `select_on_focus` does: a font field's click that opens its list selects the name, so typing replaces it.
     pub fn select_all_text(&mut self) {
-        self.core.memory.shown::<TextState>(state_id(self.core.id)).select_all = true;
+        self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.select_all = true;
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 
     /// Accepts candidate `at` of the text part's completion list in the next pass: a click on a row of the list.
     #[doc(hidden)]
     pub fn pick_completion(&mut self, at: usize) {
-        self.core.memory.shown::<TextState>(state_id(self.core.id)).completions.picked = Some(at);
+        self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.completions.picked = Some(at);
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 
@@ -718,8 +757,53 @@ impl<C: Component> Cx<'_, C> {
     }
 }
 
-/// Whether every live text draft in the dialog `scope` parses (dl.F7).
-// P3(dialogs-w1): dl.F7
-pub(crate) fn drafts_parse(_ctx: &egui::Context, _scope: egui::Id) -> bool {
-    todo!("owed by dialogs-w1: dl.F7 drafts_parse")
+/// Text fields in the scope's focus registrations. Retirement includes the preceding pass so hiding a row
+/// can clear its draft after its current stop has gone; validity reads only the scope's current registrations.
+fn scope_texts(ctx: &egui::Context, scope: egui::Id, retiring: bool) -> Vec<egui::Id> {
+    crate::runtime::focus::with(ctx, |focus| {
+        let mut fields = egui::IdSet::default();
+        let current = focus.scopes.contains_key(&scope);
+        for (scopes, stops, use_records) in
+            [(&focus.scopes, &focus.stops, current || retiring), (&focus.last_scopes, &focus.last_stops, !current || retiring)]
+        {
+            if !use_records || scopes.get(&scope).is_none_or(|record| !retiring && record.closing) {
+                continue;
+            }
+            for stop in stops.iter().filter(|stop| stop.stop.text && !stop.stop.host) {
+                let mut at = stop.scope;
+                while let Some(id) = at {
+                    if id == scope {
+                        fields.insert(stop.stop.key().0);
+                        break;
+                    }
+                    at = scopes.get(&id).and_then(|record| record.parent);
+                }
+            }
+        }
+        fields.into_iter().collect()
+    })
+}
+
+/// Whether every currently registered text draft in `scope` parses, including replayed components.
+pub(crate) fn drafts_parse(ctx: &egui::Context, scope: egui::Id) -> bool {
+    scope_texts(ctx, scope, false).into_iter().all(|field| {
+        let memory = MemoryStage::peek::<TextMemory>(ctx, state_id(field));
+        memory.text.draft.is_none() || !memory.text.invalid
+    })
+}
+
+/// Retires the scope's drafts, or only drafts attributed to `owners`, without disturbing sibling scopes.
+pub(crate) fn retire_drafts(ctx: &egui::Context, scope: egui::Id, owners: Option<&[egui::Id]>) {
+    if !crate::runtime::measure::effect(ctx, "text::retire_drafts") {
+        return;
+    }
+    for field in scope_texts(ctx, scope, true) {
+        let memory = MemoryStage::peek::<TextMemory>(ctx, state_id(field));
+        if owners.is_some_and(|owners| !owners.contains(&memory.owner.unwrap_or(field))) {
+            continue;
+        }
+        let mut stage = MemoryStage::open_after(ctx, field, field);
+        *stage.shown::<TextMemory>(state_id(field)) = TextMemory::default();
+        stage.write_back();
+    }
 }

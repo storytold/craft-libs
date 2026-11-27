@@ -430,7 +430,7 @@ struct Line<'r> {
     helped: Cell<bool>,
     /// The row stands in a shared line: it takes its content's width, not the form's.
     compact: bool,
-    /// The rows that stand under this radio row's options ([`Param::under_option`]); empty for other rows.
+    /// The rows that stand under this head's radio options or Bool key.
     nested: &'r [Param],
     /// The row stands right after its option in a row of radio options: its control alone, which its own name
     /// labels, with no caption.
@@ -626,7 +626,7 @@ impl<'p> Pass<'p> {
     }
 
     /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
-    /// rows marked [`Param::under_option`] stay nested under their radio row, and footer rows are skipped.
+    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped.
     fn shown<'r>(&self, rows: &'r [Param]) -> Vec<Unit<'r>> {
         let mut units = Vec::new();
         let mut rest = rows;
@@ -645,9 +645,12 @@ impl<'p> Pass<'p> {
                 }
                 continue;
             }
-            // The rows under a radio row's options stand with them, in the radio row.
-            let nested =
-                if matches!(head.kind, ParamKind::Radio { .. }) { tail.iter().take_while(|param| param.nested_under().is_some()).count() } else { 0 };
+            // A hidden head leaves no orphaned nested rows.
+            let nested = match &head.kind {
+                ParamKind::Radio { .. } => tail.iter().take_while(|param| param.nested_under().is_some()).count(),
+                ParamKind::Bool { .. } => tail.iter().take_while(|param| param.nested_under() == Some(head.key.as_str())).count(),
+                _ => 0,
+            };
             if nested > 0 {
                 let (under, after) = tail.split_at(nested);
                 if head.visible(&self.work) {
@@ -774,14 +777,17 @@ impl<'p> Pass<'p> {
             work.set(line.key, shown.clone());
             std::mem::replace(&mut self.work, work)
         });
-        self.show_row(ui, &line);
+        param.with_draft_owner(ui, |ui| self.show_row(ui, &line));
         if let Some(own) = own {
             self.work = own;
         }
-        param.drop_dependents(held.as_ref(), &mut self.work);
+        param.changed(held.as_ref(), &mut self.work);
         self.lift(line.key, held);
         if let Some(link) = param.option().help_link().filter(|_| line.helped.get()) {
             self.help_link = Some(link.to_owned());
+        }
+        if matches!(param.kind, ParamKind::Bool { .. }) {
+            self.under(ui, nested, line.key, false);
         }
     }
 
@@ -1506,6 +1512,7 @@ impl<'p> Pass<'p> {
         line.show_body(ui, |ui| {
             let _ = row.draw(ui, &mut self.work, &mut context);
         });
+        self.unparsed |= context.is_unparsed();
         for step in context.take_gestures() {
             self.events.push(lifted_edit(step, &before, &self.work, &line.name));
         }
