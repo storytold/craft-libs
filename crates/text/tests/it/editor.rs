@@ -11,7 +11,7 @@ use craft_behavior::CancelReason;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
-use craft_text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TextEditor, TextEditorHost, TextSelection};
+use craft_text::ui::editor::{CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TextEditor, TextEditorHost, TextSelection};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass};
 use craft_ui::contract::{Bind, FacesCx as _, Props as _, Show as _, ShowContainer as _};
@@ -49,6 +49,11 @@ struct Host {
     replacement: Option<TextReplacement>,
     /// A replacement may retain a nonempty selection independently of its inserted range.
     replacement_selection: Option<TextSelection>,
+    /// The host's own keys: Tab at a paragraph start, stops at spaces and line breaks, a word delete to the text's
+    /// end, and bold HTML for Copy.
+    own_keys: bool,
+    /// The Tabs the host took, `true` for Shift+Tab.
+    tabs: Vec<bool>,
 }
 
 /// The chars of one line.
@@ -198,6 +203,41 @@ impl TextEditorHost for Host {
     fn style_key(&mut self, key: StyleKey, _: TextSelection) -> bool {
         self.styles.push(key);
         self.formats
+    }
+
+    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection> {
+        let start = selection.caret == 0 || self.text.chars().nth(selection.caret - 1) == Some('\n');
+        (self.own_keys && start).then(|| {
+            self.tabs.push(back);
+            selection
+        })
+    }
+
+    fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
+        if !self.own_keys {
+            return None;
+        }
+        let edge = if stop == CaretStop::Word { ' ' } else { '\n' };
+        let chars: Vec<char> = self.text.chars().collect();
+        Some(if forward {
+            (offset + 1..chars.len()).find(|&at| chars[at - 1] == edge).unwrap_or(chars.len())
+        } else {
+            (1..offset).rev().find(|&at| chars[at - 1] == edge).unwrap_or(0)
+        })
+    }
+
+    fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        if !self.own_keys || !forward {
+            return None;
+        }
+        let start = selection.range().start;
+        self.text = self.text.chars().take(start).collect();
+        Some(TextSelection::caret_at(start))
+    }
+
+    fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
+        let range = selection.range();
+        self.own_keys.then(|| format!("<b>{}</b>", self.text.chars().skip(range.start).take(range.len()).collect::<String>()))
     }
 }
 
@@ -610,6 +650,47 @@ fn field_modes_end_on_enter_tab_and_shift_tab_but_not_while_composing() {
     canvas.fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(canvas.text(), "abc\t", "the canvas editor types Tab");
     assert!(canvas.ends.borrow().is_empty(), "Tab does not end a canvas session");
+}
+
+/// A host may give the editing keys its own meaning: Tab and Shift+Tab at a paragraph start are the host's and type
+/// nothing, while Tab elsewhere still types; Ctrl+arrows stop where the host's word and paragraph rules say; a word
+/// delete is the host's edit; Copy still offers the plain text beside the host's HTML.
+#[trial]
+fn a_host_takes_tab_the_word_keys_and_rich_copy() {
+    let host = Host { text: "ab.cd ef\ngh".to_owned(), own_keys: true, ..Host::default() };
+    let mut editor = session_on(host, None, false, EditorMode::Canvas, false);
+    editor.fixture.os(craft_host::target::Os::Linux);
+    editor.focus();
+    let ctrl = Modifiers::COMMAND;
+    let caret = |editor: &Session| editor.selection.borrow().caret;
+    *editor.selection.borrow_mut() = TextSelection::caret_at(11);
+    editor.fixture.settle();
+    editor.fixture.key(Key::ArrowUp, ctrl).settle();
+    assert_eq!(caret(&editor), 9, "Ctrl+Up goes to the host's paragraph start, not a line up");
+    editor.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    editor.fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(editor.host.borrow().tabs, [false, true], "the host takes Tab and Shift+Tab at a paragraph start");
+    assert_eq!(editor.text(), "ab.cd ef\ngh", "a Tab the host takes types nothing");
+
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        editor.fixture.key(Key::ArrowLeft, ctrl).settle();
+        stops.push(caret(&editor));
+    }
+    assert_eq!(stops, [6, 0], "the host's word stops, not the editor's punctuation stop");
+    editor.fixture.key(Key::ArrowDown, ctrl).settle();
+    assert_eq!(caret(&editor), 9, "Ctrl+Down goes to the host's next paragraph");
+    editor.fixture.key(Key::Delete, ctrl).settle();
+    assert_eq!((editor.text().as_str(), caret(&editor)), ("ab.cd ef\n", 9), "a word delete is the host's edit");
+
+    editor.fixture.key(Key::ArrowLeft, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(editor.text(), "ab.cd ef\t\n", "Tab the host leaves types a tab");
+    assert_eq!(editor.host.borrow().tabs.len(), 2);
+
+    // The fixture's clipboard is egui's, which keeps only the text of an offer: the HTML beside it must not cost it.
+    editor.fixture.key(Key::A, ctrl).settle();
+    editor.fixture.frame(vec![Event::Copy]);
+    assert_eq!(editor.fixture.copied().to_vec(), ["ab.cd ef\t\n".to_owned()], "Copy offers the plain text beside the host's HTML");
 }
 
 /// A masked editor puts nothing on the clipboard for Copy or Cut, and a Cut keeps the text; the same editor

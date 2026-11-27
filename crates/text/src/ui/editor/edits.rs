@@ -7,7 +7,9 @@ use std::ops::Range;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{Granularity, MoveMods, NavMove, SurroundingUnit};
 
-use super::{CaretAffinity, ClickRuns, EditKind, TextEditorCommand, TextEditorHost, TextSelection, hit_affinity};
+use craft_ui::runtime::commands::ClipItem;
+
+use super::{CaretAffinity, CaretStop, ClickRuns, EditKind, TextEditorCommand, TextEditorHost, TextSelection, hit_affinity};
 use crate::quotes::{QuoteStyle, smart_quotes};
 
 /// What the editor keeps between passes of one editing session.
@@ -236,6 +238,35 @@ impl Edits<'_> {
         (!range.is_empty()).then(|| char_slice(self.host.text(), &range))
     }
 
+    /// What Copy and Cut put on the clipboard: the selected chars, with the host's HTML of them beside;
+    /// `None` with an empty selection.
+    pub fn copied(&mut self) -> Option<Vec<ClipItem>> {
+        let text = self.selected_text()?;
+        let html = self.host.copy_html(self.selection);
+        Some(html.into_iter().map(|html| ClipItem::Html(html.into())).chain([ClipItem::Text(text.into())]).collect())
+    }
+
+    /// Lets the host take Tab or Shift+Tab ([`TextEditorHost::tab`]); `false` when it doesn't.
+    pub fn host_tab(&mut self, back: bool) -> bool {
+        self.clamp_selection();
+        let selection = self.selection;
+        let Some(changed) = self.host_edit(|host| host.tab(selection, back)) else { return false };
+        self.done.changed |= changed;
+        true
+    }
+
+    /// Runs an edit the host made itself and adopts the selection it left; whether the text changed, or `None` when
+    /// the host made none. An edit ends a live composition first, so the host never edits around marked text.
+    fn host_edit(&mut self, edit: impl FnOnce(&mut dyn TextEditorHost) -> Option<TextSelection>) -> Option<bool> {
+        let before = fingerprint(self.host.text());
+        self.end_composition();
+        let selection = edit(&mut *self.host)?;
+        self.session.word = None;
+        self.selection = selection;
+        self.clamp_selection();
+        Some(fingerprint(self.host.text()) != before)
+    }
+
     /// Delete the selection ([`EditKind::Deleted`]); the caller has copied it.
     pub fn delete_selection(&mut self) -> bool {
         let range = self.clamped();
@@ -362,7 +393,7 @@ impl Edits<'_> {
             NavMove::Back | NavMove::Forward => {
                 let forward = step == NavMove::Forward;
                 if mods.by != Granularity::Unit {
-                    word_boundary(&text, caret, forward)
+                    self.host.caret_stop(caret, CaretStop::Word, forward).unwrap_or_else(|| word_boundary(&text, caret, forward))
                 } else if !range.is_empty() && !mods.extend {
                     if forward { range.end } else { range.start }
                 } else if forward {
@@ -373,8 +404,12 @@ impl Edits<'_> {
             }
             NavMove::Up | NavMove::Down => {
                 let up = step == NavMove::Up;
+                // Ctrl+Up and Ctrl+Down off the Mac: the arrow's lead with no unit of its own.
+                let by_paragraph = mods.lead && mods.by == Granularity::Unit;
                 if matches!(mods.by, Granularity::Paragraph | Granularity::Document) {
                     if up { 0 } else { chars }
+                } else if let Some(offset) = by_paragraph.then(|| self.host.caret_stop(caret, CaretStop::Paragraph, !up)).flatten() {
+                    offset
                 } else {
                     let (offset, side) = self.host.line_step(caret, self.selection.affinity, if up { -1 } else { 1 });
                     affinity = side;
@@ -407,6 +442,11 @@ impl Edits<'_> {
     /// Backspace or Delete.
     pub fn delete(&mut self, forward: bool, by: Granularity) -> bool {
         self.clamp_selection();
+        let selection = self.selection;
+        if by == Granularity::Word
+            && let Some(changed) = self.host_edit(|host| host.delete_word(selection, forward)) {
+            return changed;
+        }
         let text = self.host.text().to_owned();
         let chars = text.chars().count();
         let range = self.clamped();
