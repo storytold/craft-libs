@@ -45,12 +45,16 @@ fn tile_glyphs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Unavailable triangle").glyph("▲").enabled(false).show(ui).into()
 }
 
-/// Wide glyph cells fit multi-character faces and keep their resolved state ink.
+/// A wide glyph cell fits a multi-character face.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
-fn tile_wide_glyphs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    Tile::new("Decimal sequence").glyph("1. 2. 3.").glyph_layout(GlyphLayout::Wide).show(ui);
-    Tile::new("Selected letters").glyph("a. b. c.").glyph_layout(GlyphLayout::Wide).selected(true).show(ui);
-    Tile::new("Unavailable numerals").glyph("i. ii. iii.").glyph_layout(GlyphLayout::Wide).enabled(false).show(ui).into()
+fn tile_wide_glyph(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Decimal sequence").glyph("1. 2. 3.").glyph_layout(GlyphLayout::Wide).show(ui).into()
+}
+
+/// A selected wide glyph cell keeps the resolved state ink.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wide_glyph_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Letter sequence").glyph("a. b. c.").glyph_layout(GlyphLayout::Wide).selected(true).show(ui).into()
 }
 
 #[story(Tile<'static>, covers = [LongText], drive = Drive::Never)]
