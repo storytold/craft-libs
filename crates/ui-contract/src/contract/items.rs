@@ -74,6 +74,8 @@ pub use press::item_part_open;
 #[doc(hidden)]
 pub use request::lead_position;
 pub use request::request_rename;
+// P3(panels-w12): owed by panels-w12 (L-60, H-23): its re-export of rename cancellation.
+pub use request::cancel_rename;
 
 use drag::Drags;
 use header::Header;

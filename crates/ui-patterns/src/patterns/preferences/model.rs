@@ -46,6 +46,14 @@ pub struct PageSpec<'a> {
 }
 
 impl<'a> PageSpec<'a> {
+    /// Whether the page offers Reset Section (default true).
+    // P3(dialogs-w17): owed by dialogs-w17 (q222). Until it lands every page stays resettable, the behaviour before
+    // the option existed.
+    pub fn resettable(self, resettable: bool) -> Self {
+        let _ = resettable;
+        self
+    }
+
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
         Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false }
