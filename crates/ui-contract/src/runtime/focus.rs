@@ -64,9 +64,9 @@ pub fn with_draft_owner<R>(ctx: &Context, owner: Id, f: impl FnOnce() -> R) -> R
     crate::contract::text::with_draft_owner(ctx, owner, f)
 }
 
-/// Retires registered drafts in `scope`, preserving drafts in unrelated scopes.
-/// `None` retires every draft in the scope; `Some(owners)` retires only drafts
-/// whose recorded draft owner is in `owners`.
+/// Retires registered drafts in `scope`, preserving drafts in sibling and unrelated scopes.
+/// `None` retires every draft in `scope`; `Some(owners)` retires only drafts in
+/// `scope` whose recorded draft owner is in `owners`.
 pub fn retire_drafts(ctx: &Context, scope: Id, owners: Option<&[Id]>) {
     // PLAN: assumed crate::contract::text::retire_drafts(ctx: &Context, scope: Id, owners: Option<&[Id]>) (dialogs-w1)
     crate::contract::text::retire_drafts(ctx, scope, owners);
