@@ -223,7 +223,7 @@ fn edge_to_edge_fitting_fills_within_the_scoped_zoom_room_and_preserves_editor_f
                     },
                 );
             });
-            fixture.ctx().set_pixels_per_point(ppp);
+            fixture.pixels_per_point(ppp);
             fixture.room(room.size()).settle();
             let initial = view.get();
             assert!(zoom::device(&initial, ppp) <= scheme.max_device(), "initial fitting stays inside the scope's ceiling");

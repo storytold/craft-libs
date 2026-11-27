@@ -257,7 +257,7 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
             ui.ctx().request_discard("deliver notices across two layout passes");
         }
     });
-    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    fixture.room(Vec2::new(800.0, 600.0)).motion(craft_behavior::MotionMode::Off).settle();
 
     let delivered = "Background export complete";
     let suppressed = "Background format reminder";
