@@ -234,6 +234,10 @@ pub struct TitleRow<'a> {
     /// the action it does). It defaults to the title.
     #[prop(into)]
     lead_name: Option<Label>,
+    /// Names the disclosure lead, the part a click toggles, for automation with `key`, a whole key the host supplies
+    /// (a section's own key).
+    #[prop(into)]
+    lead_key: Option<std::sync::Arc<str>>,
     /// Whether the title band is the grab handle of a reorderable container: it shows the grab cursor and, under
     /// the pointer, a handle mark at its end.
     #[prop]
@@ -274,6 +278,7 @@ impl<'a> TitleRow<'a> {
             icon_ink: Ink::OnPanel,
             fill: true,
             lead_name: None,
+            lead_key: None,
             handle: false,
             lead: Lead::None,
             gate_mixed: false,
@@ -563,6 +568,9 @@ impl Component for TitleRow<'_> {
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         access.level(self.level);
+        if let (Lead::Disclosure(_), Some(key)) = (&self.lead, &self.lead_key) {
+            access.node(LEAD, Role::BUTTON).full_key(key.clone());
+        }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));
         }

@@ -1,0 +1,25 @@
+//! A collapsible section's automation key names the one node a click opens and closes it by: its header's disclosure.
+
+use craft_ui::contract::{Bind, Props as _, ShowContainer as _};
+use craft_ui::sections::Section;
+use craft_ui::testing::{Fixture, trial};
+
+#[trial]
+fn a_sections_key_names_the_disclosure_a_click_toggles() {
+    let mut open = false;
+    let mut fixture = Fixture::new(move |ui| {
+        Section::new("Curves").open(Bind::bound(&mut open)).automation_key("lumetri.section.Curves").show(ui, |ui, _| {
+            ui.label("Body");
+        });
+    });
+    fixture.settle();
+    let keyed = fixture.tree().find_key("lumetri.section.Curves");
+    let [node] = keyed.as_slice() else { panic!("the key names one node, not {}", keyed.len()) };
+    let before = fixture.tree().expanded_of(*node);
+    let target = fixture.target(*node).expect("the keyed node is on screen");
+    fixture.click(&target).settle();
+    let keyed = fixture.tree().find_key("lumetri.section.Curves");
+    assert_eq!(keyed.len(), 1, "the key still names one node after the click");
+    let after = fixture.tree().expanded_of(keyed[0]);
+    assert!(before.is_some() && after != before, "a click on the keyed node toggles the section: {before:?} then {after:?}");
+}

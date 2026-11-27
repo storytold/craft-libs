@@ -197,7 +197,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         role,
         rect: if core.env.facts_of(id).is_some() && core.visible.is_positive() { core.visible } else { core.rect },
         label: resolved.label,
-        automation_key: resolved.automation_key,
+        automation_key: resolved.automation_key.filter(|_| !access.key_moved),
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),
         tooltip,
         elided: paint.elided.as_deref(),
