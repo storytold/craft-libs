@@ -836,6 +836,57 @@ fn an_empty_recent_list_says_so_at_the_reading_start() {
     assert!(line.rect.width() < 300.0, "the line is as wide as its text: {:?}", line.rect);
 }
 
+/// Header options replace the section's title and keep trailing controls separate from its rows.
+#[trial]
+fn a_recent_list_owns_one_heading_and_its_trailing_controls() {
+    let files = Rc::new(RefCell::new(vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")]));
+    let supplied = files.clone();
+    let customized = Rc::new(RefCell::new(false));
+    let custom = customized.clone();
+    let default_title = Rc::new(RefCell::new(String::new()));
+    let title = default_title.clone();
+    let heading = "Presentations";
+    let control = "Clear recent presentations";
+    let mut fixture = Fixture::new(move |ui| {
+        *title.borrow_mut() = Env::of(ui).words::<ShellWords>().recent.as_str().to_owned();
+        let current = supplied.borrow().clone();
+        let list = RecentList::new(&current);
+        let list = if *custom.borrow() {
+            list.heading(heading).controls(|ui, _| {
+                if craft_ui::contract::clicked(&Button::new(control).show(ui)) {
+                    supplied.borrow_mut().clear();
+                }
+            })
+        } else {
+            list
+        };
+        let _ = list.show(ui);
+    });
+    fixture.room(egui::vec2(700.0, 500.0)).settle();
+    let default = default_title.borrow().clone();
+    let headings = |fixture: &Fixture, title: &str| fixture.texts().iter().filter(|run| run.text == title).count();
+    assert_eq!(headings(&fixture, &default), 1);
+    assert!(fixture.by_label(control).is_none());
+    let original_title = fixture.texts().iter().find(|run| run.text == default).unwrap().rect;
+    let original_row = fixture.by_label("Poster.psd, /tmp/work").expect("the default recent row").rect;
+    assert!(original_title.bottom() <= original_row.top());
+
+    *customized.borrow_mut() = true;
+    fixture.settle();
+    assert_eq!(headings(&fixture, heading), 1);
+    assert_eq!(headings(&fixture, &default), 0, "the supplied heading replaces the default");
+    let title = fixture.texts().iter().find(|run| run.text == heading).unwrap().rect;
+    let clear = fixture.by_label(control).expect("the header's own control");
+    let row = fixture.by_label("Poster.psd, /tmp/work").expect("the recent row");
+    assert!(clear.rect.left() >= title.right());
+    assert!(clear.rect.top() < title.bottom() && title.top() < clear.rect.bottom());
+    assert!(row.rect.top() >= clear.rect.bottom());
+    fixture.click(&clear).idle(2);
+    assert!(files.borrow().is_empty());
+    assert!(fixture.by_label("Poster.psd, /tmp/work").is_none());
+    assert_eq!(headings(&fixture, heading), 1);
+}
+
 /// The template cards of a greeting page, as `(width, height)` of the card named "Memo", for the knobs `shape` sets.
 fn memo_card(shape: impl for<'a> Fn(StartScreen<'a>) -> StartScreen<'a> + 'static) -> egui::Vec2 {
     let templates = vec![Template::new("memo", "Memo", ""), Template::new("report", "Report", "")];
