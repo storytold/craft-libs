@@ -839,6 +839,11 @@ impl Component for Notice<'_> {
                 node.automation_key(&action.part.map_or_else(|| format!("action.{at}"), str::to_owned));
             }
         }
+        if self.layout == NoticeLayout::Toast && self.placed.as_ref().is_some_and(|placed| placed.dismiss.is_some()) {
+            let node = access.node(DISMISS, Role::BUTTON);
+            node.name = Name::Text(cx.env.resolve(&cx.words::<NoticeWords>().dismiss).as_str().to_owned());
+            node.automation_key("close");
+        }
         match (self.announce, self.tone) {
             (None, _) => {
                 access.role(Role::LABEL);
