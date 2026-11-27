@@ -534,7 +534,9 @@ fn the_replies_form_resolves_from_the_lead_card_and_offers_no_add_box() {
     slide.marked = true;
     slide.messages.push(message("Bo", "A reply"));
     let items = Rc::new(RefCell::new(vec![slide, thread(2, 2, "Discuss this page")]));
-    let state = Rc::new(RefCell::new(CommentsPanelState { selected: Selection::single(ThreadId(1)), ..CommentsPanelState::default() }));
+    let mut opened = CommentsPanelState::default();
+    opened.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(opened));
     let edits = Rc::new(RefCell::new(Vec::new()));
     let read_only = Rc::new(Cell::new(false));
     let form = Rc::new(Cell::new(CommentsForm::Replies));

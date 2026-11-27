@@ -21,7 +21,8 @@ fn a_reporting_field_takes_backspace_only_while_empty() {
     let left = Rc::new(Cell::new(false));
     let (value, seen, option, remaining) = (text.clone(), reports.clone(), enabled.clone(), left.clone());
     let mut fixture = Fixture::new(move |ui| {
-        let field = TextField::new("Text", Bind::bound(&mut *value.borrow_mut()));
+        let mut text = value.borrow_mut();
+        let field = TextField::new("Text", Bind::bound(&mut *text));
         let out = if option.get() { field.reports_empty_backspace() } else { field }.show(ui);
         let backspace = craft_behavior::Intent::delete(false, craft_behavior::Granularity::Unit);
         if craft_ui::runtime::keys::intents_of(ui.ctx(), Some(out.response.id), false).untaken(&backspace) {

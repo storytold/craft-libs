@@ -132,11 +132,12 @@ fn a_drop_where_the_tiles_are_reports_no_reorder() {
         let source = keyed(&keys, |key: &usize| *key);
         let groups = [TileGroup::new(100, 0, keys.len(), "Slides")];
         let tails = [TailRow::new(101, "Add slide")];
+        let mut picked = picks.borrow_mut();
         let grid = TileGrid::new("Library")
             .groups(&groups)
             .tail(&tails)
             .reorder(ReorderRule::new().copy_with(craft_behavior::CopyKeys::Alt))
-            .selection(Bind::bound(&mut *picks.borrow_mut()));
+            .selection(Bind::bound(&mut *picked));
         let out = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
         for event in out.response.events {
             if let CollectionEvent::Reorder(edit) = event
