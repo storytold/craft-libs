@@ -484,12 +484,13 @@ struct ScriptState {
 }
 
 impl ScriptState {
-    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose.
+    /// Files `picked` as ticket `id`'s answer; a save's bytes go to the path it chose, which counts as a write.
     fn settle(&mut self, id: PickId, request: PickRequest, picked: Picked) {
         if let Some(bytes) = self.saves.remove(&id)
             && let Picked::Saved { path, .. } = &picked
         {
             self.files.insert(path.clone(), bytes);
+            self.written.push(path.clone());
         }
         self.answered.push(PickAnswer { id, request, picked });
     }
