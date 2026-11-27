@@ -649,7 +649,6 @@ impl<'a> AnimationToggle<'a> {
     pub fn show(self, ui: &mut egui::Ui) -> EditResponse<bool> {
         let AnimationToggle { label, on } = self;
         let label = label.unwrap_or_else(|| craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>().toggle_animation.clone());
-        // P3(ribbon-w2): rb.F7
         ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("clock"))).icon_only().show(ui).edit
     }
 }

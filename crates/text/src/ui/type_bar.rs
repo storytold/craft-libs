@@ -174,7 +174,6 @@ impl<'a> TypeBar<'a> {
                 .icon(IconId::new("text_cursor"))
                 .icon_only()
                 .show(ui);
-            // P3(ribbon-w2): rb.F7
             edits.extend(
                 toggle.edit.events.map(|on| TypeBarChange::Orientation(if on { TextOrientation::Vertical } else { TextOrientation::Horizontal })),
             );

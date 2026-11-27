@@ -364,7 +364,6 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let is_on = |shown: &Mixed<Arc<bool>>| matches!(shown, Mixed::Same(on) if **on);
         let linked = link.shown.as_ref().is_some_and(is_on);
         self.link_shown = link.shown.as_ref().map(is_on);
-        // P3(ribbon-w2): rb.F7
         self.link_event = link.edit.events;
         self.caption_link = children.iter().position(|child| child.link);
         for (i, child) in children.iter().enumerate() {

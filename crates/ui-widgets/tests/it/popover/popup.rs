@@ -6,12 +6,13 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{
     Bind, CollectionEvent, Overlay, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked,
 };
+use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
 use craft_ui::popover::{Popover, PopupList, PopupListKind};
 use craft_ui::testing::pointer::{self, click, moved, press, release};
 use craft_ui::testing::{Fixture, Frames, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, TextField};
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -78,6 +79,43 @@ fn a_click_on_the_opener_closes_its_open_menu() {
     click(&mut frames, OPENER.center(), &mut show);
     frames.idle(30, &mut show);
     assert!(!opened.shown.get(), "the press on the opener reaches it, and its toggle closes the menu");
+}
+
+/// Both editable and plain content are inside the popover's dismissal boundary.
+#[trial]
+fn a_press_inside_a_popovers_content_keeps_it_open() {
+    let open = Rc::new(Cell::new(false));
+    let shown_open = Rc::clone(&open);
+    let mut query = String::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Icons").show(ui);
+        let mut is_open = shown_open.get();
+        if opener.clicked() {
+            is_open = !is_open;
+        }
+        Popover::new("Icon choices", Bind::bound(&mut is_open)).opened_by(&opener).show(ui, |ui, _| {
+            TextField::new("Search icons", Bind::bound(&mut query)).show(ui);
+            Text::new("Shapes").show(ui);
+        });
+        shown_open.set(is_open);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Icons").expect("the popover's opener");
+    fixture.click(&opener).settle();
+    assert!(open.get(), "the opener shows the popover");
+    for label in ["Search icons", "Shapes"] {
+        let at = fixture.by_label(label).expect("the content is visible").center();
+        fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+        assert!(open.get(), "a press on {label} stays inside the popover");
+        fixture.frame(vec![release(at)]).settle();
+        assert!(fixture.by_label(label).is_some(), "the popover keeps its content after release");
+    }
+    let popup = fixture.by_role(Role::DIALOG).first().cloned().expect("the open popover").rect;
+    let outside = popup.right_bottom() + Vec2::splat(40.0);
+    fixture.frame(vec![moved(outside)]).frame(vec![press(outside)]);
+    assert!(!open.get(), "a press outside closes the popover");
+    fixture.frame(vec![release(outside)]).settle();
+    assert!(fixture.by_label("Search icons").is_none(), "the closed popover hides its content");
 }
 
 #[trial]

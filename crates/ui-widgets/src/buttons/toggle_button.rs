@@ -2,7 +2,7 @@
 
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, PaintUi, Pointer as _, Props, Role,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, Pointer as _, Props, Role,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
@@ -202,8 +202,8 @@ impl Component for ToggleButton<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {
-        // P3(ribbon-w2): rb.F7
-        ToggleButtonOutput { edit: cx.edit_response(), clicks: Default::default() }
+        let clicks = super::ButtonOutput::of(&cx, cx.activation().is_some()).clicks;
+        ToggleButtonOutput { edit: cx.edit_response(), clicks }
     }
 }
 
@@ -213,7 +213,8 @@ impl Component for ToggleButton<'_> {
 pub struct ToggleButtonOutput {
     /// The toggle's edit response.
     pub edit: EditResponse<bool>,
-    /// Two for a double click, one for a click, key or accessibility activation, and zero otherwise.
+    /// Two for a double click, one for a click, key or accessibility activation, and zero otherwise. Each pass
+    /// reports only its own input.
     pub clicks: u32,
 }
 
@@ -221,23 +222,27 @@ impl std::ops::Deref for ToggleButtonOutput {
     type Target = EditResponse<bool>;
 
     fn deref(&self) -> &Self::Target {
-        todo!("rb.F6")
+        &self.edit
     }
 }
 
-impl crate::contract::Outcome for ToggleButtonOutput {
+impl Outcome for ToggleButtonOutput {
     type Value = bool;
 
     fn response(&self) -> &egui::Response {
-        todo!("rb.F6")
+        self.edit.response()
+    }
+
+    fn unshown(response: egui::Response) -> Option<Self> {
+        EditResponse::unshown(response).map(|edit| Self { edit, clicks: 0 })
     }
 
     fn value_text(&self) -> Option<&str> {
-        todo!("rb.F6")
+        self.edit.value_text()
     }
 
     #[cfg(feature = "testing")]
     fn story_facts(&self) -> crate::testing::StoryOutput {
-        todo!("rb.F6")
+        self.edit.story_facts()
     }
 }
