@@ -1536,6 +1536,9 @@ impl<'p> Pass<'p> {
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
                     }
+                    if !line.param.browse_takes_input() {
+                        row = row.browse_reason(Env::of(ui).words::<ParamWords>().browse_unavailable.clone());
+                    }
                     let shown = row.show(ui);
                     if shown.browse {
                         self.path = Some(PathRequest::new(line.key, kind.clone()));

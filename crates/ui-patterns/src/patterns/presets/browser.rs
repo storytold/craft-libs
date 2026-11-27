@@ -384,6 +384,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
     search_first: bool,
+    /// The search field's automation key, a whole key the host supplies.
+    search_key: Option<Arc<str>>,
     /// A footer under the presets, made from these options with the browser's zoom bound to its slider and the count
     /// of presets.
     #[prop]
@@ -439,6 +441,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             drops: Vec::new(),
             payloads: Vec::new(),
             search_first: false,
+            search_key: None,
             footer: None,
             max_rows: None,
             room_height: None,
@@ -470,6 +473,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// Makes the search field, when shown, its scope's default stop.
     pub(super) fn search_first(mut self) -> Self {
         self.search_first = true;
+        self
+    }
+
+    /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
+    #[must_use]
+    pub fn search_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.search_key = Some(key.into());
         self
     }
 
@@ -776,6 +786,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             drops,
             payloads,
             search_first,
+            search_key,
             footer,
             max_rows,
             room_height,
@@ -824,6 +835,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                         let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter)).placeholder(words.search.clone());
                         let field = field.drives(list_id);
                         let field = if search_first { field.default_stop() } else { field };
+                        let field = match search_key.clone() {
+                            Some(key) => field.automation_key(key),
+                            None => field,
+                        };
                         field.show(ui);
                     }
                     if !locked {

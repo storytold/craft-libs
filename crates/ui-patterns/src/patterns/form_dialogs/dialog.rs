@@ -452,6 +452,9 @@ pub struct ParamDialog<'a> {
     /// The lines the host shows under the rows, after `below` ([`HostedParamDialog::set_notes`]).
     #[prop(vis = "pub(crate)")]
     host_notes: Vec<Label>,
+    /// Whole automation keys of host notes, by index in `host_notes` ([`HostedParamDialog::set_note_key`]).
+    #[prop(vis = "pub(crate)")]
+    host_note_keys: Vec<(usize, Arc<str>)>,
 }
 
 /// What `ParamDialog::shaped` applies to the built [`Dialog`].
@@ -547,6 +550,7 @@ impl<'a> ParamDialog<'a> {
             preview_colors: Vec::new(),
             held: None,
             host_notes: Vec::new(),
+            host_note_keys: Vec::new(),
         }
     }
 
@@ -582,12 +586,13 @@ impl<'a> ParamDialog<'a> {
     /// The part of `fields` a remembering dialog saves: numbers, angles, choices, check boxes, colours, blend modes and
     /// patterns of the remembered rows and their unit choices; grids, points, channels, free text, files and custom
     /// rows start from their defaults. A colour row whose default follows the document opts out with
-    /// [`Param::not_remembered`].
+    /// [`Param::not_remembered`]; a free-text row opts in with [`Param::remembered_text`].
     pub fn remembered(params: &[Param], fields: &DialogFields) -> DialogFields {
         let kept = |param: &Param| {
             param.is_remembered()
                 && param.footer_on().is_none()
-                && matches!(
+                && (param.remembers_text() && matches!(param.kind, ParamKind::Text { .. })
+                    || matches!(
                     param.kind,
                     ParamKind::Range { .. }
                         | ParamKind::Angle { .. }
@@ -599,7 +604,7 @@ impl<'a> ParamDialog<'a> {
                         | ParamKind::Color { .. }
                         | ParamKind::Blend { .. }
                         | ParamKind::Pattern { .. }
-                )
+                    ))
         };
         let units = params.iter().filter(|param| param.is_remembered()).filter_map(Param::unit_key);
         let keys: Vec<&str> = params.iter().filter(|param| kept(param)).map(|param| param.key.as_str()).chain(units).collect();
@@ -673,6 +678,7 @@ impl<'a> ParamDialog<'a> {
             preview_colors,
             held,
             host_notes,
+            host_note_keys,
         } = self;
         let env = Env::of(ui);
         let layout = layout.unwrap_or_else(|| env.view().get::<DialogLayout>().0);
@@ -862,7 +868,8 @@ impl<'a> ParamDialog<'a> {
                 (Some(state), ParamLayout::Document) => {
                     Stack::new().show(ui, |ui, _| {
                         show_rows(ui, values);
-                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, &host_notes);
+                        let notes = (host_notes.as_slice(), host_note_keys.as_slice());
+                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, notes);
                     });
                 }
                 (Some(state), layout) => {
@@ -888,9 +895,7 @@ impl<'a> ParamDialog<'a> {
             }
             // A document dialog's notes stand beside its small picture.
             if !(preview.is_some() && layout == ParamLayout::Document) {
-                for note in &host_notes {
-                    Text::new(note.clone()).show(ui);
-                }
+                show_host_notes(ui, &host_notes, &host_note_keys);
             }
             *cx.memory::<Live>() = live.clone();
             if !footer_rows.is_empty() {
@@ -1289,7 +1294,7 @@ fn show_thumbnail_preview(
     state: &PreviewState,
     extras: &mut PaneExtras<'_>,
     click_centres: bool,
-    notes: &[Label],
+    (notes, note_keys): (&[Label], &[(usize, Arc<str>)]),
 ) -> ShownPreview {
     let picture = match state {
         PreviewState::Ready(texture) => Some(texture.size),
@@ -1309,13 +1314,23 @@ fn show_thumbnail_preview(
         let mut step = None;
         Stack::new().show(ui, |ui, _| {
             step = extras.pager.as_ref().and_then(|pager| pager.clone().show_in(ui, true));
-            for note in notes {
-                Text::new(note.clone()).show(ui);
-            }
+            show_host_notes(ui, notes, note_keys);
         });
         shown = ShownPreview { clicked: pane.clicked, centre: picture.map(|size| pane.shown.centre(size)), step };
     });
     shown
+}
+
+/// The host's notes, one line each, a note keyed for automation where `keys` names its index.
+fn show_host_notes(ui: &mut Ui, notes: &[Label], keys: &[(usize, Arc<str>)]) {
+    for (at, note) in notes.iter().enumerate() {
+        let text = Text::new(note.clone());
+        let text = match keys.iter().find(|(index, _)| *index == at) {
+            Some((_, key)) => text.automation_key(key.clone()),
+            None => text,
+        };
+        text.show(ui);
+    }
 }
 
 /// The pane, the zoom row where `zoom_row` puts it and the pager centred under them. Only a `Ready` picture has a zoom
@@ -1405,6 +1420,8 @@ pub struct HostedParamDialog {
     tint: Option<DataColor>,
     /// The lines under the rows the host last gave (`set_notes`).
     notes: Vec<Label>,
+    /// Whole automation keys of the notes, by index (`set_note_key`).
+    note_keys: Vec<(usize, Arc<str>)>,
     /// The row labels and shown states the host last gave (`set_param_label`, `set_param_shown`).
     rows: HostRows,
     /// Whether the host lets OK be pressed, and why not (`set_ready`).
@@ -1513,6 +1530,7 @@ impl HostedParamDialog {
             overlay: None,
             tint: None,
             notes: Vec::new(),
+            note_keys: Vec::new(),
             rows: HostRows::default(),
             ready: Ok(()),
             tab: 0,
@@ -1599,6 +1617,13 @@ impl HostedParamDialog {
     /// as they change. An empty list shows none.
     pub fn set_notes(&mut self, notes: Vec<Label>) {
         self.notes = notes;
+    }
+
+    /// Keys the note at `index` of [`set_notes`](Self::set_notes) for automation with `key`, a whole key the host
+    /// supplies, from the next pass on; it holds for whatever note stands at that index.
+    pub fn set_note_key(&mut self, index: usize, key: impl Into<Arc<str>>) {
+        self.note_keys.retain(|(at, _)| *at != index);
+        self.note_keys.push((index, key.into()));
     }
 
     /// Sets the label of the row `key` from the next pass on, over the one `build` gives: when the words come from the
@@ -1973,7 +1998,7 @@ impl StackDialog for HostedParamDialog {
             dialog = dialog.ok_enabled(false).ok_reason(reason.clone());
         }
         if !self.notes.is_empty() {
-            dialog = dialog.host_notes(self.notes.clone());
+            dialog = dialog.host_notes(self.notes.clone()).host_note_keys(self.note_keys.clone());
         }
         if let Some(picture) = self.picture.clone() {
             dialog = dialog.preview(picture);
