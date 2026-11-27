@@ -27,7 +27,6 @@
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
 
 pub mod angles;
-pub mod clip_lane_host;
 pub mod clips;
 pub mod drops;
 pub mod graph;
@@ -50,9 +49,8 @@ pub mod view;
 pub mod waveform;
 
 pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleWords};
-pub use clip_lane_host::{ClipLaneHost, ClipLaneHostOutput, ClipLaneHostStyle};
 pub use clips::{
-    ClipContent, ClipFace, ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LineOwner, ThumbnailMode, TimelineTool, eased_thumbnail_tiles,
+    ClipContent, ClipFace, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, ThumbnailMode, TimelineTool, eased_thumbnail_tiles,
     edge_trim, thumbnail_tiles,
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};

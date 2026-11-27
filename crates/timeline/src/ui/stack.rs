@@ -8,7 +8,7 @@
 //! run. Switches reach the app as the collection's `Toggle` events, the width of the header as its `Column` events;
 //! everything else a row reports, a host button's click included, is its [`TrackEvent`].
 
-use super::clips::{ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LineOwner, context_menu};
+use super::clips::{ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LaneStep, LineOwner, context_menu};
 use super::transition::TransitionSpanEvents;
 use super::value_line::ValueLineEdit;
 use super::view::{TimelineWords, time_axis};
@@ -746,7 +746,7 @@ impl Component for TrackRow<'_> {
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             let look = cx.style.clip.clone();
-            self.lane.parts(lane, &axis, &look, cx);
+            self.lane.lane_parts(lane, &axis, &look, cx);
         }
     }
 
@@ -783,7 +783,7 @@ impl Component for TrackRow<'_> {
             node.automation_key(action.id.0);
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
-            self.lane.access(access, lane, &axis, &cx.style.clip);
+            self.lane.lane_access(access, lane, &axis, &cx.style.clip);
         }
     }
 
@@ -837,7 +837,15 @@ impl Component for TrackRow<'_> {
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             let look = cx.style.clip.clone();
-            let events: ClipLaneEvents = self.lane.update(lane, &axis, &look, cx);
+            let mut events: ClipLaneEvents = self.lane.lane_update(lane, &axis, &look, cx);
+            // The row's value is the clip gesture, so the lane's step runs as the row's own gesture.
+            match events.step.take() {
+                Some(LaneStep::Set(edit)) => cx.set(edit),
+                Some(LaneStep::Propose(edit)) => cx.propose(edit),
+                Some(LaneStep::Commit) => cx.commit(),
+                Some(LaneStep::Cancel(reason)) => cx.cancel(reason.into()),
+                None => {}
+            }
             self.event.select = events.select;
             self.event.unlinked = events.unlinked;
             self.event.open = events.open;
@@ -917,7 +925,7 @@ impl Component for TrackRow<'_> {
             }
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
-            self.lane.paint(ui, lane, &axis, &style.clip, cx);
+            self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
         }
     }
 
