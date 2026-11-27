@@ -249,6 +249,7 @@ struct Source {
     place: usize,
     /// Shift was held at the press; never for a text.
     shift: bool,
+    mods: Mods,
 }
 
 #[derive(Clone, Default)]

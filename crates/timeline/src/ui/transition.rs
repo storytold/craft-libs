@@ -10,13 +10,13 @@ use craft_behavior::{
     CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
 };
 use craft_ui::contract::{
-    Access, Component, ContentPainter, Cx, Edit as _, EditResponse, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
+    Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{CornerRadius, Rect, Vec2, pos2};
+use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 use super::clips::{ClipLane, ClipLook, context_menu};
 use super::time_axis;
@@ -470,6 +470,24 @@ pub struct TransitionLaneStyle {
     height: f32,
 }
 
+/// What a transition lane reports in a pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct TransitionLaneOutput {
+    /// The lane's response.
+    pub response: Response,
+    /// The edit committed by a completed drag.
+    pub edit: Option<TransitionEdit>,
+}
+
+impl Outcome for TransitionLaneOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
 /// The A, span and B rows of one transition with the cut line through all three. It has no view of its own: it reads
 /// the [`TimeAxis`] of the enclosing view.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -508,9 +526,8 @@ impl<'a> TransitionLane<'a> {
 
 impl Component for TransitionLane<'_> {
     const ROLE: Role = Role::GROUP;
-    const SINGLE_VALUE: bool = true;
     type Style = TransitionLaneStyle;
-    type Output = EditResponse<TransitionEdit>;
+    type Output = TransitionLaneOutput;
 
     fn style(cx: &StyleCx<'_>, _key: TransitionLaneStyleKey) -> TransitionLaneStyle {
         let row_height = cx.control().height;
@@ -523,6 +540,10 @@ impl Component for TransitionLane<'_> {
             row_step: row_height + gap,
             height: row_height * 3.0 + gap * 2.0,
         }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
     }
 
     fn fills(&self) -> Option<craft_behavior::Axis> {
@@ -624,9 +645,11 @@ impl Component for TransitionLane<'_> {
         node.bounds(span_rect(self.transition, Self::rows(cx.rect, &cx.style)[1], &axis).intersect(cx.rect));
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<TransitionEdit> {
-        let mut response = cx.edit_response();
-        response.events = self.event.into();
-        response
+    fn finish(self, cx: Cx<'_, Self>) -> TransitionLaneOutput {
+        let edit = match self.event {
+            Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => Some(after),
+            _ => None,
+        };
+        TransitionLaneOutput { response: cx.response.clone(), edit }
     }
 }

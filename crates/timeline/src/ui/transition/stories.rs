@@ -1,6 +1,5 @@
 //! Transition lanes inside a timeline view.
 
-use craft_behavior::EditEvent;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{StoryData, StoryOutput, story};
@@ -48,11 +47,7 @@ fn lane(ui: &mut Ui, data: &mut StoryData, ends: TransitionEnds, short: bool) ->
         .inner
         .flatten();
     if let Some(output) = &output {
-        for event in &output.events {
-            let value = match event {
-                EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => value,
-                _ => continue,
-            };
+        if let Some(value) = &output.edit {
             match value {
                 TransitionEdit::Span { span: next, .. } => *span = *next,
                 TransitionEdit::Roll { delta, .. } => *cut = seconds(5.0) + *delta,

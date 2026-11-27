@@ -23,8 +23,10 @@ pub(crate) fn key_activation(ctx: &egui::Context) -> crate::contract::Activation
 
 /// Step 9, update, the part the library writes: the keyboard activation.
 pub(crate) fn update_inputs(core: &mut CxCore<'_>) {
-    if core.intents.take(craft_behavior::Intent::Activate) && takes_activation(core.resolved) {
-        core.activation = Some(key_activation(&core.ctx));
+    if let Some(mods) = core.intents.take_activation()
+        && takes_activation(core.resolved)
+    {
+        core.activation = Some(crate::contract::Activation { by_key: true, mods });
     }
     // An AccessKit click on a part is a click on the component as a pointer click on the part is: the response
     // reports it, and a toggling part or a part reader takes it as it takes the pointer's.

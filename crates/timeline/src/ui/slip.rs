@@ -154,7 +154,7 @@ impl Component for SlipMonitor<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (slots, bar) = self.rects(cx.rect, cx.style.line);
         let words = cx.words::<SlipWords>();
-        let key = self.automation_key_ref().map(str::to_owned);
+        let key = cx.resolved.automation_key.map(str::to_owned);
         for (i, frame) in self.frames.iter().enumerate() {
             let caption = frame.placeholder.as_ref().unwrap_or(&words.gap);
             let mut preview = FramePreview::new(frame.name.clone(), frame.frame);

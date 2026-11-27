@@ -70,6 +70,13 @@ impl Intents {
         }
     }
 
+    /// Takes keyboard activation and returns the modifiers of the press that caused it.
+    pub(crate) fn take_activation(&mut self) -> Option<Mods> {
+        let at = self.items.iter().position(|(item, taken)| !taken && item.same_kind(&Intent::Activate))?;
+        self.items[at].1 = true;
+        Some(self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods))
+    }
+
     /// Leaves an intent this pass's taker took to the enclosing scope, in the same pass: the next taker gets it. No
     /// input is queued or copied.
     pub(crate) fn pass_on(&mut self, intent: Intent) {

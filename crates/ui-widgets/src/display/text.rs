@@ -145,7 +145,7 @@ pub fn grown_role(fit: impl Fn(TypeRole) -> Vec2, own: TypeRole, largest: TypeRo
         .into_iter()
         .filter(|role| {
             let style = sizes.get(*role);
-            style.font == own_style.font && style.size > own_size && style.size <= limit
+            style.size > own_size && style.size <= limit
         })
         .find(|role| {
             let size = fit(*role);

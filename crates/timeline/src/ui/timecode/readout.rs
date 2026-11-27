@@ -54,7 +54,7 @@ impl<'a> TimecodeReadout<'a> {
     }
 
     fn value_run(&self, role: TypeRole) -> TextRun<'a> {
-        TextRun::spans(vec![Span::new(self.value).tabular()]).role(role)
+        TextRun::spans(vec![Span::new(self.value).mono().tabular()]).role(role)
     }
 
     fn caption_run(&self, role: TypeRole) -> TextRun<'a> {

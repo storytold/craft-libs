@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
 use craft_timeline::clips::SnapTargets;
 use craft_timeline::ui::{TimelineView, TransitionEdit, TransitionEnds, TransitionInfo, TransitionLane};
 use craft_timeline::{ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TrackId};
@@ -15,7 +14,7 @@ fn seconds(value: f64) -> Tick {
     Tick::from_seconds_f64(value)
 }
 
-fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<EditEvent<TransitionEdit>>>>) {
+fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<TransitionEdit>>>) {
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 80.0)));
@@ -47,7 +46,7 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<EditE
             })
             .inner;
         if let Some(out) = out {
-            seen.borrow_mut().extend(out.events);
+            seen.borrow_mut().extend(out.edit);
         }
     });
     fixture.room(vec2(900.0, 160.0));
@@ -55,11 +54,8 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<EditE
     (fixture, events)
 }
 
-fn committed(events: &[EditEvent<TransitionEdit>]) -> Option<TransitionEdit> {
-    events.iter().rev().find_map(|event| match event {
-        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.clone()),
-        _ => None,
-    })
+fn committed(events: &[TransitionEdit]) -> Option<TransitionEdit> {
+    events.last().cloned()
 }
 
 #[trial]
@@ -88,18 +84,12 @@ fn span_drags_slide_resize_from_an_end_and_roll_the_cut() {
     fixture.drag_hold_at(pos2(rect.left() + 1.0, rect.center().y), vec2(-20.0, 0.0));
     fixture.key(Key::Escape, Modifiers::NONE);
     fixture.release_at(pos2(rect.left() - 19.0, rect.center().y));
-    assert!(events.borrow().iter().any(|event| matches!(event, EditEvent::Cancel { .. })));
     assert!(committed(&events.borrow()).is_none());
 
     let (mut fixture, events) = lane(SnapTargets::new(), true);
     let rect = fixture.by_label("Dissolve").expect("the transition is visible").rect;
     fixture.drag_at(rect.center(), vec2(40.0, 0.0));
-    assert!(!events.borrow().iter().any(|event| matches!(
-        event,
-        EditEvent::Begin { before: craft_behavior::Mixed::Same(TransitionEdit::Roll { .. }), .. }
-            | EditEvent::Update { value: TransitionEdit::Roll { .. }, .. }
-            | EditEvent::Commit { after: TransitionEdit::Roll { .. }, .. }
-    )));
+    assert!(!events.borrow().iter().any(|event| matches!(event, TransitionEdit::Roll { .. })));
 }
 
 #[trial]
@@ -117,7 +107,7 @@ fn a_dragged_span_snaps_to_the_nearest_target_it_can_reach() {
         events.borrow()
     );
     assert_eq!(
-        events.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })).count(),
+        events.borrow().len(),
         1,
         "a second pass cannot repeat a release"
     );
