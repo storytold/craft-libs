@@ -54,11 +54,11 @@ fn content_draw_preserves_clipping_and_dims_disabled_data() {
 
 #[trial]
 fn selected_handles_keep_their_geometry_and_disabled_handles_keep_the_disabled_look() {
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
     use craft_ui::primitives::HandleShape;
     use craft_ui::runtime::env::Direction;
     use craft_ui::style::{Flags, Ink, State, StateMix, StateSet};
     use craft_ui::testing::{Frames, style};
-    use craft_theme::{Contrast, ControlSize, Mode, Variant};
     use egui::Shape;
 
     let tokens = style::tokens(Mode::Light, Contrast::Standard);

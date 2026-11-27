@@ -367,9 +367,8 @@ impl<'a> CommentsPanel<'a> {
     /// The rows a card's menu appends behind a separator, from the thread and the card's message index; a row the
     /// user picks is reported as `CommentsPanelOutput::host`.
     pub fn card_rows<H: Value>(self, rows: impl Fn(&CommentThread, usize) -> Vec<Entry<H>> + 'a) -> CommentsPanel<'a, H> {
-        let CommentsPanel {
-            label, threads, state, read_only, now, page_label, header, form, page_order, reply_submit, select_mode, host_rows: _,
-        } = self;
+        let CommentsPanel { label, threads, state, read_only, now, page_label, header, form, page_order, reply_submit, select_mode, host_rows: _ } =
+            self;
         CommentsPanel {
             label,
             threads,
@@ -630,8 +629,7 @@ fn group_of(
 ) -> Option<Heading> {
     match sort {
         CommentSort::Page => thread.anchor.page().map(|page| {
-            let word =
-                if form == CommentsForm::Replies && matches!(thread.anchor, CommentAnchor::Slide { .. }) { &words.slide } else { &words.page };
+            let word = if form == CommentsForm::Replies && matches!(thread.anchor, CommentAnchor::Slide { .. }) { &words.slide } else { &words.page };
             (word.fill(&[("label", &page_label(page))]), Some(page))
         }),
         CommentSort::Author => {
@@ -646,9 +644,8 @@ fn group_of(
 impl<H: Value> CommentsPanel<'_, H> {
     /// Shows the panel and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> CommentsPanelOutput<H> {
-        let CommentsPanel {
-            label, threads, state, read_only, now, page_label, header, form, page_order, reply_submit, select_mode, host_rows,
-        } = self;
+        let CommentsPanel { label, threads, state, read_only, now, page_label, header, form, page_order, reply_submit, select_mode, host_rows } =
+            self;
         let env = Env::of(ui);
         let words = env.words::<CommentsWords>();
         let kinds = env.words::<AnnotateWords>();
@@ -698,10 +695,7 @@ impl<H: Value> CommentsPanel<'_, H> {
             }
             if threads.is_empty() {
                 if form == CommentsForm::Replies {
-                    return Notice::new(craft_theme::variant::Tone::Neutral, words.empty.clone())
-                        .layout(NoticeLayout::Centred)
-                        .show(ui)
-                        .response;
+                    return Notice::new(craft_theme::variant::Tone::Neutral, words.empty.clone()).layout(NoticeLayout::Centred).show(ui).response;
                 }
                 // A comment icon over what is missing and what to do about it.
                 return Notice::new(craft_theme::variant::Tone::Neutral, words.empty_hint.clone())

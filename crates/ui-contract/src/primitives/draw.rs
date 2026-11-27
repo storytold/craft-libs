@@ -440,7 +440,8 @@ impl<'a> Draw<'a> {
             self.painter.add(shape);
         }
         if !layout.flags.is_empty() {
-            let flags: Vec<_> = layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
+            let flags: Vec<_> =
+                layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
             super::paint_galley_flags(self.painter, pos, layout.rotation, &layout.galley, &flags, self.env.mark, self.env.tokens.stroke.thin);
         }
     }

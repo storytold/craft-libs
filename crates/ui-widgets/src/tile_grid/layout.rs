@@ -559,7 +559,6 @@ impl GridLayout {
         GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around } }
     }
 
-
     /// The arrangement behind the layout, when it is not a plain equal grid.
     pub fn arrangement(&self) -> Option<&Arc<TileArrangement>> {
         match &self.kind {

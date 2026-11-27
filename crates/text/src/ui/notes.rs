@@ -562,11 +562,7 @@ impl Component for NotesEditor<'_> {
                 .flags
                 .iter()
                 .filter_map(|flag| {
-                    if self.flag_policy == NotesFlagPolicy::OutsideCaret
-                        && cx.is_focused()
-                        && flag.range.start <= caret
-                        && caret <= flag.range.end
-                    {
+                    if self.flag_policy == NotesFlagPolicy::OutsideCaret && cx.is_focused() && flag.range.start <= caret && caret <= flag.range.end {
                         return None;
                     }
                     let (from, to) = (flag.range.start.max(range.start), flag.range.end.min(range.end));

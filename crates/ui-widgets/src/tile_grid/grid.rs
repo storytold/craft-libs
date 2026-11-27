@@ -17,8 +17,8 @@ use super::{CaptionPlace, CardText, Tile, TileActionPlace, TilePartEvent, TileZo
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
-    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowHeight, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep,
-    ToggleColumn, section_part,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowHeight, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply,
+    SweepStep, ToggleColumn, section_part,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowTest, ThumbSize, ToggleState};
@@ -425,8 +425,7 @@ impl<K: PartialEq> DropTarget<GroupDrag<K>> for GroupDrop<K> {
             return None;
         }
         let from = self.keys.iter().position(|key| *key == payload.key)?;
-        let insert =
-            self.gaps.iter().enumerate().min_by(|(_, a), (_, b)| (a[0].y - at.y).abs().total_cmp(&(b[0].y - at.y).abs()))?.0;
+        let insert = self.gaps.iter().enumerate().min_by(|(_, a), (_, b)| (a[0].y - at.y).abs().total_cmp(&(b[0].y - at.y).abs()))?.0;
         let to = insert - usize::from(insert > from);
         // Only a release that crosses a group boundary reports; a click and a drop back in place change nothing.
         (to != from).then_some((from, to, insert))
@@ -443,9 +442,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     pub fn tile_reorder(&self, source: &dyn ItemSource<K>, movement: &crate::contract::ReorderMove<K>) -> Option<crate::contract::ReorderMove<K>> {
         let outline = Outline::new(source, &self.shown_groups(), self.tail, self.collapses(), self.group_heads);
         let tile = |key: &K| {
-            source.index_of(key).is_some()
-                && !self.groups.iter().any(|group| group.key == *key)
-                && !self.tail.iter().any(|row| row.key == *key)
+            source.index_of(key).is_some() && !self.groups.iter().any(|group| group.key == *key) && !self.tail.iter().any(|row| row.key == *key)
         };
         if movement.keys.is_empty() || !tile(&movement.key) || !movement.keys.iter().all(tile) {
             return None;
@@ -675,8 +672,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             let mut arrangement = arrange(&aspects, &groups, width, tiling, spacing, around);
             arrangement.add_tail(self.tail.len(), tail_height, width, spacing);
             if fitted {
-                let occupied = columns.unwrap_or(1) as f32 * (side + around.width())
-                    + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
+                let occupied = columns.unwrap_or(1) as f32 * (side + around.width()) + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
                 let by = vec2((width - occupied).max(0.0) / 2.0, (room.y - arrangement.height).max(0.0) / 2.0);
                 for picture in &mut arrangement.tiles {
                     if *picture != Rect::NOTHING {
@@ -882,9 +878,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         if self.can_move_groups && self.group_heads == GroupHeads::Titled {
             for placed in &self.placed {
                 let group = &self.groups[placed.group];
-                if cx.part_if_declared(section_part(&group.key)).is_some_and(|part| {
-                    matches!(part.press.phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
-                }) {
+                if cx
+                    .part_if_declared(section_part(&group.key))
+                    .is_some_and(|part| matches!(part.press.phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary))
+                {
                     // DragStart starts the drag once; a rerun receives only its own input.
                     cx.start_drag(GroupDrag { list: cx.core.id, key: group.key.clone() }, DragPreview::Named(group.title.clone().into()));
                 }

@@ -115,17 +115,22 @@ fn scoped_overlay(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     use crate::primitives::TextRun;
     use crate::style::SurfaceKind;
 
-    on_canvas_view(ui, |room, ppp| story_view(room, ppp, CENTER, 100.0), None, |ui, at, _| {
-        let output = gradient(ui, at, Some(Checker::new()));
-        Stack::new().surface(SurfaceKind::Brand).show_at(ui, at, |ui, body| {
-            if let Some(space) = canvas_space(&body.env) {
-                space.paint_overlay(ui, |draw, _| {
-                    draw.text(at, &TextRun::new("Preview"));
-                });
-            }
-        });
-        output
-    })
+    on_canvas_view(
+        ui,
+        |room, ppp| story_view(room, ppp, CENTER, 100.0),
+        None,
+        |ui, at, _| {
+            let output = gradient(ui, at, Some(Checker::new()));
+            Stack::new().surface(SurfaceKind::Brand).show_at(ui, at, |ui, body| {
+                if let Some(space) = canvas_space(&body.env) {
+                    space.paint_overlay(ui, |draw, _| {
+                        draw.text(at, &TextRun::new("Preview"));
+                    });
+                }
+            });
+            output
+        },
+    )
 }
 
 #[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]

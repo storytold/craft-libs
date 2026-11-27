@@ -1,6 +1,5 @@
 //! The notes text model: typing keeps the formatting around it.
 
-
 use craft_text::ui::notes::{
     NotesContext, NotesEditor, NotesEditorForm, NotesFlag, NotesFlagPolicy, NotesLabels, NotesParagraph, NotesRun, NotesText,
 };
@@ -70,13 +69,8 @@ struct NotesBed {
 
 fn notes_bed(text: &str, flags: Vec<NotesFlag>) -> NotesBed {
     let notes = Rc::new(RefCell::new(NotesText::new(text.split('\n').map(|line| paragraph(vec![run(line, false)])).collect())));
-    let options = Rc::new(RefCell::new(Options {
-        flags,
-        policy: NotesFlagPolicy::All,
-        form: NotesEditorForm::Document,
-        zoom: 1.0,
-        read_only: false,
-    }));
+    let options =
+        Rc::new(RefCell::new(Options { flags, policy: NotesFlagPolicy::All, form: NotesEditorForm::Document, zoom: 1.0, read_only: false }));
     let contexts = Rc::new(RefCell::new(Vec::new()));
     let discard = Rc::new(Cell::new(false));
     let inks = Rc::new(Cell::new([Color32::TRANSPARENT; 2]));

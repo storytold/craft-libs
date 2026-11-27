@@ -90,9 +90,14 @@ fn flagged_wave(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             env.values.set(crate::primitives::FlagMark::Wave);
         },
         |ui| {
-            Text::styled(vec![Span::new("Résumé: "), Span::new("mispelled").flag(Tone::Bad), Span::new(" and "), Span::new("clumsy").flag(Tone::Info)])
-                .show(ui)
-                .into()
+            Text::styled(vec![
+                Span::new("Résumé: "),
+                Span::new("mispelled").flag(Tone::Bad),
+                Span::new(" and "),
+                Span::new("clumsy").flag(Tone::Info),
+            ])
+            .show(ui)
+            .into()
         },
     )
 }

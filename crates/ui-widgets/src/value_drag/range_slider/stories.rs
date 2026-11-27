@@ -1,6 +1,6 @@
 //! Stories of `RangeSlider`.
 
-use super::{LOWER, TRACK, RangeSlider, RangeSliderForm};
+use super::{LOWER, RangeSlider, RangeSliderForm, TRACK};
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::display::Progress;
 use crate::runtime::env::Message;

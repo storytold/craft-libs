@@ -19,6 +19,7 @@ const CANVAS: Vec2 = Vec2::new(800.0, 600.0);
 
 #[trial]
 fn a_scoped_canvas_overlay_inherits_surface_ink_clipping_and_disabled_data() {
+    use craft_theme::Mode;
     use craft_ui::canvas::{canvas_space, tool_pass};
     use craft_ui::contract::Props as _;
     use craft_ui::layout_components::Stack;
@@ -26,7 +27,6 @@ fn a_scoped_canvas_overlay_inherits_surface_ink_clipping_and_disabled_data() {
     use craft_ui::runtime::env::{Env, RootEnv};
     use craft_ui::style::{SurfaceKind, ink_color};
     use craft_ui::testing::Frames;
-    use craft_theme::Mode;
     use egui::CornerRadius;
 
     let data = Color32::from_rgb(20, 160, 210);

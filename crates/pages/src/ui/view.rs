@@ -1081,11 +1081,9 @@ fn run_pass(
     // Not continuous, the wheel turns the page at the row's edge. The edge is read at the offset the pass started
     // with, not at `want.1`: the share that pans a long page to its edge has not been marked moved yet, and must not
     // also turn.
-    let wheel_turned = wheel
-        .filter(|_| !state.continuous)
-        .and_then(|wheel| {
-            wheel_turn(&wheel, edge_ahead(&geo, state.offset.1, vh, wheel.scroll.y < 0.0), f64::from(navigation.wheel_line), TurnAxis::Vertical)
-        });
+    let wheel_turned = wheel.filter(|_| !state.continuous).and_then(|wheel| {
+        wheel_turn(&wheel, edge_ahead(&geo, state.offset.1, vh, wheel.scroll.y < 0.0), f64::from(navigation.wheel_line), TurnAxis::Vertical)
+    });
 
     let preliminary_view = shown.visible();
     let preliminary_view = DocRect::new(

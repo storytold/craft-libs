@@ -257,10 +257,8 @@ fn a_live_cancel_window_applies_each_change_and_any_close_but_ok_is_a_cancel_wit
             let own = env.words::<PreferencesWords>();
             let section = env.words::<SectionWords>();
             *words.borrow_mut() = vec![common.ok.clone(), common.cancel.clone(), section.close.clone(), own.apply.clone()];
-            let output = PreferencesWindow::new(Bind::bound(&mut state))
-                .mode(PreferencesMode::LiveCancel)
-                .embedded()
-                .show(ui, &mut *shown.borrow_mut());
+            let output =
+                PreferencesWindow::new(Bind::bound(&mut state)).mode(PreferencesMode::LiveCancel).embedded().show(ui, &mut *shown.borrow_mut());
             if let Some(result) = output.closed {
                 ended.set(Some(result));
             }

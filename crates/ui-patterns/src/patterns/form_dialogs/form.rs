@@ -654,7 +654,9 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         };
         let accepting_pick = picked == Some(0) || accepting_extra;
         let mut accepted = match closed {
-            Some(CloseReason::Enter | CloseReason::Activated) if accepts.get() && hold.is_none() && (!no_ok || accepting_extra) => work.borrow().clone(),
+            Some(CloseReason::Enter | CloseReason::Activated) if accepts.get() && hold.is_none() && (!no_ok || accepting_extra) => {
+                work.borrow().clone()
+            }
             _ => None,
         };
         if let Some(held) = hold {

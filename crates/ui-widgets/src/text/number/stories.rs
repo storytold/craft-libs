@@ -160,12 +160,7 @@ fn number_field_step_arrows_trailing(ui: &mut Ui, data: &mut StoryData) -> Story
             overrides.values.set(NumberLook::Inline);
         },
         |ui| {
-            NumberField::new("Size", data.bind("trailing_arrows", Some(SIZE)))
-                .max_decimals(2)
-                .step_arrows(StepArrows::Trailing)
-                .show(ui)
-                .edit
-                .into()
+            NumberField::new("Size", data.bind("trailing_arrows", Some(SIZE))).max_decimals(2).step_arrows(StepArrows::Trailing).show(ui).edit.into()
         },
     )
 }

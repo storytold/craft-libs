@@ -116,10 +116,7 @@ impl TextEditorHost for MonoHost {
             return None;
         }
         self.text.replace_range(from..to, &kept);
-        Some(TextReplacement::new(
-            range.start..range.start + kept.chars().count(),
-            TextSelection::caret_at(range.start + kept.chars().count()),
-        ))
+        Some(TextReplacement::new(range.start..range.start + kept.chars().count(), TextSelection::caret_at(range.start + kept.chars().count())))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -227,11 +224,8 @@ fn over_canvas(ui: &mut Ui, text: &mut String, mut bind: Bind<'_, TextSelection>
     });
     let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
     let definitions = craft_ui::fonts::deflated_default_definitions();
-    let Some(font) = definitions
-        .families
-        .get(&egui::FontFamily::Monospace)
-        .and_then(|family| family.first())
-        .and_then(|name| definitions.font_data.get(name))
+    let Some(font) =
+        definitions.families.get(&egui::FontFamily::Monospace).and_then(|family| family.first()).and_then(|name| definitions.font_data.get(name))
     else {
         *text = host.text;
         return StoryOutput::default().readout("The story's monospace face is unavailable");
@@ -255,8 +249,8 @@ fn over_canvas(ui: &mut Ui, text: &mut String, mut bind: Bind<'_, TextSelection>
         };
         let revision = super::fingerprint(&format!("{content}:{ink:?}")).1;
         let extent = host.extent_with_caret_cell();
-        let picture = StoryPicture::new(extent.x.ceil() as u32, extent.y.ceil() as u32, |p| paint_shapes(&shapes, Color32::TRANSPARENT, p))
-            .revision(revision);
+        let picture =
+            StoryPicture::new(extent.x.ceil() as u32, extent.y.ceil() as u32, |p| paint_shapes(&shapes, Color32::TRANSPARENT, p)).revision(revision);
         show_document(ui, room, &picture);
         let editor = TextEditor::new("Text", &mut host, bind.reborrowed()).mode(mode).click_runs(click_runs);
         StoryOutput::from(if masked { editor.masked() } else { editor }.show_at(ui, bounds))

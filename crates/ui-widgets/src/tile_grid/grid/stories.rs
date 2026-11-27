@@ -19,8 +19,7 @@ const GROUP_KEYS: [usize; 3] = [1000, 1001, 1002];
 fn editable_groups(ui: &mut Ui, data: &mut StoryData, moving: bool) -> StoryOutput {
     let mut order = data.value("group order", vec![0usize, 1, 2]).clone();
     let mut titles = data.value("group titles", vec!["Landscape".to_owned(), "Portrait".to_owned(), "Travel".to_owned()]).clone();
-    let groups: Vec<_> =
-        order.iter().enumerate().map(|(at, &group)| TileGroup::new(GROUP_KEYS[group], at * 3, 3, titles[group].clone())).collect();
+    let groups: Vec<_> = order.iter().enumerate().map(|(at, &group)| TileGroup::new(GROUP_KEYS[group], at * 3, 3, titles[group].clone())).collect();
     let keys: Vec<_> = order.iter().flat_map(|&group| group * 3..group * 3 + 3).collect();
     let source = craft_behavior::keyed(&keys, |key: &usize| *key);
     let pictures = StoryPictures::of(ui.ctx());

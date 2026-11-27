@@ -887,13 +887,8 @@ fn three_quick_clicks_select_the_paragraph_in_paragraph_runs() {
     let word = text.split_whitespace().next().unwrap().chars().count();
     let all = text.chars().count();
     for runs in [ClickRuns::Paragraphs, ClickRuns::Lines] {
-        let mut editor = session_on(
-            Host { text: text.into(), columns: Some(11), click_runs: runs, ..Host::default() },
-            None,
-            false,
-            EditorMode::Canvas,
-            false,
-        );
+        let mut editor =
+            session_on(Host { text: text.into(), columns: Some(11), click_runs: runs, ..Host::default() }, None, false, EditorMode::Canvas, false);
         let origin = editor.fixture.by_label("Document").unwrap().rect.min;
         let at = origin + vec2(2.0, 5.0);
         let run = if runs == ClickRuns::Paragraphs { 4 } else { 5 };
@@ -1012,13 +1007,8 @@ fn host_composition_is_adopted_and_settled_once_across_two_passes() {
 /// Replacement selection, wrap hits and line moves carry affinity through the bound selection.
 #[trial]
 fn a_host_replacement_and_line_navigation_keep_the_selected_side_of_a_soft_wrap() {
-    let mut editor = session_on(
-        Host { text: "alpha beta gamma".into(), columns: Some(6), ..Host::default() },
-        None,
-        false,
-        EditorMode::Canvas,
-        false,
-    );
+    let mut editor =
+        session_on(Host { text: "alpha beta gamma".into(), columns: Some(6), ..Host::default() }, None, false, EditorMode::Canvas, false);
     let origin = editor.fixture.by_label("Document").unwrap().rect.min;
     editor.fixture.click_at(origin + vec2(6.0, 5.0)).settle();
     let upstream = *editor.selection.borrow();
@@ -1038,10 +1028,8 @@ fn a_host_replacement_and_line_navigation_keep_the_selected_side_of_a_soft_wrap(
     editor.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_eq!(*editor.selection.borrow(), upstream, "vertical motion returns the host's offset and affinity");
 
-    let result = TextReplacement::new(
-        upstream.caret..upstream.caret + 1,
-        TextSelection::new(0, upstream.caret).with_affinity(CaretAffinity::Upstream),
-    );
+    let result =
+        TextReplacement::new(upstream.caret..upstream.caret + 1, TextSelection::new(0, upstream.caret).with_affinity(CaretAffinity::Upstream));
     editor.host.borrow_mut().replacement = Some(result.clone());
     editor.discard.set(true);
     editor.fixture.type_text("z").settle();

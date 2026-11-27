@@ -124,11 +124,8 @@ pub(crate) mod trials {
         let record = RefCell::new(PaintRecord::default());
         let mut layout = None;
         let shapes = frames.frame_shapes(|ui| {
-            let draw = Draw::new(
-                ui.painter(),
-                &record,
-                DrawEnv { tokens: &tokens, direction: craft_i18n::Direction::Ltr, ink: Ink::default(), mark },
-            );
+            let draw =
+                Draw::new(ui.painter(), &record, DrawEnv { tokens: &tokens, direction: craft_i18n::Direction::Ltr, ink: Ink::default(), mark });
             let laid_out = draw.layout(run, width);
             draw.galley(origin, &laid_out);
             layout = Some(laid_out);

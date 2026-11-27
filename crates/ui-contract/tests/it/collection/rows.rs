@@ -251,11 +251,7 @@ impl Collection for Probe<'_> {
         _: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> SpanLayout {
-        if self.room_rows {
-            SpanLayout::new(source, room.x, room.y / source.len().max(1) as f32)
-        } else {
-            self.item_layout(source, room.x, cx)
-        }
+        if self.room_rows { SpanLayout::new(source, room.x, room.y / source.len().max(1) as f32) } else { self.item_layout(source, room.x, cx) }
     }
 
     fn can_rename_section(&self, _: &usize) -> bool {
@@ -388,10 +384,7 @@ fn section_renaming_is_opt_in_and_cancellation_allows_a_fresh_request() {
     frames.idle(3, &mut show);
     let shown = typing.shown.get();
     assert!(shown > 0, "the eligible section has an editor");
-    assert!(
-        !log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })),
-        "renaming a section never selects it"
-    );
+    assert!(!log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "renaming a section never selects it");
     cancel_rename::<usize>(&frames.ctx, log.id());
     frames.idle(3, &mut show);
     assert_eq!(typing.shown.get(), shown, "a cancelled editor stays closed");
