@@ -12,15 +12,15 @@ mod tools;
 mod words;
 
 use craft_behavior::geometry::{SelectionOperation, axis_or_diagonal};
-use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2};
+use craft_behavior::kurbo::{Affine, Point, Rect as DocRect, Vec2};
 use craft_behavior::{
-    Axis, CanvasView, Cursor, CursorPriority, EditCommand, GesturePhase, Granularity, HitLevel, HitPriority, HitShape, Intent, MoveMods, NavMove,
-    NavShape, PartKey, PartRef, PointerButton, PressPhase, PressStart, Roving, Sense,
+    Cursor, CursorPriority, EditCommand, GesturePhase, Granularity, HitLevel, HitPriority, HitShape, Intent, MoveMods, NavMove, NavShape, PartKey,
+    PartRef, PointerButton, PressPhase, PressStart, Roving, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, context_click};
-use craft_ui::canvas_controls::{Marquee, MarqueeLook, path_runs};
+use craft_ui::canvas_controls::{Marquee, MarqueeLook};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -46,6 +46,7 @@ pub use words::BezierWords;
 
 use super::anchor_tool::cursor_of;
 use super::{HandleStyle, PathOptionsSettings, PathTool};
+use crate::ui::object_view::ObjectView;
 
 /// Insert on a picked anchor adds one halfway along the segment leaving it.
 const INSERT: Chord = Chord::plain(Key::Insert);
@@ -200,6 +201,7 @@ struct Report {
     insert: Option<(u64, KnotRef, f64)>,
     delete: Option<AnchorDelete>,
     pressed_empty: bool,
+    clicked_empty: bool,
     context: Option<(BezierHit, Pos2)>,
     hover: Option<BezierHit>,
 }
@@ -306,7 +308,7 @@ struct Held {
 /// Where a press is in a pass: the view and snap it maps through, the press, the pointer and the modifiers held.
 #[derive(Clone, Copy)]
 struct Pointing<'a> {
-    view: &'a CanvasView,
+    view: &'a ObjectView,
     snap: Option<&'a Snap>,
     start: PressStart,
     pos: Pos2,
@@ -342,6 +344,9 @@ struct Item {
     shown: bool,
     /// An anchor's place among the path's anchors, from 1, and their number.
     ordinal: (usize, usize),
+    /// The anchor's, or the handle's anchor's, place among the anchors of every path shown, from 0: the index of its
+    /// automation key.
+    anchor: usize,
 }
 
 impl Item {
@@ -373,7 +378,7 @@ impl Item {
     }
 
     /// The hit a press or the pointer at the screen point `at` makes on this part.
-    fn hit(&self, paths: &[EditPath], view: &CanvasView, at: Pos2) -> BezierHit {
+    fn hit(&self, paths: &[EditPath], view: &ObjectView, at: Pos2) -> BezierHit {
         match (self.kind, self.proxy()) {
             (Kind::Segment, BezierHit::Segment { path, segment, .. }) => {
                 let curve = paths.get(self.path).and_then(|p| p.subpaths.get(segment.subpath)).and_then(|s| s.segment(segment.knot));
@@ -448,6 +453,8 @@ pub struct BezierOverlay<'a> {
     /// the marquee.
     #[prop]
     body_drag: bool,
+    /// The paths' own coordinates to the document's ([`object_transform`](Self::object_transform)).
+    object: Affine,
     report: Report,
     marquee: Option<DocRect>,
     hover_mark: Option<BezierHit>,
@@ -466,11 +473,25 @@ impl<'a> BezierOverlay<'a> {
             segment_mark: SegmentMark::default(),
             path_options: None,
             body_drag: false,
+            object: Affine::IDENTITY,
             report: Report::default(),
             marquee: None,
             hover_mark: None,
         }
         .label(label)
+    }
+
+    /// The paths are in an object's own coordinates (a clip's), which `transform` maps to the document: the overlay
+    /// draws and hits them through it, and its edits, values and proposals come back in the object's coordinates.
+    /// Snapping stays the canvas's, in the document; the AccessKit values are document positions.
+    pub fn object_transform(mut self, transform: Affine) -> Self {
+        self.object = transform;
+        self
+    }
+
+    /// The canvas view the paths are seen through.
+    fn view_of(&self, space: &CanvasSpace) -> ObjectView {
+        ObjectView::new(space.view, self.object)
     }
 
     /// The parts a pass declares for `paths`: the anchors and shown handles inside `rect` grown by `reach`, and the
@@ -482,7 +503,7 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
-    fn scene(&self, paths: &[EditPath], view: &CanvasView, rect: Rect, reach: f32) -> Scene {
+    fn scene(&self, paths: &[EditPath], view: &ObjectView, rect: Rect, reach: f32) -> Scene {
         let limited = self.anchors == AnchorsShown::Hidden || paths.iter().map(EditPath::anchor_count).sum::<usize>() > MAX_ANCHORS;
         let mut items = Vec::new();
         if limited {
@@ -493,8 +514,11 @@ impl<'a> BezierOverlay<'a> {
         let shown =
             if self.anchors == AnchorsShown::Curvature { Vec::new() } else { shown_handles(paths, self.selection, &selected, self.handles, view) };
         let mut handles = shown.iter().peekable();
+        let mut before = 0;
         for (at, path) in paths.iter().enumerate() {
             let count = path.anchor_count();
+            let first = before;
+            before += count;
             for (n, knot_ref) in path.knot_refs().enumerate() {
                 let Some(knot) = path.knot(knot_ref) else { continue };
                 let anchor = view.to_screen(knot.anchor);
@@ -513,6 +537,7 @@ impl<'a> BezierOverlay<'a> {
                         straight: false,
                         shown: anchor_shown,
                         ordinal: (n + 1, count),
+                        anchor: first + n,
                     });
                 }
                 while let Some(&Shown { side, at: end, .. }) = handles.next_if(|s| s.path == at && s.knot == knot_ref) {
@@ -528,6 +553,7 @@ impl<'a> BezierOverlay<'a> {
                             straight: false,
                             shown: anchor_shown,
                             ordinal: (n + 1, count),
+                            anchor: first + n,
                         });
                     }
                 }
@@ -542,7 +568,7 @@ impl<'a> BezierOverlay<'a> {
                         if !Rect::from_points(&corners).intersects(near) {
                             continue;
                         }
-                        let Some((points, _)) = path_runs(view, &segment_path(curve)).into_iter().next() else { continue };
+                        let Some((points, _)) = view.runs(&segment_path(curve)).into_iter().next() else { continue };
                         // The pen draft owns the ends of an open subpath: a press within reach of one is not a segment's.
                         let ends = self.tool == BezierTool::AutoAddDelete && !sub.closed;
                         let start = if ends && i == 0 { reach } else { 0.0 };
@@ -564,6 +590,7 @@ impl<'a> BezierOverlay<'a> {
                             straight: sub.is_straight(i),
                             shown: true,
                             ordinal: (0, 0),
+                            anchor: 0,
                         });
                     }
                 }
@@ -737,26 +764,23 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
-    fn marquee_target(&self, paths: &[EditPath], view: &CanvasView, origin: Pos2, reach: f32) -> Target {
+    fn marquee_target(&self, paths: &[EditPath], view: &ObjectView, origin: Pos2, reach: f32) -> Target {
         let shown = shown_handles(paths, self.selection, &SelectedAnchors::of(self.selection), self.handles, view);
         let anchors = paths.iter().map(EditPath::anchor_count).sum::<usize>() <= MAX_ANCHORS;
         if let Some(BezierHit::Fill { path }) = hit_test::hit_in(paths, &shown, anchors, self.body_drag, view, origin, reach) {
             if let Some(entry) = Self::path(paths, path) {
-                return Target::Anchors { path, anchors: entry.knot_refs().collect(), from: view.to_doc(origin) };
+                return Target::Anchors { path, anchors: entry.knot_refs().collect(), from: view.to_object(origin) };
             }
         }
         Target::Marquee
     }
 
     /// The edit of a press at `origin` dragged to `pointer`: the whole move from the press.
-    fn edit(view: &CanvasView, snap: Option<&Snap>, tool: BezierTool, target: &Target, origin: Pos2, pointer: Pos2, mods: Mods) -> Option<PathEdit> {
-        let delta = view.to_doc(pointer) - view.to_doc(origin);
+    fn edit(view: &ObjectView, snap: Option<&Snap>, tool: BezierTool, target: &Target, origin: Pos2, pointer: Pos2, mods: Mods) -> Option<PathEdit> {
+        let delta = view.to_object(pointer) - view.to_object(origin);
         // ⇧ keeps an anchor move on the axis within the axis band and on the diagonal past it, as the Line tool does.
         let locked = |delta: Vec2| if mods.shift { axis_or_diagonal(Point::ZERO, Point::ZERO + delta).to_vec2() } else { delta };
-        let snapped = |p: Point| match snap {
-            Some(snap) => Point::new(snap.apply(Axis::Y, p.x, mods), snap.apply(Axis::X, p.y, mods)),
-            None => p,
-        };
+        let snapped = |p: Point| view.snapped(snap, p, mods);
         Some(match target {
             Target::Anchors { path, anchors, from } => {
                 PathEdit::MoveAnchors { path: *path, anchors: anchors.clone(), by: snapped(*from + locked(delta)) - *from }
@@ -767,7 +791,7 @@ impl<'a> BezierOverlay<'a> {
                 PathEdit::MoveHandle { path, knot, side, to, alone: tool == BezierTool::Convert || mods.alt }
             }
             &Target::Bend { path, segment, t, from } => PathEdit::BendSegment { path, segment, t, by: snapped(from + delta) - from },
-            &Target::Convert { path, knot } => PathEdit::Convert { path, knot, out: Some(snapped(view.to_doc(pointer))) },
+            &Target::Convert { path, knot } => PathEdit::Convert { path, knot, out: Some(snapped(view.to_object(pointer))) },
             &Target::CurvatureMove { path, knot, from } => {
                 PathEdit::MoveCurvature { path, anchors: vec![knot], by: snapped(from + locked(delta)) - from }
             }
@@ -788,7 +812,7 @@ impl<'a> BezierOverlay<'a> {
     /// [`edit`](Self::edit), keeping what a [`Target::Pull`] carries from pass to pass: ⌥ pressed during the drag
     /// leaves the in handle where the last pass had it, and the out handle is remembered for the next pass.
     fn edit_pulled(
-        view: &CanvasView,
+        view: &ObjectView,
         snap: Option<&Snap>,
         tool: BezierTool,
         target: &mut Target,
@@ -868,7 +892,7 @@ impl<'a> BezierOverlay<'a> {
     /// The pointer on the parts: selection, drags, clicks, the hover mark and the context request.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, scene: &Scene, paths: &[EditPath]) {
         let snap = canvas_snap(&cx.env);
-        let view = &space.view;
+        let view = &self.view_of(space);
         let mut hovered: Option<(u8, BezierHit, Mods)> = None;
         let mut pressed = false;
         for item in &scene.items {
@@ -952,6 +976,9 @@ impl<'a> BezierOverlay<'a> {
                     self.report.select = Some(self.deselected());
                 }
             }
+            if matches!(press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Primary) {
+                self.report.clicked_empty = true;
+            }
         }
         // A press none of the parts carries any more (its part went with the paths) is over for the overlay.
         if !pressed && cx.press_slot::<Held>().is_some() {
@@ -999,7 +1026,8 @@ impl<'a> BezierOverlay<'a> {
                 // A marquee is a gesture like the other drags: Escape cancels it and the cancelled one selects nothing.
                 Target::Marquee => {
                     if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
-                        self.marquee = Some(DocRect::from_points(view.to_doc(start.origin), view.to_doc(pos)));
+                        // The marquee is drawn on the canvas, in the document.
+                        self.marquee = Some(DocRect::from_points(view.view.to_doc(start.origin), view.view.to_doc(pos)));
                     }
                 }
                 _ => {
@@ -1021,12 +1049,15 @@ impl<'a> BezierOverlay<'a> {
         if held.target == Target::Marquee {
             if held.began {
                 if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
-                    let rect = DocRect::from_points(view.to_doc(start.origin), view.to_doc(pos));
+                    let rect = DocRect::from_points(view.to_object(start.origin), view.to_object(pos));
                     self.report.select = self.marquee_selection(paths, rect, mods);
                     cx.commit();
                 }
-            } else if !self.selection.anchors.is_empty() || self.selection.segment.is_some() {
-                self.report.select = Some(self.deselected());
+            } else {
+                self.report.clicked_empty = click;
+                if !self.selection.anchors.is_empty() || self.selection.segment.is_some() {
+                    self.report.select = Some(self.deselected());
+                }
             }
             return;
         }
@@ -1115,7 +1146,7 @@ impl<'a> BezierOverlay<'a> {
         }
         if keyed && let Some((direction, mods)) = cx.intents().take_nudge() {
             let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
-            let by = nudge_vector(&space.view, direction, distance);
+            let by = nudge_vector(&self.view_of(space), direction, distance);
             match current {
                 Some(Item { kind: Kind::Handle(side), key, knot, .. }) => {
                     if self.tool != BezierTool::Curvature
@@ -1211,11 +1242,12 @@ fn step(len: usize, at: Option<usize>, forward: bool) -> Option<usize> {
     }
 }
 
-/// The document vector of an arrow nudge: `distance` document units along the screen direction `direction`.
-fn nudge_vector(view: &CanvasView, direction: egui::Vec2, distance: f64) -> Vec2 {
-    let doc = view.unmap_vec(direction);
+/// The move of an arrow nudge, in the paths' coordinates: `distance` document units along the screen direction
+/// `direction`.
+fn nudge_vector(view: &ObjectView, direction: egui::Vec2, distance: f64) -> Vec2 {
+    let doc = view.view.unmap_vec(direction);
     let length = doc.hypot();
-    if length > 0.0 { doc / length * distance } else { Vec2::ZERO }
+    if length > 0.0 { view.from_document(Point::ZERO + doc / length * distance) - view.from_document(Point::ZERO) } else { Vec2::ZERO }
 }
 
 /// ⇧ on a handle pulled out of the anchor at `anchor` to `to`, as the reference application turns it: the nearest of
@@ -1267,6 +1299,9 @@ pub struct BezierOutput {
     /// Anchor (which also deselects the anchors, [`select`](Self::select)) or Delete Anchor. Under the other tools the
     /// canvas's tool takes such a press.
     pub pressed_empty: bool,
+    /// A primary click on empty canvas ended: a press reported as [`pressed_empty`](Self::pressed_empty) released
+    /// within the click slop, so no marquee was dragged. A host deselects its object on it.
+    pub clicked_empty: bool,
     /// A secondary click on a part of a path, with its screen position, for the host's path menu.
     pub context: Option<(BezierHit, Pos2)>,
     /// The part under the pointer.
@@ -1320,11 +1355,12 @@ impl Component for BezierOverlay<'_> {
         self.press_tool(held.as_ref());
         let Some(space) = canvas_space(&cx.env) else { return };
         let reach = cx.style.reach;
+        let view = self.view_of(&space);
         let scene = match &held {
-            Some(held) => self.scene(&held.start, &space.view, rect, reach),
+            Some(held) => self.scene(&held.start, &view, rect, reach),
             None => {
                 let Some(paths) = cx.value() else { return };
-                self.scene(paths, &space.view, rect, reach)
+                self.scene(paths, &view, rect, reach)
             }
         };
         let focusable = self.tool != BezierTool::Anchors;
@@ -1370,14 +1406,14 @@ impl Component for BezierOverlay<'_> {
         let held = cx.press_slot::<Held>().clone();
         let Some(paths) = held.as_ref().map(|held| held.start.clone()).or_else(|| cx.value().cloned()) else { return };
         self.press_tool(held.as_ref());
-        let scene = self.scene(&paths, &space.view, cx.rect, cx.style.reach);
+        let scene = self.scene(&paths, &self.view_of(&space), cx.rect, cx.style.reach);
         self.run_pointer(cx, &space, &scene, &paths);
         self.run_keys(cx, &space, &scene, &paths);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (Some(space), Some(paths)) = (canvas_space(&cx.env), cx.value()) else { return };
-        let (view, style) = (space.view, &cx.style);
+        let (view, style) = (self.view_of(&space), &cx.style);
         let scene = self.scene(paths, &view, cx.rect, style.reach);
         let options = self.path_options;
         let thickness = options.and_then(|options| options.thickness);
@@ -1424,7 +1460,7 @@ impl Component for BezierOverlay<'_> {
         for path in paths {
             let color = path.color.or(option_color);
             for sub in &path.subpaths {
-                for (points, closed) in path_runs(&view, &sub.bez_path()) {
+                for (points, closed) in view.runs(&sub.bez_path()) {
                     line(points, closed, false, color);
                 }
             }
@@ -1432,7 +1468,7 @@ impl Component for BezierOverlay<'_> {
                 && let Some(s) = self.selection.segment.filter(|_| self.selection.path == Some(path.key))
                 && let Some(curve) = path.subpaths.get(s.subpath).and_then(|sub| sub.segment(s.knot))
             {
-                for (points, closed) in path_runs(&view, &segment_path(curve)) {
+                for (points, closed) in view.runs(&segment_path(curve)) {
                     line(points, closed, true, color);
                 }
             }
@@ -1494,28 +1530,33 @@ impl Component for BezierOverlay<'_> {
     }
 
     /// A graphics object per anchor and shown handle, named "Anchor 3 of 12", "In handle" and "Out handle" and valued
-    /// in the canvas's units. None above [`MAX_ANCHORS`].
+    /// in the canvas's units. None above [`MAX_ANCHORS`]. Under the overlay's automation key an anchor is
+    /// `<key>.vertex.<i>` and its handles `<key>.in.<i>` and `<key>.out.<i>`, `i` the anchor's place from 0 among the
+    /// anchors of every path shown, in path order.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (Some(space), Some(paths)) = (canvas_space(&cx.env), cx.value()) else { return };
-        let scene = self.scene(paths, &space.view, cx.rect, cx.style.reach);
+        let view = self.view_of(&space);
+        let scene = self.scene(paths, &view, cx.rect, cx.style.reach);
         let (words, units, rulers) = (cx.words::<BezierWords>(), cx.env.units(), space.rulers());
         for item in scene.items.iter().filter(|item| item.kind != Kind::Segment && item.shown) {
             let Some(knot) = paths[item.path].knot(item.knot) else { continue };
-            let (point, name) = match item.kind {
-                Kind::Handle(HandleSide::In) => (knot.in_ctrl, words.in_handle.as_str().to_owned()),
-                Kind::Handle(HandleSide::Out) => (knot.out_ctrl, words.out_handle.as_str().to_owned()),
-                _ => (knot.anchor, words.anchor.fill(&[("i", &item.ordinal.0.to_string()), ("n", &item.ordinal.1.to_string())])),
+            let (point, name, key) = match item.kind {
+                Kind::Handle(HandleSide::In) => (knot.in_ctrl, words.in_handle.as_str().to_owned(), "in"),
+                Kind::Handle(HandleSide::Out) => (knot.out_ctrl, words.out_handle.as_str().to_owned(), "out"),
+                _ => (knot.anchor, words.anchor.fill(&[("i", &item.ordinal.0.to_string()), ("n", &item.ordinal.1.to_string())]), "vertex"),
             };
+            let point = view.to_document(point);
             let value =
                 format!("{}, {}", rulers.x.format_value(&units, point.x, rulers.zero.x), rulers.y.format_value(&units, point.y, rulers.zero.y));
             let node = access.node(item.part(), Role::GRAPHICS_OBJECT);
             node.name = Name::Text(name);
             node.value(value);
+            node.automation_key(&format!("{key}.{}", item.anchor));
         }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> BezierOutput {
-        let Report { change, select, insert, delete, pressed_empty, context, hover } = self.report;
-        BezierOutput { edit: cx.edit_response(), change, select, insert, delete, pressed_empty, context, hover }
+        let Report { change, select, insert, delete, pressed_empty, clicked_empty, context, hover } = self.report;
+        BezierOutput { edit: cx.edit_response(), change, select, insert, delete, pressed_empty, clicked_empty, context, hover }
     }
 }

@@ -3,9 +3,9 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::kurbo::{Point, Vec2 as DocVec};
+use craft_behavior::kurbo::{Affine, Point, Vec2 as DocVec};
 use craft_behavior::{HitLevel, HitPriority, HitShape, Metrics, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense};
-use craft_ui::canvas::{CanvasSpace, GestureSnap, canvas_snap, canvas_space, readout};
+use craft_ui::canvas::{GestureSnap, canvas_snap, canvas_space, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role,
@@ -15,6 +15,8 @@ use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
+
+use crate::ui::object_view::ObjectView;
 
 /// Each handle's part, indexed by its key.
 pub(crate) const HANDLE: PartKey = PartKey::new("offset handle");
@@ -123,6 +125,8 @@ pub struct OffsetHandles<'a> {
     common: Common,
     outline: &'a [Point],
     handles: Bind<'a, Vec<OffsetHandle>>,
+    /// The outline's own coordinates to the document's ([`object_transform`](Self::object_transform)).
+    object: Affine,
     changed: Option<(u64, f64)>,
 }
 
@@ -138,11 +142,18 @@ struct Grip {
 impl<'a> OffsetHandles<'a> {
     /// Handles named `label` over `outline`, editing `handles`.
     pub fn new(label: impl Into<Label>, outline: &'a [Point], handles: Bind<'a, Vec<OffsetHandle>>) -> Self {
-        Self { common: Common::new(), outline, handles, changed: None }.label(label)
+        Self { common: Common::new(), outline, handles, object: Affine::IDENTITY, changed: None }.label(label)
+    }
+
+    /// The outline is in an object's own coordinates (a clip's), which `transform` maps to the document: the offsets and
+    /// their drags are measured there, and the handles are drawn and hit through it. Snapping stays the canvas's.
+    pub fn object_transform(mut self, transform: Affine) -> Self {
+        self.object = transform;
+        self
     }
 }
 
-fn place(points: &[Point], handle: &OffsetHandle, space: &CanvasSpace, stem: f32) -> Option<(Point, DocVec, Pos2, Pos2)> {
+fn place(points: &[Point], handle: &OffsetHandle, view: &ObjectView, stem: f32) -> Option<(Point, DocVec, Pos2, Pos2)> {
     if points.len() < 3 {
         return None;
     }
@@ -152,8 +163,8 @@ fn place(points: &[Point], handle: &OffsetHandle, space: &CanvasSpace, stem: f32
     }?;
     let unit = offset_contour(points, 1.0)[index] - points[index];
     let base = offset_contour(points, handle.distance)[index];
-    let screen = space.view.to_screen(base);
-    let direction = (space.view.to_screen(base + unit) - screen).normalized();
+    let screen = view.to_screen(base);
+    let direction = (view.to_screen(base + unit) - screen).normalized();
     Some((base, unit, screen, screen + direction * stem))
 }
 
@@ -187,8 +198,9 @@ impl Component for OffsetHandles<'_> {
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (Some(space), Some(handles)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
+        let view = ObjectView::new(space.view, self.object);
         for handle in &handles {
-            if let Some((_, _, _, at)) = place(self.outline, handle, &space, cx.style.stem) {
+            if let Some((_, _, _, at)) = place(self.outline, handle, &view, cx.style.stem) {
                 cx.part(HANDLE.at(handle.key), HitShape::circle(at, cx.style.hit))
                     .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
@@ -202,6 +214,7 @@ impl Component for OffsetHandles<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let (Some(space), Some(shown)) = (canvas_space(&cx.env), cx.value().cloned()) else { return };
+        let view = ObjectView::new(space.view, self.object);
         // PressStep emits drag phases from pointer events (behavior/src/press.rs); a second pass applies only its input.
         let mut held = cx.press_slot::<Grip>().clone();
         for handle in &shown {
@@ -209,8 +222,8 @@ impl Component for OffsetHandles<'_> {
             let press = result.press;
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    if let Some((_, normal, _, _)) = place(self.outline, handle, &space, cx.style.stem) {
-                        held = Some(Grip { key: handle.key, from: space.view.to_doc(start.origin), normal, start: shown.clone(), began: false });
+                    if let Some((_, normal, _, _)) = place(self.outline, handle, &view, cx.style.stem) {
+                        held = Some(Grip { key: handle.key, from: view.to_object(start.origin), normal, start: shown.clone(), began: false });
                     }
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
@@ -223,6 +236,7 @@ impl Component for OffsetHandles<'_> {
                     if let Some(snap) = canvas_snap(&cx.env) {
                         to = snap.point(to, press.mods, GestureSnap::default()).0;
                     }
+                    let to = view.from_document(to);
                     let along = (to - grip.from).dot(grip.normal);
                     let mut next = grip.start.clone();
                     if let Some(target) = next.iter_mut().find(|target| target.key == grip.key) {
@@ -246,9 +260,9 @@ impl Component for OffsetHandles<'_> {
         if let Some(key) = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index)
             && let Some((direction, mods)) = cx.intents().take_nudge()
             && let Some(handle) = shown.iter().find(|handle| handle.key == key)
-            && let Some((_, normal, _, _)) = place(self.outline, handle, &space, cx.style.stem)
+            && let Some((_, normal, _, _)) = place(self.outline, handle, &view, cx.style.stem)
         {
-            let doc = space.view.unmap_vec(direction);
+            let doc = view.unmap_vec(direction);
             let sign = doc.dot(normal).signum();
             if sign != 0.0 {
                 let mut next = shown.clone();
@@ -264,10 +278,11 @@ impl Component for OffsetHandles<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (Some(space), Some(handles)) = (canvas_space(&cx.env), cx.value()) else { return };
         let painter = ui.content_painter(cx);
+        let view = ObjectView::new(space.view, self.object);
         for handle in handles {
-            let Some((_, _, base, at)) = place(self.outline, handle, &space, cx.style.stem) else { continue };
+            let Some((_, _, base, at)) = place(self.outline, handle, &view, cx.style.stem) else { continue };
             if handle.distance != 0.0 {
-                let mut points: Vec<_> = offset_contour(self.outline, handle.distance).into_iter().map(|p| space.view.to_screen(p)).collect();
+                let mut points: Vec<_> = offset_contour(self.outline, handle.distance).into_iter().map(|p| view.to_screen(p)).collect();
                 if let Some(first) = points.first().copied() {
                     points.push(first);
                 }
@@ -292,10 +307,12 @@ impl Component for OffsetHandles<'_> {
         }
     }
 
+    /// A slider per handle; under the control's automation key the handle at `i` in the list is `<key>.offset.<i>`.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(handles) = cx.value() else { return };
-        for handle in handles {
+        for (i, handle) in handles.iter().enumerate() {
             let node = access.node(HANDLE.at(handle.key), Role::SLIDER);
+            node.automation_key(&format!("offset.{i}"));
             node.name = Name::Text(handle.name.as_str().to_owned());
             node.numeric = Some(Numeric::new(handle.value, handle.min.unwrap_or(f64::MIN)..=f64::MAX).step(1.0).text(format!("{:.1}", handle.value)));
         }

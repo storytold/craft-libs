@@ -39,6 +39,7 @@ pub mod corner;
 pub mod crop;
 pub mod gradient;
 pub mod measure;
+mod object_view;
 pub mod offset;
 pub mod paint_bar;
 pub mod paths;

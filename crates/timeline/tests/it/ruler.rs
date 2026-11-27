@@ -374,7 +374,8 @@ struct Strip {
     fixture: Fixture,
     edits: Rc<RefCell<Vec<MarkerEdit>>>,
     rerun: Rc<Cell<bool>>,
-    context_held: Rc<RefCell<Vec<Option<MarkerId>>>>,
+    /// Each strip output's held context marker, with the pass that showed it.
+    context_held: Rc<RefCell<Vec<(usize, Option<MarkerId>)>>>,
 }
 
 fn strip(markers: Vec<Marker>) -> Strip {
@@ -390,7 +391,7 @@ fn strip(markers: Vec<Marker>) -> Strip {
         let format = TimeFormat::timecode(FrameRate::FPS_30);
         TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
             let out = MarkerStrip::new("Markers", &markers).show(ui);
-            contexts.borrow_mut().push(out.context_held);
+            contexts.borrow_mut().push((ui.ctx().current_pass_index(), out.context_held));
             kept.borrow_mut().extend(out.edits);
         });
     });
@@ -436,9 +437,15 @@ fn a_secondary_press_reports_its_marker_on_each_held_pass() {
     strip.context_held.borrow_mut().clear();
     strip.rerun.set(true);
     strip.fixture.frame(vec![pointer::secondary(at, true)]);
+    // The press frame and a later frame with the button still held each run two passes.
+    strip.fixture.frame(Vec::new());
+    strip.rerun.set(false);
     let held = strip.context_held.borrow().clone();
-    assert!(held.iter().all(|target| *target == Some(MarkerId(9))), "each pass of the held press reports the marker: {held:?}");
-    assert!(held.len() >= 2, "both passes of the frame report: {held:?}");
+    for pass in 0..2 {
+        let outputs: Vec<_> = held.iter().filter(|(index, _)| *index == pass).map(|(_, target)| *target).collect();
+        assert!(!outputs.is_empty(), "pass {pass} of the held press showed the strip: {held:?}");
+        assert!(outputs.iter().all(|target| *target == Some(MarkerId(9))), "every output of pass {pass} reports the marker: {held:?}");
+    }
     strip.fixture.frame(vec![pointer::secondary(at, false)]);
 }
 
