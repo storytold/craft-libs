@@ -115,7 +115,6 @@ impl TextRuler<'_> {
             held.anchor = None;
         }
 
-        // P3(canvas-w3): cv.F16
         for item in RulerItem::all(&values, self.model) {
             self.run_item(cx, &layout.g, step, &mut held, &text, item);
         }
@@ -123,10 +122,11 @@ impl TextRuler<'_> {
         self.run_columns(cx, &layout.g, step, &mut held);
         self.run_gaps(cx, &layout.g, step, &mut held);
         if self.kind.is_some() {
+            // runtime::pointer::begin feeds the pass's own events; an event-free second pass repeats no selector step.
             let press = cx.part(super::items::SELECTOR).press;
             if let PressPhase::Release { start, click: true, .. } = press.phase {
                 let kind = self.kind.unwrap_or_default();
-                self.report.kind = Some(kind.next(start.button == PointerButton::Secondary));
+                self.report.kind = Some(self.model.next(kind, start.button == PointerButton::Secondary));
             }
         }
         self.run_keys(cx, &layout.g, step, &mut held);
@@ -369,7 +369,6 @@ impl TextRuler<'_> {
             return;
         }
         let values = cx.value().cloned().unwrap_or_default();
-        // P3(canvas-w3): cv.F16
         for item in RulerItem::all(&values, self.model) {
             if let Some(to) = cx.intents().take_set_value_at(item.part()) {
                 let (value, now) = moved(&values, item, to as f32, g.width);

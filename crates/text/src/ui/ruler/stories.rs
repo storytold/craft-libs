@@ -2,7 +2,7 @@
 //! picked stop, and a table row's column borders.
 
 use super::items::FIRST;
-use super::{RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
+use super::{ParagraphModel, RulerValues, TabAlign, TabLeader, TabStop, TextRuler};
 use crate::ui::length::DocUnit;
 use craft_behavior::Mixed;
 use craft_ui::canvas::Rulers;
@@ -159,6 +159,19 @@ fn table_column_borders(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// The text-box ruler with four tab kinds and no right-indent marker.
 #[story(TextRuler<'static>, covers = [], drive = Drive::Never)]
-fn text_box_model(_: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    todo!("cv.F16")
+fn text_box_model(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let kind = *data.value("kind", TabAlign::Left);
+    let (values, values_at) = data.value_at("values", RulerValues::default());
+    let stage = craft_ui::testing::stage(ui);
+    let (strip, _, corner) = Rulers::strips(ui, stage);
+    let out = TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN)
+        .model(ParagraphModel::TextBox)
+        .unit(inches())
+        .kind(kind)
+        .corner(corner)
+        .show_at(ui, strip.union(corner));
+    if let Some(next) = out.kind {
+        *data.value("kind", TabAlign::Left) = next;
+    }
+    out.into()
 }

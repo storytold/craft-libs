@@ -57,10 +57,11 @@ pub enum RulerItem {
 impl RulerItem {
     /// Every item in the order Page Down visits them: the markers, then the stops.
     pub(super) fn all(values: &RulerValues, model: ParagraphModel) -> Vec<RulerItem> {
-        // P3(canvas-w3): cv.F16
-        let _ = model;
-        let markers = [RulerItem::FirstLine, RulerItem::Hanging, RulerItem::LeftBox, RulerItem::Right];
-        markers.into_iter().chain((0..values.stops.len()).map(RulerItem::Stop)).collect()
+        [RulerItem::FirstLine, RulerItem::Hanging, RulerItem::LeftBox]
+            .into_iter()
+            .chain(model.right_indent().then_some(RulerItem::Right))
+            .chain((0..values.stops.len()).map(RulerItem::Stop))
+            .collect()
     }
 
     /// The part of the item.

@@ -87,8 +87,12 @@ pub struct EditorComposition {
 impl EditorComposition {
     /// Describes existing host composition without reinserting it.
     pub fn new(range: Range<usize>, active: Option<Range<usize>>) -> Self {
-        let _ = (range, active);
-        todo!("cv.F26")
+        Self { range, active }
+    }
+
+    fn marked_text<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let byte = |at| text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).nth(at);
+        text.get(byte(self.range.start)?..byte(self.range.end)?)
     }
 }
 
@@ -105,8 +109,7 @@ pub struct TextReplacement {
 impl TextReplacement {
     /// Describes the accepted inserted range and post-edit selection.
     pub fn new(range: Range<usize>, selection: TextSelection) -> Self {
-        let _ = (range, selection);
-        todo!("cv.F27")
+        Self { range, selection }
     }
 }
 
@@ -125,19 +128,19 @@ pub struct TextSelection {
 
 impl TextSelection {
     /// Chooses the caret's side of a soft wrap as part of selection equality and navigation.
-    pub fn with_affinity(self, affinity: CaretAffinity) -> Self {
-        let _ = (self, affinity);
-        todo!("cv.F28")
+    pub fn with_affinity(mut self, affinity: CaretAffinity) -> Self {
+        self.affinity = affinity;
+        self
     }
 
     /// A selection from `anchor` to `caret`.
     pub fn new(anchor: usize, caret: usize) -> Self {
-        TextSelection { caret, anchor, affinity: Default::default() } // P3(canvas-w3): cv.F28
+        TextSelection { caret, anchor, affinity: CaretAffinity::Downstream }
     }
 
     /// A caret at `at` with nothing selected.
     pub fn caret_at(at: usize) -> Self {
-        TextSelection { caret: at, anchor: at, affinity: Default::default() } // P3(canvas-w3): cv.F28
+        Self::new(at, at)
     }
 
     /// The selected chars, start before end.
@@ -317,13 +320,11 @@ impl<T: FacesCx> Faces for T {
 pub trait TextEditorHost {
     /// Returns the host's live marked range and active subset, or none without external composition.
     fn composition(&self) -> Option<EditorComposition> {
-        todo!("cv.F26")
+        None
     }
 
     /// Settles composition when the editor ends it; hosts without external composition do nothing.
-    fn settle_composition(&mut self) {
-        todo!("cv.F26")
-    }
+    fn settle_composition(&mut self) {}
 
     /// The whole text, including the marked text while composing.
     fn text(&self) -> &str;
@@ -507,8 +508,9 @@ impl Outcome for TextEditorOutput {
 ///   each edit or move. Marked text is underlined, the converted segment
 ///   thicker.
 /// - Clicks: one places the caret, Shift-click extends; quick clicks in one spot select more: two a word, three the
-///   laid-out line, four the paragraph, five all text, the sixth starts over (Photoshop). Dragging extends by char,
-///   and by word or line after a double or triple click. A primary press on the canvas outside the text commits.
+///   laid-out line, four the paragraph, five all text with [`ClickRuns::Lines`]. [`ClickRuns::Paragraphs`] skips
+///   the line: three selects the paragraph and four all text. Each run starts over at the caret. Dragging extends
+///   by the selected unit. A primary press on the canvas outside the text commits.
 /// - Keys: Left and Right by char (a selection collapses to its edge), with Cmd or Alt by word, Up and Down by
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
@@ -569,8 +571,7 @@ impl<'a> TextEditor<'a> {
             esc_commits: true,
             returns_focus: true,
             mode: EditorMode::Canvas,
-            // P3(canvas-w3): cv.F17
-            click_runs: Default::default(),
+            click_runs: ClickRuns::Lines,
             masked: false,
             changed: false,
             selection_changed: false,
@@ -628,13 +629,31 @@ fn lines_of(host: &mut dyn TextEditorHost, fallback: Rect) -> Vec<HostLine> {
     vec![HostLine { text, chars, rect: fallback, baseline: fallback.bottom(), runs: Vec::new() }]
 }
 
-/// The position of char `at` among `lines`: the line that holds it (a soft wrap belongs to the line it ends) and
-/// the byte in that line.
-fn text_pos(lines: &[HostLine], at: usize) -> TextPos {
-    let index = lines
-        .iter()
-        .position(|line| line.chars.start <= at && at < line.chars.end)
-        .or_else(|| lines.iter().rposition(|line| line.chars.start <= at))
+/// A hit on the ending side of a shared soft wrap keeps the caret on the hit row.
+fn hit_affinity(lines: &[HostLine], at: usize, line: usize) -> CaretAffinity {
+    if lines.get(line).is_some_and(|row| row.chars.end == at)
+        && line.checked_add(1).and_then(|next| lines.get(next)).is_some_and(|row| row.chars.start == at)
+    {
+        CaretAffinity::Upstream
+    } else {
+        CaretAffinity::Downstream
+    }
+}
+
+/// The line and byte of `at`, preserving the chosen side of a shared soft wrap.
+fn text_pos(lines: &[HostLine], at: usize, affinity: CaretAffinity) -> TextPos {
+    let upstream = if affinity == CaretAffinity::Upstream {
+        lines.iter().enumerate().find_map(|(line, _)| (hit_affinity(lines, at, line) == CaretAffinity::Upstream).then_some(line))
+    } else {
+        None
+    };
+    let index = upstream
+        .or_else(|| {
+            lines
+                .iter()
+                .position(|line| line.chars.start <= at && at < line.chars.end)
+                .or_else(|| lines.iter().rposition(|line| line.chars.start <= at))
+        })
         .unwrap_or(0);
     let Some(line) = lines.get(index) else { return TextPos::new(0, 0) };
     let within = at.saturating_sub(line.chars.start);
@@ -696,7 +715,10 @@ fn apply_steps(
                 let active = cursor.map(|bytes| byte_range_to_chars(&text, bytes));
                 ending = edits.preedit(&text, active);
             }
-            EditorInput::ImeCommit => ending = edits.session.preedit.take(),
+            EditorInput::ImeCommit => {
+                // runtime::ime::Engine::deliver pairs ImeCommit with Text; an empty Text cancels an open composition.
+                ending = edits.session.preedit.clone();
+            }
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
             EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
                 edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
@@ -708,8 +730,8 @@ fn apply_steps(
             EditorInput::Select { anchor, focus, .. } => {
                 let lines = lines_of(&mut *edits.host, fallback);
                 edits.end_composition();
-                // P3(canvas-w3): cv.F28
-                edits.selection = TextSelection { anchor: char_at(&lines, anchor), caret: char_at(&lines, focus), affinity: Default::default() };
+                let caret = char_at(&lines, focus);
+                edits.selection = TextSelection::new(char_at(&lines, anchor), caret).with_affinity(hit_affinity(&lines, caret, focus.line));
             }
             EditorInput::Edit(EditCommand::SelectAll) => edits.select_all(),
             EditorInput::Edit(EditCommand::Copy) if !masked => copied = edits.selected_text(),
@@ -782,6 +804,11 @@ impl Component for TextEditor<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         cx.editor(EDITOR, rect, if self.masked { EditorPurpose::Password } else { EditorPurpose::Text });
+        if let Some(composition) = self.host.composition()
+            && let Some(marked) = composition.marked_text(self.host.text())
+        {
+            craft_ui::runtime::ime::adopt_composition(cx.ui.ctx(), cx.id, EDITOR, marked);
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -805,17 +832,17 @@ impl Component for TextEditor<'_> {
             esc_commits: self.esc_commits,
             done: Default::default(),
         };
+        edits.reconcile();
         if edits.session.last_selection.is_some_and(|last| last != before) {
             edits.end_composition();
         }
-        edits.reconcile();
         let fallback = space.doc_rect(cx.rect);
 
         let (copied, character_panel) = apply_steps(&mut edits, steps, mode, masked, pasted.as_deref(), fallback);
-        // A press is the pass's last pointer event (H0), so the pass's editor input came before it.
+        // runtime::pointer::begin feeds only this pass's presses, so a second pass repeats no click. A press is the
+        // pass's last pointer event (H0), after its editor input.
         match press.phase {
             PressPhase::Down { start, .. } if start.button == craft_behavior::PointerButton::Primary => {
-                // P3(canvas-w3): cv.F17
                 edits.press(space.doc(start.origin), press.mods.shift, start.clicks, self.click_runs, now);
             }
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => edits.drag(space.doc(pos)),
@@ -857,6 +884,9 @@ impl Component for TextEditor<'_> {
             }
         }
 
+        if edits.done.commit || edits.done.cancel || edits.done.next || edits.done.previous {
+            edits.end_composition();
+        }
         let selection = edits.selection;
         let done = edits.done;
         if done.changed || selection != before {
@@ -930,12 +960,11 @@ impl Component for TextEditor<'_> {
             }
         }
         let caret_at = selection.caret.min(chars);
-        // P3(canvas-w3): cv.F28
-        let caret = self.host.caret(caret_at, CaretAffinity::Downstream);
-        let caret_rect = caret.map(|CaretLine { top, bottom }| Rect::from_two_pos(screen(top), screen(bottom)).expand(1.0));
+        let caret = self.host.caret(caret_at, selection.affinity);
+        let caret_rect = caret.map(|CaretLine { top, bottom, .. }| Rect::from_two_pos(screen(top), screen(bottom)).expand(1.0));
         if range.is_empty()
             && (session.dragging.is_some() || cx.blink(session.blink_start))
-            && let Some(CaretLine { top, bottom }) = caret
+            && let Some(CaretLine { top, bottom, .. }) = caret
         {
             let stroke = PaintShape::Path(vec![screen(top), screen(bottom)]);
             draw.stroke(&stroke, StrokeWidth::Thick, cx.style.halo);
@@ -974,9 +1003,10 @@ impl Component for TextEditor<'_> {
                 EditorLine::new(&line.text, rect, rect.top() + (line.baseline - line.rect.top()) * zoom, runs)
             })
             .collect();
-        let mut state = EditorState::new(caret_rect, &lines, text_pos(&host_lines, caret_at));
-        state.composing = session.preedit.is_some();
-        state.selection = (!range.is_empty()).then(|| (text_pos(&host_lines, selection.anchor.min(chars)), text_pos(&host_lines, caret_at)));
+        let mut state = EditorState::new(caret_rect, &lines, text_pos(&host_lines, caret_at, selection.affinity)).marked(session.preedit.is_some());
+        state.selection = (!range.is_empty()).then(|| {
+            (text_pos(&host_lines, selection.anchor.min(chars), CaretAffinity::Downstream), text_pos(&host_lines, caret_at, selection.affinity))
+        });
         cx.editor_state(state);
     }
 

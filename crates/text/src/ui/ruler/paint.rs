@@ -37,7 +37,6 @@ impl TextRuler<'_> {
             }
         }
 
-        // P3(canvas-w3): cv.F16
         let items = RulerItem::all(&values, self.model);
         let column_boxes: Vec<Rect> = self.columns.iter().map(|at| shapes.column_marker(g.strip, g.x(*at))).collect();
         let keep_clear: Vec<Rect> = items.iter().map(|item| shapes.rect(&g, *item, &values)).chain(column_boxes.iter().copied()).collect();
@@ -93,8 +92,10 @@ impl TextRuler<'_> {
         let boxed = rect(shapes.left_box(g.strip, left));
         draw.fill(&boxed, style.marker_fill);
         draw.stroke(&boxed, StrokeWidth::Thin, line(RulerItem::LeftBox));
-        let end = shapes.right(g.strip, right);
-        triangle(end.left_bottom(), end.right_bottom(), pos2(right, end.min.y), RulerItem::Right);
+        if self.model.right_indent() {
+            let end = shapes.right(g.strip, right);
+            triangle(end.left_bottom(), end.right_bottom(), pos2(right, end.min.y), RulerItem::Right);
+        }
 
         if let (Some(kind), Some(corner)) = (self.kind, layout.corner) {
             // The corner continues the strip round it, the box is the column's colour.
