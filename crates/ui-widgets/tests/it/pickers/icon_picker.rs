@@ -78,5 +78,5 @@ fn wide_glyph_cells_fit_the_text_without_growing_into_squares() {
     assert!(!text.elided, "the full sequence fits");
     assert!(cell.contains_rect(text.rect), "the glyph stays inside its cell");
     let next = wide.by_label("Alternative").expect("the adjacent tile is accessible").rect;
-    assert!(!cell.intersects(next), "neighbouring cells do not overlap");
+    assert!(cell.intersect(next).area() <= 0.0, "neighbouring cells do not overlap");
 }
