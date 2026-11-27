@@ -41,7 +41,7 @@ fn a_tile_grid_caps_visual_rows_and_scrolls_to_later_tiles() {
             .zoom(GridZoom::Fixed(0.25))
             .max_rows(2);
         let grid = if let Some(key) = requested.get() { grid.reveal(key) } else { grid };
-        grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
         Button::new("After grid").show(ui);
     });
     fixture.room(Vec2::new(500.0, 900.0)).settle();
