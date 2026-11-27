@@ -692,10 +692,8 @@ impl KeyframeNavigator {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
                 let previous = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
-                let mut button = IconButton::new(previous)
-                    .label(named(&words.previous_of, &words.previous))
-                    .tooltip(words.previous.clone())
-                    .enabled(has_previous);
+                let mut button =
+                    IconButton::new(previous).label(named(&words.previous_of, &words.previous)).tooltip(words.previous.clone()).enabled(has_previous);
                 if let Some(key) = &key {
                     button = button.automation_key(craft_ui::runtime::access::part_key(key, "prevKeyframe"));
                 }
@@ -710,8 +708,7 @@ impl KeyframeNavigator {
             out.toggle = clicked(&button.show(ui));
             if animated {
                 let next = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
-                let mut button =
-                    IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
+                let mut button = IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
                 if let Some(key) = &key {
                     button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));
                 }

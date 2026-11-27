@@ -112,8 +112,7 @@ pub struct SlipMonitor<'a> {
 impl<'a> SlipMonitor<'a> {
     /// A monitor named `label` of the neighbour before, the new In, the new Out and the neighbour after.
     pub fn new(label: impl Into<Label>, before: SlipFrame, new_in: SlipFrame, new_out: SlipFrame, after: SlipFrame) -> Self {
-        Self { common: Common::new(), frames: [before, new_in, new_out, after], offset: ("".into(), 0), at_limit: false, provider: None }
-            .label(label)
+        Self { common: Common::new(), frames: [before, new_in, new_out, after], offset: ("".into(), 0), at_limit: false, provider: None }.label(label)
     }
 
     /// Asks `provider` for each picture's frame, with the picture's index (0 before, 1 the new In, 2 the new Out, 3

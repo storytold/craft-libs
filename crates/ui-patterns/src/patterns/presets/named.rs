@@ -358,8 +358,9 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     NamedPresetStyle::Icons => {
                         // Both buttons run their command, whose published state disables Delete for a built-in
                         // preset or no row and Save while the prompt is open.
-                        let save =
-                            IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New).label(words.save_as_new.clone()).keeps_name(true);
+                        let save = IconButton::command(IconId::new("save_to_preset"), NamedPresetCommands::New)
+                            .label(words.save_as_new.clone())
+                            .keeps_name(true);
                         let _ = keyed(save, key("save")).show(ui);
                         let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
                         let _ = keyed(delete, key("delete")).show(ui);

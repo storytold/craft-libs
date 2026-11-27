@@ -2344,9 +2344,9 @@ fn a_row_keys_the_thumbnail_and_trailing_item_each_key_follows() {
             .trailing_key("palette.edit.ff0000")
             .trailing_part(TrailingPart::new(2), TrailingFace::disclosure(false), "Remove")
             .trailing_key("palette.remove.ff0000")
-            .lead_text("V1", "V10")
-            .lead_key("track.lead.v1")
             .show(ui);
+        // A thumbnail takes the leading slot, so the lead column is on a row of its own.
+        ListRow::new("Video 1").automation_key("track.row").lead_text("V1", "V10").lead_key("track.lead.v1").show(ui);
     });
     fixture.settle();
     let keys = ["palette.swatch.ff0000", "palette.mask.ff0000", "palette.edit.ff0000", "palette.remove.ff0000", "track.lead.v1"];

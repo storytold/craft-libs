@@ -167,7 +167,6 @@ struct Report {
     span: Option<EditEvent<MarkerSpan>>,
     edits: Vec<MarkerEdit>,
     context: Option<MarkerId>,
-    context_held: Option<MarkerId>,
 }
 
 /// A row of markers in the rect it is shown at (the ruler's marker band, a clip or layer bar): a flag pointing down
@@ -464,7 +463,6 @@ impl Component for MarkerStrip<'_> {
         }
         pulled.dragged = cx.press_slot::<Grab>().as_ref().map(|grab| MarkerSpan::new(grab.marker, grab.now.0, grab.now.1));
         *cx.memory::<Pulled>() = pulled;
-        report.context_held = *cx.press_slot::<MarkerId>();
         self.report = report;
     }
 
@@ -553,8 +551,10 @@ impl Component for MarkerStrip<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> MarkerStripOutput {
-        let Report { span, edits, context, context_held } = self.report;
+    fn finish(self, mut cx: Cx<'_, Self>) -> MarkerStripOutput {
+        let Report { span, edits, context } = self.report;
+        // Read from the press slot here, not in `update`, so a pass that runs no update still reports the held marker.
+        let context_held = *cx.press_slot::<MarkerId>();
         MarkerStripOutput { response: cx.response.clone(), span, edits, context, context_held }
     }
 }

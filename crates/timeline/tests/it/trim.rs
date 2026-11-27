@@ -21,7 +21,8 @@ fn the_frame_provider_is_asked_for_each_picture_at_its_laid_out_size() {
             })
             .show(ui);
     });
-    let widest = |asked: &[(usize, egui::Vec2)], index: usize| asked.iter().filter(|(at, _)| *at == index).map(|(_, size)| size.x).fold(0.0, f32::max);
+    let widest =
+        |asked: &[(usize, egui::Vec2)], index: usize| asked.iter().filter(|(at, _)| *at == index).map(|(_, size)| size.x).fold(0.0, f32::max);
     fixture.room(vec2(400.0, 300.0)).settle();
     let narrow = [widest(&asked.borrow(), 0), widest(&asked.borrow(), 1)];
     assert!(narrow.iter().all(|width| *width > 0.0), "both pictures are asked for with a laid-out size: {narrow:?}");

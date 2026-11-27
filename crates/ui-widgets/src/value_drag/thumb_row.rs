@@ -22,8 +22,7 @@ use crate::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, Te
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
-    EditEvent, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step,
-    wrap_value,
+    EditEvent, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Rgba, Stateful, States};
@@ -1320,8 +1319,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
         let edit = cx.edit_response();
         let moved: Vec<usize> = self.pressed.map_or_else(Vec::new, |press| (0..N).filter(|&i| press.moves(i)).collect());
-        let thumb_events =
-            edit.events.iter().flat_map(|event| moved.iter().filter_map(move |&thumb| thumb_event(event, thumb).map(|event| (thumb, event)))).collect();
+        let thumb_events = edit
+            .events
+            .iter()
+            .flat_map(|event| moved.iter().filter_map(move |&thumb| thumb_event(event, thumb).map(|event| (thumb, event))))
+            .collect();
         ThumbRowOutput { edit, thumb_events, held, travel }
     }
 }
