@@ -166,8 +166,8 @@ fn animation_toggle_exposes_its_automation_key() {
 #[trial]
 fn two_navigators_name_their_buttons_by_their_property() {
     let mut fixture = Fixture::new(|ui| {
-        craft_timeline::ui::KeyframeNavigator::new("Opacity", true, true, false).automation_key("opacity").show(ui);
-        craft_timeline::ui::KeyframeNavigator::new("Scale", true, true, false).automation_key("scale").show(ui);
+        let _ = craft_timeline::ui::KeyframeNavigator::new("Opacity", true, true, false).automation_key("opacity").show(ui);
+        let _ = craft_timeline::ui::KeyframeNavigator::new("Scale", true, true, false).automation_key("scale").show(ui);
     });
     fixture.settle();
     for part in ["prevKeyframe", "addKeyframe", "nextKeyframe"] {

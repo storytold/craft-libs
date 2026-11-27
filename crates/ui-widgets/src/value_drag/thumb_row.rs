@@ -1097,6 +1097,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // `rules` borrows `self`, so the press is collected here and stored once the rules are done.
+        let mut pressed = self.pressed;
         let rules = self.rules();
         let (rect, rtl, reach, off) = (cx.rect, cx.flow.is_rtl(), cx.style.hit, self.off_thumbs);
         let size = cx.style.thumb;
@@ -1110,7 +1112,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                     let layout = Layout::new(rules, rect, size, rtl, reach, press.mods.alt, off);
                     if let Some(picked) = layout.press(&rules.placed(&row), start.origin.x) {
                         let thumb = picked.thumb(start.origin.x, pos.x);
-                        self.pressed = Some(thumb.map_or(picked, Press::Grab));
+                        pressed = Some(thumb.map_or(picked, Press::Grab));
                         *cx.memory::<Held>() = Held { anchor: row.to_vec(), press: Some(picked), thumb, mods: press.mods };
                         if let Some(thumb) = thumb {
                             cx.focus_part(Thumb::PART.at(thumb as u64));
@@ -1122,7 +1124,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 PressPhase::Drag { start, pos, .. } => {
                     let held = cx.memory::<Held>().clone();
                     if let Some(picked) = held.press {
-                        self.pressed = Some(picked.thumb(start.origin.x, pos.x).map_or(picked, Press::Grab));
+                        pressed = Some(picked.thumb(start.origin.x, pos.x).map_or(picked, Press::Grab));
                         let now = cx.memory::<Held>();
                         now.thumb = picked.thumb(start.origin.x, pos.x);
                         now.mods = press.mods;
@@ -1135,7 +1137,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 PressPhase::Release { start, click, .. } => {
                     if cx.gesture().is_some() {
                         let held = cx.memory::<Held>().clone();
-                        self.pressed = held.thumb.map(Press::Grab).or(held.press);
+                        pressed = held.thumb.map(Press::Grab).or(held.press);
                         if let (Some(picked), Ok(anchor)) = (held.press, <[Mixed<f64>; N]>::try_from(held.anchor)) {
                             let layout = Layout::new(rules, rect, size, rtl, reach, press.mods.alt, off);
                             cx.propose(layout.moved(&anchor, picked, &press, false));
@@ -1146,7 +1148,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                         // a tap on a thumb moves none. A second click is the reset, which the pipeline applies.
                         let layout = Layout::new(rules, rect, size, rtl, reach, false, off);
                         if let Some(picked @ Press::Jump(thumb)) = layout.press(&rules.placed(&row), start.origin.x) {
-                            self.pressed = Some(picked);
+                            pressed = Some(picked);
                             if off == OffThumbs::Jump
                                 && let Some(&target) = layout.moved(&row, picked, &press, true)[thumb].same()
                             {
@@ -1158,7 +1160,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 }
                 PressPhase::Cancel { .. } => {
                     let held = cx.memory::<Held>();
-                    self.pressed = held.thumb.map(Press::Grab).or(held.press);
+                    pressed = held.thumb.map(Press::Grab).or(held.press);
                 }
                 _ => {}
             }
@@ -1169,32 +1171,36 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             && let Some(value) = rules.thumbs[thumb].reset
         {
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
-            self.pressed = Some(Press::Grab(thumb));
+            pressed = Some(Press::Grab(thumb));
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
         for thumb in 0..N {
             if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running) {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
-                self.pressed = Some(Press::Grab(thumb));
+                pressed = Some(Press::Grab(thumb));
             }
         }
         let focused = cx.active_part().filter(|part| part.key == Thumb::PART).and_then(|part| part.index).map(|i| i as usize).filter(|i| *i < N);
-        let Some(thumb) = focused else { return };
+        let Some(thumb) = focused else {
+            self.pressed = pressed;
+            return;
+        };
         let falling = rules.thumbs[thumb].falling;
         let direction = |mv: NavMove| if falling { against(mv) } else { mv };
         while let Some((mv, mods)) = cx.intents().take_move() {
             if !running {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Move(direction(mv), mods)), &current(&*cx)));
-                self.pressed = Some(Press::Grab(thumb));
+                pressed = Some(Press::Grab(thumb));
             }
         }
         if let Some(wheel) = cx.take_wheel().filter(|_| !running) {
             // A falling thumb moves the way the wheel points, so its value goes the other way.
             let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
-            self.pressed = Some(Press::Grab(thumb));
+            pressed = Some(Press::Grab(thumb));
         }
+        self.pressed = pressed;
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

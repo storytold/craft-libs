@@ -170,7 +170,7 @@ fn keyed_picker_keeps_its_key_when_reborrowed() {
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
         let mut picker = PresetPicker::new("Preset", Bind::given(Some(1)), &rows, Bind::bound(&mut state)).automation_key("preset");
-        picker.reborrowed().show(ui);
+        let _ = picker.reborrowed().show(ui);
     });
     fixture.settle();
     assert_eq!(fixture.tree().find_key("preset").len(), 1);
