@@ -381,6 +381,16 @@ impl<C: Component> Cx<'_, C> {
         }
     }
 
+    /// [`propose`](Edit::propose) for a change of what the value stands for rather than of the value: an editor whose
+    /// host's text changed under an unchanged selection (an equal-length composition replacing its text). The running
+    /// gesture reports an `Update` whatever the last one carried, so the host sees every change.
+    pub fn propose_changed(&mut self, v: ValueOf<C>) {
+        if !self.gesture_slot().dead {
+            self.gesture_slot().reported = None;
+        }
+        self.take_proposal(v);
+    }
+
     /// [`propose`](Edit::propose)s `v` and sets `note` on the running gesture, for readers outside the pass
     /// ([`gesture_note`](crate::runtime::edit::gesture_note)): what the gesture is doing beyond its value, such as which
     /// guide a guides drag moves. The note replaces the last one and goes when the gesture ends; a proposal the

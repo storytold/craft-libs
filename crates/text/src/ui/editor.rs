@@ -790,7 +790,8 @@ impl Component for TextEditor<'_> {
         }
         show_i_beam(cx, &press.phase, vertical);
         if done.changed {
-            cx.propose(selection);
+            // Every text change is an `Update`, also one that leaves the selection where it was.
+            cx.propose_changed(selection);
         } else if selection != before {
             if cx.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update)) {
                 cx.propose(selection);

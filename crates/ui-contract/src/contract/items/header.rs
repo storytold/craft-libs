@@ -645,10 +645,16 @@ impl Header {
                         let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
                         self.resize(&key, from + travel, rect.width(), false);
                     }
-                    PressPhase::Release { .. } => {
-                        if matches!(&self.memory.grab, Some(Grab { key: held, .. }) if *held == key) {
-                            self.resize(&key, rect.width(), rect.width(), true);
-                            self.memory.grab = None;
+                    // The release settles the width the drag reached, from the grab's start: a host that rebuilds its
+                    // layout from stored widths each pass has not shown the drag's last width yet.
+                    PressPhase::Release { start, pos, .. } => {
+                        if let Some(Grab { key: held, from }) = self.memory.grab.take() {
+                            if held == key {
+                                let travel = if rtl { start.origin.x - pos.x } else { pos.x - start.origin.x };
+                                self.resize(&key, from + travel, rect.width(), true);
+                            } else {
+                                self.memory.grab = Some(Grab { key: held, from });
+                            }
                         }
                     }
                     PressPhase::Cancel { .. } => {
