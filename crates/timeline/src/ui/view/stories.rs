@@ -1,9 +1,9 @@
 //! Stories of `TimelineView`: the time area over a 30 s sequence with its bar, the strip chromes and the wheel that
 //! scrolls time.
 
-use super::{TimelineView, WheelScroll};
+use super::{PressView, TimelineView, WheelScroll};
 use crate::rates::FrameRate;
-use crate::time::{Tick, TimeView};
+use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::ruler::TimelineRuler;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
@@ -94,6 +94,21 @@ fn strip_fitted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(TimelineView<'static>, covers = [], title = "Strip fitted from an origin", drive = Drive::Never)]
 fn strip_fitted_from_an_origin(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip_with_bar_around_a_ruler(ui, data, true, Some(Tick::from_seconds_f64(10.0)))
+}
+
+/// A strip whose host refits its view each pass to the span up to the scrubbed time and past it: held at the press, the
+/// axis keeps still under the scrub, and the refit shows at the release.
+#[story(TimelineView<'static>, covers = [], title = "Strip held at the press", drive = Drive::Never)]
+fn strip_held_at_the_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown_at = *data.value("at", Tick::from_seconds_f64(10.0));
+    let span = TimeRange::from_bounds(Tick::ZERO, shown_at + Tick::from_seconds_f64(5.0));
+    let view = TimeView::fit(span, ui.available_width(), 0.0);
+    let (at, at_at) = data.value_at("at", Tick::from_seconds_f64(10.0));
+    let strip = TimelineView::new("Time", Bind::given(view), format(), Tick::from_seconds_f64(END_SECONDS)).strip().press_view(PressView::Held);
+    let out = strip.show(ui, |ui, _| {
+        TimelineRuler::new("Time ruler", at_at.bind(at)).show(ui);
+    });
+    out.output.into()
 }
 
 /// A ruler in the time area shows the times the wheel scrolled to.

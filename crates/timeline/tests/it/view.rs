@@ -86,6 +86,70 @@ fn a_keyed_view_names_its_time_area_above_its_scroll_bar() {
     assert!(tracks.bottom() <= bar.top(), "the time area ({tracks:?}) stands above the bar ({bar:?})");
 }
 
+/// With bar keys the bar's track takes the host's whole key in place of its part key, and its thumb is its own node
+/// inside the track, narrower than it while only part of the sequence shows.
+#[trial]
+fn bar_keys_name_the_bars_track_and_its_thumb_inside_it() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+    let shown = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        let _ = TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(60.0))
+            .automation_key("program")
+            .bar_keys("program.zoomBar", "program.zoomBar.track")
+            .show(ui, |_, _| {});
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let tree = fixture.tree();
+    let (thumb, track) = (tree.find_key("program.zoomBar"), tree.find_key("program.zoomBar.track"));
+    assert_eq!((thumb.len(), track.len()), (1, 1), "each key names one node");
+    assert!(tree.find_key("program.scrollBar").is_empty(), "the track's part key gives way to the host's");
+    let (thumb, track) = (tree.bounds_of(thumb[0]).expect("thumb bounds"), tree.bounds_of(track[0]).expect("track bounds"));
+    assert!(track.expand(0.5).contains_rect(thumb), "the thumb ({thumb:?}) lies in the track ({track:?})");
+    assert!(thumb.width() < track.width(), "a part of the sequence in view gives a thumb narrower than the track");
+}
+
+/// A held view keeps the axis it showed at a press in its time area while the host rebinds another view, and takes
+/// the bound view again at the release; a following view takes the host's view at once.
+#[trial]
+fn a_held_view_keeps_its_press_time_axis_until_the_release() {
+    for hold in [craft_timeline::ui::PressView::Held, craft_timeline::ui::PressView::Follow] {
+        let zoom = Rc::new(Cell::new(80.0));
+        let bound = zoom.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = |id, start: f64, end: f64, name| craft_timeline::ClipInfo {
+                id: craft_timeline::ClipId(id),
+                track: craft_timeline::TrackId(1),
+                range: craft_timeline::TimeRange::from_bounds(seconds(start), seconds(end)),
+                name,
+                label: None,
+                enabled: true,
+                source: None,
+            };
+            let clips = [clip(1, 0.5, 1.5, "Dragged"), clip(2, 2.0, 3.0, "Other")];
+            let view = Bind::given(TimeView::new(Tick::ZERO, bound.get()));
+            TimelineView::new(AREA, view, TimeFormat::timecode(FrameRate::FPS_30), seconds(20.0)).strip().press_view(hold).show(ui, |ui, _| {
+                let _ = craft_timeline::ui::ClipLane::new(&clips).tool(craft_timeline::ui::TimelineTool::Selection).show(ui);
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        let other = |fixture: &Fixture| fixture.by_label("Other").expect("the other clip").rect;
+        let before = other(&fixture);
+        let dragged = fixture.by_label("Dragged").expect("the dragged clip").rect.center();
+        fixture.drag_hold_at(dragged, vec2(12.0, 0.0));
+        zoom.set(160.0);
+        fixture.idle(3);
+        let during = other(&fixture);
+        fixture.release_at(dragged + vec2(12.0, 0.0)).settle();
+        let after = other(&fixture);
+        match hold {
+            craft_timeline::ui::PressView::Held => assert_eq!(during, before, "the held axis keeps still under the drag"),
+            _ => assert!(during.width() > before.width(), "a following view takes the host's zoom at once"),
+        }
+        assert!(after.width() > before.width(), "{hold:?}: after the release the view shows the host's zoom");
+    }
+}
+
 impl Rig {
     fn area(&self) -> Rect {
         self.fixture.by_label(AREA).expect("the time area").rect

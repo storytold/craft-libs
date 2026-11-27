@@ -94,7 +94,7 @@ pub use transition::{
 pub use transport::{MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportWords};
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook};
-pub use view::{TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
+pub use view::{PressView, TimeAxis, TimelineView, TimelineWords, WheelScroll, time_axis};
 pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
 
 use craft_ui::runtime::env::{EnvValue, EnvView};

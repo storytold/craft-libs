@@ -89,6 +89,25 @@ fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_th
     assert_eq!(saved.borrow().hidden, vec![TransportButton::MarkIn], "reset uses the supplied settings");
 }
 
+/// Button keys name each button `<prefix>.<id>` and leave the prefix itself to no node of the bar, so a picture above
+/// can hold it.
+#[trial]
+fn button_keys_key_only_the_buttons_under_the_prefix() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = TransportBar::new("Transport", &TransportButton::PROGRAM).button_keys("export.preview").show(ui);
+    });
+    fixture.room(vec2(800.0, 100.0)).settle();
+    let tree = fixture.tree();
+    assert!(tree.find_key("export.preview").is_empty(), "no node of the bar takes the prefix");
+    let play = format!("export.preview.{}", TransportButton::PlayStop.id());
+    let found = tree.find_key(&play);
+    assert_eq!(found.len(), 1, "{play} names one button");
+    for button in fixture.by_role(Role::BUTTON) {
+        let key = fixture.tree().key_of(button.node).unwrap_or_default();
+        assert!(key.starts_with("export.preview."), "every button is keyed under the prefix: {key:?}");
+    }
+}
+
 #[trial]
 fn the_bar_keeps_leading_first_and_trailing_before_the_editor_with_the_buttons_between() {
     for direction in [Direction::Ltr, Direction::Rtl] {
