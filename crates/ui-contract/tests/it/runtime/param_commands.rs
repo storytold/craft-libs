@@ -28,5 +28,8 @@ fn rows_of_one_command_with_their_own_parameters_resolve_their_own_label_and_che
     let (first, second) = (commands::resolve(&frames.ctx, open(1)), commands::resolve(&frames.ctx, open(2)));
     assert_eq!((&*first.label, &*second.label), ("Interview.mov", "Broll.mov"), "each row has its own label");
     assert_eq!((first.checked, second.checked), (Some(false), Some(true)), "each row has its own check state");
-    assert!(AppCatalog::new(vec![CommandDef::new(open(1), "A", Scope::app()), CommandDef::new(open(1), "B", Scope::app())], 2).is_err(), "one row twice is a duplicate");
+    assert!(
+        AppCatalog::new(vec![CommandDef::new(open(1), "A", Scope::app()), CommandDef::new(open(1), "B", Scope::app())], 2).is_err(),
+        "one row twice is a duplicate"
+    );
 }
