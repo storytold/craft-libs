@@ -87,6 +87,8 @@ pub struct Slider<'a> {
     #[prop]
     thumb: SliderThumb,
     marks: Marks,
+    fallback_marks: Option<Marks>,
+    use_fallback: bool,
     /// The change of one wheel notch where it is coarser than the step (an offset of 0.0001 steps that wants 0.01 a
     /// notch); the step by default. Shift and Alt scale it as they scale the step. A logarithmic track with no step
     /// moves along the track and ignores it.
@@ -157,6 +159,8 @@ impl<'a> Slider<'a> {
             fill: true,
             thumb: SliderThumb::Round,
             marks: Marks::default(),
+            fallback_marks: None,
+            use_fallback: false,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             value_text: None,
@@ -186,6 +190,18 @@ impl<'a> Slider<'a> {
         self
     }
 
+    /// A second labelled mark set used when the full set's labels overlap in the slider's room.
+    pub fn fallback_marks_labelled<L: Into<Label>>(mut self, marks: impl IntoIterator<Item = (f64, L)>) -> Self {
+        let mut fallback = Marks::default();
+        fallback.set_labelled(marks);
+        self.fallback_marks = Some(fallback);
+        self
+    }
+
+    fn active_marks(&self) -> &Marks {
+        if self.use_fallback { self.fallback_marks.as_ref().unwrap_or(&self.marks) } else { &self.marks }
+    }
+
     /// The kept part of the range, `kept`: a trimmed clip's In and Out on a seek track. Each end is a
     /// line across the track, a thumb high, in the warning colour; the thumb does not snap to them. An end outside
     /// the range is not drawn.
@@ -213,7 +229,7 @@ impl<'a> Slider<'a> {
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
         Along {
-            area: self.marks.area(rect, &style.track, self.axis, flow.is_rtl()),
+            area: self.active_marks().area(rect, &style.track, self.axis, flow.is_rtl()),
             flow,
             thumb: if self.axis == Axis::X { style.thumb.x } else { style.thumb.y },
             axis: self.axis,
@@ -275,7 +291,13 @@ impl Component for Slider<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        if let Some(fallback) = &mut self.fallback_marks {
+            fallback.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        }
+        self.use_fallback = false;
         let scale = self.track_scale();
+        let along = self.along(rect, cx.style, cx.flow);
+        self.use_fallback = self.fallback_marks.is_some() && self.marks.overlaps(&scale, along, rect);
         let along = self.along(rect, cx.style, cx.flow);
         let value = cx.value().copied().unwrap_or_else(|| scale.place(f64::NAN));
         let thumb = along.thumb_rect(scale.position(value));
@@ -310,7 +332,7 @@ impl Component for Slider<'_> {
         // The drag runs over positions along the track, so every scale shares the maths.
         let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl, axis: self.axis };
         let pick = along.pick(false);
-        let marks = &self.marks;
+        let marks = self.active_marks();
         let at = |position: f64| marks.snapped(&scale, length, position).unwrap_or_else(|| scale.snap(scale.at_position(position)));
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
         let press_at = |cx: &Cx<'_, Self>, x: f32| pick.press(&[along.at(scale.position(current(cx)))], x);
@@ -465,7 +487,7 @@ impl Component for Slider<'_> {
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
-        track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
+        track::paint_marks(&draw, &style.track, self.active_marks(), &scale, along, cx.rect, &ink);
         if let Some(span) = self.trim {
             track::paint_trim(&draw, span, &scale, along, style.thumb.y, style.trim);
         }

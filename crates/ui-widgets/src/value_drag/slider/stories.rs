@@ -176,3 +176,13 @@ fn slider_in_a_field(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Field::new("Opacity").show(ui, |ui, _| Slider::new(data.bind("value", 40.0), 0.0..=100.0).label("Opacity").show(ui));
     shown.inner.map(StoryOutput::from).unwrap_or_default()
 }
+
+#[story(Slider<'static>, covers = [], drive = Drive::Never, group = "Marks", title = "Fallback marks")]
+fn slider_fallback_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Slider::new(data.bind("fallback_marks", 50.0), RANGE)
+        .marks_labelled([(0.0, "Low"), (25.0, "Quarter"), (50.0, "Middle"), (75.0, "Three quarters"), (100.0, "High")])
+        .fallback_marks_labelled([(0.0, "Low"), (50.0, "Middle"), (100.0, "High")])
+        .label("Level")
+        .show(ui)
+        .into()
+}

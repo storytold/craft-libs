@@ -308,12 +308,13 @@ impl MeterBridge<'_> {
         let scale_width = if step.is_some() { style.scale_width + gap } else { 0.0 };
         let scale_start = scale.is_some_and(|s| matches!(s.side, ScaleSide::Start)) != rtl;
         let (bars_left, bars_right) = if scale_start { (room.min.x + scale_width, room.max.x) } else { (room.min.x, room.max.x - scale_width) };
-        let bar_gap = if n > 1 { gap.min((bars_right - bars_left).max(0.0) / (n - 1) as f32) } else { 0.0 };
+        let bar_gap = if n > 1 { gap.min((bars_right - bars_left).max(0.0) / (2 * n - 1) as f32) } else { 0.0 };
         let bar_width = if n == 0 { 0.0 } else { ((bars_right - bars_left - bar_gap * n.saturating_sub(1) as f32) / n as f32).max(0.0) };
         let mut bars = Vec::with_capacity(n);
         let mut feet = Vec::with_capacity(n);
         for i in 0..n {
-            let x = bars_left + i as f32 * (bar_width + bar_gap);
+            let column = if rtl { n - 1 - i } else { i };
+            let x = bars_left + column as f32 * (bar_width + bar_gap);
             bars.push(Rect::from_min_max(pos2(x, room.min.y), pos2(x + bar_width, bars_bottom)));
             if feet_height > 0.0 {
                 feet.push(Rect::from_min_max(pos2(x, bars_bottom), pos2(x + bar_width, bottom)));
@@ -411,7 +412,7 @@ impl Component for MeterBridge<'_> {
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());
             let mut meter = LevelMeter::new(name.clone(), channel.level).peak(channel.peak).range(range.clone());
-            if let Some(key) = self.automation_key_ref() {
+            if let Some(key) = cx.resolved.automation_key {
                 meter = meter.automation_key(craft_ui::runtime::access::part_key(key, &format!("channel.{name}")));
             }
             if let Some(threshold) = self.clip_light {
@@ -424,7 +425,9 @@ impl Component for MeterBridge<'_> {
         for (text, rect) in &parts.scale {
             draw.text(*rect, &TextRun::new(text.as_str()).role(TypeRole::Caption).color(color).elide());
             if let (Some(first), Some(last)) = (parts.bars.first(), parts.bars.last()) {
-                let (a, b) = if rect.max.x <= first.min.x { (rect.max.x, first.min.x) } else { (last.max.x, rect.min.x) };
+                let left = first.min.x.min(last.min.x);
+                let right = first.max.x.max(last.max.x);
+                let (a, b) = if rect.max.x <= left { (rect.max.x, left) } else { (right, rect.min.x) };
                 if b > a {
                     draw.stroke(&PaintShape::Path(vec![pos2(a, rect.center().y), pos2(b, rect.center().y)]), StrokeWidth::Thin, color);
                 }

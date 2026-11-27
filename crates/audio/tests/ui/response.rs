@@ -4,11 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use craft_audio::ui::response::{PlotAxis, PlotNode, ResponsePlot};
+use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Key, Modifiers, vec2};
+use egui::{Key, Modifiers, Shape, vec2};
 
 type Point = [Mixed<f64>; 2];
 
@@ -77,6 +77,36 @@ impl Rig {
 
 fn near(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1e-9)
+}
+
+/// The label and ring follow the same value in every frame of a held drag.
+#[trial]
+fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
+    let mut rig = Rig::new();
+    let from = rig.node("Peak").center();
+    rig.fixture.frame(vec![pointer::moved(from)]);
+    rig.fixture.frame(vec![pointer::press(from)]);
+    let mut offset = None;
+    for by in [vec2(15.0, -10.0), vec2(45.0, -20.0), vec2(70.0, -35.0)] {
+        let at = from + by;
+        let shapes = rig.fixture.frame_shapes_with(vec![pointer::moved(at)]);
+        let text = shapes.iter().find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "Peak" => Some(text.pos),
+            _ => None,
+        }).expect("the node label is painted");
+        let ring = shapes.iter().filter_map(|shape| match shape {
+            Shape::Circle(circle) => Some(circle.center),
+            _ => None,
+        }).min_by(|a, b| a.distance_sq(at).total_cmp(&b.distance_sq(at))).expect("the node ring is painted");
+        assert!(ring.distance(at) < by.length(), "the ring follows the drag");
+        let relative = text - ring;
+        if let Some(first) = offset {
+            assert!((relative - first).length() < 1.0, "label and ring keep their relative position: {first:?} and {relative:?}");
+        } else {
+            offset = Some(relative);
+        }
+    }
+    rig.fixture.frame(vec![pointer::release(from + vec2(70.0, -35.0))]);
 }
 
 /// Equal distances along a log axis are equal frequency ratios, the level follows the pointer on a linear axis, a
@@ -186,16 +216,18 @@ fn a_double_click_toggles_a_node_without_moving_it_and_the_wheel_over_it_counts_
 fn the_curve_is_sampled_once_per_device_pixel_column() {
     let calls = Rc::new(Cell::new(0_usize));
     let counted = calls.clone();
+    let revision = Rc::new(Cell::new(0_u64));
+    let shown_revision = revision.clone();
     let mut fixture = Fixture::new(move |ui| {
         let counted = counted.clone();
         let nodes = (0..3)
             .map(|i| PlotNode::new(format!("node{i}"), format!("Node {i}"), Bind::given(Mixed::each([200.0 * f64::from(i + 1), 0.0]))))
             .collect();
         let _ = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0)
-            .curve(move |_| {
+            .curve(PlotCurve::new(move |_| {
                 counted.set(counted.get() + 1);
                 Some(0.0)
-            })
+            }, shown_revision.get()))
             .nodes(nodes)
             .show(ui);
     });
@@ -213,4 +245,12 @@ fn the_curve_is_sampled_once_per_device_pixel_column() {
     calls.set(0);
     fixture.frame(Vec::new());
     assert_eq!(calls.get(), 0, "a settled plot replays its paint without sampling");
+    revision.set(1);
+    fixture.frame(Vec::new());
+    assert!(calls.get() > 0, "a changed revision resamples");
+    fixture.settle();
+    calls.set(0);
+    fixture.pixels_per_point(2.0);
+    fixture.frame(Vec::new());
+    assert!(calls.get() > 0, "a changed pixel scale resamples");
 }

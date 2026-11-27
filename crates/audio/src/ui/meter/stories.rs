@@ -4,7 +4,7 @@ use super::{ChannelLevel, LevelMeter, LoudnessReadout, MeterBridge, MeterScale, 
 use craft_behavior::Axis;
 use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
-use egui::{Rect, Ui, vec2};
+use egui::Ui;
 
 #[story(LevelMeter, covers = [Default], drive = Drive::Never)]
 fn level_meter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -62,12 +62,13 @@ fn meter_bridge_readout(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(MeterBridge<'static>, covers = [], drive = Drive::Never)]
 fn meter_bridge_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let rect = Rect::from_min_size(ui.cursor().min, vec2(70.0, 300.0));
-    bridge(&STEREO).readout(readout()).show_at(ui, rect).into()
+    ui.set_max_width(70.0);
+    bridge(&STEREO).readout(readout()).show(ui).into()
 }
 
 #[story(MeterBridge<'static>, covers = [], drive = Drive::Never)]
 fn meter_bridge_short(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let rect = Rect::from_min_size(ui.cursor().min, vec2(120.0, 70.0));
-    bridge(&STEREO).show_at(ui, rect).into()
+    ui.set_max_width(120.0);
+    ui.set_max_height(70.0);
+    bridge(&STEREO).show(ui).into()
 }

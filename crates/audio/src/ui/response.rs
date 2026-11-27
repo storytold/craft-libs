@@ -4,10 +4,10 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{CursorIcon, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, PressPhase, Sense, Wheel};
+use craft_behavior::{AccessAction, CursorIcon, Metrics, Mixed, MoveMods, NavMove, PartKey, PointerButton, PressPhase, Sense, Wheel};
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Outcome, PaintUi,
+    Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Numeric, Outcome, PaintUi,
     PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{Draw, Marker, PaintShape, StrokeWidth, TextRun};
@@ -47,12 +47,15 @@ craft_ui::words! {
 }
 
 /// The curve of a plot: the y value at an x value, or `None` where it has none.
-pub struct PlotCurve<'a>(Box<dyn Fn(f64) -> Option<f64> + 'a>);
+pub struct PlotCurve<'a> {
+    curve: Box<dyn Fn(f64) -> Option<f64> + 'a>,
+    revision: u64,
+}
 
 impl<'a> PlotCurve<'a> {
-    /// The curve that samples `curve`.
-    pub fn new(curve: impl Fn(f64) -> Option<f64> + 'a) -> Self {
-        PlotCurve(Box::new(curve))
+    /// The curve and its revision, advanced whenever the sampled values change.
+    pub fn new(curve: impl Fn(f64) -> Option<f64> + 'a, revision: u64) -> Self {
+        Self { curve: Box::new(curve), revision }
     }
 }
 
@@ -98,7 +101,7 @@ pub struct ResponsePlot<'a> {
     #[prop]
     y_labels: bool,
     /// The curve, sampled per device column.
-    #[prop(func = "Fn(f64) -> Option<f64>")]
+    #[prop]
     curve: Option<PlotCurve<'a>>,
     /// The `data.series` entry (0 to 7) the curve paints with.
     #[prop]
@@ -330,7 +333,7 @@ impl ResponsePlot<'_> {
 
     /// The curve as runs of points, one per device pixel column, split where the curve has no value.
     fn curve_runs(&self, map: &Mapper, pixel: f32) -> Vec<Vec<Pos2>> {
-        let Some(PlotCurve(curve)) = &self.curve else { return Vec::new() };
+        let Some(curve) = &self.curve else { return Vec::new() };
         let width = map.area.width();
         if !(width > 0.0 && pixel > 0.0) {
             return Vec::new();
@@ -340,7 +343,7 @@ impl ResponsePlot<'_> {
         let mut run = Vec::new();
         for column in 0..columns {
             let x = map.area.left() + (column as f32 + 0.5) * width / columns as f32;
-            match curve(map.x_value(x)).filter(|y| y.is_finite()) {
+            match (curve.curve)(map.x_value(x)).filter(|y| y.is_finite()) {
                 Some(y) => run.push(pos2(x, map.y_at(y))),
                 None => {
                     if run.len() > 1 {
@@ -400,28 +403,22 @@ impl Component for ResponsePlot<'_> {
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
             self.paint_grid(&draw, cx, &map);
             let color = style.series[usize::from(self.series.min(7))];
-            for run in self.curve_runs(&map, draw.width(StrokeWidth::Hairline)) {
-                draw.stroke(&PaintShape::Path(run), StrokeWidth::Medium, color);
+            if let Some(curve) = &self.curve {
+                let pixel = draw.width(StrokeWidth::Hairline);
+                let x = map.x.range();
+                let key = (curve.revision, [map.area.min.x.to_bits(), map.area.min.y.to_bits(), map.area.max.x.to_bits(), map.area.max.y.to_bits(), pixel.to_bits()], [x.start().to_bits(), x.end().to_bits(), map.y.start().to_bits(), map.y.end().to_bits(), u64::from(matches!(map.x, PlotAxis::LogFrequency))]);
+                let runs = craft_ui::runtime::derived::derived(&cx.ctx, cx.id, &key, || self.curve_runs(&map, pixel));
+                for run in runs.iter() {
+                    draw.stroke(&PaintShape::Path(run.clone()), StrokeWidth::Medium, color);
+                }
             }
         }
-        let ink = cx.resolve(&style.caption.color);
         let mut outputs = Vec::new();
         for node in std::mem::take(&mut self.nodes) {
             let PlotNode { key, label: name, value, on, fixed_y } = node;
             let center = map.point(map.placed(value.value().copied().as_ref().unwrap_or(&ALL_MIXED)));
-            {
-                let draw = ui.draw();
-                let run = self::label(name.as_str(), style.caption.role, ink);
-                let reach = style.hit / 2.0 + style.gap;
-                let area = map.area;
-                caption(&draw, &run, |size| {
-                    let right = center.x + reach;
-                    let x = if right + size.x <= area.right() { right } else { center.x - reach - size.x };
-                    pos2(x, center.y - size.y / 2.0)
-                });
-            }
             let rect = Rect::from_center_size(center, Vec2::splat(style.hit));
-            outputs.push(ui.child(key, rect, PlotHandle::new(name, value, map.clone(), on, fixed_y)));
+            outputs.push(ui.child(key, rect, PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap)));
         }
         self.outputs = outputs;
     }
@@ -534,6 +531,9 @@ struct PlotHandle<'a> {
     common: Common,
     value: Bind<'a, [Mixed<f64>; 2]>,
     map: Mapper,
+    name: Label,
+    caption: TextLook,
+    gap: f32,
     on: bool,
     fixed_y: bool,
     wheel: i32,
@@ -542,8 +542,8 @@ struct PlotHandle<'a> {
 
 impl<'a> PlotHandle<'a> {
     /// The ring named `label` editing `value` over `map`.
-    fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool) -> Self {
-        PlotHandle { common: Common::new(), value, map, on, fixed_y, wheel: 0, toggled: false }.label(label).ltr_axis()
+    fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, on: bool, fixed_y: bool, caption: TextLook, gap: f32) -> Self {
+        PlotHandle { common: Common::new(), value, map, name: label.clone(), caption, gap, on, fixed_y, wheel: 0, toggled: false }.label(label).ltr_axis()
     }
 
     /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
@@ -645,6 +645,25 @@ impl Component for PlotHandle<'_> {
                 cx.set(next);
             }
         }
+        while let Some(request) = cx.intents().take_access() {
+            let movement = match request.action {
+                AccessAction::Increment => NavMove::Forward,
+                AccessAction::Decrement => NavMove::Back,
+                _ => continue,
+            };
+            if cx.gesture().is_none() {
+                let now = cx.value().copied().unwrap_or(ALL_MIXED);
+                if let Some(next) = self.stepped(now, movement, MoveMods::PLAIN) { cx.set(next); }
+            }
+        }
+        if let Some(x) = cx.intents().take_set_value().filter(|x| x.is_finite()) && cx.gesture().is_none() {
+            let mut now = cx.value().copied().unwrap_or(ALL_MIXED);
+            let range = self.map.x.range();
+            if range.start().is_finite() && range.end().is_finite() && range.start() <= range.end() {
+                now[0] = Mixed::Same(x.clamp(*range.start(), *range.end()));
+                cx.set(now);
+            }
+        }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -656,12 +675,22 @@ impl Component for PlotHandle<'_> {
             PlotAxis::LogFrequency => words.log_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
             PlotAxis::Linear(_) => words.linear_value.fill(&[("x", place.as_str()), ("y", level.as_str())]),
         };
-        access.value(text);
+        access.numeric(Numeric::new(x, self.map.x.range()).step(STEP_SHARE).text(text));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let center = self.map.point(self.map.placed(cx.value().unwrap_or(&ALL_MIXED)));
-        ui.draw().marker(&cx.style.marker, &Marker::hollow(center).selected(self.on));
+        let draw = ui.draw();
+        let name = cx.env.resolve(&self.name);
+        let run = label(name.as_str(), self.caption.role, cx.resolve(&self.caption.color));
+        let reach = cx.style.marker.radius + self.gap;
+        let area = self.map.area;
+        caption(&draw, &run, |size| {
+            let right = center.x + reach;
+            let x = if right + size.x <= area.right() { right } else { center.x - reach - size.x };
+            pos2(x, center.y - size.y / 2.0)
+        });
+        draw.marker(&cx.style.marker, &Marker::hollow(center).selected(self.on));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {

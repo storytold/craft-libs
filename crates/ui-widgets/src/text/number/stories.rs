@@ -296,3 +296,8 @@ fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     );
     out.flatten().map(StoryOutput::from).unwrap_or_default()
 }
+
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Floor text")]
+fn number_field_floor_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Level", data.bind("floor", Some(-96.0))).range(-96.0..=15.0).floor_text("−∞").unit("dB").show(ui).edit.into()
+}

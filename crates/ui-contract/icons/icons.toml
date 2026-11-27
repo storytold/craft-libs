@@ -67,6 +67,130 @@ kind = "stroke"
 stroke_width = 2.0
 
 [[icon]]
+name = "camera"
+directional = false
+phosphor = "camera"
+lucide = "camera"
+carbon = "camera"
+tabler = "camera"
+
+[[icon]]
+name = "loop"
+directional = false
+phosphor = "repeat"
+lucide = "repeat"
+carbon = "repeat"
+tabler = "repeat"
+
+[[icon]]
+name = "wrench"
+directional = false
+phosphor = "wrench"
+lucide = "wrench"
+tabler = "tool"
+
+[[icon]]
+name = "speaker"
+directional = false
+phosphor = "speaker-high"
+lucide = "volume-2"
+carbon = "volume--up"
+tabler = "volume"
+
+[[icon]]
+name = "microphone"
+directional = false
+phosphor = "microphone"
+lucide = "mic"
+carbon = "microphone"
+tabler = "microphone"
+
+[[icon]]
+name = "film"
+directional = false
+phosphor = "film-strip"
+lucide = "film"
+tabler = "movie"
+
+[[icon]]
+name = "audio"
+directional = false
+phosphor = "waveform"
+lucide = "audio-waveform"
+carbon = "waveform"
+tabler = "waveform"
+
+[[icon]]
+name = "bell"
+directional = false
+phosphor = "bell"
+lucide = "bell"
+carbon = "notification"
+tabler = "bell"
+
+[[icon]]
+name = "code"
+directional = false
+phosphor = "code"
+lucide = "code-xml"
+carbon = "code"
+tabler = "code"
+
+[[icon]]
+name = "export"
+directional = false
+phosphor = "export"
+lucide = "upload"
+carbon = "export"
+tabler = "upload"
+
+[[icon]]
+name = "import"
+directional = false
+phosphor = "download"
+lucide = "download"
+carbon = "download"
+tabler = "download"
+
+[[icon]]
+name = "captions"
+directional = false
+phosphor = "closed-captioning"
+lucide = "captions"
+carbon = "closed-caption"
+tabler = "text-caption"
+
+[[icon]]
+name = "stopwatch"
+directional = false
+phosphor = "timer"
+lucide = "timer"
+carbon = "timer"
+tabler = "stopwatch"
+
+[[icon]]
+name = "drive"
+directional = false
+phosphor = "hard-drive"
+lucide = "hard-drive"
+
+[[icon]]
+name = "network"
+directional = false
+phosphor = "share-network"
+lucide = "network"
+carbon = "network--1"
+tabler = "network"
+
+[[icon]]
+name = "music_note"
+directional = false
+phosphor = "music-note"
+lucide = "music"
+carbon = "music"
+tabler = "music"
+
+[[icon]]
 name = "close"
 directional = false
 lucide = "x"

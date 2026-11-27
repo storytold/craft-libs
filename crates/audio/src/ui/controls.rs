@@ -7,7 +7,6 @@ use craft_ui::contract::{Bind, EditResponse, Pattern, Props, Show as _, ShowCont
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{StyleCx, TypeRole};
 use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{AngleDial, DialDrag, Slider, SliderScale, SliderThumb};
 use egui::Ui;
@@ -58,24 +57,14 @@ impl<'a> Fader<'a> {
     /// Draws the fader and reports the edit.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
         let env = Env::of(ui);
-        let style = StyleCx::of_env(ui.ctx(), &env);
-        let line = style.tokens.typography.get(TypeRole::Caption).line_height;
         let text = |value: f64| -> Label {
-            if value <= *self.range.start() {
-                if let Some(label) = &self.floor_text {
-                    return label.clone();
-                }
+            if value <= *self.range.start() && let Some(label) = &self.floor_text {
+                return label.clone();
             }
             env.format().number(value, 0).into()
         };
-        let label_width = self.marks.iter().map(|value| style.text_width(TypeRole::Caption, text(*value).as_str())).fold(0.0, f32::max);
-        let travel = (ui.available_height() - style.tokens.size.icon.md).max(0.0);
-        let mut positions: Vec<f32> =
-            self.marks.iter().filter(|v| v.is_finite()).map(|v| self.scale.position(&self.range, *v) as f32 * travel).collect();
-        positions.sort_by(f32::total_cmp);
-        let fits = label_width <= ui.available_width() && positions.windows(2).all(|pair| pair[1] - pair[0] >= line);
-        let marks = if fits { &self.marks } else { &self.thin_marks };
-        let marks: Vec<_> = marks.iter().copied().map(|value| (value, text(value))).collect();
+        let marks: Vec<_> = self.marks.iter().copied().map(|value| (value, text(value))).collect();
+        let fallback: Vec<_> = self.thin_marks.iter().copied().map(|value| (value, text(value))).collect();
         let floor = self.value.value().is_some_and(|value| *value <= *self.range.start());
         let mut value = self.value;
         if let Some(reset) = self.reset {
@@ -88,6 +77,9 @@ impl<'a> Fader<'a> {
             .sizing(Sizing::FillHeight)
             .marks_labelled(marks)
             .label(self.label);
+        if !fallback.is_empty() {
+            slider = slider.fallback_marks_labelled(fallback);
+        }
         if floor && let Some(label) = self.floor_text {
             slider = slider.value_text(label);
         }

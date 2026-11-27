@@ -652,7 +652,7 @@ impl<'a> Tile<'a> {
         }
     }
 
-    fn place(&self, sizes: &Sizes, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_widths: &[f32]) -> Placed {
+    fn place(&self, sizes: &Sizes, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_sizes: &[Vec2]) -> Placed {
         let flow = Flow::new(area, rtl);
         let column = sizes.column(self.caption);
         let band_height = sizes.caption(self.caption, self.has_detail_line());
@@ -756,13 +756,13 @@ impl<'a> Tile<'a> {
                 _ => (false, false),
             };
             let members: Vec<usize> = (0..self.pills.len()).filter(|&at| self.pills[at].slot == slot).collect();
-            let widths: Vec<f32> = members.iter().map(|&at| pill_widths[at]).collect();
+            let dimensions: Vec<Vec2> = members.iter().map(|&at| pill_sizes[at]).collect();
             let plate = match (is_start, top, self.action_place) {
                 (_, false, TileActionPlace::Band) | (false, _, TileActionPlace::Corner) => action_plate,
                 (true, _, _) => check.map(|(_, plate)| plate),
                 _ => None,
             };
-            let rects = badge_rects(Flow::new(corners, rtl), &widths, faces.pill, sizes, plate, (is_start, top));
+            let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top));
             for (at, rect) in members.into_iter().zip(rects) {
                 pills[at] = rect;
             }
@@ -786,20 +786,22 @@ impl<'a> Tile<'a> {
 
 /// The rects of the badges of one corner, inward from it. Badges stack toward the middle of the picture `tight`
 /// apart; one that would touch the plate of the check box or the corner button moves past it, away from the corner.
-fn badge_rects(flow: Flow, widths: &[f32], height: f32, sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool)) -> Vec<Rect> {
+fn badge_rects(flow: Flow, dimensions: &[Vec2], sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool)) -> Vec<Rect> {
     let (is_start, top) = corner;
     let area = flow.rect();
-    let mut y = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset - height };
-    widths
+    let mut edge = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset };
+    dimensions
         .iter()
-        .map(|&width| {
+        .map(|&Vec2 { x: width, y: height }| {
+            let width = width.min(area.shrink(sizes.inset).width().max(0.0));
+            let y = if top { edge } else { edge - height };
             let across = if is_start { flow.span(sizes.inset, width) } else { flow.span((area.width() - sizes.inset - width).max(0.0), width) };
             let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
             if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
                 let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
                 rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
             }
-            y = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight - height };
+            edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
             rect
         })
         .collect()
@@ -979,14 +981,14 @@ impl Component for Tile<'_> {
                 .iter()
                 .fold(Vec2::ZERO, |most, (icon, command, _)| most.max(cx.face(IconButton::command(icon.clone(), command.clone())))),
         };
-        let pill_widths: Vec<f32> = self.pills.iter().map(|badge| Self::badge_face(badge).map_or(faces.pill, |face| cx.face(face).x)).collect();
+        let pill_sizes: Vec<Vec2> = self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(faces.pill), |face| cx.face(face))).collect();
         let bar_shown = self.has_bar_content()
             && match self.bar {
                 BadgeVisibility::Always => true,
                 BadgeVisibility::Never => false,
                 _ => cx.hovered() || cx.resolved.selected == Some(true) || self.has_bar_values(),
             };
-        let mut placed = self.place(&sizes, cx.content_rect, rtl, bar_shown, &faces, &pill_widths);
+        let mut placed = self.place(&sizes, cx.content_rect, rtl, bar_shown, &faces, &pill_sizes);
         if self.summary_action.is_some() {
             placed.picture = cx.content_rect;
         }
@@ -1250,12 +1252,14 @@ impl Tile<'_> {
         if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }
-        let (title_area, title) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed).expect("summary card has a title");
-        let title = title.color(cx.resolve(&style.name.color));
-        let title_layout = draw.layout(&title, title_area.width());
-        let title_x =
-            if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
-        draw.galley(egui::pos2(title_x, title_area.top()), &title_layout);
+        if let Some((title_area, title)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed) {
+            let title = title.color(cx.resolve(&style.name.color));
+            let title_layout = draw.layout(&title, title_area.width());
+            let title_x =
+                if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
+            draw.galley(egui::pos2(title_x, title_area.top()), &title_layout);
+            self.caption_rect = Some(title_area);
+        }
         if !centered {
             if let Some(detail) = &self.detail {
                 // The description wraps, onto the two lines the card reserves for it, as production's cards do.
@@ -1271,7 +1275,6 @@ impl Tile<'_> {
             let layout = draw.layout(&run, picture.width());
             draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), picture.bottom() - layout.size().y), &layout);
         }
-        self.caption_rect = Some(title_area);
     }
     fn full_name(&self, cx: &Cx<'_, Self>, words: &TileWords) -> String {
         let marks = || self.marks.iter().map(|mark| mark.tip.as_str().to_owned()).filter(|tip| !tip.is_empty());
@@ -1408,8 +1411,7 @@ impl Tile<'_> {
         let look = if failed { &style.name_failed } else { &style.name };
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
-        if !self.renaming {
-            let (_, run) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed).expect("visible caption has a name");
+        if !self.renaming && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed) {
             let run = run.color(ink);
             let layout = draw.layout(&run, placed.name.width());
             let at = Pos2::new(Self::text_x(placed.name, layout.size().x, cx), placed.name.top());

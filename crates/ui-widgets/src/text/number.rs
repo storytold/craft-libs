@@ -173,6 +173,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A unit shown after the number.
     #[prop(into)]
     unit: Option<Label>,
+    /// Text shown at the low end of the range while the field is not being edited.
+    #[prop(into)]
+    floor_text: Option<Label>,
     /// Whether the unit is drawn inside the field or left to the host to draw after it.
     #[prop]
     unit_placement: UnitPlacement,
@@ -301,6 +304,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             scrub_step: None,
             stepper: None,
             unit: None,
+            floor_text: None,
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
@@ -434,6 +438,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
     fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
         if self.look == NumberLook::Inline || self.derives(value) { None } else { self.unit_label(units) }
+    }
+
+    fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
+        let value = value?.number()?;
+        let range = self.range.as_ref()?;
+        if !value.is_finite() || value > (*range.start()).min(*range.end()) { return None; }
+        let label = env.resolve(self.floor_text.as_ref()?).as_str().to_owned();
+        Some(match self.affixes(env) {
+            Some((before, after)) => format!("{before}{label}{after}"),
+            None => label,
+        })
     }
 
     /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
@@ -766,6 +781,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let span = Span::new(sample.as_ref());
         let span = if self.options.tabular { span.tabular() } else { span };
         let mut text = cx.field_text(&TextRun::spans(vec![span]).role(role));
+        if let Some(floor) = self.range.as_ref().map(|range| V::of_number((*range.start()).min(*range.end())))
+            && let Some(word) = self.floor_value_text(Some(&floor), &cx.env)
+        {
+            let span = Span::new(word.as_str());
+            let span = if self.options.tabular { span.tabular() } else { span };
+            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(role)));
+        }
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
@@ -792,7 +814,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.trailing = self.after_text(cx, &chevrons);
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         self.value_width = cx.value().map_or(0.0, |value| {
-            let text = self.ruled(&cx.env, false, names).format(value);
+            let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| self.ruled(&cx.env, false, names).format(value));
             let span = Span::new(text.as_str());
             let span = if self.options.tabular { span.tabular() } else { span };
             cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
@@ -825,7 +847,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
         // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
         // edit to start from.
-        self.options.resting = shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units()));
+        self.options.resting = self.floor_value_text(shown, &cx.env).or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
         cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &self.options);
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
@@ -1006,7 +1028,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// The value as the field shows it: its ruled codec's text, in the shown unit, a name as its presets row's label.
     fn word_value(&self, value: &V, cx: &Cx<'_, Self>) -> Option<String> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        Some(self.ruled(&cx.env, false, names).format(value))
+        Some(self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| self.ruled(&cx.env, false, names).format(value)))
     }
 
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it

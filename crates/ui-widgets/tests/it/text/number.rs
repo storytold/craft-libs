@@ -846,3 +846,23 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     let default = shown(None);
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
 }
+
+/// A floor label is displayed at rest while editing still uses and commits the numeric value.
+#[trial]
+fn floor_text_keeps_the_underlying_number_editable() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(-96.0_f64));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        NumberField::named("Level", Bind::bound(&mut *value)).range(-96.0..=15.0).floor_text("floor").show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text.contains("floor")), "the floor is shown");
+    let field = fixture.by_label("Level").expect("level field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("-12").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(*value.borrow() > -96.0, "typing commits a number above the floor");
+    assert!(!fixture.texts().iter().any(|text| text.text.contains("floor")), "the floor label leaves when the value rises");
+}

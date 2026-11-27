@@ -191,7 +191,7 @@ pub struct VectorscopePlot<'a> {
     #[prop]
     skin_tone: bool,
     /// A multiplier of the counts' ink; 1 by default.
-    #[prop]
+    #[prop(quantity = "gain")]
     gain: f32,
 }
 
@@ -282,7 +282,7 @@ impl Component for VectorscopePlot<'_> {
             document.align = HAlign::Center;
             let text = painter.layout(&document);
             let at = point(hue, LETTER_RADIUS) - text.size() / 2.0;
-            painter.painter.galley(at, text.galley.clone(), color);
+            paint_label(&painter, rect, at, &text, color);
         }
         if self.skin_tone {
             draw.stroke(&PaintShape::Path(vec![center, point(SKIN_TONE_DEGREES / 360.0, 1.0)]), StrokeWidth::Thin, style.skin_tone);
@@ -302,7 +302,7 @@ impl Component for VectorscopePlot<'_> {
                     DataColor::new(scope_hue(target.hue, 1.0, style.level)),
                 )];
                 let text = painter.layout(&DocText::new(&runs));
-                painter.painter.galley(at + vec2(size / 2.0, -text.size().y / 2.0), text.galley.clone(), scope_hue(target.hue, 1.0, style.level));
+                paint_label(&painter, rect, at + vec2(size / 2.0, -text.size().y / 2.0), &text, scope_hue(target.hue, 1.0, style.level));
             }
         }
         if let Some([hue, saturation]) = frame.hover {
@@ -324,4 +324,12 @@ impl Component for VectorscopePlot<'_> {
 /// full, rising with the square root so mid-density bins read clearly.
 fn density_share(density: f32) -> f32 {
     DENSITY_FLOOR + (1.0 - DENSITY_FLOOR) * density.sqrt()
+}
+
+fn paint_label(painter: &craft_ui::primitives::ContentPainterCx<'_>, bounds: Rect, at: Pos2, text: &craft_ui::primitives::TextLayout, color: Color32) {
+    let size = text.size();
+    if size.x <= bounds.width() && size.y <= bounds.height() {
+        let at = egui::pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        painter.painter.galley(at, text.galley.clone(), color);
+    }
 }
