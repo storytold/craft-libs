@@ -58,7 +58,6 @@ fn tile_grid_one_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)), 9, 1.0).into()
 }
 
-/// A short viewport over multiple columns: the grid's own row geometry caps the height and owns scrolling.
 #[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn tile_grid_capped_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     grid(ui, data, TileGrid::new("Library").column_rule(ColumnRule::Exactly(3)).max_rows(2), 24, 1.0).into()
