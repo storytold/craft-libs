@@ -812,7 +812,6 @@ fn toolbar_row(ui: &mut Ui, words: &TimelineWords, snap: bool, linked_selection:
             .show(ui);
         let add_marker = IconButton::new(IconSpec::svg(IconId::new("flag"))).label(words.add_marker.clone()).show(ui).response;
         let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone()).show(ui).response;
-        // P3(ribbon-w2): rb.F7
         (snap.edit, linked.edit, add_marker, settings)
     });
     shown.inner.map(|(snap, linked_selection, add_marker, settings)| TimelineToolbar { snap, linked_selection, add_marker, settings })

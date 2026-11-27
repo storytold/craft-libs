@@ -35,6 +35,45 @@ enum Kind {
     Split,
 }
 
+/// A pointer's second click carries its press count, while a key counts once and a pass without input counts none.
+#[trial]
+fn a_double_click_on_a_toggle_button_reports_two_clicks_and_a_key_one() {
+    let mut frames = Frames::new();
+    let mut on = false;
+    let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(120.0, 30.0));
+    let mut frame = |events: Vec<Event>| {
+        let seen = RefCell::new(Vec::new());
+        frames.frame(events, |ui| {
+            let out = ToggleButton::new("Bold", Bind::bound(&mut on)).show_at(ui, rect);
+            seen.borrow_mut().push(out.clicks);
+            if ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("the trial checks activation in a second pass");
+            }
+        });
+        seen.into_inner()
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let at = rect.center();
+    frame(vec![moved(at)]);
+    frame(vec![press(at)]);
+    let first = frame(vec![release(at)]);
+    frame(vec![press(at)]);
+    let second = frame(vec![release(at)]);
+    assert_eq!(first[0], 1, "the first release is one click: {first:?}");
+    assert_eq!(second[0], 2, "the next release carries the double click: {second:?}");
+    assert_eq!(first[1], 0, "a second pass has no activation input: {first:?}");
+    assert_eq!(second[1], 0, "a second pass does not replay the double click: {second:?}");
+
+    frame(vec![key_press(Key::Tab, Modifiers::NONE)]);
+    let key = frame(vec![key_press(Key::Space, Modifiers::NONE)]);
+    assert_eq!(key[0], first[0], "Space reports a single activation: {key:?}");
+    assert_eq!(key[1], 0, "the key is applied only in its input pass: {key:?}");
+    let idle = frame(vec![]);
+    assert!(idle.iter().all(|&clicks| clicks == 0), "a pass without activation reports no click: {idle:?}");
+}
+
 /// One stacked control of `kind` with `label` at `size`, shown alone: its rect and the rects of the label lines it
 /// paints, in paint order.
 fn stacked(kind: Kind, label: &'static str, size: ControlSize) -> (Rect, Vec<Rect>) {
@@ -805,6 +844,52 @@ fn a_split_buttons_arrow_never_runs_its_action() {
     let main = fixture.by_label("Trace").expect("the split button");
     fixture.click_at(Pos2::new(main.rect.left() + 4.0, main.rect.center().y)).settle();
     assert_eq!(fired.get(), 1, "the main part fires it");
+}
+
+/// A stacked split routes its icon to the action and both label lines and the chevron to its menu.
+#[trial]
+fn a_stacked_splits_icon_runs_its_action_and_its_label_and_chevron_open_the_menu() {
+    let ran = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ran);
+    let label = "Page\nNumber";
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Page number options")];
+        if SplitButton::new(label, &entries)
+            .icon(IconId::new("copy"))
+            .arrangement(Arrangement::Stacked)
+            .arrow_label("Number options")
+            .show(ui)
+            .activated
+        {
+            count.set(count.get() + 1);
+        }
+    });
+    fixture.settle();
+    let main = fixture.by_label(label).expect("the stacked split").rect;
+    let arrow = fixture.by_label("Number options").expect("the menu part").rect;
+    let lines: Vec<_> = fixture.texts().iter().filter(|run| label.lines().any(|line| line == run.text.as_str())).map(|run| run.rect).collect();
+    let first = lines.first().expect("the first label line");
+    let last = lines.last().expect("the last label line");
+    assert!(last.top() > first.top(), "the label has two separate lines");
+    let icon = pos2(main.center().x, (main.top() + first.top()) / 2.0);
+    let chevron = fixture
+        .shape_bounds()
+        .iter()
+        .find(|shape| {
+            arrow.contains_rect(**shape) && shape.left() > last.right() && shape.center().y >= last.top() && shape.center().y <= last.bottom()
+        })
+        .expect("the chevron is painted after the last label line")
+        .center();
+    fixture.click_at(icon).settle();
+    assert!(ran.get() > 0, "a click on the icon runs the action");
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the icon does not open the menu");
+    let after_icon = ran.get();
+    for at in [first.center(), last.center(), chevron] {
+        fixture.click_at(at).settle();
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "each label line and the chevron open the menu");
+        assert_eq!(ran.get(), after_icon, "the menu part never runs the action");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
 }
 
 /// A split button's body that closes itself (a colour palette's swatch pick) closes the split's menu layer: before,

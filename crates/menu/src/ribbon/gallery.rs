@@ -276,7 +276,7 @@ pub enum GalleryMore<'a> {
     Grid,
     /// The command that opens the app's own surface.
     Command(CommandRef),
-    /// The app's menu body.
+    /// The app's menu body; its context can request that the More popover close after a pick.
     Body(&'a mut dyn FnMut(&mut Ui, &mut BodyCx<'_>)),
 }
 
@@ -640,7 +640,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let more = &mut self.more;
         let shown = ui.show(popup, Overlay::popover(), |ui, body_cx| match more {
             GalleryMore::Body(body) => {
-                // P3(ribbon-w2): rb.F8
                 (**body)(ui, body_cx);
                 GridResult::default()
             }
