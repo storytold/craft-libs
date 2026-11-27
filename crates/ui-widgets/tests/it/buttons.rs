@@ -7,7 +7,7 @@ use craft_behavior::{IconId, PartKey};
 use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
-    Arrangement, Button, ButtonChord, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu, ToggleButton,
+    Arrangement, Button, ButtonChord, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu, SplitMenuEnablement, ToggleButton,
 };
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CommandSet, Entry, Hover, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
@@ -797,6 +797,99 @@ fn a_side_menus_row_shows_the_standard_icon() {
 enum SplitCommand {
     #[command(label = "Trace")]
     Trace,
+    #[command(label = "Alternative")]
+    Alternative,
+}
+
+/// Independently available menus must not inherit a disabled main command, enable that action, or escape a disabled
+/// parent. Body menus declare availability and keep each row's own command eligibility.
+#[trial]
+fn an_independent_split_menu_keeps_its_actions_reachable_without_enabling_the_main_command() {
+    for body in [false, true] {
+        let state = Rc::new(Cell::new((false, true, true, true)));
+        let settings = Rc::clone(&state);
+        let actions = Rc::new(Cell::new((0, 0)));
+        let fired = Rc::clone(&actions);
+        let mut fixture = Fixture::new(move |ui| {
+            let (main, menu, parent, independent) = settings.get();
+            craft_ui::layout_components::Stack::new().enabled(parent).command_scope(SplitCommand::SCOPE).show(ui, |ui, scope| {
+                while let Some((command, _)) = scope.take_command::<SplitCommand>() {
+                    let (main, alternate) = fired.get();
+                    fired.set(match command {
+                        SplitCommand::Trace => (main + 1, alternate),
+                        SplitCommand::Alternative => (main, alternate + 1),
+                    });
+                }
+                scope.publish(SplitCommand::Trace, CommandState::new().enabled(main));
+                scope.publish(SplitCommand::Alternative, CommandState::new().enabled(menu));
+                let entries = [Entry::new(0u8, "Unavailable").enabled(false), Entry::new(1, "Alternative").enabled(menu)];
+                let menu = if body {
+                    SplitMenu::Body(Box::new(|ui, _| {
+                        MenuItem::command(SplitCommand::Trace).show(ui);
+                        MenuItem::command(SplitCommand::Alternative).show(ui);
+                    }))
+                } else {
+                    SplitMenu::Entries(&entries)
+                };
+                let out = SplitButton::command(SplitCommand::Trace, menu)
+                    .menu_enablement(if independent { SplitMenuEnablement::Independent } else { SplitMenuEnablement::FollowCommand })
+                    .body_menu_available(settings.get().1)
+                    .icon(IconId::new("copy"))
+                    .arrangement(if body { Arrangement::Stacked } else { Arrangement::Inline })
+                    .arrow_label("Trace options")
+                    .show(ui);
+                if out.chosen.is_some() {
+                    let (main, alternate) = fired.get();
+                    fired.set((main, alternate + 1));
+                }
+                assert!(!out.activated || main, "an unavailable main command never reports activation");
+            });
+        });
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the menu part");
+        let main = fixture.by_label("Trace").expect("the split").rect;
+        let main_at = if body { pos2(main.center().x, (main.top() + arrow.rect.top()) / 2.0) } else { main.left_center() + vec2(2.0, 0.0) };
+        fixture.click_at(main_at).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!(actions.get().0, 0, "neither pointer nor keyboard enables the main command");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "Down reaches the independent menu");
+        // The body's unavailable row shares the split's own name, so it is looked up among the menu's rows.
+        let disabled = if body {
+            fixture.by_role(Role::MENU_ITEM).into_iter().find(|row| fixture.tree().name_of(row.node) == Some("Trace"))
+        } else {
+            fixture.by_label("Unavailable")
+        };
+        let disabled = disabled.expect("the unavailable row");
+        assert!(fixture.tree().is_disabled_key(disabled.node), "each menu row retains its own eligibility");
+        let alternate = fixture.by_label("Alternative").expect("the available alternative");
+        fixture.click(&alternate).settle();
+        assert!(actions.get().1 > 0, "the available alternative runs");
+        assert_eq!(actions.get().0, 0, "choosing an alternative never runs the main command");
+        let before = actions.get();
+
+        state.set((true, false, true, true));
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the unavailable menu part");
+        assert!(fixture.tree().is_disabled_key(arrow.node), "an unavailable menu reports disabled even with an enabled main");
+        fixture.click(&arrow).settle();
+        assert!(fixture.by_role(Role::MENU).is_empty(), "an unavailable menu stays closed");
+        assert_eq!(actions.get(), before, "the unavailable arrow cannot run the main action");
+
+        state.set((false, true, false, true));
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the disabled parent's menu part");
+        assert!(fixture.tree().is_disabled_key(arrow.node), "parent disabling reaches the independent menu");
+        fixture.click(&arrow).key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(fixture.by_role(Role::MENU).is_empty(), "a disabled parent prevents opening");
+
+        state.set((false, true, true, false));
+        fixture.settle();
+        let arrow = fixture.by_label("Trace options").expect("the default menu part");
+        assert!(fixture.tree().is_disabled_key(arrow.node), "the default policy still follows the main command");
+        fixture.click(&arrow).settle();
+        assert!(fixture.by_role(Role::MENU).is_empty(), "the default policy stays unchanged");
+    }
 }
 
 /// A click on a split button's arrow opens its menu and never runs the action, read from the output or bound as a
