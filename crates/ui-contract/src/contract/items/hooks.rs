@@ -1153,7 +1153,8 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
             while at < len && laid < rows {
                 let Some(count) = layout.row_len(index).filter(|count| *count > 0) else { break };
                 let end = at.saturating_add(count).min(len);
-                if let Some(tallest) = (at..end).filter(|&at| layout.shown(at)).map(|at| layout.rect(at, ScrollPos::default()).max.y).reduce(f32::max) {
+                if let Some(tallest) = (at..end).filter(|&at| layout.shown(at)).map(|at| layout.rect(at, ScrollPos::default()).max.y).reduce(f32::max)
+                {
                     built = built.max(tallest);
                     laid += 1;
                 }

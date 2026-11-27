@@ -35,11 +35,7 @@ fn a_tile_grid_caps_visual_rows_and_scrolls_to_later_tiles() {
     let mut fixture = Fixture::new(move |ui| {
         let keys: Vec<usize> = (0..12).collect();
         let source = keyed(&keys, |key| *key);
-        let grid = TileGrid::new("Library")
-            .sizing(Sizing::Content)
-            .column_rule(ColumnRule::Exactly(2))
-            .zoom(GridZoom::Fixed(0.25))
-            .max_rows(2);
+        let grid = TileGrid::new("Library").sizing(Sizing::Content).column_rule(ColumnRule::Exactly(2)).zoom(GridZoom::Fixed(0.25)).max_rows(2);
         let grid = if let Some(key) = requested.get() { grid.reveal(key) } else { grid };
         let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
         Button::new("After grid").show(ui);
