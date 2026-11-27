@@ -57,6 +57,9 @@ impl Drop for DraftOwnerGuard {
 
 /// Attributes text registered inside `f` to `owner`; nested owners take precedence within their bodies.
 pub(crate) fn with_draft_owner<R>(ctx: &egui::Context, owner: egui::Id, f: impl FnOnce() -> R) -> R {
+    if crate::runtime::measure::active(ctx) {
+        return f();
+    }
     with_owners(ctx, |owners| owners.0.push(owner));
     let _guard = DraftOwnerGuard(ctx.clone());
     f()
