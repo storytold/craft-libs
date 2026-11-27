@@ -336,7 +336,7 @@ impl<K: TextureKey> Thumbnails<K> {
     /// returned when it has one. Otherwise, while [held](Self::hold) or past the pass's render budget, the key's
     /// stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
-    /// submitted at `priority`.
+    /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         match self.resolve(ctx, source, key, request, priority) {
             TextureState::Loading { stand_in, .. } => TextureState::Loading { stand_in, waited: self.loader.waited(ctx, key) },
@@ -393,7 +393,12 @@ impl<K: TextureKey> Thumbnails<K> {
                 self.loader.cache().put_empty(ctx, key.clone(), revision);
                 TextureState::Empty
             }
-            ThumbRender::Later(job) => self.loader.submit(ctx, key.clone(), revision, priority, job),
+            ThumbRender::Later(job) => {
+                if self.loader.runs_inline() {
+                    self.lock().renders += 1;
+                }
+                self.loader.submit(ctx, key.clone(), revision, priority, job)
+            }
         }
     }
 
