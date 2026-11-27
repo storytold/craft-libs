@@ -132,13 +132,12 @@ impl<'a, T: Value + 'static> SplitButton<'a, T> {
     }
 
     fn with_menu(menu: SplitMenu<'a, T>) -> Self {
-        // P3(widgets-w1): wg.F1
         SplitButton {
             common: Common::new(),
             menu,
             arrow_label: None,
             icon: None,
-            icon_only: Default::default(),
+            icon_only: false,
             arrangement: Arrangement::default(),
             chosen: None,
         }
@@ -148,7 +147,7 @@ impl<'a, T: Value + 'static> SplitButton<'a, T> {
     fn spec<'s>(&'s self, label: &'s str, chevron: &'s IconSpec<'s>) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: self.arrangement,
-            label,
+            label: if self.icon_only { "" } else { label },
             role: None,
             lead: self.icon.as_ref(),
             picture: None,
@@ -175,6 +174,10 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves();
     type Style = SplitButtonStyle;
     type Output = SplitOutput<T>;
+
+    fn shows_label(&self) -> bool {
+        !self.icon_only
+    }
 
     fn default_variant(env: &crate::runtime::env::Env) -> Option<Variant> {
         super::push_default(env)
