@@ -63,9 +63,12 @@ fn a_leading_column_and_a_label_field_set_the_row_height() {
     use craft_ui::list::LeadColumn;
     use std::cell::Cell;
     let row = |key| {
-        ListRow::new(NAMES[key])
-            .lead_column(LeadColumn::new("999").text("12").field(Link::new("Lead link"), |_| {}).text("34"))
-            .label_field(Text::new("A long caption that wraps across several lines when its row is narrow"), |_| {})
+        ListRow::new(NAMES[key]).lead_column(LeadColumn::new("999").text("12").field(Link::new("Lead link"), |_| {}).text("34")).label_field(
+            Text::new(
+                "A long caption that wraps across several lines when its row is narrow and continues with enough words to exceed the leading column",
+            ),
+            |_| {},
+        )
     };
     let (wide, _) = rows_rig(Vec2::new(800.0, 400.0), row);
     let clicked = Rc::new(Cell::new(false));
@@ -88,7 +91,7 @@ fn a_leading_column_and_a_label_field_set_the_row_height() {
                         })
                         .text("34"),
                 )
-                .label_field(Text::new("A long caption that wraps across several lines when its row is narrow"), |_| {})
+                .label_field(Text::new("A long caption that wraps across several lines when its row is narrow and continues with enough words to exceed the leading column"), |_| {})
         });
         events.borrow_mut().extend(out.events);
     });

@@ -114,6 +114,10 @@ impl Component for ListRow<'_> {
                 TypeRole::Caption,
                 match key.detail_tone {
                     Tone::Neutral => ink(text.faint),
+                    Tone::Good => ink(colors.status.good.on_neutral),
+                    Tone::Warn => ink(colors.status.warn.on_neutral),
+                    Tone::Bad => ink(colors.status.bad.on_neutral),
+                    Tone::Info => ink(colors.status.info.on_neutral),
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
