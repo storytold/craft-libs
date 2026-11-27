@@ -10,8 +10,7 @@ use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::{AppIcons, HAlign, IconMark, IconSpec, register_app_icons};
-use crate::runtime::commands::EditCommands;
-use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
+use crate::runtime::commands::{CommandState, CommandStates, EditCommands};
 use crate::runtime::env::{Message, with_env};
 use crate::style::{DataColor, SurfaceKind};
 use crate::testing::pictures::sample_picture;
@@ -566,38 +565,27 @@ fn split_button_command(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::CommandSet)]
-#[command(prefix = "splitStory", scope = "splitStory")]
-enum SplitStoryCommand {
-    #[command(label = "Group")]
-    Group,
-    #[command(label = "Ungroup")]
-    Ungroup,
+/// The command states the independent-menu story runs under: its main command, Cut, is disabled.
+fn cut_disabled(states: &mut CommandStates) {
+    states.set(EditCommands::Cut, CommandState::new().enabled(false));
 }
 
-/// An available menu action stays reachable while the main command is disabled.
-#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Custom(open_menu), title = "Independent menu")]
+/// A split button whose main command is disabled while its menu, which names an available action, stays reachable.
+#[story(SplitButton<'static, u8>, covers = [], drive = Drive::Custom(open_menu), title = "Independent menu", commands = cut_disabled)]
 fn split_button_independent_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let shown = Stack::new()
-        .command_scope(SplitStoryCommand::SCOPE)
-        .show(ui, |ui, cx| {
-            cx.publish(SplitStoryCommand::Group, CommandState::new().enabled(false));
-            cx.publish(SplitStoryCommand::Ungroup, CommandState::new());
-            SplitButton::<u8>::command(
-                SplitStoryCommand::Group,
-                SplitMenu::Body(Box::new(|ui, _| {
-                    MenuItem::command(SplitStoryCommand::Group).show(ui);
-                    MenuItem::command(SplitStoryCommand::Ungroup).show(ui);
-                })),
-            )
-            .menu_enablement(SplitMenuEnablement::Independent)
-            .body_menu_available(true)
-            .icon(IconId::new("copy"))
-            .arrow_label("Group options")
-            .show(ui)
-            .into()
-        });
-    shown.inner.unwrap_or_else(|| shown.output.into())
+    SplitButton::<u8>::command(
+        EditCommands::Cut,
+        SplitMenu::Body(Box::new(|ui, _| {
+            MenuItem::command(EditCommands::Cut).show(ui);
+            MenuItem::command(EditCommands::Copy).show(ui);
+        })),
+    )
+    .menu_enablement(SplitMenuEnablement::Independent)
+    .body_menu_available(true)
+    .icon(IconId::new("scissors"))
+    .arrow_label("Cut options")
+    .show(ui)
+    .into()
 }
 
 #[story(Link, covers = [Default])]

@@ -46,7 +46,7 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
         });
         let env = Env::of(ui);
         let content = ContentPainterCx::new(ui.painter().clone(), &env, Ink::OnDark);
-        let look = content.style_cx().over_picture();
+        let look = content.style_cx().over_picture_surface();
         let hint = bar.response.rect.translate(egui::vec2(0.0, bar.response.rect.height()));
         content.with_draw(|draw| draw.surface_look(hint, &look, &StateSet::default()));
         *shown_hint.borrow_mut() = Some(look);
@@ -56,8 +56,11 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
         let styles = fixture.styles_of(std::any::type_name::<Bar<'static>>());
         let hint = hint_look.borrow();
         let hint = hint.as_ref().expect("the hint resolved its surface");
-        let bar = styles.iter().find_map(|style| style.looks.surface.as_ref()).expect("the picture bar resolved its surface");
-        assert_eq!(bar, hint, "bars and painted hints use the same current surface");
+        // The record holds the bar's style under every theme shown so far; one of them is this theme's.
+        assert!(
+            styles.iter().any(|style| style.looks.surface.as_ref() == Some(hint)),
+            "bars and painted hints use the same current surface"
+        );
         assert!(styles.iter().any(|style| style.looks.surface.is_none()), "Chrome keeps its existing props surface");
         assert!(hint.radius.nw > egui::CornerRadius::ZERO.nw, "a painted hint keeps the rounded pill surface");
     }
