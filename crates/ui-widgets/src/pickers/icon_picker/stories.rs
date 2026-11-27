@@ -1,8 +1,9 @@
 //! Stories of `IconPicker`.
 
-use super::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
+use super::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
 use crate::buttons::Button;
-use crate::contract::{Bind, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use crate::layout_components::Stack;
 use crate::popover::Popover;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::IconId;
@@ -59,6 +60,44 @@ fn icon_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
 fn icon_picker_filter(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     IconPicker::new("Tool", data.bind("tool", Some(3u8)), &groups()).group_display(IconPickerGroups::Filter).show(ui).into()
+}
+
+/// Glyph faces use the cell's name for its tooltip and its selected state for its ink.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_glyphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = vec![IconPickerGroup::new(
+        "Symbols",
+        vec![
+            IconPickerItem::new(1, "Circle").glyph("●").icon(IconId::new("brush")),
+            IconPickerItem::new(2, "Square").glyph("■"),
+            IconPickerItem::new(3, "Triangle").glyph("▲"),
+        ],
+    )];
+    opened_picker(ui, data, &groups, IconPickerSearch::Field)
+}
+
+/// A picker whose host supplies the context without a search field.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_without_search(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    opened_picker(ui, data, &groups(), IconPickerSearch::None)
+}
+
+fn opened_picker(ui: &mut Ui, data: &mut StoryData, groups: &[IconPickerGroup<u8>], search: IconPickerSearch) -> StoryOutput {
+    let opener = Button::new("Choose an icon").show(ui);
+    let mut selected = *data.value("selected", Some(1u8));
+    let (open, open_at) = data.value_at("open", false);
+    let mut picked = None;
+    let shown = Popover::new("Icons", open_at.bind(open)).opened_by(&opener).show(ui, |ui, _| {
+        picked = IconPicker::new("Symbol", Bind::bound(&mut selected), groups).search(search).show(ui).picked;
+        Stack::new().enabled(false).show(ui, |ui, _| {
+            IconPicker::new("Unavailable symbols", Bind::given(selected), groups).search(search).show(ui);
+        });
+    });
+    *data.value("selected", Some(1u8)) = selected;
+    if picked.is_some() {
+        *data.value("open", false) = false;
+    }
+    shown.output.into()
 }
 
 /// The filter row with a search that matches nothing, and the app's own empty text.

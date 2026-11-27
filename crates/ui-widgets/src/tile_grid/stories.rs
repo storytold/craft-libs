@@ -37,6 +37,14 @@ fn tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("IMG_0001.jpg").detail("00:12").show(ui).into()
 }
 
+/// A text face shares the tile's selected and disabled text treatment.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_glyphs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Circle").glyph("●").show(ui);
+    Tile::new("Selected square").glyph("■").selected(true).show(ui);
+    Tile::new("Unavailable triangle").glyph("▲").enabled(false).show(ui).into()
+}
+
 #[story(Tile<'static>, covers = [LongText], drive = Drive::Never)]
 fn tile_long_text(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("IMG_20261101_123456_a_name_much_longer_than_the_tile_is_wide.jpeg").show(ui).into()
