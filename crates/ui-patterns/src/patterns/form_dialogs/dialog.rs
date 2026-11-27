@@ -1298,7 +1298,7 @@ fn show_thumbnail_preview(
 ) -> ShownPreview {
     let picture = match state {
         PreviewState::Ready(texture) => Some(texture.size),
-        PreviewState::Pending(_) | PreviewState::Failed(_) => None,
+        PreviewState::Pending(_) | PreviewState::Failed(_) | PreviewState::Empty(_) => None,
     };
     let mut shown = ShownPreview::default();
     Row::new().show(ui, |ui, _| {
@@ -1346,7 +1346,7 @@ fn show_preview(
 ) -> ShownPreview {
     let picture = match state {
         PreviewState::Ready(texture) => Some(texture.size),
-        PreviewState::Pending(_) | PreviewState::Failed(_) => None,
+        PreviewState::Pending(_) | PreviewState::Failed(_) | PreviewState::Empty(_) => None,
     };
     let above = (picture.is_some() && zoom_row == ZoomRow::Above).then(|| PreviewZoom::new(&live.view).show(ui));
     let mut pane = PreviewPane::state(label.clone(), state.clone(), &live.view).click_centres(click_centres);

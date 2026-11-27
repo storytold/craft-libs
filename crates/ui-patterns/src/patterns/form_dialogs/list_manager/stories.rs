@@ -140,6 +140,26 @@ fn list_manager_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A preset list whose selection is its own: rows listed "1. Warm" put "Warm" in the box, and typing a new name leaves
+/// the selected preset selected, so Save writes the typed name over it.
+#[story(ListManager<'static>, covers = [], drive = Drive::Never)]
+fn list_manager_independent_selection(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = vec![
+        ListManagerEntry::new("warm", "1. Warm").edit_name("Warm"),
+        ListManagerEntry::new("cool", "2. Cool").edit_name("Cool"),
+        ListManagerEntry::new("slot3", "(empty)").edit_name(""),
+    ];
+    let actions = vec![ListManagerAction::new("save", "Save", ActionEnabled::OnEntry { kind: None }).keeps_open()];
+    let ((selected, selected_at), (open, open_at)) = data.pair_at(("selected", Some("warm".to_owned())), ("open", true));
+    ListManager::new("Presets", "Preset name:", entries, actions)
+        .name("Warm")
+        .independent_selection(true)
+        .selected_entry(selected_at.bind(selected))
+        .opened(open_at.bind(open))
+        .show(ui)
+        .into()
+}
+
 /// The list manager on the dialog host: Run closes it with its choice, Delete keeps it open for the host.
 #[story(ListManager<'static>, covers = [], drive = Drive::Never)]
 fn hosted_list_manager(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

@@ -832,6 +832,29 @@ impl<'m> ToolHost<'m> {
         true
     }
 
+    /// The app switches tools away from `leaving` on the canvas `canvas`: build the host as for [`ToolHost::cancel`].
+    /// A gesture in progress is cancelled as `cancel` does. With none, `leaving` is handed
+    /// [`CanvasTool::cancel`] with [`CancelReason::HostChanged`] and the canvas's last-pass context, so a tool with an
+    /// open draft ends it as its documentation says (the Pen commits a path with enough anchors). Call it before the
+    /// app selects the next tool. Returns whether a tool was told: false only before the canvas's first pass.
+    pub fn switch_from(self, ctx: &Context, canvas: Id, leaving: &mut dyn CanvasTool) -> bool {
+        if self.cancel(ctx, canvas, leaving, CancelReason::HostChanged) {
+            return true;
+        }
+        let Some((rect, space)) = with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.space.map(|space| (slot.rect, space))) else {
+            return false;
+        };
+        let down = keys::held(ctx);
+        let mut cx = ToolContext::new(rect.unwrap_or(Rect::NOTHING), Some(space)).down(&down).caps_lock(lock_keys::caps_lock(ctx));
+        leaving.cancel(CancelReason::HostChanged, &mut cx);
+        if let Some(view) = cx.take_requests().view {
+            with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view = Some(view));
+        }
+        // The tool's events land with the app in its next pass.
+        frame::request_repaint(ctx);
+        true
+    }
+
     /// Whether the canvas `canvas` has a gesture in progress: the app finishes a drag with the tool it started
     /// with, whatever tool a key or command selects meanwhile, and starts no momentary tool during one.
     pub fn in_gesture(ctx: &Context, canvas: Id) -> bool {
