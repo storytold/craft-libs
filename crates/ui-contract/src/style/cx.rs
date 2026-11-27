@@ -571,6 +571,7 @@ impl<'a> StyleCx<'a> {
         let px = match look.radius {
             RadiusStep::Button => radius.button,
             RadiusStep::Pill => radius.pill,
+            RadiusStep::Full => craft_theme::Radius::Full.px(),
             _ => radius.control,
         };
         VariantParts {

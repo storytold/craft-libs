@@ -4,12 +4,14 @@
 pub(crate) mod stories;
 
 use craft_behavior::{EditEvents, IconId};
-use craft_ui::bars::{Bar, BarKind};
+use craft_theme::variant::Tone;
+use craft_ui::bars::{Bar, BarBackgroundPress, BarKind};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout::RowAlign;
+use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
@@ -332,11 +334,12 @@ impl Outcome for MediaControlsOutput {
     }
 }
 
-/// PowerPoint's media controls under a video or sound on a slide: play or pause, back and forward a quarter second, a
+/// Media controls under a video or sound on a slide: play or pause, back and forward a quarter second, a
 /// seek track along the rest of the bar with the trim ends across it, and the time (`1:05.25` style in the mono
-/// role, digits through the units). The controls are a named toolbar `Bar`, so a press on them never reaches the
-/// canvas under them; each button is its own Tab stop, in reading order. The seek track is a `Slider` (one Tab stop; Left and Right a quarter second, Home and
-/// End) reporting an `EditEvent<f64>` gesture in seconds.
+/// role, digits through the units), with an optional bad-tone error caption below the bar. Each button is its own
+/// Tab stop, in reading order. The seek track is a `Slider` (one Tab stop; Left and Right a quarter second, Home and
+/// End) reporting an `EditEvent<f64>` gesture in seconds. Empty bar space passes presses through by default;
+/// [`background_press`](Self::background_press) can keep them from the canvas through release.
 #[derive(Pattern, Props)]
 pub struct MediaControls {
     label: Label,
@@ -353,48 +356,59 @@ pub struct MediaControls {
     error: Option<Label>,
     /// Whether empty media-bar space owns a press through drag and release; pass-through by default.
     #[prop]
-    background_press: craft_ui::bars::BarBackgroundPress,
+    background_press: BarBackgroundPress,
 }
 
 impl MediaControls {
     /// Controls named `label` at `position` of `duration` seconds.
     pub fn new(label: impl Into<Label>, position: f64, duration: f64) -> Self {
-        // P3(canvas-w5): cv.F22
-        MediaControls { label: label.into(), position, duration, playing: false, trim: None, error: None, background_press: Default::default() }
+        MediaControls {
+            label: label.into(),
+            position,
+            duration,
+            playing: false,
+            trim: None,
+            error: None,
+            background_press: BarBackgroundPress::PassThrough,
+        }
     }
 
     /// Shows the controls and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> MediaControlsOutput {
-        // P3(canvas-w5): cv.F22
         let MediaControls { label, position, duration, playing, trim, error, background_press } = self;
-        let _ = background_press; // P3(canvas-w5): cv.F22
-        let _ = error;
         let env = Env::of(ui);
         let words = env.words::<TransportWords>();
         let units = env.units();
         let playable = duration.is_finite() && duration > 0.0;
         let position = if position.is_finite() { position.clamp(0.0, if playable { duration } else { 0.0 }) } else { 0.0 };
         let (mut toggle, mut nudge, mut seek) = (false, None, EditEvents::new());
-        let shown = Bar::new(label, BarKind::Tool).tab_stops().show(ui, |ui, _| {
-            let play = IconId::new(if playing { "pause" } else { "play" });
-            toggle = clicked(&IconButton::new(play).label(words.play_pause_media.clone()).show(ui));
-            if clicked(&IconButton::new(IconId::new("chevron_left")).label(words.back_quarter.clone()).show(ui)) {
-                nudge = Some(-NUDGE);
+        let shown = Stack::new().fill_width().show(ui, |ui, _| {
+            let bar = Bar::new(label.clone(), BarKind::Tool).background_press(background_press).tab_stops().show(ui, |ui, _| {
+                let play = IconId::new(if playing { "pause" } else { "play" });
+                toggle = clicked(&IconButton::new(play).label(words.play_pause_media.clone()).show(ui));
+                if clicked(&IconButton::new(IconId::new("chevron_left")).label(words.back_quarter.clone()).show(ui)) {
+                    nudge = Some(-NUDGE);
+                }
+                if clicked(&IconButton::new(IconId::new("chevron_right")).label(words.forward_quarter.clone()).show(ui)) {
+                    nudge = Some(NUDGE);
+                }
+                let range = if playable { 0.0..=duration } else { 0.0..=1.0 };
+                let mut slider =
+                    Slider::new(Bind::given(position), range).step(NUDGE).sizing(Sizing::FillWidth).enabled(playable).label(words.seek.clone());
+                if let Some((start, end)) = trim.filter(|_| playable) {
+                    slider = slider.trim(start..=end);
+                }
+                let edit = slider.show(ui);
+                seek = edit.events;
+                Text::new(clock(&units, position)).role(TypeRole::Mono).show(ui);
+            });
+            if let Some(error) = &error {
+                Text::new(error.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
             }
-            if clicked(&IconButton::new(IconId::new("chevron_right")).label(words.forward_quarter.clone()).show(ui)) {
-                nudge = Some(NUDGE);
-            }
-            let range = if playable { 0.0..=duration } else { 0.0..=1.0 };
-            let mut slider =
-                Slider::new(Bind::given(position), range).step(NUDGE).sizing(Sizing::FillWidth).enabled(playable).label(words.seek.clone());
-            if let Some((start, end)) = trim.filter(|_| playable) {
-                slider = slider.trim(start..=end);
-            }
-            let edit = slider.show(ui);
-            seek = edit.events;
-            Text::new(clock(&units, position)).role(TypeRole::Mono).show(ui);
+            bar.output
         });
-        MediaControlsOutput { response: shown.output.response, toggle, nudge, seek }
+        let response = shown.inner.map_or(shown.output, |bar| bar.response);
+        MediaControlsOutput { response, toggle, nudge, seek }
     }
 }
 

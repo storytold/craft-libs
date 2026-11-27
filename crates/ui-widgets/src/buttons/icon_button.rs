@@ -11,7 +11,7 @@ use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, Sur
 use craft_behavior::{Metrics, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
-    Variant,
+    Stateful, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Pos2, Vec2};
@@ -21,8 +21,10 @@ const OVER_PICTURE_LOOK: craft_theme::CustomVariant =
 const OVER_PICTURE: Variant = Variant::Custom(OVER_PICTURE_LOOK);
 
 fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
-    let _ = tokens;
-    todo!("cv.F23")
+    let fill = tokens.color.surface.scrim;
+    let ink = tokens.color.text.on_strong;
+    craft_theme::VariantLook::new(craft_theme::States::new(fill, fill, fill, fill), craft_theme::States::new(ink, ink, ink, ink))
+        .radius(craft_theme::RadiusStep::Full)
 }
 
 /// The marker dot's look: the one reading of the tokens that `IconButton` and `Tab` paint it from.
@@ -84,6 +86,8 @@ pub struct IconButtonStyle {
     arrow: f32,
     /// The colour of the triangle and the menu arrow.
     mark_color: StyleColor,
+    /// The state layer over the scrim, below the glyph.
+    overlay: Option<Stateful<StyleColor>>,
 }
 
 /// The mark an icon button shows for the popup it opens.
@@ -183,19 +187,29 @@ impl Component for IconButton<'_> {
     type Output = ButtonOutput;
 
     fn style(cx: &StyleCx<'_>, _: IconButtonStyleKey) -> IconButtonStyle {
+        // PLAN: assumed face::icon_face preserves RadiusStep::Full (widgets-w2)
         let face = face::icon_face(cx);
+        let over_picture = cx.variant == OVER_PICTURE;
+        // A picture control keeps the scrim and its ink while selected or in a rail with muted icons.
+        let (surface, glyph) = if over_picture {
+            let parts = cx.variant_look();
+            (SurfaceLook::new(parts.fill).radius(face.surface.radius), IconLook::new(face.glyph.side, parts.text))
+        } else {
+            (face.surface, face.glyph)
+        };
         let marker = MarkerStyle::of(cx);
         IconButtonStyle {
-            surface: face.surface,
+            surface,
             metrics: face.metrics,
             focus: face::focus(cx),
-            glyph: face.glyph,
+            glyph,
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
             mark: cx.tokens.space.gap.tight,
             arrow: cx.tokens.size.icon.glyph_sm,
             mark_color: cx.color(cx.tokens.color.text.faint),
+            overlay: over_picture.then(|| cx.state_layer()),
         }
     }
 
@@ -215,6 +229,9 @@ impl Component for IconButton<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
         let draw = ui.draw();
+        if let Some(overlay) = &cx.style.overlay {
+            draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
+        }
         draw.icon(glyph, &tinted(&self.icon, cx.resolve(&cx.style.glyph.color)));
         let rtl = cx.flow.is_rtl();
         match self.popup.map(|_| self.popup_mark) {
