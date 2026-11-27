@@ -185,6 +185,7 @@ fn a_flagged_range_marks_every_row_and_a_secondary_press_on_it_names_it() {
         short_bounds.left() <= second.x + 0.5 && short_bounds.right() >= end.x - 0.5,
         "the range crossing the separator marks the second paragraph from its first character"
     );
+    bed.fixture.click_at(second).settle();
     let context = bed.context(second, true);
     assert_eq!(context.char, "éa\n".chars().count(), "paragraph offsets count characters, including the separator");
     assert_eq!(context.flag, Some(0), "the first overlapping input flag wins");

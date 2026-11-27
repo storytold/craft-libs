@@ -44,11 +44,8 @@ fn inches() -> DocUnit {
     DocUnit::new(UnitKind::Inches, 96.0)
 }
 
-#[story(TextRuler<'static>, covers = [Default], drive = Drive::Drag(Grip::new(FIRST)))]
-fn with_stops_and_indents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let kind = *data.value("kind", TabAlign::Left);
-    let (values, values_at) = data.value_at("values", word());
-    // The selector shows in the corner the host gives, here at the band's start edge in the interface's direction.
+/// The selector continues the band at the interface's start edge.
+fn strip_and_corner(ui: &mut Ui) -> (egui::Rect, egui::Rect) {
     let stage = craft_ui::testing::stage(ui);
     let (strip, _, corner) = Rulers::strips(ui, stage);
     let band = strip.union(corner);
@@ -57,6 +54,14 @@ fn with_stops_and_indents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     } else {
         corner
     };
+    (band, corner)
+}
+
+#[story(TextRuler<'static>, covers = [Default], drive = Drive::Drag(Grip::new(FIRST)))]
+fn with_stops_and_indents(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let kind = *data.value("kind", TabAlign::Left);
+    let (values, values_at) = data.value_at("values", word());
+    let (band, corner) = strip_and_corner(ui);
     let out = TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN).unit(inches()).kind(kind).corner(corner).show_at(ui, band);
     if let Some(next) = out.kind {
         *data.value("kind", TabAlign::Left) = next;
@@ -162,14 +167,13 @@ fn table_column_borders(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn text_box_model(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let kind = *data.value("kind", TabAlign::Left);
     let (values, values_at) = data.value_at("values", RulerValues::default());
-    let stage = craft_ui::testing::stage(ui);
-    let (strip, _, corner) = Rulers::strips(ui, stage);
+    let (band, corner) = strip_and_corner(ui);
     let out = TextRuler::new("Ruler", values_at.bind(&mut *values), COLUMN)
         .model(ParagraphModel::TextBox)
         .unit(inches())
         .kind(kind)
         .corner(corner)
-        .show_at(ui, strip.union(corner));
+        .show_at(ui, band);
     if let Some(next) = out.kind {
         *data.value("kind", TabAlign::Left) = next;
     }
