@@ -219,7 +219,7 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
         return;
     }
     row(ui, &words.optimize_size, "optimize-size", |ui| {
-        let edit = whole(units, words.optimize_size.clone(), live.optimize.desired_k(), DESIRED_K).submits().show(ui).edit;
+        let edit = whole(units, words.optimize_size.clone(), live.optimize.desired_k(), DESIRED_K).show(ui).edit;
         if let Some(k) = edit.value().cloned().flatten() {
             live.optimize.k = Some(k);
         }
