@@ -529,7 +529,7 @@ impl<P> Default for DockTargets<P> {
 #[derive(Clone, Debug, PartialEq)]
 struct ShownGroup<P> {
     group: Id,
-    layer: egui::LayerId,
+    layer: crate::contract::overlay::LayerKey,
     rect: Rect,
     panels: GroupPanels<P>,
 }
@@ -657,7 +657,7 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     /// under which docked groups paint), the last group shown there wins. `None` outside a pass, where no group holds
     /// `at`, and where another layer (a popup, another dock's window) lies over the groups there.
     pub fn panel_at(ctx: &Context, dock: Id, at: Pos2) -> Option<P> {
-        let top = ctx.layer_id_at(at).filter(|layer| layer.order != egui::Order::Background);
+        let top = crate::contract::overlay::layer_above_background_at(ctx, at);
         Self::with_pass(ctx, |pass| {
             let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
             let mut under = targets.groups.iter().rev().filter(|group| group.rect.contains(at));
@@ -757,7 +757,7 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
     /// Registers the group `group` (its component id) of the dock `dock`, shown on `layer` at `rect` with `active` as
     /// its shown panel and `members` as the keys of its panels: [`Self::panel_at`] answers from it, and
     /// `open_panel_menu` finds the group holding a panel in it.
-    pub(crate) fn register_group(ctx: &Context, dock: Id, group: Id, layer: egui::LayerId, rect: Rect, active: P, members: Vec<PanelKey>) {
+    pub(crate) fn register_group(ctx: &Context, dock: Id, group: Id, layer: crate::contract::overlay::LayerKey, rect: Rect, active: P, members: Vec<PanelKey>) {
         if !crate::runtime::measure::effect(ctx, "dock::register_group") {
             return;
         }

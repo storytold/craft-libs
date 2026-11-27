@@ -7,7 +7,7 @@ use crate::contract::Show as _;
 use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, stage, story};
 use craft_behavior::kurbo::{Point, Size};
-use egui::{Color32, Ui};
+use egui::Ui;
 
 // PLAN: on_canvas does not publish the document size that SafeMargins needs.
 fn on_margins(ui: &mut Ui, margins: SafeMargins<'_>) -> StoryOutput {
@@ -41,5 +41,6 @@ fn safe_margins_with_cross(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(SafeMargins<'static>, covers = [Default], drive = Drive::Never)]
 fn safe_margins_custom_colour(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    on_margins(ui, SafeMargins::new("Safe margins").color(DataColor::new(Color32::YELLOW)))
+    let color = crate::style::rgba_color(crate::runtime::env::Env::of(ui).tokens.color.text.normal);
+    on_margins(ui, SafeMargins::new("Safe margins").color(DataColor::new(color)))
 }

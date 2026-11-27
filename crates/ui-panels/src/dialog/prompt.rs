@@ -229,6 +229,8 @@ pub struct Prompt<'a> {
     /// Whether the dialog reports the alert-dialog role, described by the message and any tone.
     alert: bool,
     dismiss: bool,
+    /// Sets the dialog's automation key.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
     /// What the dialog's layer is for: `LayerRole::Progress` for a job's progress window.
     #[prop(vis = "pub(super)")]
@@ -241,13 +243,6 @@ impl<'a> Prompt<'a> {
     #[must_use]
     pub fn dismissable(mut self) -> Self {
         self.dismiss = true;
-        self
-    }
-
-    /// Sets the dialog's automation key.
-    #[must_use]
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
         self
     }
 

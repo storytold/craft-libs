@@ -1719,6 +1719,13 @@ impl BodyHooks<'_> {
                 layout::report_beyond(ctx, std::slice::from_ref(&column), label::label_gap(env) + size.x);
             }
             *size += label_extra;
+            // A beside label can wrap below its control. Its full height is part of the row's measured extent.
+            if props.label.as_ref().is_some_and(|side| side.layout == label::FieldLayout::Beside) && plan.label_rect.is_positive() {
+                let label_bottom = plan.label_rect.bottom() - plan.regions.body.top();
+                if label_bottom.is_finite() {
+                    size.y = size.y.max(label_bottom);
+                }
+            }
             // A caption above the control counts whole toward the container's width, so a row never narrows the
             // field below it.
             size.x = size.x.max(plan.caption);

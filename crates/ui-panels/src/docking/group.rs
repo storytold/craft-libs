@@ -430,17 +430,21 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The host's items in the header: before the tab strip, or after it with [`header_place`](DockGroup::header_place).
     #[prop(func = "FnMut(&mut egui::Ui, &mut BodyCx<'_>)")]
     extra: Option<HeaderHook<'a>>,
-    /// Where the host's items sit in the header line.
+    /// Where the host's items sit in the header line: before the tabs, or after them and before the menu button,
+    /// at their own widths when there is room and within the chosen share when the tabs need more.
+    #[prop(name = "header_place")]
     place: HeaderPlace,
     /// The shown panel's footer, pinned under the body: [`footer`](DockGroup::footer).
     footer: Option<HeaderHookFn<'a>>,
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
-    /// The panels the tabs show, in tab order, which name the tab sources `source_key` keys:
-    /// [`members`](DockGroup::members).
+    /// The panels the tabs show in tab order, which name the tab sources `source_key` keys. The titles hold only
+    /// panel keys, so a group asked to key its tabs needs the panels themselves.
+    #[prop]
     members: &'a [P],
-    /// The script name the host gives the panel-menu button: [`menu_key`](DockGroup::menu_key).
+    /// The script name the host gives the panel-menu button; `None` leaves the button unkeyed.
+    #[prop(optional)]
     menu_key: Option<Arc<str>>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
@@ -494,29 +498,6 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             reported: Reported::default(),
         }
         .label(title)
-    }
-
-    /// Where the host's header items (`extra`) go: at the start before the tab strip, or, with `End`, after the strip and
-    /// before the panel-menu button, at their own widths in the room the tabs leave at their ideal widths, and in at
-    /// least `share` of the line where the tabs need more.
-    #[must_use]
-    pub fn header_place(self, place: HeaderPlace) -> Self {
-        DockGroup { place, ..self }
-    }
-
-    /// The script name of the panel-menu button's access node, which a dock area asks its host for
-    /// (`DockPanels::menu_key`); `None` leaves the button unkeyed.
-    #[must_use]
-    pub fn menu_key(self, key: Option<Arc<str>>) -> Self {
-        DockGroup { menu_key: key, ..self }
-    }
-
-    /// The panels the group's tabs show, in tab order: the tab whose key is a member's `PanelKey` is that member's
-    /// tab source, which `source_key` names. The titles hold only panel keys, so a group asked to key its tabs needs
-    /// the panels themselves.
-    #[must_use]
-    pub fn members(self, members: &'a [P]) -> Self {
-        DockGroup { members, ..self }
     }
 
     /// The host's key for each tab whose panel is a member, by the tab's panel key.

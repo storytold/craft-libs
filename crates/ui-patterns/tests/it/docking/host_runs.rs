@@ -122,7 +122,7 @@ fn hosted_panel_and_header_keep_their_keyed_access_nodes() {
         }
 
         fn header_place(&self, _: &[usize], _: usize) -> HeaderPlace {
-            HeaderPlace::End { share: 0.66 }
+            HeaderPlace::end(0.66)
         }
     }
 

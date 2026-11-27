@@ -444,6 +444,9 @@ impl Component for BarItems {
         if cx.resolved.label.is_empty() {
             access.name(Name::Text(cx.words::<BarWords>().items_actions.as_str().to_owned()));
         }
+        if self.laid.as_ref().is_some_and(|laid| laid.more.is_some()) {
+            access.node(MORE, Role::BUTTON).name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

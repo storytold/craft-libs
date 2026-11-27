@@ -57,7 +57,7 @@ pub(super) fn hidden_control(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flo
     if input.side.layout != FieldLayout::Beside {
         return input.row;
     }
-    match crate::layout::ambient_width(ctx, &crate::layout::LABELS, 0.0).filter(|column| *column > 0.0) {
+    match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
         Some(column) if input.room >= column + gap + input.control_min => {
             crate::layout::note_beside(ctx, &crate::layout::LABELS, input.room - gap - input.control_min);
             let (_, rest) = flow.take_start(column);
@@ -75,13 +75,37 @@ fn after_indent(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32) -
     if input.side.layout != FieldLayout::After || !input.in_column || env.values.get::<LabelScheme>() != LabelScheme::Form {
         return 0.0;
     }
-    match crate::layout::ambient_width(ctx, &crate::layout::LABELS, 0.0).filter(|column| *column > 0.0) {
+    match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
         Some(column) if input.room >= column + gap + input.control_min => {
             crate::layout::note_beside(ctx, &crate::layout::LABELS, input.room - gap - input.control_min);
             column + gap
         }
         _ => 0.0,
     }
+}
+
+/// The shared label column, capped against the room and the widest least control in the group.
+fn shared_labels(ctx: &egui::Context, input: &LabelIn<'_>, gap: f32, own: f32) -> Option<f32> {
+    let width = crate::layout::ambient_width(ctx, &crate::layout::LABELS, own)?;
+    let room = crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0);
+    let Some(room) = room.filter(|_| !input.egui_cell && !input.content_row) else { return Some(width) };
+    let known = crate::layout::ambient_existing_width(ctx, &crate::layout::LABEL_CONTROL).unwrap_or(0.0);
+    let stack = crate::layout::ambient_existing_width(ctx, &crate::layout::LABEL_STACK).unwrap_or(0.0);
+    if width <= room * 0.5 && width + gap + input.control_min <= room && known == 0.0 && stack == 0.0 {
+        return Some(width);
+    }
+    let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, input.control_min)?;
+    // A field that cannot fit its natural shared column makes the whole group use the stacked layout.
+    let stack = if !input.leaf && width + gap + input.control_min > room {
+        crate::layout::ambient_width(ctx, &crate::layout::LABEL_STACK, input.control_min).unwrap_or(stack)
+    } else {
+        stack
+    };
+    if stack > 0.0 && width + gap + stack > room {
+        return Some(width);
+    }
+    let limit = (room * 0.5).min(room - gap - least);
+    Some(if limit > 0.0 { width.min(limit) } else { width })
 }
 
 /// Decides where the label and the control of `input` sit, from `input.control_min`, `input.room` and the group's
@@ -98,7 +122,6 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
             natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(room));
         }
     }
-    let baseline = leaf.baseline.get();
     // An egui grid's cell is decided at what it needs from its left edge in any direction (`LabelIn::egui_cell`); a
     // row grows at its end edge.
     let grows = if input.egui_cell { Grows::Cell } else { Grows::End };
@@ -119,9 +142,19 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
             // An inline form shares no label column unless it asks for one ([`CaptionColumn`]): each caption is as wide
             // as its own text.
             let shared = env.values.get::<LabelScheme>() != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared();
-            let width = crate::layout::ambient_width(ctx, &key, own).filter(|width| shared && *width > 0.0);
-            read = width.is_some();
-            let width = width.unwrap_or(own);
+            let column = if glyph {
+                crate::layout::ambient_width(ctx, &crate::layout::GLYPHS, own)
+            } else if shared {
+                shared_labels(ctx, input, gap, own)
+            } else {
+                None
+            };
+            let width = column.filter(|width| shared && *width > 0.0).unwrap_or(own);
+            read = column.is_some_and(|width| shared && width > 0.0);
+            if !glyph && shared && column.is_some() && natural.x > width {
+                leaf.wrap_name = true;
+                natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(width));
+            }
             (width, width + gap + input.control_min)
         }
         FieldLayout::Above => (natural.x, f32::INFINITY),
@@ -135,6 +168,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
             (width, f32::INFINITY)
         }
     };
+    let baseline = leaf.baseline.get();
     let caption = if matches!(input.side.layout, FieldLayout::Above | FieldLayout::Caption(_)) { column } else { 0.0 };
     // The room decides; a beside label gets the width it needs even where last frame's content was narrower. A label
     // that never sits beside stacks in an unbounded room as well.

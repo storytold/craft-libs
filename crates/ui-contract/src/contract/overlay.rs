@@ -4,6 +4,7 @@
 //! dismissal and the focus scope. `OverlayUi::show` and the tooltip and toast hosts run it.
 
 pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, family, is_open, request_close, top};
+pub use crate::runtime::egui::areas::{LayerKey, layer_above_background_at};
 
 pub(crate) mod container_open;
 mod dismissal;
