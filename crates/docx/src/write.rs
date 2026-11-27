@@ -129,6 +129,9 @@ pub(crate) struct Writer<'d> {
     /// Note part id → file note id, in first-reference order.
     footnotes: Vec<u32>,
     endnotes: Vec<u32>,
+    /// Writing the footnotes or endnotes part, where nothing may cite a note (ECMA-376 Part 1
+    /// §17.11.7, §17.11.14).
+    in_notes: bool,
     /// Header/footer part id → (file name, is footer).
     hf: Vec<(u32, String, bool)>,
     /// The headers each slot has so far in body order, with sections' empty slots linked to the

@@ -839,6 +839,54 @@ fn word_note_mark_round_trips_once() {
     }
 }
 
+/// Nothing in the footnotes or endnotes part may cite a note: a note reference inside a footnote or
+/// endnote makes the file non-conformant (ECMA-376 Part 1 §17.11.7, §17.11.14). A save leaves such a
+/// reference out (as the RTF writer does) and keeps the rest of the note. A footnote cited only from
+/// an endnote was never written, so the saved endnote cited a footnote the file didn't have.
+#[test]
+fn a_note_reference_inside_a_note_is_left_out_of_the_saved_file() {
+    let mut d = Document::new();
+    let footnote = |d: &mut Document, text: &str| d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text(text, CharProps::default()))]);
+    let cited = footnote(&mut d, "Cited from a footnote.");
+    let cited_from_endnote = footnote(&mut d, "Cited only from an endnote.");
+    let f = d.add_part(PartKind::Footnote, Vec::new());
+    let e = d.add_part(PartKind::Endnote, Vec::new());
+    let citing = |text: &str, id: u32| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        let end = p.len();
+        p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() }, &CharProps::default()).unwrap();
+        p
+    };
+    // A footnote and an endnote, each with its own number, its text and a reference to a footnote.
+    for (id, kind, other) in [(f, NoteKind::Footnote, cited), (e, NoteKind::Endnote, cited_from_endnote)] {
+        let mut note = citing(" Outer note.", other);
+        note.insert_object(0, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+        d.parts.get_mut(&id).unwrap().blocks = vec![para_block(note)];
+    }
+    // The footnotes' continuation notice, which is in the footnotes part too.
+    d.footnote_separators.continuation_notice = Some(vec![para_block(citing("Continued", cited))]);
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    p.insert_object(4, InlineObject::NoteRef { kind: NoteKind::Footnote, id: f, custom: String::new() }, &CharProps::default()).unwrap();
+    let end = p.len();
+    p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Endnote, id: e, custom: String::new() }, &CharProps::default()).unwrap();
+    d.body = vec![para_block(p)];
+
+    let bytes = craft_docx::write(&d).expect("write");
+    for file in ["word/footnotes.xml", "word/endnotes.xml"] {
+        let xml = part_xml(&bytes, file);
+        assert!(!xml.contains("<w:footnoteReference") && !xml.contains("<w:endnoteReference"), "{file} cites a note: {xml}");
+    }
+    let r = craft_docx::read(&bytes).expect("read");
+    let body = paras(&r)[0];
+    assert_eq!(body.objects.len(), 2, "{:?}", body.objects);
+    for o in &body.objects {
+        let InlineObject::NoteRef { kind, id, .. } = o else { panic!("{o:?}") };
+        let note = r.parts.get(id).unwrap().blocks[0].as_para().unwrap();
+        assert_eq!(note.objects, vec![InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() }], "the note keeps its own number");
+        assert_eq!(note.plain_text(), " Outer note.");
+    }
+}
+
 /// The TOC is a `Contents` paragraph ending in an empty `TOC` field, followed by TOC-styled entries.
 /// In the file the field must contain the entries, inside Word's Table of Contents content control,
 /// or Word shows them as plain text with no Update Table.
