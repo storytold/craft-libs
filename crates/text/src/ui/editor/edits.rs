@@ -444,7 +444,8 @@ impl Edits<'_> {
         self.clamp_selection();
         let selection = self.selection;
         if by == Granularity::Word
-            && let Some(changed) = self.host_edit(|host| host.delete_word(selection, forward)) {
+            && let Some(changed) = self.host_edit(|host| host.delete_word(selection, forward))
+        {
             return changed;
         }
         let text = self.host.text().to_owned();
