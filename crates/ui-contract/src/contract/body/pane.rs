@@ -5,6 +5,7 @@ use crate::contract::cx::CxCore;
 use crate::contract::mount::{PaneGrip, pane_extent_id, pane_grip_id};
 use crate::contract::overlay::{PlacementChange, PlacementKind};
 use crate::contract::{Container, ContainerProps, Mount, PaneEdge, PartsCx};
+use crate::primitives::sensing::PartDecl;
 use crate::runtime::layout_memory;
 use crate::runtime::windows::ResizeEdge;
 use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PressPhase};
@@ -12,6 +13,13 @@ use egui::{Pos2, Rect, Vec2};
 
 /// The grip on an edge pane's inner edge.
 const PANE_GRIP: PartKey = PartKey::new("pane_grip");
+
+/// Whether `decls` hold an edge pane's grip. Such a pane's `over` parts wait for the container that shows it
+/// (`sensing::close_host`), so the grip stands above the centre that container shows after the pane, on the edge the
+/// two share.
+pub(crate) fn holds_pane_grip(decls: &[PartDecl]) -> bool {
+    decls.iter().any(|part| part.key == PANE_GRIP)
+}
 
 impl BodyHooks<'_> {
     /// The grip of an edge pane (`Mount::Pane`) on its inner edge, the edge toward the centre, inside the pane: dragging
@@ -43,6 +51,7 @@ impl BodyHooks<'_> {
             .priority(HitPriority::new(HitLevel::Edge, 0))
             .cursor(cursor)
             .exact_hit()
+            .over()
             .pointer_only("no command resizes a docked pane; its extent is the app's layout");
         Some((edge, least))
     }
