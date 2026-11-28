@@ -7,7 +7,7 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapSuspend, SnapTarget, S
 use craft_behavior::kurbo::{Affine, Point, Rect};
 use craft_behavior::{CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft_draw::ui::transform::{
-    LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
+    BoxLook, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformEdit, TransformOverlay, TransformReach,
     TransformSession, TransformSettings,
 };
 use craft_keymap::{Mods, Platform};
@@ -59,7 +59,7 @@ struct Config {
     /// The host keeps the box in f32, as a text layer keeps its box, and gives it back with its centre as the pivot.
     f32_host: bool,
     centre_mark: bool,
-    round_handles: bool,
+    look: BoxLook,
     line: Option<LineLook>,
     /// Snap targets beside the guides at [`SNAP_XS`].
     targets: Vec<SnapTarget>,
@@ -118,7 +118,7 @@ fn defaults() -> Config {
         rulers: None,
         f32_host: false,
         centre_mark: false,
-        round_handles: false,
+        look: BoxLook::Standard,
         line: None,
         targets: Vec::new(),
         suspend: SnapSuspend::Control,
@@ -210,7 +210,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                     .inside_moves(config.inside_moves)
                     .reference_point(config.reference_point)
                     .centre_mark(config.centre_mark)
-                    .round_handles(config.round_handles)
+                    .look(config.look)
             };
             if let Some(mods) = config.mods {
                 control = control.mods(mods);
@@ -1639,13 +1639,60 @@ fn a_linked_corner_dragged_inward_along_one_axis_shrinks_both_sides() {
     // the box); production scaled by the larger axis share (0.6, the 40 % the app test asserted). The rule is left as it is.
 }
 
-/// Round handles draw the eight corner and side handles as circles, where the default draws squares.
+/// The document look draws the eight corner and side handles as circles, where the default draws squares.
 #[trial]
-fn round_handles_are_circles() {
-    let circles = |round: bool| {
-        let mut h = harness(BoxState::from_rect(RECT), |config| config.round_handles = round);
+fn document_look_handles_are_circles() {
+    let circles = |look: BoxLook| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.look = look);
         h.fixture.frame_shapes().iter().filter(|shape| matches!(shape, egui::Shape::Circle(_))).count()
     };
     // Each handle is a filled circle and its stroke.
-    assert_eq!(circles(true), circles(false) + 16, "the four corners and four sides are circles");
+    assert_eq!(circles(BoxLook::Document), circles(BoxLook::Standard) + 16, "the four corners and four sides are circles");
+}
+
+/// A path stroke's colour when it is one colour.
+fn solid(color: &egui::epaint::ColorMode) -> Option<egui::Color32> {
+    match color {
+        egui::epaint::ColorMode::Solid(color) => Some(*color),
+        _ => None,
+    }
+}
+
+/// The colours of every stroke the box paints.
+fn stroke_colors(shapes: &[Shape]) -> Vec<egui::Color32> {
+    let mut colors = Vec::new();
+    for shape in shapes {
+        match shape {
+            Shape::Path(path) => colors.extend(solid(&path.stroke.color)),
+            Shape::Circle(circle) => colors.push(circle.stroke.color),
+            Shape::Rect(rect) => colors.push(rect.stroke.color),
+            Shape::LineSegment { stroke, .. } => colors.push(stroke.color),
+            Shape::Vec(inner) => colors.extend(stroke_colors(inner)),
+            _ => {}
+        }
+    }
+    colors.into_iter().filter(|color| color.a() > 0).collect()
+}
+
+/// The document look (a slide editor's selection) rims its handles and draws its frame and rotate handle in a neutral
+/// colour: none of its strokes is the colour the standard look draws its frame in.
+#[trial]
+fn the_document_look_strokes_nothing_in_the_standard_frame_colour() {
+    let shapes = |look: BoxLook| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.look = look;
+            config.zone = RotateZone::Handle;
+            config.reference_point = false;
+        });
+        h.fixture.frame_shapes()
+    };
+    let opaque_frame = |shape: &Shape| match shape {
+        Shape::Path(path) if path.closed && path.points.len() == 4 => solid(&path.stroke.color).filter(|color| color.a() == 255),
+        _ => None,
+    };
+    let frame: Vec<egui::Color32> = shapes(BoxLook::Standard).iter().filter_map(opaque_frame).collect();
+    assert!(!frame.is_empty(), "the standard look paints its frame");
+    let document = stroke_colors(&shapes(BoxLook::Document));
+    assert!(!document.is_empty(), "the document look paints strokes");
+    assert!(document.iter().all(|color| !frame.contains(color)), "no document stroke is the standard frame's colour: {document:?} {frame:?}");
 }

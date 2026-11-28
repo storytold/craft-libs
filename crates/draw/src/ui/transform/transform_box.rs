@@ -134,6 +134,21 @@ pub enum RotateZone {
     Handle,
 }
 
+/// How a [`TransformBox`] draws its frame and handles. Every look has the same parts and takes the same presses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BoxLook {
+    /// An image editor's box: square handles rimmed in `overlay.handle_stroke`, the frame in `overlay.line` over its
+    /// halo, and the rotate handle of [`RotateZone::Handle`] a knob on a stem.
+    #[default]
+    Standard,
+    /// A slide or page editor's selection: round handles rimmed in `line.mark`, a thin frame in `line.mark` with no
+    /// halo, and the rotate handle a circular arrow on a thin stem.
+    Document,
+    /// [`BoxLook::Document`] for a frame whose text is being edited: the frame in dashes.
+    DocumentEditing,
+}
+
 impl RotateZone {
     /// The zone within `points` screen points of the box's sides.
     pub const fn border(points: f32) -> Self {
@@ -317,6 +332,8 @@ pub struct TransformBoxStyle {
     handle: HandleLook,
     line: StyleColor,
     halo: StyleColor,
+    /// The frame, the handle rims and the rotate handle of the document look.
+    neutral: StyleColor,
     /// The hit radius of a corner or side handle.
     handle_reach: f32,
     /// How far a side's band reaches outside the box.
@@ -489,9 +506,9 @@ pub struct TransformBox<'a> {
     /// Ellipse tool's. It takes no press: a press there is the inside's, or the tool's.
     #[prop]
     centre_mark: bool,
-    /// Whether the corner and side handles are circles (a rounded document editor's look) instead of squares.
+    /// How the frame, the handles and the rotate handle are drawn.
     #[prop]
-    round_handles: bool,
+    look: BoxLook,
     /// Draws the box as a live line's controls (the Line tool's live line as the whole selection). Only the two ends
     /// take a press and the keys, each as the box handle it points to ([`LineLook`]), so an end drag scales the box as
     /// that handle does; while it is dragged, the box shows as it scales. No other part is declared.
@@ -537,7 +554,7 @@ impl<'a> TransformBox<'a> {
             overflow: false,
             session_arrows: true,
             centre_mark: false,
-            round_handles: false,
+            look: BoxLook::Standard,
             line: None,
             reach: TransformReach::Box,
             color: None,
@@ -1129,9 +1146,9 @@ impl TransformBox<'_> {
         }
     }
 
-    /// The shape of a handle of `side` at `at`: a square, or a circle of that diameter with round handles.
+    /// The shape of a handle of `side` at `at`: a square, or a circle of that diameter in the document look.
     fn handle_shape(&self, at: Pos2, side: f32) -> PaintShape {
-        if self.round_handles {
+        if self.look != BoxLook::Standard {
             PaintShape::Circle(at, side / 2.0)
         } else {
             PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO)
@@ -1178,23 +1195,66 @@ impl TransformBox<'_> {
             None => cx.resolve(&look.fill),
         };
         draw.fill(&square, fill);
-        draw.stroke(&square, StrokeWidth::Thin, self.ink(look.stroke));
+        draw.stroke(&square, StrokeWidth::Thin, self.ink(self.rim(cx.style)));
+    }
+
+    /// The colour of a handle's rim in this look.
+    fn rim(&self, style: &TransformBoxStyle) -> StyleColor {
+        if self.look == BoxLook::Standard { style.handle.stroke } else { style.neutral }
+    }
+
+    /// The frame of the box whose corners are `corners` on the screen, as the look draws it.
+    fn paint_box_frame(&self, draw: &Draw<'_>, style: &TransformBoxStyle, corners: [Pos2; 4]) {
+        match self.look {
+            BoxLook::Standard => paint_frame(draw, style, self.ink(style.line), corners),
+            BoxLook::Document => draw.stroke(&PaintShape::Polygon(corners.to_vec()), StrokeWidth::Thin, self.ink(style.neutral)),
+            BoxLook::DocumentEditing => {
+                let closed: Vec<Pos2> = corners.iter().chain(&corners[..1]).copied().collect();
+                draw.dashed(&closed, draw.dashes(), StrokeWidth::Thin, self.ink(style.neutral));
+            }
+        }
     }
 
     /// The rotate handle of [`RotateZone::Handle`] on the box whose corners are `quad` on the screen: its stem from the
-    /// middle of side 0 over its halo, and the round knob at its end, filled as the handle's state shows.
+    /// middle of side 0 and the round knob at its end, filled as the handle's state shows. The standard look draws the
+    /// stem over its halo; the document look draws a thin stem and a circular arrow in the knob.
     fn paint_rotate_handle(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, quad: &[Pos2; 4]) {
         let style = cx.style;
         let (base, knob) = rotate_handle(quad, style.rotate_stem);
         let stem = PaintShape::Path(vec![base, knob]);
-        draw.stroke(&stem, StrokeWidth::Thick, style.halo);
-        draw.stroke(&stem, StrokeWidth::Medium, self.ink(style.line));
         let look = &style.handle;
-        let circle = PaintShape::Circle(knob, style.rotate_knob);
-        draw.fill(&circle, cx.resolve_part(ROTATE_HANDLE.at(0), &look.fill));
-        draw.stroke(&circle, StrokeWidth::Thin, self.ink(look.stroke));
+        let fill = cx.resolve_part(ROTATE_HANDLE.at(0), &look.fill);
+        if self.look == BoxLook::Standard {
+            draw.stroke(&stem, StrokeWidth::Thick, style.halo);
+            draw.stroke(&stem, StrokeWidth::Medium, self.ink(style.line));
+            let circle = PaintShape::Circle(knob, style.rotate_knob);
+            draw.fill(&circle, fill);
+            draw.stroke(&circle, StrokeWidth::Thin, self.ink(look.stroke));
+            return;
+        }
+        // The knob is a handle wide, so the arrow inside it reads; the stem stops at its edge.
+        let radius = look.side / 2.0;
+        let reach = (knob - base).length();
+        let foot = if reach > radius { base + (knob - base) * ((reach - radius) / reach) } else { base };
+        draw.stroke(&PaintShape::Path(vec![base, foot]), StrokeWidth::Thin, self.ink(style.neutral));
+        draw.fill(&PaintShape::Circle(knob, radius), fill);
+        let arc = radius * ROTATE_ARC_IN_KNOB;
+        let points = (0..=ROTATE_ARC_STEPS)
+            .map(|step| {
+                let angle = ROTATE_ARC_START + ROTATE_ARC_TURN * step as f32 / ROTATE_ARC_STEPS as f32;
+                knob + Vec2::angled(angle) * arc
+            })
+            .collect();
+        draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, self.ink(style.neutral));
     }
 }
+
+/// The circular arrow of the document look's rotate handle: an open arc, as a share of the knob's radius, from its
+/// start angle round the turn in radians, leaving a gap where the arrow's ends face each other.
+const ROTATE_ARC_IN_KNOB: f32 = 0.7;
+const ROTATE_ARC_START: f32 = -0.4;
+const ROTATE_ARC_TURN: f32 = 5.2;
+const ROTATE_ARC_STEPS: usize = 20;
 
 /// The rotate handle of the box whose corners are `quad` on the screen: the middle of side 0 (corners 0 to 1) and the
 /// knob's centre, `stem` out from it across the side, so the handle turns with the box.
@@ -1302,6 +1362,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         handle: cx.handle(),
         line: cx.color(overlay.line),
         halo: cx.color(overlay.halo),
+        neutral: cx.color(cx.tokens.color.line.mark),
         handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
         side_band: handle.md * SIDE_BAND_IN_HANDLES,
         hit: handle.md * HIT_IN_HANDLES,
@@ -1419,7 +1480,7 @@ impl Component for TransformBox<'_> {
         match self.line.filter(|_| !self.dragging) {
             Some(line) => self.paint_line(&draw, cx, &space.view, &line),
             None => {
-                paint_frame(&draw, style, self.ink(style.line), screen.quad.map(pos));
+                self.paint_box_frame(&draw, style, screen.quad.map(pos));
                 if self.rotate_zone == RotateZone::Handle && self.rules.allows(BoxPart::Outside) {
                     self.paint_rotate_handle(&draw, cx, &screen.quad.map(pos));
                 }
