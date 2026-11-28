@@ -213,7 +213,9 @@ fn symbol_name(c: char) -> Option<&'static str> {
         if c.is_ascii() {
             return None;
         }
-        table_symbols().find(|(_, s)| *s == c).map(|(n, _)| *n).filter(|n| !NOT_FROM_TABLE.contains(n))
+        // Only a command that reads back as the same character: `\mid` is ASCII `|` here, so `∣`
+        // stays a character rather than turning into `|` on the next save.
+        table_symbols().find(|(_, s)| *s == c).map(|(n, _)| *n).filter(|n| !NOT_FROM_TABLE.contains(n) && math_symbol(n) == Some(c))
     })
 }
 
@@ -299,6 +301,31 @@ fn accent_base(chars: &[char], parens: &[Option<usize>], brackets: &[Option<usiz
         c if c.is_whitespace() || c.is_control() || accent_command(c).is_some() || matches!(c, '^' | '_' | '/' | '√' | ')' | '〗' | '&') => None,
         _ => Some((i, i + 1, i + 1)),
     }
+}
+
+/// An accent's argument as the base its mark follows: a single character the mark can sit on as
+/// it is, anything else grouped. The group is `(…)` unless the argument's own parentheses don't
+/// pair up (`a)`), which would close it early; then `〖…〗`.
+fn accent_group(arg: &str) -> String {
+    let mut chars = arg.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && accent_base(&[c], &[None], &[None], 0).is_some()
+    {
+        return arg.to_string();
+    }
+    let balanced = |l: char, r: char| {
+        let mut depth = 0usize;
+        arg.chars().all(|c| {
+            if c == l {
+                depth += 1;
+            } else if c == r {
+                let Some(d) = depth.checked_sub(1) else { return false };
+                depth = d;
+            }
+            true
+        }) && depth == 0
+    };
+    if balanced('(', ')') || !balanced('〖', '〗') { format!("({arg})") } else { format!("〖{arg}〗") }
 }
 
 /// For every `l` in `chars`, the index of the `r` that closes it, found in one stack pass.
@@ -705,12 +732,7 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                         // Not `wrap_part`, which leaves a number bare: the mark would then
                         // follow only its last digit.
                         let arg = math_arg(t, pos, depth);
-                        let arg = arg.trim();
-                        if arg.chars().count() == 1 {
-                            o.push_str(arg);
-                        } else {
-                            o.push_str(&format!("({arg})"));
-                        }
+                        o.push_str(&accent_group(arg.trim()));
                         o.push(mark);
                     }
                     "pmod" => {

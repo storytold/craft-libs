@@ -740,6 +740,10 @@ fn standard_math_symbols_survive_an_open_and_save() {
         assert_eq!(exported_math(&first), src, "{src} → {linear}");
         assert_eq!(exported_math(&second), src, "{src}, saved twice");
     }
+    // `∣` (U+2223) stays itself: `\mid` would read back as ASCII `|`.
+    let (first, second) = equation_saves("a ∣ b");
+    assert_eq!(exported_math(&first), exported_math(&second), "a ∣ b, saved twice");
+    assert!(!exported_math(&first).contains(r"\mid"), "{}", exported_math(&first));
     // A norm is ‖ and keeps its one backslash, however often the file is saved.
     assert_eq!(craft_math::latex_text::latex_to_linear(r"A \| B"), "A ‖ B");
     let (first, second) = equation_saves("A ‖ B");
@@ -772,6 +776,10 @@ fn math_accents_export_as_commands_over_their_whole_argument() {
         r"\tilde{\hat{x}}",
         r"\hat{12}",
         r"\vec{10}+\bar{3}",
+        // A character the mark can't follow, and an argument whose parenthesis doesn't pair.
+        r"\hat{/}",
+        r"\hat{a)}",
+        r"\tilde{(b}",
     ] {
         let linear = craft_math::latex_text::latex_to_linear(src);
         let (first, second) = equation_saves(&linear);
