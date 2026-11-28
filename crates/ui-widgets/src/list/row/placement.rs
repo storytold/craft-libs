@@ -1,15 +1,12 @@
 //! Where a row's parts lie: its sizes, bands and the placement of label, cells and trailing items.
 
 use super::ListRow;
-use super::show::named;
 use super::style::{ListRowStyle, ThumbRows};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
 use crate::buttons::Link;
-use crate::contract::{ColumnAlign, PartsCx, RowHeight, WordSetCx as _};
+use crate::contract::{ColumnAlign, RowHeight};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
-use crate::list::toggle::ToggleState;
-use crate::list::words::ListWords;
 use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::{EnvView, Label};
 use crate::style::{StyleCx, TextLook};
