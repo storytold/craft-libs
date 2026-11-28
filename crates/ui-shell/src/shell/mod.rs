@@ -45,7 +45,7 @@ pub use start::{
     FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, StartAction, StartLayout, StartLink, StartLinkTarget, StartOutput,
     StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen,
 };
-pub use viewport_window::{ViewportWindow, ViewportWindowOutput};
+pub use viewport_window::{ViewportWindow, ViewportWindowKind, ViewportWindowOutput};
 
 // Caption buttons: the four families' button, its slot layout and the icon-theme glyphs.
 pub(crate) mod caption_button;
