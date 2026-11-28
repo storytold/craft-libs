@@ -407,6 +407,34 @@ fn an_onto_drop_reaches_an_item_panned_in_from_above_the_origin() {
     assert_eq!(got, [DropAt::Onto(1)], "the drop lands onto the item where it shows");
 }
 
+/// A widget beside a panned board takes its click: the board's layer covers only where the board shows, not the place
+/// the pan moved its content to.
+#[trial]
+fn a_widget_beside_a_panned_board_takes_its_click() {
+    let clicked = Cell::new(false);
+    let beside = Shown::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
+            let board = Board::new(three_items()).transformed(CanvasTransform::new(1.0, Vec2::new(300.0, 0.0)));
+            let _ = board.id_salt("board").show_items(ui, &Count(3), &mut |_, _| Row::new());
+        });
+        // Where the pan moves the board's content to, right of the board.
+        in_region(ui, Rect::from_min_size(Pos2::new(320.0, 10.0), Vec2::new(150.0, 40.0)), |ui| {
+            let response = ui.button("Beside");
+            beside.note(0, response.rect);
+            clicked.set(clicked.get() | response.clicked());
+        });
+    };
+    frames.idle(3, &mut show);
+    let at = beside.rect(0).center();
+    frames.frame(vec![moved(at)], &mut show);
+    frames.frame(vec![press(at)], &mut show);
+    frames.frame(vec![release(at)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(clicked.get(), "the button beside the board took the click");
+}
+
 /// What the `Move` events of a run were: begins, updates, commits with their offset, and cancels.
 #[derive(Debug, Default, PartialEq)]
 struct Moves {
