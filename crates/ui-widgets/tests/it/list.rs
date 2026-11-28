@@ -2329,6 +2329,42 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }
 
+/// A toggle cell its host keys carries that whole key in the collection's toggle column, in place of the
+/// `<row key>.<part>` its row derives, and an access click on the keyed node flips the cell.
+#[trial]
+fn a_keyed_toggle_cell_is_the_collections_node_for_the_cell() {
+    use craft_behavior::ColumnKey;
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::{ToggleCell, ToggleState};
+    use craft_ui::testing::focus::AccessActionKind;
+    const SHOW: ColumnKey = ColumnKey::new("show");
+    let toggled: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let seen = Rc::clone(&toggled);
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let columns = vec![ColumnSpec::toggle(SHOW, "Show", ToggleColumn::default())];
+        let out = List::new("Columns").columns(columns).show_items(ui, &source, &mut |key, icx| {
+            let cell = ToggleCell::check(SHOW, ToggleState::Off, "{row}").key(format!("columns.{}", NAMES[*key]));
+            ListRow::new(NAMES[*key]).automation_key(format!("row.{key}")).cells(icx.cells()).toggle(cell)
+        });
+        for event in &out.events {
+            if let CollectionEvent::Toggle(edit) = event
+                && let Some(toggle) = edit.value()
+            {
+                seen.borrow_mut().push(toggle.key);
+            }
+        }
+    });
+    fixture.room(Vec2::new(400.0, 200.0)).settle();
+    let keyed = fixture.tree().find_key(&format!("columns.{}", NAMES[1]));
+    let [node] = keyed.as_slice() else { panic!("the cell's key names one node, not {}", keyed.len()) };
+    assert!(fixture.tree().find_key("row.1.show").is_empty(), "the host's key replaces the one the row derives");
+    let cell = fixture.target(*node).expect("the cell is on screen");
+    fixture.access(AccessActionKind::Click, &cell).settle();
+    assert!(toggled.borrow().contains(&1), "an access click on the keyed cell flips that row's cell: {:?}", toggled.borrow());
+}
+
 #[trial]
 fn a_row_keys_the_thumbnail_and_trailing_item_each_key_follows() {
     use craft_ui::contract::Show as _;

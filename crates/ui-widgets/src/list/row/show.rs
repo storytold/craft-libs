@@ -542,6 +542,9 @@ impl Component for ListRow<'_> {
             let node = access.node(TOGGLE.at(at as u64), role);
             node.name = Name::Text(named(toggle.name_pattern(&words), label));
             node.under(TOGGLE_CELL.at(at as u64));
+            if let Some(key) = &toggle.key {
+                node.full_key(key.clone());
+            }
         }
         for text in &self.texts {
             let Some(position) = self.cells.iter().position(|(column, _)| *column == text.column) else { continue };

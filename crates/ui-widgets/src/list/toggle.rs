@@ -88,6 +88,8 @@ pub struct ToggleCell {
     pub check_box: bool,
     /// A press on the row's own area shows on the cell: the row's click acts on what the cell shows.
     pub row_press: bool,
+    /// The cell's whole key, which [`key`](Self::key) sets.
+    pub(super) key: Option<std::sync::Arc<str>>,
 }
 
 impl ToggleCell {
@@ -105,7 +107,15 @@ impl ToggleCell {
             empty_off: false,
             check_box: false,
             row_press: false,
+            key: None,
         }
+    }
+
+    /// Keys the cell's node with `key` as it is, in place of the `<row key>.<column part>` its row gives it.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// An eye cell, named "Visibility {row}" unless [`name`](Self::name) says otherwise.
