@@ -50,8 +50,11 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
+        // A body given both axes that does not scroll takes its room whatever its content takes (`measure_open_room`):
+        // a change in what its content took leaves the container's size as it was, so it does not run the pass again.
+        let body_fixed = self.given == (true, true) && scroll_of(&self.props).is_none();
         [
-            ("body", self.body_size),
+            ("body", self.body_size.filter(|_| !body_fixed)),
             ("header", self.header_size),
             ("footer", self.footer_size),
             ("end", self.end_size),
