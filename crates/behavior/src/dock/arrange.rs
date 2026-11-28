@@ -34,7 +34,8 @@ pub enum Arrangement {
     /// Floating windows stepped from the top left ([`cascade_rects`](crate::placement::cascade_rects)).
     Cascade,
     /// Every document in an even grid of cells filled column by column, floating windows docked
-    /// first; while every document floats, the windows stay floating, one per cell.
+    /// first; while nothing is docked and two or more floating windows each hold one document,
+    /// the windows stay floating, one per cell.
     Tile,
     /// The active document into a floating window.
     FloatInWindow,

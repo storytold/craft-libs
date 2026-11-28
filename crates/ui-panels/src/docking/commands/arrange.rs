@@ -44,8 +44,8 @@ pub enum ArrangeCommands {
     /// Floating windows stepped from the top left.
     #[command(label = "Cascade")]
     Cascade,
-    /// Every document in an even grid of split panes, filled column by column, floating windows docked first; while every
-    /// document floats, the windows stay floating, one per cell.
+    /// Every document in an even grid of split panes, filled column by column, floating windows docked first; while nothing
+    /// is docked and two or more floating windows each hold one document, the windows stay floating, one per cell.
     #[command(label = "Tile")]
     Tile,
     /// The active document into a floating window.
