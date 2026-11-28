@@ -592,11 +592,11 @@ fn hyphenation_locales(lang: ProofLang) -> Vec<String> {
 pub(crate) fn hyphenation(lang: ProofLang) -> Option<Arc<Patterns>> {
     let changes = {
         let s = read();
-        if s.dir.is_none() && embedded(&hyphenation_locales(lang), |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()).is_empty() {
-            return None;
-        }
         if let Some(p) = s.hyphenation.get(&lang) {
             return p.clone();
+        }
+        if s.dir.is_none() && embedded(&hyphenation_locales(lang), |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()).is_empty() {
+            return None;
         }
         s.changes
     };

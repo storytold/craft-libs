@@ -227,12 +227,14 @@ fn hyphenating_a_long_word_is_linear() {
     // the pattern alphabet, one outside it (the syllable heuristic).
     let pattern = |k: usize| "hyphenation".repeat(k);
     let heuristic = |k: usize| "smørrebrød".repeat(k);
-    assert_eq!(word_breaks(&heuristic(2)).1, Source::Heuristic);
     // Each timing repeats the call so the shorter one is milliseconds, well above timer noise.
-    let ratios: Vec<(String, f64)> = [(pattern as fn(usize) -> String, 20), (heuristic, 40)]
+    let ratios: Vec<(String, f64)> = [(pattern as fn(usize) -> String, 40, 20, Source::Patterns), (heuristic, 400, 40, Source::Heuristic)]
         .into_iter()
-        .map(|(word, repeat)| {
-            let (small, big) = (word(400), word(8 * 400));
+        .map(|(word, copies, repeat, expected_source)| {
+            let (small, big) = (word(copies), word(8 * copies));
+            for input in [&small, &big] {
+                assert_eq!(word_breaks(input).1, expected_source, "break source for an input of {} bytes", input.len());
+            }
             let time = |w: &str| (0..repeat).for_each(|_| drop(points_for_run(w, &Limits::default(), ProofLang::En, false)));
             let (t1, t8, ratio) = cost_ratio(8, || time(&small), || time(&big));
             let what = format!("{}…: t(n) {t1:.4} s, t(8n) {t8:.4} s, ratio {ratio:.1}", word(1).chars().take(10).collect::<String>());
