@@ -606,6 +606,19 @@ fn link_plain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A plain link in the muted text shade (`Link::shade`), as a status bar's language readout opens its setting.
+#[story(Link, covers = [], title = "Muted shade")]
+fn link_muted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(LinkLook::Plain);
+        },
+        |ui| Link::new("English (United States)").shade(crate::display::Shade::Muted).show(ui),
+    )
+    .into()
+}
+
 /// A command button showing its command's chord after the label.
 #[story(Button<'static>, covers = [], drive = Drive::Never, group = "Variants", title = "Chord")]
 fn button_chord(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

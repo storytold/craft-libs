@@ -282,13 +282,25 @@ fn number_field_inline_focused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 /// of a point.
 #[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Measured precision")]
 fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    precision_fields(ui, data, NumberPrecision::Measured, "Measured precision")
+}
+
+/// Fields at the hundredths precision ([`NumberPrecision::Hundredths`]): a percentage reads whole, a length to a
+/// hundredth of a point.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Hundredths precision")]
+fn number_field_hundredths(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    precision_fields(ui, data, NumberPrecision::Hundredths, "Hundredths precision")
+}
+
+/// A percent and a length field at `precision`.
+fn precision_fields(ui: &mut Ui, data: &mut StoryData, precision: NumberPrecision, title: &'static str) -> StoryOutput {
     let out = with_env(
         ui,
         |overrides| {
-            overrides.values.set(NumberPrecision::Measured);
+            overrides.values.set(precision);
         },
         |ui| {
-            FieldGroup::new("Measured precision")
+            FieldGroup::new(title)
                 .show(ui, |ui, _| {
                     let first = row("Percent").show(ui, |ui, _| {
                         NumberField::new("Opacity", data.bind("opacity", Some(60.0))).range(RANGE).unit_kind(UnitKind::Percent).show(ui).edit
