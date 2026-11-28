@@ -13,7 +13,7 @@ use crate::comments::{CommentAnchor, CommentMessage, CommentThread, ReviewStatus
 
 const NOW: i64 = 90_000;
 
-/// The replies form's buttons and single-line empty notice.
+/// The replies form: every card's reply box, Resolve or Reopen and Delete, and the single-line empty notice.
 #[story(CommentsPanel<'static>, covers = [], drive = Drive::Never)]
 fn comments_panel_replies_form(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut threads = threads();
@@ -181,6 +181,18 @@ fn comment_row_reviewer_statuses(ui: &mut Ui, _: &mut StoryData) -> StoryOutput 
     let mut thread = thread(2, 1, "Use the brand colour here.", 0);
     thread.statuses = reviewed();
     show_as_only_item(ui, CommentRow::card(&thread, "Ana: Use the brand colour here.".into()).state(false, true, NOW).drafts(None, "")).into()
+}
+
+/// The replies form's card: a resolved thread with a reply, then its reply box, Reopen and Delete.
+#[story(CommentRow<'static>, covers = [], drive = Drive::Never)]
+fn comment_row_inline_resolved_with_reply(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut thread = thread(1, 1, "The margin is too narrow on this page.", 1);
+    thread.resolved = true;
+    let row = CommentRow::card(&thread, "Ana: The margin is too narrow on this page.".into())
+        .state(false, true, NOW)
+        .actions(CardActions::Inline)
+        .drafts(None, "");
+    show_as_only_item(ui, row).into()
 }
 
 #[story(CommentRow<'static>, covers = [], drive = Drive::Never)]
