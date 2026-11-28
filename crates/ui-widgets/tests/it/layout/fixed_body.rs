@@ -1,8 +1,9 @@
 //! A body given both axes takes its room whatever its content takes: when what its content takes changes (a canvas
-//! whose overlay grows a line under the pointer), the frame runs once and the body keeps its rect.
+//! whose overlay grows a line under the pointer), the frame runs once and the body keeps its rect. A body that fills a
+//! share of a scrolling view takes at least its content, so a change in its content still moves what follows it.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, Vec2};
@@ -41,6 +42,36 @@ fn a_change_in_the_content_of_a_body_given_its_room_runs_the_frame_once() {
             (now.min - before.min).length() <= SNAP && (now.size() - before.size()).length() <= SNAP,
             "step {step}: the body keeps {before:?}, not {now:?}"
         );
+        fixture.idle(2);
+    }
+}
+
+#[trial]
+fn a_change_in_the_content_of_a_share_of_a_scrolling_view_moves_what_follows_it() {
+    let height = Rc::new(Cell::new(10.0_f32));
+    let shown = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let (asked, out) = (Rc::clone(&height), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let body = Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| {
+                ui.add_space(asked.get());
+            });
+            let after = Button::new("After").show(ui);
+            if !ui.is_sizing_pass() {
+                out.set([body.output.rect, after.rect]);
+            }
+        });
+    });
+    fixture.room(Vec2::new(200.0, 200.0)).settle();
+    fixture.idle(3);
+    for (step, next) in [400.0, 10.0, 400.0].into_iter().enumerate() {
+        height.set(next);
+        fixture.idle(1);
+        let [body, after] = shown.get();
+        if next > 200.0 {
+            assert!(body.height() >= next - SNAP, "step {step}: the body takes its content of {next}, not {body:?}");
+        }
+        assert!(after.top() >= body.bottom() - SNAP, "step {step}: the button follows the body {body:?}, not {after:?}");
         fixture.idle(2);
     }
 }
