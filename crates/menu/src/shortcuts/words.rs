@@ -262,7 +262,16 @@ pub(crate) struct Say {
 impl Say {
     /// The words of `ui`'s scope, the app's `Host` and the scope's direction.
     pub(crate) fn of(ui: &egui::Ui) -> Say {
-        let env = Env::of(ui);
+        Say::of_env(&Env::of(ui))
+    }
+
+    /// The words of the running viewport's root scope, for a hosted dialog's automation calls, which come with no
+    /// `Ui`.
+    pub(crate) fn of_ctx(ctx: &egui::Context) -> Say {
+        Say::of_env(&Env::of_root(ctx))
+    }
+
+    fn of_env(env: &Env) -> Say {
         let view = env.view();
         Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
     }

@@ -744,6 +744,45 @@ fn an_editor_that_does_not_return_focus_leaves_its_opener_alone() {
     }
 }
 
+/// A canvas editor at a rect with no width (a text box at a point, before its first character) is still an editor:
+/// it has its node, takes the focus, types, and draws its caret where it is not clipped away.
+#[trial]
+fn a_canvas_editor_at_a_zero_width_rect_keeps_its_node_focus_and_caret() {
+    const EDITOR: craft_behavior::DocKey = craft_behavior::DocKey::new("trial.point-editor");
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::access::{focused_key, name};
+
+    let host = Rc::new(RefCell::new(Host::default()));
+    let shown_host = Rc::clone(&host);
+    let mut selection = TextSelection::caret_at(0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown_host.borrow_mut();
+        let room = ui.available_rect_before_wrap();
+        // Document (0, 0) at the room's top left, at 100 %: the box's point, where the caret stands at the text's start.
+        let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            let point = Rect::from_min_size(body.rect.min, vec2(0.0, 20.0));
+            drop(TextEditor::new("Text", &mut *host, Bind::bound(&mut selection)).doc_key(EDITOR).show_at(ui, point));
+        });
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    assert!(fixture.by_label("Text").is_some(), "the editor has its node");
+    request(fixture.ctx(), FocusTarget::Doc(EDITOR));
+    fixture.settle();
+    assert_eq!(name(fixture.tree(), focused_key(fixture.tree())), Some("Text"), "the editor takes the focus");
+    fixture.type_text("a").settle();
+    assert_eq!(host.borrow().text, "a", "the focused editor types");
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    let shapes = fixture.frame_clipped_shapes();
+    let caret = shapes.iter().any(|(clip, shape)| match shape {
+        egui::Shape::Path(path) => {
+            path.points.len() == 2 && path.points[0].x == path.points[1].x && path.points.iter().all(|&p| clip.expand(0.5).contains(p))
+        }
+        _ => false,
+    });
+    assert!(caret, "the caret is drawn inside its clip");
+}
+
 /// The screen point of document x `x` on the trial host's line: one char per document unit at 100 %.
 fn at_char(session: &Session, x: f32) -> egui::Pos2 {
     let origin = session.fixture.by_label("Document").map_or(pos2(0.0, 0.0), |canvas| canvas.rect.min);

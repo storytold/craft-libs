@@ -261,6 +261,20 @@ fn automation_answers_a_recovery_prompt_with_discard() {
     );
 }
 
+/// A prompt given an automation key is listed under it while open and keeps its answer under it, so automation finds
+/// the question and the app tells which command asked it.
+#[trial]
+fn a_keyed_prompt_is_listed_and_answered_under_its_key() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(StandardPrompt::new(PromptKind::TrashVectorMask).automation_key("trashVectorMask"));
+    let listed = host.open_dialogs().into_iter().find(|open| open.id == id).and_then(|open| open.key);
+    assert_eq!(listed.as_deref(), Some("trashVectorMask"), "the open prompt is listed under its key");
+    assert!(host.confirm_by_id(&ctx, id));
+    let (_, key) = host.take_keyed::<StandardPrompt>().expect("the prompt answered");
+    assert_eq!(key.as_deref(), Some("trashVectorMask"), "the answer is kept under the prompt's key");
+}
+
 /// A job window that answered Cancel shows again when the app draws it for the next job.
 #[trial]
 fn a_job_window_shows_again_for_the_next_job_after_cancel() {

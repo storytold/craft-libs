@@ -498,6 +498,12 @@ impl TypeFacts {
     fn holds_cells(&self) -> bool {
         [Role::GRID, Role::TABLE, Role::TREE].contains(&self.role)
     }
+
+    /// Whether the component is one text editor, whose caret shows at a rect with one side of zero (a text box at a
+    /// point). An editor of cells edits inside cells that need room.
+    fn caret(&self) -> bool {
+        matches!(self.input, Input::Editor) && !self.holds_cells()
+    }
 }
 
 /// A component and its shape's hooks, with the component type erased, as steps 1 to 5, the measuring runs and step 17
@@ -1853,8 +1859,8 @@ fn measure_step(
     // A component shown at a rect fills it: the rect is its size, and a leaf that measures nothing (a content
     // painter) still shows there.
     let inert = match at {
-        ShowAt::Rect(rect) => !steps::guard(size, ShapeKind::Body) || !steps::guard(rect.size(), shape),
-        ShowAt::Flow => !steps::guard(size, shape),
+        ShowAt::Rect(rect) => !steps::guard(size, ShapeKind::Body, facts.caret()) || !steps::guard(rect.size(), shape, facts.caret()),
+        ShowAt::Flow => !steps::guard(size, shape, facts.caret()),
     };
     if inert && size != Vec2::ZERO {
         let now = crate::runtime::frame::clock(ctx);

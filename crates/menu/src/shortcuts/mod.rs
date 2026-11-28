@@ -104,6 +104,7 @@ macro_rules! fill {
 }
 
 mod codec;
+mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
 mod pages;
@@ -119,6 +120,7 @@ pub(crate) mod view;
 mod words;
 
 pub use codec::ChordCodec;
+pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use state::DialogState;
@@ -278,7 +280,7 @@ pub enum Layout {
 }
 
 /// A rule an app adds for which bindings a command may get; `Err` carries the message shown.
-pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String>>;
+pub type Accept = Box<dyn Fn(&CommandDef, &Binding) -> Result<(), String> + Send + Sync>;
 
 /// How the dialog looks and behaves. [`Options::default`] gives the defaults noted on each field;
 /// set fields on it, or with [`Options::with`].
@@ -460,10 +462,14 @@ impl<'a> ShortcutsDialog<'a> {
     /// handling. Replacing a shortcut with an equivalent trigger leaves it alone. A replacement that changes
     /// the shortcut can be undone in one step. `Err` says why the field was refused.
     pub fn set_json_field(self, ui: &Ui, state: &mut DialogState, field: &str, value: &serde_json::Value) -> Result<(), String> {
+        self.set_field_in(&Say::of(ui), state, field, value)
+    }
+
+    fn set_field_in(self, say: &Say, state: &mut DialogState, field: &str, value: &serde_json::Value) -> Result<(), String> {
         use craft_ui::dialog::FieldRefusal;
         let rejects = || FieldRefusal::Rejects(value).message(field);
         let inactive = || FieldRefusal::Inactive.message(field);
-        self.with_env(&Say::of(ui), |env| -> Result<(), String> {
+        self.with_env(say, |env| -> Result<(), String> {
             state.begin(env);
             match field {
                 "search" => state.set_query(value.as_str().ok_or_else(rejects)?.to_owned()),
@@ -562,7 +568,11 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// OK, for hosts that draw their own button.
     pub fn ok(self, ui: &Ui, state: &mut DialogState) {
-        self.with_env(&Say::of(ui), |env| {
+        self.ok_in(&Say::of(ui), state);
+    }
+
+    fn ok_in(self, say: &Say, state: &mut DialogState) {
+        self.with_env(say, |env| {
             state.begin(env);
             state.ok(env);
         });
@@ -580,7 +590,11 @@ impl<'a> ShortcutsDialog<'a> {
     /// a new set, which is loaded; without, its overrides replace the keymap's as one undo step.
     /// Returns the set's name.
     pub fn import_json(self, ui: &Ui, state: &mut DialogState, text: &str) -> Result<String, ProfileError> {
-        self.with_env(&Say::of(ui), |env| {
+        self.import_json_in(&Say::of(ui), state, text)
+    }
+
+    fn import_json_in(self, say: &Say, state: &mut DialogState, text: &str) -> Result<String, ProfileError> {
+        self.with_env(say, |env| {
             state.begin(env);
             state.import_json(env, text)
         })
