@@ -129,6 +129,10 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The grid takes its full content height and owns no scroll: for a picker shown in a body that scrolls.
     #[prop]
     natural_height: bool,
+    /// The grid shows at most this many rows and scrolls the rest itself, inside a body that scrolls too: for a long
+    /// picker in a menu or popover, whose search field stays in view above the rows.
+    #[prop]
+    max_rows: Option<u16>,
 }
 
 /// Whether the icon picker draws its search field.
@@ -193,14 +197,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             empty: None,
             search: IconPickerSearch::default(),
             natural_height: false,
+            max_rows: None,
         }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height } = self;
-        let shown =
-            Stack::new().show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height)));
+        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows } = self;
+        let shown = Stack::new()
+            .show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height, max_rows)));
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
     }
 
@@ -212,7 +217,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height): (IconPickerGroups, Option<&Label>, IconPickerSearch, bool),
+        (group_display, empty, search, natural_height, max_rows): (IconPickerGroups, Option<&Label>, IconPickerSearch, bool, Option<u16>),
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
@@ -284,7 +289,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         let selection =
             held.as_ref().and_then(|held| items.iter().position(|item| item.key == *held)).map_or_else(Selection::default, Selection::single);
         let source = Cells { items };
-        let grid = TileGrid::<usize>::new(label.clone())
+        let mut grid = TileGrid::<usize>::new(label.clone());
+        if let Some(rows) = max_rows {
+            grid = grid.max_rows(rows);
+        }
+        let grid = grid
             .id(grid_id)
             .select(SelectMode::Single)
             .activate(ActivateOn::Click)

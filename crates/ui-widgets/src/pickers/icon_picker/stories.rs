@@ -52,6 +52,29 @@ fn icon_picker_in_a_popover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::from(shown.output).readout(readout)
 }
 
+/// A long library in a popover with its rows capped: the grid scrolls its own rows under the search field.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_capped_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shapes = ["move", "marquee_rect", "brush", "eraser", "pencil"];
+    let groups: Vec<IconPickerGroup<u8>> = ["Selection", "Drawing", "Retouch", "Type"]
+        .iter()
+        .enumerate()
+        .map(|(group, name)| {
+            let items = (0..24u8).map(|at| {
+                let key = group as u8 * 24 + at;
+                IconPickerItem::new(key, format!("{name} {}", at + 1)).icon(IconId::new(shapes[usize::from(at) % shapes.len()]))
+            });
+            IconPickerGroup::new(*name, items.collect())
+        })
+        .collect();
+    let opener = Button::new("Choose an icon").show(ui);
+    let (open, open_at) = data.value_at("open", false);
+    let shown = Popover::new("Icons", open_at.bind(open)).opened_by(&opener).show(ui, |ui, _| {
+        IconPicker::new("Library", Bind::bound(&mut None), &groups).max_rows(6).show(ui);
+    });
+    shown.output.into()
+}
+
 #[story(IconPicker<'static, u8>, covers = [Default], drive = Drive::Never)]
 fn icon_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     IconPicker::new("Tool", data.bind("tool", Some(3u8)), &groups()).show(ui).into()
