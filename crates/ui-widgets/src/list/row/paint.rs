@@ -116,7 +116,7 @@ impl ListRow<'_> {
 
     pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor) {
         let style = cx.style;
-        let frame = style.thumb_frame_width;
+        let frame = style.sizes.thumb_frame;
         let outset = style.sizes.tight;
         let arm = style.sizes.gap;
         let rects: Vec<Rect> = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).collect();
