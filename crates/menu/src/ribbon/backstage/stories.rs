@@ -1,6 +1,6 @@
 //! Stories of the File view.
 
-use super::{BackstageEntry, BackstageEvent, BackstageView};
+use super::{BackLook, BackstageEntry, BackstageEvent, BackstageView};
 use craft_behavior::IconId;
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::display::Text;
@@ -11,22 +11,28 @@ use egui::Ui;
 
 #[story(BackstageView<'static, u32>, covers = [Default], drive = Drive::Never)]
 fn backstage(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    show(ui, data, true, false)
+    show(ui, data, true, false, BackLook::Labelled)
 }
 
 #[story(BackstageView<'static, u32>, covers = [], drive = Drive::Never)]
 fn backstage_no_document(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    show(ui, data, false, false)
+    show(ui, data, false, false, BackLook::Labelled)
 }
 
 #[story(BackstageView<'static, u32>, covers = [], drive = Drive::Custom(focus_home))]
 fn backstage_focused_entry(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    show(ui, data, true, false)
+    show(ui, data, true, false, BackLook::Labelled)
 }
 
 #[story(BackstageView<'static, u32>, covers = [], drive = Drive::Never)]
 fn backstage_long_labels(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    show(ui, data, true, true)
+    show(ui, data, true, true, BackLook::Labelled)
+}
+
+/// `BackLook::Glyph`: the Back control is the back glyph alone.
+#[story(BackstageView<'static, u32>, covers = [], drive = Drive::Never)]
+fn backstage_back_glyph(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show(ui, data, true, false, BackLook::Glyph)
 }
 
 const HOME: u32 = 0;
@@ -44,7 +50,7 @@ fn focus_home(fixture: &mut Fixture) {
     }
 }
 
-fn show(ui: &mut Ui, data: &mut StoryData, document: bool, long: bool) -> StoryOutput {
+fn show(ui: &mut Ui, data: &mut StoryData, document: bool, long: bool, back_look: BackLook) -> StoryOutput {
     let room = stage(ui);
     let shown = data.value("shown", HOME);
     let top = [
@@ -64,7 +70,7 @@ fn show(ui: &mut Ui, data: &mut StoryData, document: bool, long: bool) -> StoryO
     Stack::new()
         .fill()
         .show_at(ui, room, |ui, cx| {
-            let mut view = BackstageView::new(*shown).back(document).group(&top).bottom(&bottom);
+            let mut view = BackstageView::new(*shown).back(document).back_look(back_look).group(&top).bottom(&bottom);
             if document {
                 view = view.group(&file);
             }

@@ -2,7 +2,7 @@
 //! middle click does.
 
 use craft_ui::buttons::Link;
-use craft_ui::contract::{Props as _, Role, Show as _};
+use craft_ui::contract::{Role, Show as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::testing::focus::{egui_focused, key_release};
 use craft_ui::testing::layout::in_region;
