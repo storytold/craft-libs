@@ -1147,6 +1147,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 icx.tip(move |ui| tip(ui, &key));
             }
             let mut tile = Tile::new(row.label.clone());
+            if let Some(key) = &row.automation_key {
+                tile = tile.automation_key(key.clone());
+            }
             if let Some(detail) = &row.caption {
                 tile = tile.detail(detail.clone());
             }

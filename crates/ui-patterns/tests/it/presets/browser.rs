@@ -531,6 +531,28 @@ fn a_press_on_a_mark_reports_it_and_picks_nothing() {
     assert!(!events.borrow().iter().any(|event| matches!(event, PresetEvent::Mark { .. })));
 }
 
+/// A keyed row keeps its key in the grid view as in the list view: one node under it, at its own tile.
+#[trial]
+fn a_keyed_row_keys_its_tile_in_either_view() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0).automation_key("presets.alpha"), PresetRow::item(2, "Beta", 0)]),
+        );
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(view).show(ui);
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let tree = fixture.tree();
+        let nodes = tree.find_key("presets.alpha");
+        assert_eq!(nodes.len(), 1, "{view:?}: the row's key names one node");
+        let (keyed, alpha, beta) = (tree.bounds_of(nodes[0]), fixture.by_label("Alpha"), fixture.by_label("Beta"));
+        let (keyed, alpha, beta) = (keyed.expect("the keyed node has bounds"), alpha.expect("Alpha").rect, beta.expect("Beta").rect);
+        assert!(keyed.contains(alpha.center()) && !keyed.contains(beta.center()), "{view:?}: the key is on Alpha's tile, not Beta's");
+    }
+}
+
 /// The toolbar's search field takes the host's whole key.
 #[trial]
 fn the_search_field_takes_the_hosts_key() {
