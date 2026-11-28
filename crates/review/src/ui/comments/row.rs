@@ -40,7 +40,8 @@ pub(crate) struct CommentRowStyle {
     /// The author's face on an inline card, and its initials.
     face: StyleColor,
     face_ink: StyleColor,
-    /// The corners of an inline card's surface.
+    /// The soft fill and corners of an inline card's surface.
+    tile: StyleColor,
     corners: CornerRadius,
     /// The line that joins a card's avatars.
     thread_line: StyleColor,
@@ -929,6 +930,7 @@ impl Component for CommentRow<'_> {
             avatar_ink: cx.color(color.text.normal),
             face: cx.color(color.accent.strong),
             face_ink: cx.color(color.text.on_strong),
+            tile: cx.color(color.surface.control),
             corners: UiTokens::corner(cx.tokens.shape.radius.surface),
             thread_line: cx.color(color.line.divider),
             kind_icon: cx.tokens.size.icon.sm,
@@ -995,7 +997,7 @@ impl Component for CommentRow<'_> {
         // An inline card is a filled surface above the gap to the next card; the selected one is outlined in the accent.
         if self.actions == CardActions::Inline && self.thread.is_some() {
             let surface = PaintShape::Rect(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - st.gap)), st.corners);
-            ui.draw().fill(&surface, st.card);
+            ui.draw().fill(&surface, st.tile);
             if self.selected {
                 ui.draw().stroke(&surface, StrokeWidth::Medium, st.bar);
             }
