@@ -178,6 +178,8 @@ pub struct CxCore<'a> {
     pub(crate) roving_lead: Option<Id>,
     /// The component joined the roving group of the body it is shown in this pass (`Cx::join_roving`).
     pub(crate) roving_member: bool,
+    /// The focus request `update` made for this pass (`Cx::request_focus`).
+    pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     /// The collection's selection (a `Selection<K>`) and lead as the item step holds them, for `Cx::collection_selection`.
     pub(crate) collection_selection: Option<Box<dyn std::any::Any>>,
     /// The events and visible range the item step left for `collection_response`.
@@ -265,6 +267,13 @@ impl<C: Component> Cx<'_, C> {
     /// pass. A component that does not call it in a pass keeps its own Tab stop in that pass.
     pub fn join_roving(&mut self) {
         self.core.roving_member = true;
+    }
+
+    /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that
+    /// decides in `update` from what it shows (a canvas whose document changed). Called from `update`: the stops
+    /// register after it, in the same pass. A request the props made wins.
+    pub fn request_focus(&mut self, request: crate::runtime::focus::FocusRequest) {
+        self.core.focus_request = Some(request);
     }
 
     /// The shape the component's own focus ring takes this pass, as a part's `focus_shape` shapes the part's: the
