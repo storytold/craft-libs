@@ -2,7 +2,9 @@
 
 use craft_ui::contract::{Bind, ShowContainer as _};
 use craft_ui::dialog::Dialog;
-use craft_ui::patterns::preferences::{PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec};
+use craft_ui::patterns::preferences::{
+    PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
+};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, trial};
 use egui::Ui;
