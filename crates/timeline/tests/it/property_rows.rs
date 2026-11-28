@@ -7,9 +7,10 @@ use craft_behavior::{ColumnKey, EditEvent, Selection, SelectionModel};
 use craft_timeline::ui::property_rows::{LANE, LIST};
 use craft_timeline::ui::{Cell, KeyframeId, KeyframeInterpolation, KeyframeMark, PropertyRowInfo, PropertyRows, RowEvent, RowKey, RowKind};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
-use craft_ui::contract::{Bind, CollectionEvent, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
+use craft_ui::text::NumberField;
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 
 const POINTS_PER_SECOND: f64 = 50.0;
@@ -411,4 +412,41 @@ fn a_keyed_row_names_its_own_node_and_holds_its_keyed_parts() {
     assert!(!row.rect.contains_rect(reset.rect), "another row's part is outside it");
     fixture.click(&twirl).settle();
     assert!(events.borrow().contains(&(RowKey::new(1), RowEvent::Open(true))), "the keyed twirl opens its group: {:?}", events.borrow());
+}
+
+/// A property row whose value widget the host keys with the row's key gives the key to it: the key names the value
+/// widget alone, inside its row, and the row's parts still compose from it. A group row keeps the key on its own node.
+#[trial]
+fn a_property_rows_key_names_its_keyed_value_widget() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::group(true, Some(true), None, true), "Motion".to_owned())
+                .automation_key("fx.effect.motion"),
+            PropertyRowInfo::new(RowKey::new(2), RowKind::property(Some(false), None, None, true), "Scale".to_owned())
+                .automation_key("fx.motion.scale"),
+        ];
+        let selection = Selection::default();
+        let _ = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .show(ui, |ui, key, cell| {
+                if key == RowKey::new(2) && cell == Cell::Value {
+                    NumberField::new("Scale", Bind::given(Some(100.0))).automation_key("fx.motion.scale").show(ui);
+                }
+            });
+    });
+    fixture.room(ROOM).settle();
+    let one = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+    };
+    let value = one(&fixture, "fx.motion.scale");
+    assert_ne!(fixture.tree().role_of(value.node), Some(Role::ROW), "the key names the value widget, not its row");
+    let name = one(&fixture, "fx.motion.scale.name");
+    let reset = one(&fixture, "fx.motion.scale.reset");
+    assert!((name.rect.center().y - value.rect.center().y).abs() < name.rect.height(), "the value widget stands in its row");
+    assert!(reset.rect.is_positive(), "the row's controls still compose from the key");
+    let _ = one(&fixture, "fx.effect.motion");
 }

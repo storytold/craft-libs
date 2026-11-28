@@ -118,8 +118,9 @@ impl<'a> RowKind<'a> {
     }
 }
 
-/// One row, with the parts keyed `<key>.twirl`, `.gate`, `.graphs`, `.stopwatch`, `.name`, `.value`, `.prevKeyframe`,
-/// `.addKeyframe`, `.nextKeyframe`, `.reset`, `.separator` and `.keyframe.<ticks>`.
+/// One row, with the parts keyed `<key>.twirl`, `.gate`, `.graphs`, `.stopwatch`, `.name`, `.prevKeyframe`,
+/// `.addKeyframe`, `.nextKeyframe`, `.reset`, `.separator` and `.keyframe.<ticks>`. A property row's key itself names
+/// the value widget the host shows in its value cell, keyed with the row's key: the row's own node gives the key away.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PropertyRowInfo<'a> {
@@ -913,6 +914,11 @@ impl Component for RowItem<'_> {
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         if let RowKind::Group { open, .. } = &self.info.kind {
             access.expanded(*open);
+        }
+        // A property row's key names the value widget the host shows in its value cell; the row's parts still compose
+        // from it.
+        if matches!(self.info.kind, RowKind::Property { .. }) && self.places().is_some_and(|places| places.value.is_some()) {
+            access.key_moved();
         }
         if self.places().is_some_and(|places| places.name.is_some()) {
             let node = access.node(NAME, Role::LABEL);
