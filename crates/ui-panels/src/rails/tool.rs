@@ -130,7 +130,7 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, RailFooter) + 'a>;
 /// and the slots fill the rows in reading order. The control padding surrounds the buttons; a slot that ends a group
 /// leaves `space.gap.inline` after its row; slots within a group sit `space.gap.tight` apart. The Edit Toolbar button
 /// follows the last slot; the host's footer stays in view under the slots, a divider rule and `space.gap.inline` below
-/// them, and the slots scroll when the room is short under
+/// them when that footer draws content, and the slots scroll when the room is short under
 /// an overlay bar in the end padding that shows only under the pointer (`Scroll::overlay`), or at rest too with
 /// [`bar_at_rest`](ToolRail::bar_at_rest), and its
 /// buttons show the rail's glyphs. The rail is exactly as tall as its rows and footer at the width it gets
