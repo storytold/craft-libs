@@ -31,6 +31,7 @@ impl Reader {
             out.size = out.size.or(d.size);
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
+            out.widow = out.widow.or(d.widow);
             cur = d.based_on;
         }
         out
@@ -92,10 +93,10 @@ impl Reader {
         p.rtl = st.rtldir.or_else(|| self.file_style(st.style).rtl).unwrap_or(false);
         p.page_break = st.pagebb;
         // The widow words carry the state: the paragraph's own `\widctlpar`/`\nowidctlpar`
-        // wins, and without them the document-level `\widowctrl` (which `\pard` leaves
+        // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
         // alone) decides — off by default, not every paragraph importing as on (#7098).
         let x = p.extra.get_or_insert_with(Default::default);
-        x.widow_control = Some(st.widctlpar.unwrap_or(st.widow_doc));
+        x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
@@ -145,6 +146,8 @@ pub(super) struct StyleDef {
     pub(super) font: Option<i32>,
     /// `\rtlpar` (`Some(true)`) or `\ltrpar`: the paragraph direction the style sets.
     pub(super) rtl: Option<bool>,
+    /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
+    pub(super) widow: Option<bool>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose

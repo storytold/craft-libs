@@ -441,6 +441,8 @@ impl Reader {
                     "f" => def.font = Some(value),
                     "rtlpar" | "rtldir" => def.rtl = Some(true),
                     "ltrpar" | "ltrdir" => def.rtl = Some(false),
+                    "widctlpar" => def.widow = Some(true),
+                    "nowidctlpar" => def.widow = Some(false),
                     _ => {}
                 }
                 true
