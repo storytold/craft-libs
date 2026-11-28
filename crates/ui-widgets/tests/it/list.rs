@@ -1,8 +1,10 @@
 //! List rows: the rename draft, the row menu and the trailing parts a row reveals.
 
 use craft_behavior::{EditEvent, Mixed, keyed};
+use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{CollectionEvent, Props as _, RowHeight, ShowCollection as _, request_rename};
 use craft_ui::list::{List, ListRow, RowEvent};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Vec2};
 use std::cell::RefCell;
@@ -93,6 +95,36 @@ fn text_rows_are_shorter_than_control_rows() {
         assert!(text.height() < control.height(), "a text row is shorter: {text:?} against {control:?}");
     }
     assert!(text[2].top() - text[0].top() < control[2].top() - control[0].top(), "text rows follow each other closer");
+}
+
+/// The rects of the three rows of a list shown in `place`.
+fn placed_rects(place: ControlPlace) -> Vec<egui::Rect> {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(place);
+            },
+            |ui| {
+                let keys = [0_usize, 1, 2];
+                let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+                List::new("Places").natural_height(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 300.0));
+    fixture.settle();
+    NAMES.iter().map(|name| fixture.by_label(name).expect("the row's node").rect).collect()
+}
+
+/// A page's own list of places in the side menu's place stands its rows taller than the same list elsewhere, as the
+/// menu's buttons stand, so Open's places and Export's tasks read as places.
+#[trial]
+fn a_list_in_a_side_menu_has_taller_place_rows() {
+    let (standard, side) = (placed_rects(ControlPlace::Standard), placed_rects(ControlPlace::SideMenu));
+    for (standard, side) in standard.iter().zip(&side) {
+        assert!(side.height() > standard.height(), "a side-menu row is taller: {side:?} against {standard:?}");
+    }
 }
 
 /// The text the rename field of `row` opens with.
