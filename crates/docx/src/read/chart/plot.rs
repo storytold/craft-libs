@@ -592,7 +592,7 @@ fn lines(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut Vec<Data
                     y: *y,
                     text,
                     inside: false,
-                    pos: s.label_pos.unwrap_or(LabelPos::Above),
+                    pos: s.label_pos.unwrap_or(LabelPos::Right),
                     off: marker_half(s, c.draws_markers(j)) + 2.0,
                 });
             }
@@ -792,7 +792,7 @@ fn draw_scatter(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut V
                     y: *y,
                     text,
                     inside: false,
-                    pos: s.label_pos.unwrap_or(LabelPos::Above),
+                    pos: s.label_pos.unwrap_or(LabelPos::Right),
                     off: marker_half(s, c.draws_markers(j)) + 2.0,
                 });
             }
@@ -932,8 +932,8 @@ fn draw_bubbles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, bubbles: &[Bub
         }
         if let Some(text) = label_of(s, b.i) {
             // At the bubble's edge on the side `c:dLblPos` names (right when it names none, as Word
-            // places them), or
-            // its centre. For a bubble the plot cuts, the whole label is kept inside the plot.
+            // places them), or its centre. For a bubble the plot cuts, the whole label is kept
+            // inside the plot.
             let pos = s.label_pos.unwrap_or(LabelPos::Right);
             let (mut x, mut y) = match pos {
                 LabelPos::Above => (cx, cy - r),
