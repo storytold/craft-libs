@@ -16,6 +16,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
 use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, trial};
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Ui, vec2};
@@ -630,6 +631,35 @@ fn a_right_click_on_a_control_opens_the_ribbons_menu_with_its_command() {
     right_click(&mut fixture, tab.rect.center());
     assert!(fixture.by_label(MENU_ROW).is_some(), "a right click on a tab opens the menu");
     assert!(menus.borrow().iter().all(Option::is_none) && !menus.borrow().is_empty(), "a tab's request carries no command: {:?}", menus.borrow());
+}
+
+/// A ribbon with a context menu declares it on the node of every control it answers for (one with a bound command),
+/// so automation and assistive technology can ask for it; a control with no command, which the menu does not answer
+/// for, offers none, and a settled row keeps the offer.
+#[trial]
+fn a_ribbon_control_with_a_command_offers_its_context_menu() {
+    let ids = Rc::new(RefCell::new([Id::NULL; 2]));
+    let at = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let mut body = |ui: &mut Ui, _: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+            MenuItem::new(MENU_ROW).show(ui);
+        };
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).context_menu(&mut body).show(ui, |row, _| {
+            row.group(RibbonGroup::new("insert", "Insert", IconId::new("list").into()), |ui| {
+                let bound = Button::new("Pictures").command(CommandRef::new("insert.picture")).arrangement(Arrangement::Stacked).show(ui);
+                let unbound = Button::new("Plain").show(ui);
+                *at.borrow_mut() = [bound.response.id, unbound.response.id];
+            });
+        });
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    let [bound, unbound] = *ids.borrow();
+    assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the control with a command offers the ribbon's menu");
+    assert!(!fixture.tree().declares(unbound, Declared::ContextMenu), "a control the menu does not answer for offers none");
+    fixture.idle(3);
+    assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the settled row keeps the offer");
 }
 
 /// What a ribbon of a one-button group, a group of three rows and a group of one stacked button shows in its first
