@@ -217,11 +217,18 @@ impl Writer<'_> {
             // is in: the open one, or else the first of the following text in the same link that has one.
             let link = base(props).map(|(target, tip, location)| {
                 let history = match open_link {
-                    Some((open_target, open_tip, open_location, open_history)) if (open_target, open_tip, open_location) == (target, tip, location) => {
+                    Some((open_target, open_tip, open_location, open_history))
+                        if (open_target, open_tip, open_location) == (target, tip, location) =>
+                    {
                         props.link_history.or(open_history)
                     }
                     _ => props.link_history.or_else(|| {
-                        pieces.iter().skip(i + 1).map(|(_, p)| *p).take_while(|p| base(p) == Some((target, tip, location))).find_map(|p| p.link_history)
+                        pieces
+                            .iter()
+                            .skip(i + 1)
+                            .map(|(_, p)| *p)
+                            .take_while(|p| base(p) == Some((target, tip, location)))
+                            .find_map(|p| p.link_history)
                     }),
                 };
                 (target, tip, location, history)
@@ -382,11 +389,7 @@ impl Writer<'_> {
 /// `None` outside a link.
 fn link_target_tip_location(p: &CharProps) -> Option<(&str, Option<&str>, Option<&str>)> {
     p.link.as_deref().filter(|target| !target.is_empty()).map(|target| {
-        (
-            target,
-            p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip),
-            p.link_location.as_deref().and_then(crate::bounded_doc_location),
-        )
+        (target, p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip), p.link_location.as_deref().and_then(crate::bounded_doc_location))
     })
 }
 
