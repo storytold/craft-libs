@@ -396,9 +396,12 @@ fn dutch_suggestions(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let mut found = if apostrophe.is_none() {
         let mut ordinary = crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
         if d.can_suggest(&full) {
-            ordinary.retain(|suggestion| suggestion != &full);
-            ordinary.insert(0, full.clone());
-            ordinary.truncate(max);
+            let displayed = d.output(&full).into_owned();
+            if displayed != word {
+                ordinary.retain(|suggestion| suggestion != &displayed);
+                ordinary.insert(0, displayed);
+                ordinary.truncate(max);
+            }
         }
         if ordinary.len() < max {
             for restored in crate::affix_suggest::suggest_in(d, &full, max - ordinary.len(), &Tuning::DEFAULT) {
@@ -453,7 +456,9 @@ mod tests {
     fn spelling_keeps_catalan_forbidden_compounds_and_dutch_apostrophes() {
         let ca = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD Z\n", "3\ncol·legi\nhome\nhome-home/Z\n", &[]).unwrap();
         assert!(check_word(&ca, "col·legi", "col·legi", "ca"));
-        assert!(!check_word(&ca, "home-home", "home-home", "ca"));
+        for word in ["home-home", "Home-home", "HOME-HOME"] {
+            assert!(!check_word(&ca, word, word, "ca"), "{word}");
+        }
 
         let nl = AffixDict::from_hunspell("SET UTF-8\nTRY acdefghijklmnopqrstuvwxyz\nREP 1\nREP bosh bosch\n", "1\n's-Hertogenbosch\n", &[]).unwrap();
         assert!(check_word(&nl, "’s-Hertogenbosch", "s-Hertogenbosch", "nl"));
@@ -474,6 +479,12 @@ mod tests {
         assert!(quoted.contains(&"'t-shirt".into()));
         assert!(quoted.iter().all(|word| word.starts_with('\'')));
         assert!(dutch_suggestions(&nl, "’t-shrit", 5).contains(&"t-shirt".into()));
+    }
+
+    #[test]
+    fn dutch_elision_suggestions_respect_dictionary_output_conversion() {
+        let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV ' ’\n", "1\n's-Hertogenbosch\n", &[]).unwrap();
+        assert_eq!(dutch_suggestions(&d, "s-Hertogenbosch", 1), ["’s-Hertogenbosch"]);
     }
 
     /// Review follow-up (craft-libs#485): a panic inside a check (caught by the app) doesn't leave
