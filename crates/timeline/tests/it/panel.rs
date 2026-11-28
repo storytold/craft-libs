@@ -12,7 +12,7 @@ use craft_timeline::ui::stack;
 use craft_timeline::ui::{ClipFace, ContextTarget, DropPreview, TimeAxis, Timeline, TimelineDrop, TimelineEdit, TimelineRow, TimelineTool};
 use craft_timeline::{ActionId, ClipEdge, ClipEdit, ClipId, ClipInfo, MasterVolume, SourcePatch, TimeRange, TimelineModel, TrackAction};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, TrackId, TrackInfo, TrackKind, TrackPane, TrimKind};
-use craft_ui::buttons::IconButton;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
 use craft_ui::primitives::IconSpec;
 use craft_ui::testing::pointer::{middle, moved, secondary, wheel};
@@ -85,6 +85,11 @@ struct Sequence {
     /// The rows and the axis of the latest pass that ran the panel's body.
     rows: Vec<TimelineRow>,
     axis: Option<TimeAxis>,
+    /// The toolbar has the host's own lead button (`timeline.nest`); its clicks the panel reported.
+    lead: bool,
+    lead_clicks: usize,
+    /// The passes the panel reported text in the large timecode that is not a time.
+    timecode_errors: usize,
 }
 
 impl TimelineModel for Sequence {
@@ -176,6 +181,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let switch_parts = sequence.switch_parts.clone();
+    let lead = sequence.lead;
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
@@ -185,6 +191,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
     }
+    if lead {
+        timeline = timeline.toolbar_lead(|ui: &mut Ui| vec![Button::new("Nest").automation_key("timeline.nest").show(ui).response]);
+    }
     if drops {
         // A picture takes no audio row: the rule refuses A1.
         timeline = timeline
@@ -192,6 +201,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .drops::<OsFiles>(|hover| (hover.track != Some(A1)).then(|| DropPreview::placeholder(hover.track, hover.at, "Files")));
     }
     let out = timeline.show(ui);
+    let lead_clicks = out.toolbar.as_ref().map_or(0, |toolbar| toolbar.lead.iter().filter(|lead| lead.clicked()).count());
+    sequence.lead_clicks += lead_clicks;
+    sequence.timecode_errors += usize::from(out.timecode_error.is_some());
     for edit in &out.edits {
         match edit {
             TimelineEdit::Select { change: SelectionChange::Set(clips), .. } => sequence.selection = clips.clone(),
@@ -245,6 +257,9 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         switch_parts: Vec::new(),
         rows: Vec::new(),
         axis: None,
+        lead: false,
+        lead_clicks: 0,
+        timecode_errors: 0,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -260,6 +275,35 @@ fn named(tracks: &[(TrackId, TrackKind, &str)]) -> Vec<(TrackId, TrackKind, Stri
 /// V2 and V1 over A1.
 fn panel() -> Panel {
     panel_with(named(&[(V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]), None)
+}
+
+/// The key that names one node on screen, as its target.
+fn keyed_target(fixture: &Fixture, key: &str) -> Target {
+    let keyed = fixture.tree().find_key(key);
+    let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+    fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+}
+
+/// The host's own lead button in the toolbar reaches the host: a click on it is in the toolbar's lead responses.
+#[trial]
+fn a_click_on_a_lead_member_reaches_the_host() {
+    let mut panel = panel();
+    panel.sequence.borrow_mut().lead = true;
+    panel.fixture.settle();
+    let nest = keyed_target(&panel.fixture, "timeline.nest");
+    panel.fixture.click(&nest).settle();
+    assert!(panel.sequence.borrow().lead_clicks > 0, "the lead button's click reached the host");
+}
+
+/// Text typed in the large timecode that is not a time reaches the host as the panel's error, and moves no playhead.
+#[trial]
+fn a_bad_time_in_the_timecode_reaches_the_host_as_an_error() {
+    let mut panel = panel();
+    let field = keyed_target(&panel.fixture, "timeline.timecode");
+    panel.fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("zz").key(Key::Enter, Modifiers::NONE).settle();
+    let sequence = panel.sequence.borrow();
+    assert!(sequence.timecode_errors > 0, "the bad time reached the host as an error");
+    assert!(!sequence.edits.iter().any(|edit| matches!(edit, TimelineEdit::Playhead(_))), "nothing was committed: {:?}", sequence.edits);
 }
 
 /// The video track `n` of [`many`]: V1 and V2 are the constants.

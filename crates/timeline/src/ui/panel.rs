@@ -226,6 +226,9 @@ pub struct TimelineOutput {
     pub response: Response,
     /// This pass's edits, in the order the user made them.
     pub edits: Vec<TimelineEdit>,
+    /// Text typed in the large timecode that is not a time, in every pass it stays marked invalid
+    /// (the field's own `error`); the app words and reports it. Nothing is committed.
+    pub timecode_error: Option<crate::TimecodeError>,
     /// The toolbar buttons' outputs; the app reacts to their clicks. `None` in a pass that did not run the body.
     pub toolbar: Option<TimelineToolbar>,
     /// The rows shown in this pass, for the host's point queries.
@@ -259,6 +262,8 @@ pub struct TimelineToolbar {
     pub add_marker: Response,
     /// The display settings button.
     pub settings: Response,
+    /// The host's lead members' responses, as its [`ToolbarLead`] returned them.
+    pub lead: Vec<Response>,
 }
 
 /// The Timeline panel (Premiere's Timeline; EffectCraft's layer timeline and SoundCraft's Edit window as options).
@@ -309,8 +314,9 @@ pub struct Timeline<'a, M: TimelineModel> {
     #[prop]
     wheel_scroll: WheelScroll,
     /// Lead members of the toolbar, before Snap; they count in the width the headers keep for the toolbar. Each
-    /// member keys itself through `Props::automation_key`.
-    #[prop(func = "Fn(&mut egui::Ui)")]
+    /// member keys itself through `Props::automation_key`. The members return their responses, which the panel reports
+    /// in [`TimelineToolbar::lead`], in the same order.
+    #[prop(func = "Fn(&mut egui::Ui) -> Vec<egui::Response>")]
     toolbar_lead: Option<ToolbarLead<'a>>,
     /// The render bar along the ruler's bottom edge.
     #[prop]
@@ -341,11 +347,11 @@ pub struct Timeline<'a, M: TimelineModel> {
 
 /// Lead members the host puts in the toolbar before Snap.
 #[derive(Clone)]
-pub struct ToolbarLead<'a>(Rc<dyn Fn(&mut egui::Ui) + 'a>);
+pub struct ToolbarLead<'a>(Rc<dyn Fn(&mut egui::Ui) -> Vec<egui::Response> + 'a>);
 
 impl<'a> ToolbarLead<'a> {
-    /// The members `members` draws.
-    pub fn new(members: impl Fn(&mut egui::Ui) + 'a) -> Self {
+    /// The members `members` draws, returning each member's response.
+    pub fn new(members: impl Fn(&mut egui::Ui) -> Vec<egui::Response> + 'a) -> Self {
         ToolbarLead(Rc::new(members))
     }
 }
@@ -1085,6 +1091,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
         let zones = ClipLook::of(&StyleCx::of_env(ui.ctx(), &env)).zones;
         let mut edits: Vec<TimelineEdit> = Vec::new();
         let mut toolbar: Option<TimelineToolbar> = None;
+        let mut timecode_error = None;
         let view = *model.view();
         let duration = model.duration();
         // The panes' scrolls the model keeps: read before the panes show, bound to them, and written back after them in
@@ -1181,7 +1188,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
-                        (timecode_edit, toolbar) = head_block(ui, &head);
+                        (timecode_edit, timecode_error, toolbar) = head_block(ui, &head);
                     });
                     // The marker strip and the ruler fill the cell over the time area.
                     Stack::new().fill_width().show(ui, |ui, _| {
@@ -1607,7 +1614,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             };
             edits.push(TimelineEdit::ContextMenu { track, target: clip.map(ContextTarget::Clip), anchor, pointer: None });
         }
-        TimelineOutput { response: output.view.response, edits, toolbar, rows: shown_rows, axis: shown_axis, zones, drop_parts: output.drop_parts }
+        TimelineOutput { response: output.view.response, edits, timecode_error, toolbar, rows: shown_rows, axis: shown_axis, zones, drop_parts: output.drop_parts }
     }
 }
 
@@ -1701,9 +1708,9 @@ fn keyed<T: Props>(component: T, key: Option<&str>, child: &str) -> T {
 
 /// The block over the headers, a stack's body: the large timecode, then the toolbar. The panel measures it for the
 /// headers' least width and shows it in the top strip's head cell, so the lead members count in that width.
-fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<TimelineToolbar>) {
+fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<crate::TimecodeError>, Option<TimelineToolbar>) {
     let field = keyed(TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).large(), head.key, "timecode").show(ui);
-    (field.edit.events, toolbar_row(ui, head))
+    (field.edit.events, field.error, toolbar_row(ui, head))
 }
 
 /// The toolbar under the timecode: the host's lead members, then Snap, Linked Selection, Add Marker and the display
@@ -1711,10 +1718,8 @@ fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<Tim
 fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
     let words = head.words;
     let shown = Row::new().show(ui, |ui, _| {
-        // Each lead member keys itself; the panel only places them.
-        if let Some(lead) = head.lead {
-            (lead.0)(ui);
-        }
+        // Each lead member keys itself; the panel places them and reports what they returned.
+        let lead = head.lead.map(|lead| (lead.0)(ui)).unwrap_or_default();
         let snap = ToggleButton::new(words.snap.clone(), Bind::given(head.snap)).icon(IconSpec::svg(IconId::new("snap"))).icon_only();
         let snap = keyed(snap, head.key, "toggle.snap").show(ui);
         let linked = ToggleButton::new(words.linked_selection.clone(), Bind::given(head.linked_selection))
@@ -1725,9 +1730,9 @@ fn toolbar_row(ui: &mut Ui, head: &Head<'_, '_>) -> Option<TimelineToolbar> {
         let add_marker = keyed(add_marker, head.key, "toggle.marker").show(ui).response;
         let settings = IconButton::new(IconSpec::svg(IconId::new("settings"))).label(words.settings.clone());
         let settings = keyed(settings, head.key, "toggle.settings").show(ui).response;
-        (snap, linked, add_marker, settings)
+        (snap, linked, add_marker, settings, lead)
     });
-    shown.inner.map(|(snap, linked_selection, add_marker, settings)| TimelineToolbar { snap, linked_selection, add_marker, settings })
+    shown.inner.map(|(snap, linked_selection, add_marker, settings, lead)| TimelineToolbar { snap, linked_selection, add_marker, settings, lead })
 }
 
 /// The Mix row: its name and the master volume as an inline field in dB, whose edits are the volume's gesture.
