@@ -1205,7 +1205,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         let strip = strip.show(ui);
                         if let Some(marker) = strip.context {
                             let anchor = strip.response.rect;
-                            ruler_edits.push(TimelineEdit::MarkerMenu { marker, anchor, pointer: strip.response.hover_pos() });
+                            let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), anchor);
+                            ruler_edits.push(TimelineEdit::MarkerMenu { marker, anchor, pointer });
                         }
                         ruler_edits.extend(strip.span.map(TimelineEdit::MarkerSpan));
                         ruler_edits.extend(strip.edits.into_iter().map(TimelineEdit::Marker));
@@ -1229,7 +1230,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         // The scrub part and the work-area bar both report a secondary click here.
                         if let Some(at) = ruler.context {
                             let response = &ruler.playhead.response;
-                            ruler_edits.push(TimelineEdit::RulerMenu { at, anchor: response.rect, pointer: response.hover_pos() });
+                            let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), response.rect);
+                            ruler_edits.push(TimelineEdit::RulerMenu { at, anchor: response.rect, pointer });
                         }
                         ruler_edits.extend(ruler.playhead.events.into_iter().map(TimelineEdit::Playhead));
                         ruler_edits.extend(ruler.work_area.map(TimelineEdit::WorkArea));

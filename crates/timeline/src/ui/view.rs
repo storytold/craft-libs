@@ -782,8 +782,8 @@ impl Component for TimelineView<'_> {
             self.set_fitted(cx, false);
         }
         // Follow: while playing the view follows the playhead; a jump while stopped reveals it. A playhead outside the
-        // times a sequence can hold (a non-finite time saturates past `Tick::MAX`) moves nothing.
-        let sane = (Tick::ZERO..=Tick::MAX).contains(&self.playhead);
+        // times a sequence can hold moves nothing: before zero, or at a bound a non-finite time clamps to.
+        let sane = (Tick::ZERO..Tick::MAX).contains(&self.playhead);
         let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
         if sane
             && moved.is_none()
