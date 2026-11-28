@@ -1320,7 +1320,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     })
                 {
                     let sources = move_sources(model, &placed, &tracks, *track, clips);
-                    let row =Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
+                    let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
                     held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
                     cx.take_part_drag(MOVE_CAPTURE, start.origin);

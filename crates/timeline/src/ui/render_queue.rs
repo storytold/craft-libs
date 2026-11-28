@@ -405,7 +405,8 @@ impl<'a> RenderQueueList<'a> {
                 let out = list.show_items(ui, &source, &mut |item_key, _| {
                     let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
                     let item = &visible[index];
-                    let rows = QueueRows { env: &env, words: &words, len: visible.len(), list_key: key.as_ref(), style, label: &name, events: &events };
+                    let rows =
+                        QueueRows { env: &env, words: &words, len: visible.len(), list_key: key.as_ref(), style, label: &name, events: &events };
                     queue_row(rows, item, index)
                 });
                 let mut out_events = events.borrow_mut();
