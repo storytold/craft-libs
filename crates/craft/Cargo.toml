@@ -114,6 +114,7 @@ craft-material-graph = { workspace = true, optional = true }
 craft-materialx = { workspace = true, optional = true }
 craft-math = { workspace = true, optional = true }
 craft-mesh = { workspace = true, optional = true }
+craft-mesh-ops = { workspace = true, optional = true }
 craft-metadata = { workspace = true, optional = true }
 craft-metafile = { workspace = true, optional = true }
 craft-midi = { workspace = true, optional = true }
@@ -675,6 +676,8 @@ mesh-ply = ["mesh", "craft-mesh/ply"]
 mesh-stl = ["mesh", "craft-mesh/stl"]
 mesh-threemf = ["mesh", "craft-mesh/threemf"]
 
+mesh-ops = ["dep:craft-mesh-ops"]
+
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
@@ -706,6 +709,8 @@ pages = ["dep:craft-pages", "keymap", "text"]
 palette = ["dep:craft-palette"]
 
 pbr = ["dep:craft-pbr"]
+pbr-materialx = ["pbr", "craft-pbr/materialx"]
+pbr-mesh = ["pbr", "craft-pbr/mesh"]
 pbr-parallel = ["pbr", "craft-pbr/parallel"]
 
 pcap = ["dep:craft-pcap"]
@@ -945,7 +950,12 @@ text-ukrainian = ["text", "craft-text/ukrainian"]
 
 texture = ["dep:craft-texture"]
 texture-dds = ["texture", "craft-texture/dds"]
+texture-decode = ["texture", "craft-texture/decode"]
+texture-exr = ["texture", "craft-texture/exr"]
+texture-hdr = ["texture", "craft-texture/hdr"]
 texture-parallel = ["texture", "craft-texture/parallel"]
+texture-png = ["texture", "craft-texture/png"]
+texture-tiff = ["texture", "craft-texture/tiff"]
 
 tga = ["dep:craft-tga"]
 
