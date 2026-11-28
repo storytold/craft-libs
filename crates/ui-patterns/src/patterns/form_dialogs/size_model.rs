@@ -394,7 +394,8 @@ impl LinkedSize {
     }
 
     /// The values the width field takes, in the current unit: from one pixel (the whole change, in a relative size)
-    /// to the engine's limit.
+    /// to the engine's limit. With Resample off a physical width takes the widths the resolution's range makes of the
+    /// fixed pixels.
     pub fn width_range(&self) -> RangeInclusive<f64> {
         self.range(Side::Width)
     }
@@ -445,6 +446,14 @@ impl LinkedSize {
 
     fn range(&self, side: Side) -> RangeInclusive<f64> {
         let original = pixels_along(self.original, side);
+        if !self.resampling && !self.relative && !is_pixel_unit(self.side_unit(side)) {
+            // With Resample off a physical size sets the resolution, so the field takes the sizes the resolution's range
+            // makes of the fixed pixels: the smallest at the greatest resolution, the largest at the least.
+            let current = pixels_along(self.current, side);
+            let at = |ppi: f64| self.unit_value(side, current * self.ppi / ppi, original, false);
+            let shown = self.shown(side);
+            return at(self.max_ppi).min(shown)..=at(*PPI_RANGE.start()).max(shown);
+        }
         if self.relative {
             let limit = self.unit_value(side, MAX_DOCUMENT_SIDE, original, true);
             -limit..=limit

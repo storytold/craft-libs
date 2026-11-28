@@ -162,3 +162,21 @@ fn the_size_model_shows_what_the_limit_and_whole_pixels_make() {
     relative.set_width(10.4);
     assert_eq!((relative.pixels().width, relative.width()), (410, 10.0));
 }
+
+// With Resample off a width in Inches sets the resolution, so it takes what 1 to 29999.999 ppi make of the 400 pixels:
+// 1000 inches needs 0.4 ppi and inserts 400, 0.01 inch needs 40000 ppi and inserts the width at 29999.999, each with the
+// alert. 1 inch (400 ppi) raises none.
+#[trial]
+fn with_resample_off_a_width_the_resolution_cannot_make_raises_the_alert() {
+    let (host, mut fixture) = open(ImageSizeValues::new(SIZE).unit(UnitKind::Inches).resampling(false));
+    let range = "A number between 0.014 and 400.000 is required. Closest value inserted.";
+    enter(&mut fixture, "Width", "1000");
+    assert_eq!((field(&host, "width"), field(&host, "resolution")), (400.0, 1.0), "1000 inches inserts 400 at 1 ppi");
+    assert_eq!(alert(&host).as_deref(), Some(range));
+    enter(&mut fixture, "Width", "0.01");
+    assert_eq!(field(&host, "resolution"), 29_999.999, "0.01 inch inserts the width at the greatest resolution");
+    assert_eq!(alert(&host).as_deref(), Some(range));
+    enter(&mut fixture, "Width", "1");
+    assert_eq!((field(&host, "width"), field(&host, "resolution")), (1.0, 400.0), "1 inch of 400 pixels is 400 ppi");
+    assert_eq!(alert(&host), None, "a width the resolution can make raises no alert");
+}
