@@ -2142,12 +2142,9 @@ pub(crate) fn begin(ctx: &Context) {
         // A window layer that takes the unfocused keys takes them in its body's instances instead, as a modal's root does.
         let chain = if chain.is_empty() && focused.is_none() {
             match key_layer {
-                Some(layer) => board
-                    .instances
-                    .iter()
-                    .filter(|i| i.viewport == viewport && i.layer == Some(layer) && board.live(ctx, i))
-                    .map(|i| i.id)
-                    .collect(),
+                Some(layer) => {
+                    board.instances.iter().filter(|i| i.viewport == viewport && i.layer == Some(layer) && board.live(ctx, i)).map(|i| i.id).collect()
+                }
                 None => {
                     let page = board.page_roots.get(&viewport).copied();
                     shell.into_iter().chain(page).collect()
