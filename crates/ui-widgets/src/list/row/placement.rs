@@ -3,7 +3,7 @@
 use super::ListRow;
 use super::show::named;
 use super::style::{ListRowStyle, ThumbRows};
-use super::thumb::{Thumb, ThumbSize};
+use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
 use crate::buttons::Link;
 use crate::contract::{ColumnAlign, PartsCx, RowHeight, WordSetCx as _};
@@ -37,6 +37,8 @@ pub(super) struct Sizes {
     pub(super) min_label: f32,
     thumbs: [f32; 3],
     thumb_pad: f32,
+    /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies.
+    pub(super) thumb_frame: f32,
     /// The least height of a row with a thumbnail.
     thumb_row: f32,
     pub(super) tight: f32,
@@ -70,6 +72,7 @@ impl Sizes {
             min_label: MIN_LABEL_HEIGHTS * control.height,
             thumbs: [thumbs.sm, thumbs.md, thumbs.lg],
             thumb_pad: if tight { tokens.space.gap.tight } else { tokens.space.gap.stack },
+            thumb_frame: tokens.stroke.thin,
             // A standard control and the panel padding, as the old `thumb_row_min`.
             thumb_row: if tight { row } else { tokens.size.control.md + tokens.space.pad.regular },
             tight: tokens.space.gap.tight,
@@ -90,6 +93,12 @@ impl Sizes {
 
     fn side(&self, thumb: ThumbSize) -> f32 {
         thumb.pick(self.thumbs)
+    }
+
+    /// The width of a thumbnail slot `side` high whose picture, inside the slot's frame, has `aspect`.
+    fn thumb_width(&self, side: f32, aspect: ThumbAspect) -> f32 {
+        let frame = 2.0 * self.thumb_frame;
+        aspect.of((side - frame).max(0.0)) + frame
     }
 
     /// The height of a row with a thumbnail of `thumb` and, if `detail`, a detail line: the row height, the thumbnail
@@ -218,7 +227,7 @@ impl ListRow<'_> {
     fn leading(&self, sizes: &Sizes, widths: &Widths) -> Option<f32> {
         let side = sizes.side(self.thumb);
         if self.shows_thumbs(sizes) {
-            let first = self.thumb_aspect.of(side);
+            let first = sizes.thumb_width(side, self.thumb_aspect);
             let between = |extra: &Thumb<'_>| if extra.link.is_some() { sizes.icon } else { sizes.gap };
             Some(first + self.extras.iter().map(|extra| first + between(extra)).sum::<f32>())
         } else if let Some(lead) = widths.lead {
@@ -251,7 +260,7 @@ impl ListRow<'_> {
     /// The thumbnail width and height of this row.
     pub(super) fn thumb_size(&self, sizes: &Sizes) -> Vec2 {
         let side = sizes.side(self.thumb);
-        Vec2::new(self.thumb_aspect.of(side), side)
+        Vec2::new(sizes.thumb_width(side, self.thumb_aspect), side)
     }
 
     /// The height the line of components under the text takes with the gap above it; 0 without one.
@@ -623,6 +632,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         min_label: 60.0,
         thumbs: [24.0, 32.0, 48.0],
         thumb_pad: 4.0,
+        thumb_frame: 1.0,
         thumb_row: 28.0,
         tight: 2.0,
         gap_row: 0.0,

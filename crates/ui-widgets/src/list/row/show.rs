@@ -111,7 +111,6 @@ impl Component for ListRow<'_> {
             cell_muted: TextLook::new(role, ink(muted)),
 
             thumb_frame: c(colors.line.frame),
-            thumb_frame_width: tokens.stroke.thin,
             separator: crate::display::divider::SeparatorRule::of(cx),
             sizes,
         }
