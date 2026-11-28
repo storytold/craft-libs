@@ -616,6 +616,10 @@ impl StackDialog for StandardPrompt {
         self.id
     }
 
+    fn key(&self) -> Option<&str> {
+        self.automation_key.as_deref()
+    }
+
     fn instance(&self) -> Option<DialogId> {
         self.instance
     }
