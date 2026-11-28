@@ -5,7 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end, footer_rule_under,
-    gap_of, header_gap_of, label_extra_of, least_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
+    gap_of, header_gap_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels,
+    shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -464,9 +465,6 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             if plan.real {
                 crate::runtime::focus::end_body(&plan.ctx, plan.id);
             }
-            if plan.real && props.end.is_some() {
-                self.end_step(comp, ui, cx, &mut plan);
-            }
         } else {
             // A collapsed body keeps its last full size in layout memory, so opening it again places by that size
             // and asks for no discard pass.
@@ -476,6 +474,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             }
         }
         self.close_label(&mut plan);
+        // The end region's controls are not the label's: the real run shows them once the label scope closed, as the
+        // measuring run did before it opened.
+        if plan.real && plan.is_open && props.end.is_some() {
+            self.end_step(comp, ui, cx, &mut plan);
+            if props.label.is_some() {
+                scope::name_the_container(&plan.ctx, plan.id);
+            }
+        }
         // B4 footer: under the control column of a label-scoped container, which starts where the label step put
         // the control.
         if props.footer.is_some() {
@@ -623,6 +629,7 @@ impl BodyHooks<'_> {
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
         self.least_width = least_of(&env.tokens, props.least_width);
+        self.most_width = most_of(&env.tokens, props.most_width);
         let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
         if !matches!(props.mount, Mount::Inline | Mount::Pane(_))
             && let Some(why) = if quiet { crate::runtime::overlay::peek_close(&ctx, id) } else { crate::runtime::overlay::take_close(&ctx, id) }
@@ -1957,6 +1964,7 @@ impl BodyHooks<'_> {
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
         self.least_width = least_of(&at.env.tokens, props.least_width);
+        self.most_width = most_of(&at.env.tokens, props.most_width);
         self.room = match at.width {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, (at.ui, at.place), id, at.at, at.scx.tokens),
@@ -2088,7 +2096,7 @@ impl BodyHooks<'_> {
         // The least width holds in the measure a parent places it by, as in its own extent (`wanted_width`): a row
         // measuring a side menu among its children gave it only its content's width, so the menu shrank to its widest
         // row's name.
-        let took = Vec2::new(took.x.max(self.least_width + pad.x), took.y);
+        let took = Vec2::new(took.x.max(self.least_width + pad.x).min(self.most_width + pad.x), took.y);
         self.overflow = (took.x - self.room.x).max(0.0);
         // A body wider than the room overflows it, or scrolls along it; either way the container keeps to the room.
         Vec2::new(took.x.min(self.room.x), if vertical { took.y.min(self.room.y) } else { took.y })

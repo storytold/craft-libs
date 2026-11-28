@@ -1,7 +1,7 @@
 //! Stories of the layout components `Row`, `Stack` and `Grid`.
 
 use super::{Grid, Row, Stack};
-use crate::contract::{Bind, Bracket, Gap, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth};
+use crate::contract::{Bind, Bracket, Gap, LeastWidth, MostHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout::{CellAlign, GridFit, empty_cell};
@@ -97,6 +97,45 @@ fn a_row_shared_by_weight(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         })
         .inner
         .into()
+    })
+}
+
+/// A row of panels under a picture with a most height of half the room: few rows take their content height, many stop
+/// at half the room and scroll, and the picture above keeps the rest.
+#[story(Row, covers = [], title = "Most height")]
+fn row_most_height(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let repeats = *data.choice("rows", 1usize, &[("Few", 1), ("Many", 4)]);
+    outlined(ui, |ui| {
+        // design: allow[contract/allocate, literal-size/vec2](the story gives the row a fixed stage box to show its most height)
+        ui.allocate_ui(egui::vec2(360.0, 200.0), |ui| {
+            Stack::new().fill().show(ui, |ui, _| {
+                Stack::new().fill().pad(Pad::Regular).show(ui, |ui, _| words(ui, 0..1));
+                Row::new().fill_width().most_height(MostHeight::Share(0.5)).show(ui, |ui, _| {
+                    Stack::new().fill().scroll(Scroll::vertical()).pad(Pad::Regular).show(ui, |ui, _| {
+                        for repeat in 0..repeats {
+                            ui.push_id(repeat, |ui| words(ui, 0..4));
+                        }
+                    });
+                });
+            })
+        })
+        .inner
+        .into()
+    })
+}
+
+/// A stack held at a width role whatever it holds: a scene browser beside a picture, its long row cut to the width.
+#[story(Stack<'static>, covers = [], title = "Width")]
+fn stack_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    outlined(ui, |ui| {
+        Stack::new()
+            .width(LeastWidth::SideMenu)
+            .pad(Pad::Regular)
+            .show(ui, |ui, _| {
+                words(ui, 0..1);
+                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").show(ui);
+            })
+            .into()
     })
 }
 
