@@ -11,6 +11,7 @@ use super::page::{PreferencesLayout, PreferencesPage};
 use super::words::PreferencesWords;
 use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _};
 use crate::dialog::{Dialog, DialogOutput};
+use crate::layout_components::Stack;
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::StageAccess;
@@ -195,7 +196,7 @@ impl<'a> PreferencesWindow<'a> {
         }
         let apply = FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true);
         let live = matches!(mode, PreferencesMode::Live | PreferencesMode::LiveCancel);
-        let cancel = FooterButton::new(common.cancel.clone(), DialogRole::Cancel);
+        let cancel = FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested);
         let buttons = match mode {
             PreferencesMode::Live => vec![ok],
             PreferencesMode::LiveCancel => vec![ok, cancel],
@@ -244,14 +245,18 @@ impl<'a> PreferencesWindow<'a> {
                 }
             })
             .opened(Bind::bound(&mut open))
-            .enabled(!nested)
             .buttons(buttons)
             .show(ui, |ui, cx| {
                 let mut guard = session.borrow_mut();
                 let session = &mut *guard;
                 session.begin(cx);
-                let shown = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).show(ui, &mut *session.host);
-                if let Some(request) = shown.pick_color {
+                // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
+                let (mut asked, mut page) = (None, None);
+                Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
+                    let shown = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).show(ui, &mut *session.host);
+                    (asked, page) = (shown.pick_color, shown.page);
+                });
+                if let Some(request) = asked {
                     pick_color = Some(request);
                 }
                 session.host.nested(ui);
@@ -259,7 +264,7 @@ impl<'a> PreferencesWindow<'a> {
                 if live && session.work.error.is_none() && session.host.differs() {
                     session.apply(cx);
                 }
-                session.page = shown.page;
+                session.page = page;
                 session.commit(cx);
             });
 
