@@ -5,7 +5,7 @@ use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Va
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
-use crate::runtime::env::{Env, LengthUnits, Message, UnitKind, with_env};
+use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use craft_behavior::{Mixed, NumberCodec, Reader};
 use craft_theme::ControlSize;
@@ -296,6 +296,35 @@ fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                     row("Length").show(ui, |ui, _| {
                         let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
                         NumberField::length("X", data.bind("x", Some(357.1138)), lengths).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// Fields at the hundredths precision ([`NumberPrecision::Hundredths`]) with the inch mark ([`InchSpelling::Mark`]): a
+/// slide editor's format fields, "0.75 pt", "2.78″", "100%".
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Hundredths precision, inch mark")]
+fn number_field_hundredths(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberPrecision::Hundredths).set(InchSpelling::Mark);
+        },
+        |ui| {
+            FieldGroup::new("Hundredths precision")
+                .show(ui, |ui, _| {
+                    let first = row("Width")
+                        .show(ui, |ui, _| NumberField::new("Width", data.bind("width", Some(0.75))).unit_kind(UnitKind::Points).show(ui).edit);
+                    row("Height").show(ui, |ui, _| {
+                        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+                        NumberField::length("Height", data.bind("height", Some(200.0)), lengths).show(ui);
+                    });
+                    row("Scale").show(ui, |ui, _| {
+                        NumberField::new("Scale", data.bind("scale", Some(100.0))).range(RANGE).unit_kind(UnitKind::Percent).show(ui);
                     });
                     first.inner
                 })

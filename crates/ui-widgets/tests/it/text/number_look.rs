@@ -3,7 +3,7 @@
 //! precision (`NumberPrecision::Measured`).
 
 use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::runtime::env::{LengthUnits, UnitKind};
+use craft_ui::runtime::env::{InchSpelling, LengthUnits, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, NumberLook, NumberPrecision};
 use egui::{Id, Key, Modifiers, Rect};
@@ -127,4 +127,91 @@ fn a_length_at_the_measured_precision_shows_finer_decimals() {
     assert!(digits(&measured) > digits(&standard), "the measured length shows more decimals: {measured:?}, standard {standard:?}");
     let whole = number(720.0, Some(NumberPrecision::Measured));
     assert!(!whole.is_empty() && whole == number(720.0, None), "a whole length shows no trailing zeros: {whole:?}");
+}
+
+/// The text the tree reads for a field `show` draws, under the root values `set` puts in, of the field whose text starts
+/// with `start`.
+fn field_text(start: &'static str, set: impl FnOnce(&mut Fixture), show: impl Fn(&mut egui::Ui) + 'static) -> String {
+    let mut fixture = Fixture::new(show);
+    set(&mut fixture);
+    fixture.settle();
+    let tree = fixture.tree();
+    tree.keys().into_iter().find_map(|key| tree.value_of(key).filter(|text| text.starts_with(start)).map(str::to_owned)).unwrap_or_default()
+}
+
+/// At the hundredths precision a point width shows the second decimal the standard precision rounds away, an inch
+/// length one decimal fewer than the standard three, and a percentage no trailing zeros.
+#[trial]
+fn the_hundredths_precision_shows_two_decimals_of_every_kind() {
+    let points = |precision: Option<NumberPrecision>| {
+        field_text(
+            "0.",
+            move |fixture| {
+                if let Some(precision) = precision {
+                    fixture.root_value(precision);
+                }
+            },
+            |ui| {
+                NumberField::new("Width", Bind::bound(&mut Some(0.75))).unit_kind(UnitKind::Points).show(ui);
+            },
+        )
+    };
+    let inches = |precision: Option<NumberPrecision>| {
+        field_text(
+            "2.",
+            move |fixture| {
+                if let Some(precision) = precision {
+                    fixture.root_value(precision);
+                }
+            },
+            |ui| {
+                let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+                NumberField::length("Height", Bind::bound(&mut Some(200.0)), lengths).show(ui);
+            },
+        )
+    };
+    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).count();
+    let (standard, hundredths) = (points(None), points(Some(NumberPrecision::Hundredths)));
+    assert!(digits(&hundredths) > digits(&standard), "a point width keeps its second decimal: {hundredths:?}, standard {standard:?}");
+    let (standard, hundredths) = (inches(None), inches(Some(NumberPrecision::Hundredths)));
+    assert!(digits(&hundredths) < digits(&standard), "an inch length shows fewer decimals: {hundredths:?}, standard {standard:?}");
+    let percent = field_text(
+        "100",
+        |fixture| {
+            fixture.root_value(NumberPrecision::Hundredths);
+        },
+        |ui| {
+            NumberField::new("Scale", Bind::bound(&mut Some(100.0))).unit_kind(UnitKind::Percent).show(ui);
+        },
+    );
+    assert!(!percent.is_empty() && !percent.contains(['.', ',']), "a whole percentage shows no trailing zeros: {percent:?}");
+}
+
+/// Under the inch mark a length in inches is written with the mark, not the abbreviation, and a typed abbreviation
+/// still reads as inches.
+#[trial]
+fn inches_under_the_inch_mark_read_and_write_with_it() {
+    let value = Rc::new(Cell::new(Some(144.0)));
+    let v = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = v.get();
+        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+        NumberField::length("Height", Bind::bound(&mut shown), lengths).show(ui);
+        v.set(shown);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.root_value(InchSpelling::Mark);
+    fixture.settle();
+    let text = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.keys().into_iter().find_map(|key| tree.value_of(key).filter(|text| text.starts_with('2') || text.starts_with('3')).map(str::to_owned))
+    };
+    let shown = text(&fixture).unwrap_or_default();
+    assert!(shown.contains('″') && !shown.contains("in"), "inches show the mark: {shown:?}");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("3 in");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value.get(), Some(216.0), "a typed abbreviation reads as inches");
 }

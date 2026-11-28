@@ -101,7 +101,13 @@ pub enum NumberPrecision {
     /// ten-thousandth of the larger units, without trailing zeros ("357.114 pt", "8.2677 in"): a drawing app's
     /// positions and sizes.
     Measured,
+    /// Every number to at most two decimals, without trailing zeros, whatever it counts ("0.75 pt", "2.78 in",
+    /// "100%"): a slide editor's format fields.
+    Hundredths,
 }
+
+/// The most decimals a number shows at [`NumberPrecision::Hundredths`].
+const HUNDREDTHS: usize = 2;
 
 /// The placeholder of a mixed field.
 const BLANK: &str = "\u{2014}";
@@ -492,12 +498,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
     /// ("100.0%"), none at the measured precision ("100%") or for a field whose committed values carry none
-    /// (`commit_decimals(0)`).
+    /// (`commit_decimals(0)`). The hundredths precision writes a percent as every other number, without trailing zeros.
     fn percent_decimals(&self) -> Option<usize> {
-        (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
-            NumberPrecision::Standard => self.commit_decimals.unwrap_or(1).min(1),
-            NumberPrecision::Measured => 0,
-        })
+        let own = self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none();
+        match self.precision {
+            _ if !own => None,
+            NumberPrecision::Standard => Some(self.commit_decimals.unwrap_or(1).min(1)),
+            NumberPrecision::Measured => Some(0),
+            NumberPrecision::Hundredths => None,
+        }
     }
 
     /// Whether the field uses the dash for a missing or invalid value.
@@ -528,6 +537,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             (Some(codec), _, _, _) => 0..=codec.decimals(),
             (None, Some(fixed), _, _) => fixed..=fixed,
             (None, None, Some(max), _) => 0..=max.min(12),
+            (None, None, None, _) if self.precision == NumberPrecision::Hundredths => 0..=HUNDREDTHS,
             (None, None, None, Some(kind)) => match (self.precision, self.lengths) {
                 (NumberPrecision::Measured, Some(_)) => {
                     0..=if matches!(kind, UnitKind::Points | UnitKind::Pixels | UnitKind::Picas | UnitKind::Q | UnitKind::Ha) { 3 } else { 4 }
