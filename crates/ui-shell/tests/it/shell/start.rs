@@ -235,6 +235,29 @@ fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
     );
 }
 
+/// A list that always shows remove keeps every row's remove part in one end column: a row with a note ("(missing)")
+/// shows the note before its remove part, not between the part and the row's end.
+#[trial]
+fn an_always_shown_remove_keeps_one_end_column_past_a_rows_note() {
+    let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd").note("(missing)"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = RecentList::new(&files).remove(RecentRemove::Always).show(ui);
+    });
+    fixture.room(egui::Vec2::new(700.0, 500.0));
+    fixture.settle();
+    let removes: Vec<Target> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.starts_with("Remove")))
+        .collect();
+    let of = |file: &str| {
+        let row = recent_row(&fixture, file).expect("the row shows");
+        removes.iter().find(|button| row.rect.contains(button.center())).expect("the row has its remove part").rect
+    };
+    let (noted, plain) = (of("Poster.psd"), of("Flyer.psd"));
+    assert!((noted.center().x - plain.center().x).abs() < 0.5, "both remove parts share the end column: {noted:?} and {plain:?}");
+}
+
 /// A recent file's menu offers Show in Folder exactly where the platform can reveal a file, and the menu key (off
 /// macOS, which has none) and Shift+F10 open it from the focused card. The menu is told by "Clear Recent Files", which only the menu has: the
 /// card's hover action carries "Remove from Recent" too.
