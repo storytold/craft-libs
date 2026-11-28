@@ -185,8 +185,8 @@ pub struct RibbonLook {
     /// The room a menu arrow after a label takes. Set, the ribbon's buttons draw that arrow as the small filled
     /// triangle right after their label, as the old ribbon drew it, in place of the stroked chevron.
     pub arrow: u8,
-    /// The height of a non-stacked button, so three of them, a tight gap apart, fill the ribbon's body (the old
-    /// ribbon's 22-point pitch); 0 keeps the control's height.
+    /// The height of a one-line control (a non-stacked button, a check box, a field), so three of them, a tight gap
+    /// apart, fill the ribbon's body (the old ribbon's 22-point pitch); 0 keeps the control's height.
     pub row: u8,
     /// Whether a ribbon strip's tabs rest in the normal text colour, as the old ribbon's did, not the muted one.
     pub tab_ink: bool,
@@ -277,7 +277,7 @@ impl RibbonLook {
         self
     }
 
-    /// Non-stacked buttons `row` points high; 0 keeps the control's height.
+    /// One-line controls (non-stacked buttons, check boxes, fields) `row` points high; 0 keeps the control's height.
     pub const fn row(mut self, row: u8) -> Self {
         self.row = row;
         self
@@ -290,7 +290,7 @@ impl RibbonLook {
     }
 }
 
-/// The height of a one-line control in `cx` (a non-stacked button, a check box): a ribbon look's row height
+/// The height of a one-line control in `cx` (a non-stacked button, a check box, a field): a ribbon look's row height
 /// (`RibbonLook::row`) in a ribbon, else `height`.
 pub(crate) fn row_height(cx: &crate::style::StyleCx<'_>, height: f32) -> f32 {
     let look = cx.env::<RibbonLook>();

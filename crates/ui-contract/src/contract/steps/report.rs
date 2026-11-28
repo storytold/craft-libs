@@ -317,6 +317,10 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         parent: node.under.map_or(parent, |under| access::sub_node_id(core.id, under)),
     };
     access::report_sub(&core.ctx, &decl);
+    // A part that takes context requests offers the component's context menu on its own node.
+    if decl.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)) {
+        crate::runtime::egui::access::offer_part_context_menu(&core.ctx, core.id, access::sub_node_id(core.id, node.part));
+    }
 }
 
 /// A node of a component whose size failed the guard: it shows nothing, so it is an unnamed group. The component's own

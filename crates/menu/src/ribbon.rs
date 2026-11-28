@@ -352,9 +352,11 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
             let _ = Region::slide(lead)
                 .show(ui, |ui, _| {
                     // The row's line is as high as its tallest group, at least the body's least height over a title line:
-                    // every group fills the line, so the titles at the groups' feet share one line.
+                    // every group fills the line, so the titles at the groups' feet share one line. The edge chevrons
+                    // show the overflow, so its bar takes no room: a row that overflows stands as high as one that fits.
                     let owner = row_id(base, key);
-                    let row = Row::new().id(owner).scroll(Scroll::horizontal()).fill_width().least_height(least + title_line).show(ui, |ui, _| {
+                    let scroll = Scroll::horizontal().overlay();
+                    let row = Row::new().id(owner).scroll(scroll).fill_width().least_height(least + title_line).show(ui, |ui, _| {
                         // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
                         craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
                         let mut row = RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone() };
