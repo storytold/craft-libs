@@ -430,6 +430,61 @@ fn preset_cards_in_the_page_look_paint_paper_and_no_outline() {
     assert!(!rects.iter().any(|rect| rect.stroke.width > 0.0 && above_title(&rect.rect)), "no page outline");
 }
 
+/// An app that sets `PresetCardLook::PageTile` gets each preset card on a resting tile, a veil of the scrim that
+/// darkens the dialog under it, with the page's paper on it; the selected card takes the hover fill.
+#[trial]
+fn preset_cards_in_the_page_tile_look_rest_on_a_tile() {
+    use craft_behavior::PixelSize;
+    use craft_ui::patterns::form_dialogs::PresetCardLook;
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::{Env, with_env};
+    use craft_ui::testing::Frames;
+    use std::cell::Cell;
+
+    let to_color = |[r, g, b, a]: [u8; 4]| egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let colors = Cell::new((egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT));
+    let mut frames = Frames::new();
+    frames.screen(Vec2::new(1440.0, 900.0));
+    let mut options = DocumentOptions::default();
+    let mut show = |ui: &mut egui::Ui| {
+        {
+            let env = Env::of(ui);
+            let tokens = &env.tokens.tokens().color;
+            colors.set((to_color(tokens.surface.scrim.0), to_color(tokens.state.hover.0)));
+        }
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(PresetCardLook::PageTile);
+            },
+            |ui| drop(NewDocumentDialog::new(Bind::bound(&mut options)).clipboard(PixelSize::new(1200, 900)).show(ui)),
+        );
+    };
+    for _ in 0..30 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    let tree = frames.tree();
+    let cards: Vec<_> = tree.with_role(Role::LIST_ITEM).into_iter().filter(|key| tree.name_of(*key).is_some_and(|label| !label.is_empty())).collect();
+    let card_of = |selected: bool| {
+        cards.iter().find(|key| tree.selected_of(**key) == Some(selected)).and_then(|key| tree.bounds_of(*key)).expect("a visible preset card")
+    };
+    let (card, chosen) = (card_of(false), card_of(true));
+    let shapes = frames.frame_shapes(&mut show);
+    let (scrim, hover) = colors.get();
+    let rects: Vec<_> = shapes.iter().filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let covers = |card: egui::Rect, fill: &dyn Fn(egui::Color32) -> bool| {
+        rects.iter().any(|rect| fill(rect.fill) && rect.rect.contains_rect(card.shrink(1.0)) && card.expand(1.0).contains_rect(rect.rect))
+    };
+    let veil = |fill: egui::Color32| fill.a() > 0 && fill.a() < scrim.a() && fill.to_opaque() == scrim.to_opaque();
+    assert!(
+        covers(card, &veil),
+        "a veil of the scrim {scrim:?} covers the card {card:?}: {:?}",
+        rects.iter().filter(|rect| card.expand(1.0).contains_rect(rect.rect)).map(|rect| (rect.rect, rect.fill)).collect::<Vec<_>>()
+    );
+    assert!(covers(chosen, &|fill| fill == hover), "the selected card {chosen:?} takes the hover fill {hover:?}");
+    assert!(rects.iter().any(|rect| rect.fill == egui::Color32::WHITE && card.contains_rect(rect.rect)), "the paper is on the tile");
+}
+
 /// A Web card turns Artboards on and a Photo card turns it off again; Artboards the user ticked stays on.
 #[trial]
 fn web_cards_turn_artboards_on_and_only_take_back_their_own() {

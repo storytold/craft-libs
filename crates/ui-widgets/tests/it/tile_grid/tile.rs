@@ -412,3 +412,38 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
         assert!(tile.contains_rect(detail), "the detail is inside the card: {detail:?} in {tile:?}");
     }
 }
+
+/// A `PageTile` card paints a veil of the scrim over the whole card at rest, and a `Page` card paints no fill of its
+/// own.
+#[trial]
+fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
+    use craft_ui::runtime::env::Env;
+    // The scrim and the fills of the rects that cover the whole card.
+    let shown = |text: CardText| {
+        let mut frames = Frames::new();
+        let (mut tile, mut scrim, mut shapes) = (Rect::NOTHING, Color32::TRANSPARENT, Vec::new());
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                let [r, g, b, a] = Env::of(ui).tokens.tokens().color.surface.scrim.0;
+                scrim = Color32::from_rgba_unmultiplied(r, g, b, a);
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    Tile::new("Letter").card().card_text(text).detail("8.5 × 11 in").page(612.0, 792.0).show(ui).response.rect
+                });
+            });
+        }
+        let covering: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.rect.contains_rect(tile.shrink(1.0)) && tile.expand(1.0).contains_rect(rect.rect) => Some(rect.fill),
+                _ => None,
+            })
+            .collect();
+        (scrim, covering)
+    };
+    let (scrim, covering) = shown(CardText::PageTile);
+    let veil = |fill: &Color32| fill.a() > 0 && fill.a() < scrim.a() && fill.to_opaque() == scrim.to_opaque();
+    assert!(covering.iter().any(veil), "a page tile card rests on a veil of the scrim {scrim:?}: {covering:?}");
+    let (_, covering) = shown(CardText::Page);
+    assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
+}
