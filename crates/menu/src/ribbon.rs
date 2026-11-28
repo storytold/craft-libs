@@ -30,7 +30,7 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::tabs::{StripEnd, Tab, TabKind, TabRole, TabStrip, TabStripOutput};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2, vec2};
 
-pub use backstage::{BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
+pub use backstage::{BackLook, BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
 pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonLook};
 pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput};
 pub use group::{GroupWords, RibbonGroup};

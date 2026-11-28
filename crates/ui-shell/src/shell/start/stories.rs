@@ -6,7 +6,7 @@ use crate::contract::{Bind, Props as _, Show as _};
 use crate::notices::Notice;
 use crate::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::runtime::env::Label;
-use crate::shell::{RecentFile, RecentList, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
+use crate::shell::{RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ScreenModeCommands, Template, ThumbKey};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::text::TextField;
 use craft_behavior::IconId;
@@ -268,6 +268,13 @@ fn recent_list_with_header_controls(ui: &mut Ui, data: &mut StoryData) -> StoryO
         .now(Some(NOW))
         .show(ui)
         .into()
+}
+
+/// `RecentRemove::Always`: every row shows its remove button, not only the hovered or selected one.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_remove_always(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).now(Some(NOW)).remove(RecentRemove::Always).show(ui).into()
 }
 
 /// No recent files: the muted line under the heading, at the reading start.

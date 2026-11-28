@@ -7,8 +7,8 @@ use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::shell::{
-    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentSort, RecentView, ShellWords, StartAction,
-    StartLayout, StartLink, StartPlace, StartScreen, Template,
+    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ShellWords,
+    StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
 };
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -196,6 +196,43 @@ fn a_recent_row_names_its_full_path_and_reveals_remove_on_hover_or_focus() {
     let clear = fixture.by_role(Role::MENU_ITEM).into_iter().nth(2).expect("the row's menu offers Clear");
     fixture.click(&clear).idle(2);
     assert!(log.borrow().contains(&StartAction::ClearRecent), "Clear reports ClearRecent: {:?}", log.borrow());
+}
+
+/// `RecentRemove::Always` shows every row's remove part with the pointer away and nothing focused, where the default
+/// shows none, and the shown part removes its own row's file.
+#[trial]
+fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
+    let at_rest = |remove: RecentRemove| {
+        let log: Log = Rc::default();
+        let seen = Rc::clone(&log);
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+        let mut fixture = Fixture::new(move |ui| {
+            let out = RecentList::new(&files).remove(remove).show(ui);
+            seen.borrow_mut().extend(out.actions);
+        });
+        fixture.room(egui::Vec2::new(700.0, 500.0));
+        fixture.settle();
+        fixture.frame(vec![moved(egui::pos2(699.0, 499.0))]);
+        fixture.idle(2);
+        let removes: Vec<Target> = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| fixture.tree().name_of(button.node).is_some_and(|name| name.starts_with("Remove")))
+            .collect();
+        (fixture, log, removes)
+    };
+    let (_, _, hidden) = at_rest(RecentRemove::Revealed);
+    assert!(hidden.is_empty(), "the default list keeps its remove parts hidden at rest");
+    let (mut fixture, log, shown) = at_rest(RecentRemove::Always);
+    assert_eq!(shown.len(), 2, "the always list shows one remove part per row");
+    let flyer = recent_row(&fixture, "Flyer.psd").expect("the Flyer row shows");
+    let remove = shown.iter().find(|button| flyer.rect.contains(button.center())).expect("the Flyer row has its remove part");
+    fixture.click(remove).idle(2);
+    assert_eq!(
+        log.borrow().as_slice(),
+        [StartAction::RemoveRecent(PathBuf::from("/tmp/work/Flyer.psd"))],
+        "the shown part removes its own row's file"
+    );
 }
 
 /// A recent file's menu offers Show in Folder exactly where the platform can reveal a file, and the menu key (off
