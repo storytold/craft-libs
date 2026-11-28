@@ -392,6 +392,12 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
     look
 }
 
+/// The corners of a stacked face's surface: the control corners. A capsule is the shape of a one-line control; over a
+/// face as tall as an icon over two label lines it would stretch into an oval.
+pub(super) fn stacked_corners(cx: &StyleCx<'_>) -> egui::CornerRadius {
+    UiTokens::corner(cx.tokens.shape.radius.control)
+}
+
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
 pub(crate) struct IconFace {
     pub surface: SurfaceLook,

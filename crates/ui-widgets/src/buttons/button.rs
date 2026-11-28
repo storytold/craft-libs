@@ -307,6 +307,7 @@ impl Component for Button<'_> {
         };
         if key.arrangement == Arrangement::Stacked {
             style.metrics = face::stacked_metrics(cx, &cx.variant_look());
+            style.surface = style.surface.radius(face::stacked_corners(cx));
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));

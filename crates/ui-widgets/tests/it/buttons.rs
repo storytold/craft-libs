@@ -428,6 +428,33 @@ fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// A stacked button or toggle takes the control corners: the capsule an inline button may take, stretched over an
+/// icon and two label lines, drew a pressed ribbon pen as an oval.
+#[trial]
+fn a_stacked_buttons_surface_keeps_control_corners_and_never_turns_oval() {
+    let corner = |type_name: &'static str, stacked: bool| {
+        let arrangement = if stacked { Arrangement::Stacked } else { Arrangement::Inline };
+        let mut fixture = Fixture::new(move |ui| {
+            in_ribbon(ui, |ui| {
+                let mut on = true;
+                let _ = ToggleButton::new("Red Pen", Bind::bound(&mut on)).icon(IconId::new("copy")).arrangement(arrangement).show(ui);
+                let _ = Button::new("Pictures").icon(IconId::new("copy")).arrangement(arrangement).show(ui);
+            });
+        });
+        fixture.settle();
+        let style = fixture.styles_of(type_name).into_iter().next().expect("the control resolved its style");
+        let surface = style.looks.surface.clone().expect("the control has a surface");
+        let label = if type_name.contains("Toggle") { "Red Pen" } else { "Pictures" };
+        (f32::from(surface.radius.nw), fixture.by_label(label).expect("the control").rect)
+    };
+    for type_name in [std::any::type_name::<ToggleButton<'static>>(), std::any::type_name::<Button<'static>>()] {
+        let (radius, rect) = corner(type_name, true);
+        assert!(radius < rect.height() / 4.0, "{type_name}: a stacked face's corners stay small against its height {rect:?}: {radius}");
+        let (inline, _) = corner(type_name, false);
+        assert!(radius <= inline, "{type_name}: a stacked face is never rounder than an inline one: {radius} against {inline}");
+    }
+}
+
 /// In a ribbon a push or split button that asks for no variant is flat at rest: it draws the ghost surface, and its
 /// sides take the control's padding, so it is narrower than a ghost button elsewhere. Anywhere else a button keeps its
 /// outlined default, and in a ribbon a variant it asks for stays.

@@ -175,6 +175,21 @@ pub struct RibbonLook {
     pub one_line: u8,
     /// Whether the ribbon's groups draw no title line.
     pub untitled: bool,
+    /// How the group row fits a room narrower than its groups.
+    pub fit: RibbonFit,
+}
+
+/// How a ribbon's group row fits a room narrower than its groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, MemoProps)]
+#[non_exhaustive]
+pub enum RibbonFit {
+    /// Groups give up their labels, then fold into a button each, from the end, until the row fits; a row that still
+    /// does not fit scrolls.
+    #[default]
+    Reduce,
+    /// Every group keeps its full form and labels, and the row scrolls by its edge chevrons, as the old presentation
+    /// ribbon did.
+    Scroll,
 }
 
 /// How the ribbon's group row stands: no fill, a ruled band, or a raised card.
@@ -193,7 +208,24 @@ pub enum RibbonBody {
 impl RibbonLook {
     /// Stacked icons `large` points square and the others `small`; 0 keeps the framework's side.
     pub const fn new(large: u8, small: u8) -> Self {
-        RibbonLook { large, small, arrow: 0, row: 0, tab_ink: false, underline: 0, body: RibbonBody::Plain, one_line: 0, untitled: false }
+        RibbonLook {
+            large,
+            small,
+            arrow: 0,
+            row: 0,
+            tab_ink: false,
+            underline: 0,
+            body: RibbonBody::Plain,
+            one_line: 0,
+            untitled: false,
+            fit: RibbonFit::Reduce,
+        }
+    }
+
+    /// How the group row fits a room narrower than its groups.
+    pub const fn fit(mut self, fit: RibbonFit) -> Self {
+        self.fit = fit;
+        self
     }
 
     /// The strip's tabs in the normal text colour at rest, and its underline `underline` points high (0 keeps the

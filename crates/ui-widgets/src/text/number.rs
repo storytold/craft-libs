@@ -101,6 +101,9 @@ pub enum NumberPrecision {
     /// ten-thousandth of the larger units, without trailing zeros ("357.114 pt", "8.2677 in"): a drawing app's
     /// positions and sizes.
     Measured,
+    /// A percentage reads whole ("60%"), and a number of any other unit kind to at most two decimals, without
+    /// trailing zeros ("1.39 in", "0.75 pt"): a presentation app's sizes and line widths.
+    Hundredths,
 }
 
 /// The placeholder of a mixed field.
@@ -491,12 +494,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
-    /// ("100.0%"), none at the measured precision ("100%") or for a field whose committed values carry none
-    /// (`commit_decimals(0)`).
+    /// ("100.0%"), none at the measured and hundredths precisions ("100%") or for a field whose committed values carry
+    /// none (`commit_decimals(0)`).
     fn percent_decimals(&self) -> Option<usize> {
         (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
             NumberPrecision::Standard => self.commit_decimals.unwrap_or(1).min(1),
-            NumberPrecision::Measured => 0,
+            NumberPrecision::Measured | NumberPrecision::Hundredths => 0,
         })
     }
 
@@ -532,6 +535,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 (NumberPrecision::Measured, Some(_)) => {
                     0..=if matches!(kind, UnitKind::Points | UnitKind::Pixels | UnitKind::Picas | UnitKind::Q | UnitKind::Ha) { 3 } else { 4 }
                 }
+                (NumberPrecision::Hundredths, _) => 0..=2,
                 _ => kind.decimals(),
             },
             (None, None, None, None) => 0..=DEFAULT_DECIMALS,
