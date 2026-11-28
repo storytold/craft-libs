@@ -281,11 +281,14 @@ impl Reader {
             "intbl" => self.st.intbl = true,
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,
-            "brdrb" | "brdrt" | "brdrl" | "brdrr" if self.cell_side.is_none() && !self.st.ch_brdr => {
+            "brdrb" | "brdrt" | "brdrl" | "brdrr" if self.cell_side.is_none() => {
                 if w == "brdrb" && self.st.dest == Dest::Body {
                     self.rule_pending = true;
                 }
+                // A paragraph side retargets the border words that follow it; the stored
+                // character border stays what `\chbrdr` collected.
                 self.st.border_side = w.chars().last();
+                self.st.ch_brdr = false;
             }
             "trowd" => {
                 self.defs.clear();

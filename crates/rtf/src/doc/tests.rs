@@ -2327,3 +2327,39 @@ fn rtf_character_border_is_read() {
     let bold = p.props_at("Boxed ".len()).border;
     assert!(bold.is_none(), "the bold run is not bordered: {bold:?}");
 }
+
+/// A tracked character-border change replays `\chbrdr` and its border words from
+/// `\oldcprops`: the old formatting keeps the old border instead of the current one.
+#[test]
+fn oldcprops_replays_a_char_border_change() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi{\*\revtbl {Unknown;}{Alice;}}
+\pard {\chbrdr\brdrdb\brdrw40\crauth1\crdate-1480361314{\*\oldcprops \plain\chbrdr\brdrs\brdrw20}boxed}\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "boxed");
+    let cp = p.props_at(0);
+    let b = cp.border.expect("the run keeps its new character border");
+    assert_eq!(b.style, BorderStyle::Double, "the current border is the double one");
+    let change = cp.fmt_change.as_deref().expect("formatting change read back");
+    let old = change.old.border.expect("the old formatting keeps the old character border");
+    assert_eq!(old.style, BorderStyle::Single, "the old border is the single one, not the current double");
+}
+
+/// A paragraph border selector after `\chbrdr` retargets the border words that follow it to
+/// the paragraph side; the stored character border stays.
+#[test]
+fn a_paragraph_side_after_chbrdr_takes_the_following_border_words() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi \chbrdr\brdrs\brdrw20\pard\brdrl\brdrdb\brdrw40 Side\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "Side");
+    let b = p.props.borders.as_ref().and_then(|b| b.left).expect("the paragraph keeps its left border");
+    assert_eq!(b.style, BorderStyle::Double);
+    assert_eq!(b.width, 2.0, "brdrw40 is two points");
+    let run = p.props_at(0).border.expect("the run keeps its character border");
+    assert_eq!(run.style, BorderStyle::Single, "the character border was not replaced by the paragraph one");
+}

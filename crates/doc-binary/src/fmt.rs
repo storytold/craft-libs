@@ -252,14 +252,14 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
         }
         C_BRC80 | C_BRC => {
             // One border around the run, as DOCX `w:bdr` is (storytold/wordcraft#7131). Word
-            // ignores the space of a character border ([MS-DOC] §2.6.1).
+            // ignores the space of a character border ([MS-DOC] §2.6.1). A decoded no-border
+            // value stays: it is an explicit removal that resolution drops, so the style's
+            // border does not come back through it.
             let b = if op == C_BRC80 { brc80(prl.operand) } else { brc(prl.operand) };
-            p.border = b
-                .map(|mut b| {
-                    b.space = 0.0;
-                    b
-                })
-                .filter(|b| b.is_visible());
+            p.border = b.map(|mut b| {
+                b.space = 0.0;
+                b
+            });
         }
         C_HPS => {
             if let Some(hps) = u16_of(prl) {
