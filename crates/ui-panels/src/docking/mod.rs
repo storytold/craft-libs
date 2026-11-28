@@ -271,17 +271,11 @@ const EVEN_SHARE: f32 = 0.5;
 impl<P: Clone + PartialEq + Send + Sync + 'static> SplitAreaOutput<P> {
     /// The edits of a pair's size, in the unit the pair was given; an even `Ratio` when the root is not a split.
     pub fn pair_size(&self) -> EditEvents<SplitSize> {
-        todo!("pn.C2")
-    }
-
-    /// The edits of a [`SplitArea::pair`]'s share: the first body's fraction of the room left after the divider, as the
-    /// gesture the divider's drag or keys made.
-    pub fn share(&self) -> EditEvents<f32> {
-        let share = |layout: Layout<P>| match layout.root {
-            Some(Node::Split { size: SplitSize::Ratio(share), .. }) => share,
-            _ => EVEN_SHARE,
+        let size = |layout: Layout<P>| match layout.root {
+            Some(Node::Split { size, .. }) => size,
+            _ => SplitSize::Ratio(EVEN_SHARE),
         };
-        self.edit.events.clone().map(share)
+        self.edit.events.clone().map(size)
     }
 }
 
@@ -315,20 +309,22 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     divider_label: Option<Label>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
+    /// The path of the split whose handle was double-clicked this pass.
+    reset: Option<Vec<bool>>,
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
     /// A split area named `label` over `layout`, sized by `rules`. A mixed layout shows no handles.
     pub fn new(label: impl Into<Label>, layout: Bind<'a, Layout<P>>, rules: FrameRules<'a, P>) -> Self {
         let props = ContainerProps::new().arena(true).sizing(Sizing::Fill).pad(Pad::None);
-        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, declared: Vec::new() }.label(label)
+        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, declared: Vec::new(), reset: None }.label(label)
     }
 
     /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first
     /// body's size is a share of the room left after the divider (`SplitSize::Ratio`) or a length in points
-    /// (`FixedFirst`, `FixedSecond`), clamped by `rules`; the area's response reports the divider's drags and keys
-    /// as [`SplitAreaOutput::share`], and the host hands the size back in the next pass. The body reads each body's
-    /// rect with [`SplitFramesCx::group_frames`].
+    /// (`FixedFirst`, `FixedSecond`), clamped by `rules`; drags and keys keep the unit. The area reports them as
+    /// [`SplitAreaOutput::pair_size`] and a double click on the divider as [`SplitAreaOutput::reset`]; the host hands
+    /// the size back in the next pass. The body reads each body's rect with [`SplitFramesCx::group_frames`].
     pub fn pair(label: impl Into<Label>, axis: Axis, bodies: (P, P), size: SplitSize, rules: FrameRules<'a, P>) -> Self {
         let root = Node::split(axis, size, Node::tabs(vec![bodies.0], 0), Node::tabs(vec![bodies.1], 0));
         Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules)
@@ -456,6 +452,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes, self.rules);
         let handles = handles(&layout, rect, &sizes, &rules, rtl);
         for (at, handle) in handles.iter().enumerate() {
+            if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
+                self.reset = Some(handle.path.clone());
+            }
             let divider = divider_of(&layout, handle, rect, &sizes, &rules, rtl, false);
             match divider::pointer(cx, HANDLE, at as u64, &divider) {
                 Some(Drag::Start) => cx.begin(),
@@ -524,8 +523,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 Some((path, rect, crate::runtime::access::sub_node_id(cx.core.id, part)))
             })
             .collect();
-        // P3(panels-w1): pn.C4
-        SplitAreaOutput { edit: cx.edit_response(), dividers, reset: None }
+        SplitAreaOutput { edit: cx.edit_response(), dividers, reset: self.reset }
     }
 }
 
