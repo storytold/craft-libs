@@ -94,7 +94,7 @@ impl<'a> Body<'a> {
         let mode: AreaMode = pass.mode;
         let model = mode.model();
         let [across, down] = mode.area();
-        let values = pass.shown.values_in(model);
+        let values = pass.shown.area_values(model, &pass.rules);
         let levels = pass.rules.web.then_some(WEB_LEVELS);
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let mut area = ColorArea::new(Label::from(mode.name()), mode, Bind::given(values))

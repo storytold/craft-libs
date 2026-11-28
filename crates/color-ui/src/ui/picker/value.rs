@@ -28,7 +28,7 @@ pub(super) struct Rules<'a> {
 
 impl Rules<'_> {
     pub(super) fn same(&self, a: Srgba, b: Srgba) -> bool {
-        if self.exact_rgb.is_some() { a == b } else { a.same_rgb8(b) }
+        if self.exact_rgb.is_some() { a.to_rgb_array() == b.to_rgb_array() } else { a.same_rgb8(b) }
     }
 
     pub(super) fn apply(&self, color: Srgba) -> Srgba {
@@ -56,6 +56,15 @@ impl PickedColor {
         }
     }
 
+    /// Area/strip RGB uses its own units, even when the working RGB model shares its id.
+    pub(super) fn area_values(&self, model: &dyn ColorModel, rules: &Rules<'_>) -> ModelValues {
+        if rules.exact_rgb.is_some_and(|rgb| rgb.id() == model.id() && rgb.channel_precision() != model.channel_precision()) {
+            model.from_srgb(self.color)
+        } else {
+            self.values_in(model)
+        }
+    }
+
     /// The colour `values` of `model` give, with this alpha, through the rules. The values stay with the colour while
     /// the rules left it alone.
     pub(super) fn with_values(&self, values: &ModelValues, model: &dyn ColorModel, rules: &Rules<'_>) -> PickedColor {
@@ -80,7 +89,9 @@ impl PickedColor {
 
     /// The alpha set to `percent`.
     pub(super) fn with_alpha(&self, percent: f64, rules: &Rules<'_>) -> PickedColor {
-        PickedColor { color: rules.apply(self.color.with_alpha((percent / 100.0) as f32)), model: self.model }
+        let made = self.color.with_alpha((percent / 100.0) as f32);
+        let color = rules.apply(made);
+        PickedColor { color, model: self.model.filter(|_| rules.same(color, made)) }
     }
 
     /// This colour set again (a click on the compare swatch or a warning chip), through the rules. Its values stay
@@ -117,8 +128,9 @@ impl PickedColor {
 mod tests {
     use super::*;
     use craft_theme::FloatRgbModel;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn exact_rgb_identity_reset_and_explicit_sdr_edits_use_actual_components() {
         let model = FloatRgbModel::raw();
         let rules = Rules { web: false, constrain: None, exact_rgb: Some(&model) };
@@ -145,5 +157,47 @@ mod tests {
         let bounded = FloatRgbModel::bounded();
         let bounded_rules = Rules { web: false, constrain: None, exact_rgb: Some(&bounded) };
         assert_eq!(picked.through(&bounded_rules).color, Srgba::rgb(1.0, 0.1234567, 0.0).with_alpha(0.37));
+    }
+}
+
+#[cfg(test)]
+mod exact_review_tests {
+    use super::*;
+    use craft_ui::testing::trial;
+    use craft_theme::{FloatRgbModel, RgbModel};
+
+    #[trial]
+    fn raw_rgb_metadata_is_converted_before_an_sdr_strip_edit() {
+        let rgb = FloatRgbModel::raw();
+        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&rgb) };
+        let color = Srgba::rgb(-255.0, -255.0, -255.0).with_alpha(0.37);
+        let picked = PickedColor { color, model: Some(rgb.from_srgb(color)) };
+        let mut values = picked.area_values(&RgbModel, &rules);
+        values.values[0] = 127.5;
+        let edited = picked.with_values(&values, &RgbModel, &rules);
+        assert_eq!(edited.color.to_rgb_array(), [0.5, -255.0, -255.0]);
+        assert_eq!(edited.color.a, color.a);
+        let legacy = Rules { exact_rgb: None, ..rules };
+        assert_eq!(picked.area_values(&RgbModel, &legacy), picked.values_in(&RgbModel), "default metadata retention is unchanged");
+    }
+
+    #[trial]
+    fn alpha_edits_keep_metadata_only_while_rgb_is_unchanged_by_rules() {
+        let rgb = FloatRgbModel::raw();
+        let picked = PickedColor { color: Srgba::rgb(2.0, 0.0, -0.25), model: Some(ModelValues::new("rgb", &[2.0, 0.0, -0.25])) };
+        let rules = Rules { web: false, constrain: None, exact_rgb: Some(&rgb) };
+        let alpha = picked.with_alpha(50.0, &rules);
+        assert_eq!(alpha.color.to_rgb_array(), picked.color.to_rgb_array());
+        assert_eq!(alpha.model, picked.model);
+        assert_eq!(alpha.color.a, 0.5);
+        let snapped = picked.with_alpha(50.0, &Rules { web: true, ..rules.clone() });
+        assert_eq!(snapped.color.to_rgb_array(), [1.0, 0.0, 0.0]);
+        assert!(snapped.model.is_none());
+        let constrained = picked.with_alpha(50.0, &Rules {
+            constrain: Some(ColorConstraint::new(|c| c.with_alpha(0.25))),
+            ..rules
+        });
+        assert_eq!(constrained.model, picked.model, "alpha-only constraints do not invalidate RGB metadata");
+        assert_eq!(constrained.color.a, 0.25);
     }
 }

@@ -404,7 +404,7 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        craft_behavior::same_in_f32(*proposed, *host)
+        if self.round_trip_f32 { (*proposed as f32) == (*host as f32) } else { craft_behavior::same_in_f32(*proposed, *host) }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

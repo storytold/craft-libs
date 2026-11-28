@@ -27,15 +27,21 @@ pub struct ChannelRule {
     pub decimals: u8,
     /// Whether number edits keep exact finite f32 values; false for the built-in rules.
     pub round_trip_f32: bool,
+    /// An explicit visual track range; numeric edits still use `range`.
+    pub track_range: Option<RangeInclusive<f64>>,
 }
 
 impl ChannelRule {
     /// The alpha row's rule: 0 to 100 %, whole percents.
-    pub const ALPHA: ChannelRule = ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0, round_trip_f32: false };
+    pub const ALPHA: ChannelRule = ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
 
     /// The rule of `model`'s channel, including its opt-in numeric precision.
     pub fn in_model(model: &dyn ColorModel, channel: &Channel) -> Self {
-        Self { round_trip_f32: model.channel_precision() == ChannelPrecision::Float32, ..Self::of(channel) }
+        Self {
+            round_trip_f32: model.channel_precision() == ChannelPrecision::Float32,
+            track_range: model.channel_track_range().map(|(low, high)| f64::from(low)..=f64::from(high)),
+            ..Self::of(channel)
+        }
     }
 
     /// The rule of `channel`.
@@ -45,6 +51,7 @@ impl ChannelRule {
             step: f64::from(channel.step),
             decimals: channel.decimals,
             round_trip_f32: false,
+            track_range: None,
         }
     }
 }
@@ -165,11 +172,9 @@ pub(crate) fn channel_slider<'a>(
     unit: ChannelUnit,
     track: Option<(Vec<Srgba>, bool)>,
 ) -> SliderField<'a> {
-    let field = if rule.round_trip_f32 {
-        SliderField::new(name, value, 0.0..=1.0).numeric_range(rule.range.clone()).step(rule.step).round_trip_f32(true)
-    } else {
-        SliderField::new(name, value, rule.range.clone()).step(rule.step)
-    };
+    let range = rule.track_range.as_ref().unwrap_or(&rule.range).clone();
+    let field = SliderField::new(name, value, range).step(rule.step).round_trip_f32(rule.round_trip_f32);
+    let field = if rule.track_range.is_some() { field.numeric_range(rule.range.clone()) } else { field };
     let field = match unit {
         ChannelUnit::None => field,
         ChannelUnit::Percent => field.unit_kind(UnitKind::Percent),

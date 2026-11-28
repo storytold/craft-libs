@@ -76,6 +76,28 @@ impl Rule {
     }
 }
 
+/// Round to a finite stored f32, choosing the adjacent representable value inward at a range edge.
+/// A range narrower than the gap between f32 values may have no representable value.
+pub(super) fn in_f32_range(value: f64, range: Option<&RangeInclusive<f64>>) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let (a, b) = range.map_or((f64::from(f32::MIN), f64::from(f32::MAX)), |r| (*r.start(), *r.end()));
+    let (low, high) = (a.min(b).max(f64::from(f32::MIN)), a.max(b).min(f64::from(f32::MAX)));
+    if low > high {
+        return None;
+    }
+    let mut rounded = value.clamp(low, high) as f32;
+    if f64::from(rounded) < low {
+        rounded = rounded.next_up();
+    }
+    if f64::from(rounded) > high {
+        rounded = rounded.next_down();
+    }
+    let rounded = f64::from(rounded);
+    (rounded.is_finite() && (low..=high).contains(&rounded)).then_some(rounded)
+}
+
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
@@ -107,6 +129,7 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) round_trip_f32: bool,
     pub(super) decimals: Option<usize>,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
@@ -125,6 +148,7 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            round_trip_f32: self.round_trip_f32,
             decimals: self.decimals,
             mixed: self.mixed,
             positive_only: self.positive_only,
@@ -204,7 +228,14 @@ impl<V: NumberValue> Codec for Ruled<V> {
                     return Err(NotAValue);
                 }
                 note.held = (number < self.rule.low || number > self.rule.high).then_some(number);
-                Ok((V::of_number(self.held(number) / self.scale), note))
+                let stored = self.held(number) / self.scale;
+                let stored = if self.round_trip_f32 {
+                    let range = self.rule.low / self.scale..=self.rule.high / self.scale;
+                    in_f32_range(stored, Some(&range)).ok_or(NotAValue)?
+                } else {
+                    stored
+                };
+                Ok((V::of_number(stored), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
         }
