@@ -123,6 +123,10 @@ pub enum AboutLayout {
     /// link and then the other links in their order, the built-with line as a faint caption, the links set apart from
     /// the lines above and below them by the item gap; Close closes.
     Listed,
+    /// One centred column, as DeckCraft's About: the mark large, the app's name as a heading and the version muted
+    /// under it; then each line of the blurb; then the community link and the other links, one to a line; then the
+    /// built-with line as a faint caption, the four blocks set apart by the item gap; Close closes.
+    Column,
 }
 
 /// A tab the app adds after Models: a name for the hosted dialog's `tab` field, a title and a body.
@@ -287,7 +291,7 @@ impl<'a> AboutDialog<'a> {
         let link = RefCell::new(None);
         let button = match layout {
             AboutLayout::Centred => common.ok.clone(),
-            AboutLayout::Listed => words.close.clone(),
+            AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
         };
         let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
         if let Some(open) = open {
@@ -359,11 +363,11 @@ impl Shown<'_> {
         let source = keyed(&tabs[..], |tab: &(AboutTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
-        // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred layout's are
-        // its text.
+        // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
+        // layouts' are their text.
         let kind = match self.layout {
             AboutLayout::Listed => TabKind::Panel,
-            AboutLayout::Centred => TabKind::Text,
+            AboutLayout::Centred | AboutLayout::Column => TabKind::Text,
         };
         let out =
             TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
@@ -402,6 +406,10 @@ impl Shown<'_> {
             return;
         }
         let dark = Env::of(ui).view().mode() == Mode::Dark;
+        if self.layout == AboutLayout::Column {
+            self.column(ui, link, dark);
+            return;
+        }
         // Four blocks set apart by the section gap: the blurb and version at the start edge, the community button and
         // the link row each centred across the body, the built-with line at the start edge. The app's mark, when it has
         // one, is centred above them, and "Part of" with the suite's logo, when it has one, follows the link row.
@@ -447,6 +455,49 @@ impl Shown<'_> {
                 });
             }
             Text::new(info.built_with.clone()).shade(Shade::Faint).show(ui);
+        });
+    }
+
+    /// The About tab in [`AboutLayout::Column`]: every line centred, the blocks set apart by the item gap.
+    fn column(&self, ui: &mut Ui, link: &RefCell<Option<String>>, dark: bool) {
+        let (words, info) = (self.words, self.info);
+        let centred = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+            Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| add(ui));
+        };
+        Stack::new().gap(Gap::Item).fill_width().show(ui, |ui, _| {
+            Stack::new().fill_width().show(ui, |ui, _| {
+                if let Some(mark) = &info.mark {
+                    centred(ui, &mut |ui| {
+                        Picture::svg(mark.label.clone(), mark.source(dark)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui);
+                    });
+                }
+                centred(ui, &mut |ui| {
+                    Text::new(info.app_name.clone()).role(TypeRole::Heading).show(ui);
+                });
+                centred(ui, &mut |ui| {
+                    Text::new(words.version.fill(&[("version", info.version.as_str())])).shade(Shade::Muted).show(ui);
+                });
+            });
+            // Each line of the blurb is centred on its own: wrapped text keeps to the start edge.
+            Stack::new().fill_width().show(ui, |ui, _| {
+                for line in info.blurb.as_str().lines() {
+                    centred(ui, &mut |ui| {
+                        Text::new(line.to_owned()).show(ui);
+                    });
+                }
+            });
+            Stack::new().fill_width().show(ui, |ui, _| {
+                for (at, item) in info.community.iter().chain(info.links.iter()).enumerate() {
+                    centred(ui, &mut |ui| {
+                        if clicked(&Link::new(item.label.clone()).id_salt(("link", at)).show(ui)) {
+                            *link.borrow_mut() = Some(item.url.clone());
+                        }
+                    });
+                }
+            });
+            centred(ui, &mut |ui| {
+                Text::new(info.built_with.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+            });
         });
     }
 
