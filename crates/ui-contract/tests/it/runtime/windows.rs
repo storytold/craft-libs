@@ -1064,6 +1064,60 @@ fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
     }
 }
 
+/// A container whose header the OS title bar stands for, recording whether its header ran.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Titled {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    header: Rc<Cell<bool>>,
+}
+
+impl Component for Titled {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TitledStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Titled {
+    fn header(&mut self, _: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>) {
+        self.header.set(true);
+    }
+}
+
+/// A header the OS title bar stands for is left out in an OS window of its own whose frame the OS draws, and kept in
+/// a window the app frames and in the layer that stands in for the window over a full-screen main window.
+#[trial]
+fn the_os_title_bar_stands_for_a_header_only_in_an_os_framed_window() {
+    let header_ran = |windows: &Windows, chrome: WindowChrome| {
+        let ran = Rc::new(Cell::new(false));
+        for _ in 0..3 {
+            ran.set(false);
+            windows.frame(vec![], vec![], |ui| {
+                let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document().chrome(chrome));
+                let props = ContainerProps::new().mount(mount).header(craft_ui::contract::HeaderRegion::new().os_title(true));
+                Titled { common: Common::new(), props, header: Rc::clone(&ran) }.label("Second").id_salt("second").show(ui, |_, _| {});
+            });
+        }
+        ran.get()
+    };
+    assert!(!header_ran(&Windows::new(), WindowChrome::Native), "the OS title bar stands for the header");
+    assert!(header_ran(&Windows::new(), WindowChrome::Integrated), "a window the app frames keeps the header");
+    let layer = Windows::new();
+    layer.root_info(ViewportInfo { fullscreen: Some(true), ..ViewportInfo::default() });
+    assert!(header_ran(&layer, WindowChrome::Native), "the layer keeps the header");
+}
+
 /// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
 /// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]

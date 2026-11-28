@@ -96,3 +96,19 @@ fn a_natural_height_picker_shows_whole_in_a_scrolling_body() {
     fixture.in_room(Room::Dialog).settle();
     assert!(shows(&fixture, "Move") && shows(&fixture, "Eraser"), "every group's cells show in the scrolling body");
 }
+
+/// A long picker with its rows capped keeps its own scroll in a body that scrolls (16.3): it is as tall as its first
+/// rows, so the search field above stays in view and the cells past the cap wait in the grid's scroll.
+#[trial]
+fn a_capped_picker_scrolls_its_own_rows_in_a_scrolling_body() {
+    let mut fixture = Fixture::new(|ui| {
+        let groups = [IconPickerGroup::new("Shapes", (0..240u8).map(|at| IconPickerItem::new(at, format!("Shape {at}"))).collect())];
+        let mut value = None;
+        Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("menu body").show(ui, |ui, _| {
+            IconPicker::new("Shapes", Bind::bound(&mut value), &groups).max_rows(3).show(ui);
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    assert!(fixture.by_label("Search icons").is_some() && shows(&fixture, "Shape 0"), "the search field and the first row show");
+    assert!(!shows(&fixture, "Shape 239"), "the cells past the cap are scrolled out of the grid");
+}

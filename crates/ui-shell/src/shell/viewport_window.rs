@@ -8,6 +8,7 @@ use crate::dialog::Dialog;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::{Backdrop, CloseReason};
 use crate::runtime::windows::WindowSpec;
+use craft_host::target::WindowChrome;
 use egui::{Response, Ui};
 
 /// What a window pass reports.
@@ -30,6 +31,20 @@ impl Outcome for ViewportWindowOutput {
     }
 }
 
+/// What kind of OS window a [`ViewportWindow`] opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewportWindowKind {
+    /// By its rank: a dialog window for an app-modal one, else a tool window (a palette with its own title row and no
+    /// taskbar entry).
+    #[default]
+    Tool,
+    /// An ordinary window of the app, as its main window is: the OS frame with the title and close button, a taskbar
+    /// entry, the normal level, and a body that fills the window edge to edge (a second document window, a
+    /// presenter's view). As a layer, where windows are unavailable, it keeps its title row.
+    App,
+}
+
 /// A window of the app with a body the app fills.
 ///
 /// The app calls [`show`](ViewportWindow::show) on every pass the window should exist and stops calling it to close
@@ -41,6 +56,8 @@ impl Outcome for ViewportWindowOutput {
 ///   [`opens_over_full_screen`](ViewportWindow::opens_over_full_screen) keeps it in an OS window of its own.
 /// - **App-modal.** By default the window blocks nothing. [`app_modal`](ViewportWindow::app_modal) makes the app's
 ///   other windows ignore input while it is open, and a press on one raises this window.
+/// - **Kind.** By default the OS window is a tool or dialog window by its rank; [`kind`](ViewportWindow::kind)
+///   `ViewportWindowKind::App` makes it an ordinary window of the app with the OS frame.
 /// - **Keys.** Escape asks to close an app-modal window, unless a popup in it is open; a tool window ignores it.
 ///   [`takes_unfocused_keys`](ViewportWindow::takes_unfocused_keys) gives a layer window the keys pressed with
 ///   nothing focused.
@@ -66,12 +83,23 @@ pub struct ViewportWindow {
     /// window that stands beside a full-screen one, as a presenter's window beside its show, usually on another display.
     #[prop(flag)]
     opens_over_full_screen: bool,
+    /// What kind of OS window it opens: by its rank (the default), or an ordinary window of the app.
+    #[prop]
+    kind: ViewportWindowKind,
 }
 
 impl ViewportWindow {
     /// A window titled `title` that blocks nothing.
     pub fn new(title: impl Into<Label>) -> Self {
-        ViewportWindow { title: title.into(), modal: None, overlay: None, remember: None, takes_unfocused_keys: false, opens_over_full_screen: false }
+        ViewportWindow {
+            title: title.into(),
+            modal: None,
+            overlay: None,
+            remember: None,
+            takes_unfocused_keys: false,
+            opens_over_full_screen: false,
+            kind: ViewportWindowKind::Tool,
+        }
     }
 
     /// Changes the layer the window falls back to, which starts as the resizable dialog layer: the smallest and
@@ -87,7 +115,7 @@ impl ViewportWindow {
 
     /// Shows the window for this pass with `body` as its content.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> ViewportWindowOutput {
-        let ViewportWindow { title, modal, overlay, remember, takes_unfocused_keys, opens_over_full_screen } = self;
+        let ViewportWindow { title, modal, overlay, remember, takes_unfocused_keys, opens_over_full_screen, kind } = self;
         let mut dialog = Dialog::new(title).resizable(true);
         if let Some(change) = overlay {
             dialog = dialog.overlay(change);
@@ -96,12 +124,17 @@ impl ViewportWindow {
             Some(backdrop) => dialog.backdrop(backdrop),
             None => dialog.modeless(),
         };
-        dialog = if opens_over_full_screen {
-            // The window a viewport mount opens by its rank: a dialog window for an app-modal one, else a tool window.
-            let spec = if modal.is_some() { WindowSpec::dialog() } else { WindowSpec::tool() };
-            dialog.viewport_with(spec.over_full_screen(true))
-        } else {
-            dialog.viewport()
+        dialog = match kind {
+            ViewportWindowKind::App => {
+                let spec = WindowSpec::document().chrome(WindowChrome::Native).over_full_screen(opens_over_full_screen);
+                dialog.fills_os_window().viewport_with(spec)
+            }
+            ViewportWindowKind::Tool if opens_over_full_screen => {
+                // The window a viewport mount opens by its rank: a dialog window for an app-modal one, else a tool window.
+                let spec = if modal.is_some() { WindowSpec::dialog() } else { WindowSpec::tool() };
+                dialog.viewport_with(spec.over_full_screen(true))
+            }
+            ViewportWindowKind::Tool => dialog.viewport(),
         };
         if let Some(key) = remember {
             dialog = dialog.remember(key);
