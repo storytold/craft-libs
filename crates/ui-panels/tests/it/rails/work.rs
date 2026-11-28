@@ -7,7 +7,7 @@ use craft_ui::contract::{Role, Show as _, Tracked};
 use craft_ui::display::Text;
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot, ToolTips};
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, MemoRun, last_pass_command_reads, last_pass_memo_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_pass_command_reads, last_pass_memo_runs, trial};
 use egui::Ui;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -68,6 +68,11 @@ fn a_rail_with_tips_replays_its_grid_while_the_pointer_is_away_and_still_shows_t
     fixture.settle();
     fixture.frame(vec![]);
     assert_eq!(grid_runs(&fixture), (0, 1), "once the pointer has left, the grid replays again");
+
+    // The audit runs the grid where it would replay and fails on any difference between the two.
+    audit_replays(fixture.ctx(), true);
+    fixture.idle(3);
+    audit_replays(fixture.ctx(), false);
 
     on.set(false);
     fixture.frame(vec![]);
