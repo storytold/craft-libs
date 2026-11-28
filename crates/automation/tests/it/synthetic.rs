@@ -292,51 +292,89 @@ fn document_points_need_a_canvas() {
     assert_eq!(screen, Some(Ok(())));
 }
 
-/// A step handed to the input whose pass has not run is withdrawn when the focus moved, and when the application
-/// withdraws the input because its document changed: the integration's preserved copy leaves the input, no key
-/// stays down, and the waiters fail with `TARGET_CHANGED`.
+/// The reply a waiter on `method` gets once `channel` polls `rig`'s host after its passes ran out of input.
+fn answer_after_input(rig: &mut Rig, channel: &mut craft_automation::control::ControlChannel, reply: &std::sync::mpsc::Receiver<Value>) -> Value {
+    let host = rig.host();
+    for _ in 0..32 {
+        channel.poll_input(&host);
+        if let Ok(answer) = reply.try_recv() {
+            return answer;
+        }
+        rig.fx.frame(Vec::new());
+    }
+    panic!("the waiter is answered");
+}
+
+/// A click at a point handed to the input whose pass has not run is withdrawn when the focus moved, and when the
+/// application withdraws the input because its document or layout changed: its point now means another place. The
+/// integration's preserved copy leaves the input, the rest of the click goes with it, no button stays down, and the
+/// waiter fails with `TARGET_CHANGED`.
 #[trial]
-fn queued_input_is_withdrawn_when_its_target_changes() {
+fn a_click_at_a_point_is_withdrawn_when_its_target_changes() {
     use craft_automation::control::{ControlChannel, ControlRequest, Reply};
     use craft_automation::synthetic::TARGET_CHANGED;
     use craft_ui::runtime::egui::injected::move_focus_without_pass;
 
-    let waiting = |channel: &mut ControlChannel| {
-        let (req, reply) = ControlRequest::new("ui.key", json!({"key": "A"}));
-        channel.settle(req, Reply::AfterInput, None, 0.0);
-        reply
-    };
     let (_transport, requests) = std::sync::mpsc::channel();
     let mut channel = ControlChannel::new(requests);
     let mut rig = Rig::new();
     let (host, ctx) = (rig.host(), rig.fx.ctx().clone());
+    let changes: [&dyn Fn(); 2] =
+        [&|| move_focus_without_pass(&ctx, ViewportId::ROOT, egui::Id::unique("elsewhere")), &|| host.withdraw_injected(ViewportId::ROOT)];
+    for change in changes {
+        input_method("ui.click", &json!({"x": 30, "y": 20}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, reply) = ControlRequest::new("ui.click", json!({"x": 30, "y": 20}));
+        channel.settle(req, Reply::AfterInput, None, 0.0);
+        let handed = hook_without_pass(&ctx, ViewportId::ROOT);
+        assert!(!handed.is_empty(), "the move was handed to the input");
+        change();
+        rig.take();
+        rig.fx.frame(handed);
+        let answer = answer_after_input(&mut rig, &mut channel, &reply);
+        let passes = rig.take();
+        let pointer = |event: &&Event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. });
+        assert!(!passes.iter().flat_map(|pass| &pass.events).any(|event| pointer(&event)), "the click left the input");
+        assert!(passes.iter().all(|pass| !pass.primary_down), "no button stays down");
+        assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+        assert!(host.injected_idle());
+    }
+}
 
-    input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
-    let reply = waiting(&mut channel);
-    let handed = hook_without_pass(&ctx, ViewportId::ROOT);
-    assert!(!handed.is_empty(), "the press was handed to the input");
-    move_focus_without_pass(&ctx, ViewportId::ROOT, egui::Id::unique("elsewhere"));
-    rig.take();
-    rig.fx.frame(handed);
-    assert!(rig.take().iter().flat_map(|pass| &pass.events).all(|event| !matches!(event, Event::Key { .. })), "the preserved press is removed");
-    channel.poll_input(&host);
-    let answer = reply.try_recv().expect("the waiter is answered");
-    assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
+/// A key handed to the input whose pass has not run stays when the focus moved or the application withdrew its input:
+/// it goes to the focus current when it runs, as a user's next key does, and its waiter is answered with success.
+#[trial]
+fn a_key_goes_to_the_focus_current_when_it_runs() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_ui::runtime::egui::injected::move_focus_without_pass;
 
-    input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
-    let reply = waiting(&mut channel);
-    let handed = hook_without_pass(&ctx, ViewportId::ROOT);
-    assert!(!handed.is_empty(), "the press was handed to the input");
-    host.withdraw_injected(ViewportId::ROOT);
-    rig.take();
-    rig.fx.frame(handed);
-    let passes = rig.take();
-    assert!(passes.iter().flat_map(|pass| &pass.events).all(|event| !matches!(event, Event::Key { .. })), "the preserved press is removed");
-    assert!(passes.iter().all(|pass| !pass.any_key_down), "no key stays down");
-    channel.poll_input(&host);
-    let answer = reply.try_recv().expect("the waiter is answered");
-    assert!(answer["error"].as_str().is_some_and(|error| error.contains(TARGET_CHANGED)), "{answer}");
-    assert!(host.injected_idle());
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let mut channel = ControlChannel::new(requests);
+    let mut rig = Rig::new();
+    let (host, ctx) = (rig.host(), rig.fx.ctx().clone());
+    let changes: [&dyn Fn(); 2] =
+        [&|| move_focus_without_pass(&ctx, ViewportId::ROOT, egui::Id::unique("elsewhere")), &|| host.withdraw_injected(ViewportId::ROOT)];
+    for change in changes {
+        input_method("ui.key", &json!({"key": "A"}), &host, ViewportId::ROOT, &map).expect("a method").expect("valid");
+        let (req, reply) = ControlRequest::new("ui.key", json!({"key": "A"}));
+        channel.settle(req, Reply::AfterInput, None, 0.0);
+        let handed = hook_without_pass(&ctx, ViewportId::ROOT);
+        assert!(!handed.is_empty(), "the press was handed to the input");
+        change();
+        rig.take();
+        rig.fx.frame(handed);
+        let answer = answer_after_input(&mut rig, &mut channel, &reply);
+        let passes = rig.take();
+        let keys = |pressed: bool| {
+            passes
+                .iter()
+                .flat_map(|pass| &pass.events)
+                .filter(|event| matches!(event, Event::Key { key: Key::A, pressed: p, .. } if *p == pressed))
+                .count()
+        };
+        assert_eq!((keys(true), keys(false)), (1, 1), "the press ran once and its release came");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(passes.last().is_some_and(|pass| !pass.any_key_down), "no key stays down");
+    }
 }
 
 /// An unknown field, a wrong type, an unknown name, too many clicks or a point too far out refuses the whole request
