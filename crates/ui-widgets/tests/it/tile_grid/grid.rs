@@ -11,7 +11,8 @@ use craft_ui::list::{ThumbAspect, ToggleState};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer};
 use craft_ui::tile_grid::{
-    Around, ArrangeSpacing, ColumnRule, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling, ZoomStep, arrange,
+    Around, ArrangeSpacing, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling,
+    ZoomStep, arrange,
 };
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -107,6 +108,33 @@ fn the_output_names_each_shown_header_and_its_rect() {
     let evening = headers[1].1;
     assert!(evening.bottom() <= tile(2).top() + EPS && evening.top() >= tile(1).bottom() - EPS, "{evening:?} lies between its groups");
     assert!(headers[0].1.bottom() <= tile(0).top() + EPS, "the first header lies above the first tile");
+}
+
+/// Scrolled to the end of a long group, its header stays pinned at the top of the view, unless the headers scroll with
+/// their tiles, when it has left the view with the first tiles.
+#[craft_ui::testing::trial]
+fn a_header_that_scrolls_with_its_tiles_leaves_the_view() {
+    let shown = |scroll: HeaderScroll| {
+        let headers = Rc::new(RefCell::new(Vec::new()));
+        let held = headers.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..12).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100, 0, 12, "Morning")];
+            let out = TileGrid::new("Library").column_rule(ColumnRule::Exactly(1)).groups(&groups).header_scroll(scroll).reveal(11).show_items(
+                ui,
+                &source,
+                &mut |key, _| Tile::new(format!("Tile {key}")),
+            );
+            *held.borrow_mut() = out.headers;
+        });
+        fixture.room(Vec2::new(200.0, 300.0)).settle();
+        assert!(fixture.by_label("Tile 0").is_none_or(|tile| tile.rect.bottom() <= 0.0), "the grid scrolled past the first tile");
+        let groups: Vec<usize> = headers.borrow().iter().map(|(group, _)| *group).collect();
+        groups
+    };
+    assert_eq!(shown(HeaderScroll::Pinned), vec![0], "a pinned header stays in view");
+    assert!(shown(HeaderScroll::WithTiles).is_empty(), "a header that scrolls with its tiles leaves the view");
 }
 
 /// The title edit goes through the section's F2 path and the real text field; rejected drafts never reach the host.

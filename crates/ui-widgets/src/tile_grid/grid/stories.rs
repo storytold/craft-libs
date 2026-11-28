@@ -279,12 +279,13 @@ fn tile_grid_band_actions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::from(out).readout(readout)
 }
 
-/// Slides in one column with their numbers at the start, each picture framed as a slide on the pane, the second
-/// selected with a rounded ring; every third slide has a mark under its number.
+/// Slides in one column with their numbers at the start, each picture framed as a slide on the pane, the fourth
+/// selected with a rounded ring that stands off its picture; every third slide has a mark under its number, and the
+/// fifth is hidden, its picture faded into the pane.
 #[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn tile_grid_framed_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let pictures = StoryPictures::of(ui.ctx());
-    let selection = data.value("selection", Selection::single(1usize));
+    let selection = data.value("selection", Selection::single(3usize));
     let grid = TileGrid::new("Slides")
         .column_rule(ColumnRule::Exactly(1))
         .caption(CaptionPlace::Start)
@@ -292,10 +293,25 @@ fn tile_grid_framed_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .picture_edge(PictureEdge::Framed)
         .selection(Bind::bound(selection));
     grid.show_items(ui, &Photos(PAGES), &mut |key, _| {
-        let tile = Tile::new(format!("{}", key + 1)).thumb(ThumbAspect::new(16, 9), pictures.thumb(*key as u64));
-        if key % 3 == 0 { tile.mark(TileMark::new(IconId::new("star_filled"), "Has animation")) } else { tile }
+        let mut tile = Tile::new(format!("{}", key + 1)).thumb(ThumbAspect::new(16, 9), pictures.thumb(*key as u64));
+        if key % 3 == 0 {
+            tile = tile.mark(TileMark::new(IconId::new("star_filled"), "Has animation"));
+        }
+        if *key == 4 { tile.hidden() } else { tile }
     })
     .into()
+}
+
+/// Sections of slides whose headers scroll away with their slides instead of pinning at the top.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_headers_scroll_with_tiles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = [
+        TileGroup::new(GROUP_KEYS[0], 0, 12, "Introduction (12)"),
+        TileGroup::new(GROUP_KEYS[1], 12, 8, "Science (8)"),
+        TileGroup::new(GROUP_KEYS[2], 20, 10, "In the Field (10)"),
+    ];
+    let slides = TileGrid::new("Slides").column_rule(ColumnRule::Exactly(1)).groups(&groups).header_scroll(super::HeaderScroll::WithTiles);
+    grid(ui, data, slides, 30, 1.0).into()
 }
 
 /// Photos of the insert gap story.

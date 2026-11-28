@@ -272,6 +272,19 @@ pub struct TileArrangement {
     pub tails: Vec<Rect>,
     /// The whole height.
     pub height: f32,
+    /// Whether a header pins at the top while its group scrolls.
+    pub header_scroll: HeaderScroll,
+}
+
+/// How a group header scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum HeaderScroll {
+    /// The header of the group crossing the top edge stays pinned there, until the next header lifts it out.
+    #[default]
+    Pinned,
+    /// Every header scrolls with its tiles, as a section title in a slide pane does.
+    WithTiles,
 }
 
 impl TileArrangement {
@@ -348,8 +361,11 @@ impl TileArrangement {
     }
 
     /// The header pinned at the top of a view scrolled to `top`, and where it stands: the header of the group whose
-    /// tiles cross the top edge, lifted out by the next header.
+    /// tiles cross the top edge, lifted out by the next header. None while the headers scroll with their tiles.
     pub fn pinned(&self, top: f32) -> Option<(usize, Rect)> {
+        if self.header_scroll == HeaderScroll::WithTiles {
+            return None;
+        }
         let group = self.group_at(top)?;
         let header = *self.headers.get(group)?;
         if header.top() >= top {
