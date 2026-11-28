@@ -198,27 +198,32 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
     let shown = transform.inverse() * clip;
+    // The area sits where the body shows (its clip, anywhere in the layer's space for a view far from the document's
+    // origin): egui senses an area's background over its rect, and that widget, topmost under the pointer, hides every
+    // widget of the layers below. The body itself starts at its own top left.
     let inner = egui::Area::new(layer.id)
         .fade_in(false)
         .order(layer.order)
         .pivot(egui::Align2::LEFT_TOP)
-        .fixed_pos(at)
+        .fixed_pos(shown.min)
         .constrain(false)
         .sense(egui::Sense::hover())
         .show(ctx, |ui| {
-            if let Some(forward) = forward {
-                let id = crate::runtime::memory::sub(forward.root, "transform");
-                ui.interact(transform.inverse() * forward.rect, id, forward.sense);
-                super::access::hide(ctx, id);
-                crate::runtime::pointer::record_body_layer(ctx, layer, parent, forward.root);
-            }
-            ui.set_clip_rect(shown);
-            body(ui)
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, shown.size())), |ui| {
+                if let Some(forward) = forward {
+                    let id = crate::runtime::memory::sub(forward.root, "transform");
+                    ui.interact(transform.inverse() * forward.rect, id, forward.sense);
+                    super::access::hide(ctx, id);
+                    crate::runtime::pointer::record_body_layer(ctx, layer, parent, forward.root);
+                }
+                ui.set_clip_rect(shown);
+                body(ui)
+            })
+            .inner
         })
         .inner;
-    // egui finds a layer under the pointer by its area's rect, which starts at the area's left-top: here the body's
-    // origin, while the body shows only in its clip, which can lie anywhere in the layer's space (a view far from the
-    // document's origin). The area takes the clip as its rect, so the layer is found exactly where it shows.
+    // egui finds a layer under the pointer by its area's rect, which it sizes from the content: the area takes the
+    // clip as its rect, so the layer is found exactly where it shows.
     if let Some(state) = egui::AreaState::load(ctx, layer.id) {
         let state = egui::AreaState { pivot_pos: Some(shown.min), pivot: egui::Align2::LEFT_TOP, size: Some(shown.size()), ..state };
         ctx.memory_mut(|memory| memory.areas_mut().set_state(layer, state));

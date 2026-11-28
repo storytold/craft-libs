@@ -93,9 +93,8 @@ fn menu_bar_open(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// app menu lives in the OS bar at the top of the screen. It leaves F10 and Alt to the app menu.
 #[story(MenuBar<'static>, covers = [], drive = Drive::Custom(open_file))]
 fn menu_bar_in_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    // PLAN: the sheet's stage env with `MenuPlacement::ScreenTop` has no mechanism: `Overrides` sets no shell and a
-    // story cannot install one (the placement comes from the viewport's `ShellInfo`), so the story shows the bar under
-    // the running platform's placement; a story-level shell (unowned, framework testing) would let it prove `ScreenTop`.
+    // The story shows the running platform's placement; the trial
+    // `a_views_own_bar_shows_its_titles_where_the_app_menu_lives_in_the_os_bar` runs the bar under macOS's.
     MenuBar::new("View menu", titles()).in_view(true).keyboard(false).show(ui).into()
 }
 
