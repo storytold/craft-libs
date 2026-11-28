@@ -16,6 +16,7 @@ use crate::patterns::form_dialogs::{
     ActionEnabled, FormDialog, HostedListManager, ListManager, ListManagerAction, ListManagerChoice, ListManagerEntry, ListManagerWords,
 };
 use crate::pickers::Select;
+use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
@@ -26,6 +27,7 @@ use craft_behavior::dock::{WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::hash::Hash;
+use std::sync::Arc;
 
 /// What New Workspace answers: the name to pass to `WorkspaceSet::save` and what the workspace captures.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,17 +81,20 @@ pub struct NewWorkspaceDialog<'a, P> {
     /// Binds the name and captures to `value`.
     #[prop(name = "value")]
     bound: Option<Bind<'a, NewWorkspace>>,
+    /// Keys the dialog `key` (q403): the name box `<key>.name`, the footer `<key>.ok` and `<key>.cancel`.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
 }
 
 impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
     /// New Workspace over `set`, whose names it checks.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        NewWorkspaceDialog { set, offered: WorkspaceKeeps::ALL, open: None, bound: None }
+        NewWorkspaceDialog { set, offered: WorkspaceKeeps::ALL, open: None, bound: None, automation_key: None }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewWorkspaceDialogOutput {
-        let NewWorkspaceDialog { set, offered, open, bound } = self;
+        let NewWorkspaceDialog { set, offered, open, bound, automation_key } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
         let mut form = match bound {
             Some(bound) => FormDialog::new(words.new_title.clone(), bound),
@@ -97,6 +102,9 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
         };
         if let Some(open) = open {
             form = form.opened(open);
+        }
+        if let Some(key) = &automation_key {
+            form = form.automation_key(key.clone());
         }
         let shown = form.show(ui, |ui, _, value| {
             // Ok(true) when the name replaces a saved workspace.
@@ -111,7 +119,12 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                 field = field.help(help);
             }
             field.show(ui, |ui, _| {
-                TextField::new(words.name.clone(), Bind::bound(&mut value.name)).show(ui);
+                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name));
+                let name = match &automation_key {
+                    Some(key) => name.automation_key(part_key(key, "name")),
+                    None => name,
+                };
+                name.show(ui);
             });
             if offered != WorkspaceKeeps::NONE {
                 let keeps = &mut value.keeps;
@@ -222,6 +235,8 @@ pub struct HostedNewWorkspace<P> {
     offered: WorkspaceKeeps,
     value: NewWorkspace,
     open: bool,
+    /// The dialog's automation key; the command id `workspace.new` without one.
+    automation_key: Arc<str>,
 }
 
 /// The id of the first deletable workspace: where Delete Workspace starts.
@@ -243,7 +258,22 @@ fn rejected(field: &str, value: &serde_json::Value) -> String {
 impl<P: Clone> HostedNewWorkspace<P> {
     /// New Workspace over a copy of `set`, whose names it checks.
     pub fn new(set: &WorkspaceSet<P>) -> Self {
-        HostedNewWorkspace { id: dialog_id(NEW_KEY), set: set.clone(), offered: WorkspaceKeeps::ALL, value: NewWorkspace::default(), open: true }
+        HostedNewWorkspace {
+            id: dialog_id(NEW_KEY),
+            set: set.clone(),
+            offered: WorkspaceKeeps::ALL,
+            value: NewWorkspace::default(),
+            open: true,
+            automation_key: Arc::from(NEW_KEY),
+        }
+    }
+
+    /// Keys the dialog `key` for automation, as [`NewWorkspaceDialog`]'s `automation_key`, in place of the command id
+    /// `workspace.new`; the command it answers for stays `workspace.new`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = key.into();
+        self
     }
 
     /// The Capture boxes the dialog shows; the default shows all three.
@@ -274,8 +304,12 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<NewWorkspace>> {
-        let shown =
-            NewWorkspaceDialog::new(&self.set).offered(self.offered).value(Bind::bound(&mut self.value)).opened(Bind::bound(&mut self.open)).show(ui);
+        let shown = NewWorkspaceDialog::new(&self.set)
+            .offered(self.offered)
+            .value(Bind::bound(&mut self.value))
+            .opened(Bind::bound(&mut self.open))
+            .automation_key(self.automation_key.clone())
+            .show(ui);
         match (shown.accepted, shown.closed) {
             (Some(value), _) => Some(DialogResult::Ok(value)),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -567,8 +601,17 @@ impl<P: Clone> HostedEditWorkspaces<P> {
         let words = WorkspaceDialogWords::default();
         let list = HostedListManager::new(EDIT_KEY, words.edit_title.clone(), words.name.clone(), edit_actions(&ListManagerWords::default(), &words))
             .cancel_label(CommonWords::default().close.clone())
+            .automation_key(EDIT_KEY)
             .entries(edit_entries(set));
         HostedEditWorkspaces { list, set: set.clone() }
+    }
+
+    /// Keys the dialog `key` for automation, as [`HostedListManager::automation_key`], in place of the command id
+    /// `workspace.edit`; the command it answers for stays `workspace.edit`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.list = self.list.automation_key(key);
+        self
     }
 
     /// The action the user ran since the last call, once.
