@@ -26,7 +26,6 @@ use craft_theme::variant::Tone;
 use craft_theme::{Rgba, Stateful, TypeRole, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
-pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
 pub(super) const TEXT_CELL: PartKey = PartKey::new("text-cell");
 const TOGGLE_CELL: PartKey = PartKey::new("toggle-cell");
 const LABEL_CELL: PartKey = PartKey::new("label-cell");
@@ -203,7 +202,6 @@ impl Component for ListRow<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.record_toggle_names(cx);
         if self.spacer || self.rule_head {
             return;
         }
@@ -486,9 +484,12 @@ impl Component for ListRow<'_> {
             cell.grid.column_index = column_of(&toggle.column);
             cell.flags.set(Flags::SELECTED, selected);
             let role = if toggle.check_box { Role::CHECK_BOX } else { Role::BUTTON };
-            let node = access.node(TOGGLE.at(at as u64), role);
+            let node = access.node(crate::contract::toggle_cell_part(&toggle.column), role);
             node.name = Name::Text(named(toggle.name_pattern(&words), label));
             node.under(TOGGLE_CELL.at(at as u64));
+            if let Some((_, chord)) = self.toggle_keys.iter().find(|(column, _)| *column == toggle.column) {
+                node.shortcut(chord.display(crate::runtime::windows::os_of(&cx.ctx)));
+            }
         }
         for text in &self.texts {
             let Some(position) = self.cells.iter().position(|(column, _)| *column == text.column) else { continue };
@@ -778,7 +779,7 @@ impl ListRow<'_> {
                 Some(RowPressed::Row) => toggle.row_press,
                 _ => false,
             };
-            let part = cx.part(TOGGLE.at(*at as u64), shape).flags(flags).held(held);
+            let part = cx.toggle_cell(&toggle.column, shape).flags(flags).held(held);
             let _ = match tip {
                 Some(tip) => part.tooltip(tip),
                 None => part,
