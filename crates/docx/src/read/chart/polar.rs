@@ -34,14 +34,20 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
         }
         segs.push(PathSeg::Close);
         // A slice with its own `a:noFill`, or in a series with one, is left empty (Word).
-        if s.fills(i) {
+        // A slice hidden by its own `a:noFill` keeps only a line of its own.
+        let filled = s.fills(i);
+        if filled {
             fill(out, segs, c.point_colour(0, i));
+        } else if let Some((col, w)) = s.hidden_point_line(i) {
+            stroke(out, segs, col, w);
         }
         if let Some(text) = label_of(s, i) {
-            // Halfway across the ring (pie: two thirds out from the centre).
+            // Halfway across the ring (pie: two thirds out from the centre). On an empty slice
+            // the label sits at the same place in the chart's text colour, not white.
             let at = if inner > 0.0 { (r + inner) / 2.0 } else { r * 0.65 };
             let (x, y) = polar(cx, cy, at, (a + b) / 2.0);
-            labels.push(DataLabel { x: x as f32, y: y as f32, text, inside: true, pos: LabelPos::Above, off: 0.0 });
+            let pos = if filled { LabelPos::Above } else { LabelPos::Center };
+            labels.push(DataLabel { x: x as f32, y: y as f32, text, inside: filled, pos, off: 0.0 });
         }
         a = b;
     }

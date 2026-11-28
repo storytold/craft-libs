@@ -1939,6 +1939,39 @@ fn a_point_with_only_a_no_fill_leaves_its_bar_or_slice_empty() {
     assert!(filled(&chart_items(&space(&pie), &theme(), 200.0, 150.0)).is_empty(), "pie series");
 }
 
+#[test]
+fn a_hidden_point_keeps_a_line_of_its_own() {
+    // Point 1 has `a:noFill` and its own red line; the series has no line of its own, and in
+    // the second case a line with `a:noFill`.
+    let hide =
+        r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr></c:dPt>"#;
+    let plain = ser(0, "S", Some("0000FF"), &CATS, &["1", "2", "3"]);
+    let no_line = plain.replacen("</a:solidFill></c:spPr>", "</a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>", 1);
+    for (s, what) in [(plain, "no series line"), (no_line, "series line off")] {
+        let s = with_dpts(&s, hide);
+        let bars = chart_items(&space(&column_chart("", std::slice::from_ref(&s))), &theme(), 300.0, 200.0);
+        assert_eq!(strokes_in(&bars, &[RED]), vec![RED], "column, {what}");
+        let pie = format!(r#"<c:pieChart><c:varyColors val="0"/>{s}</c:pieChart>"#);
+        assert_eq!(strokes_in(&chart_items(&space(&pie), &theme(), 200.0, 150.0), &[RED]), vec![RED], "pie, {what}");
+    }
+}
+
+#[test]
+fn a_hidden_slices_value_label_is_not_white() {
+    let hide = r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/></c:spPr></c:dPt>"#;
+    let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]), hide).replacen("<c:cat>", r#"<c:dLbls><c:showVal val="1"/></c:dLbls><c:cat>"#, 1);
+    let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
+    let items = chart_items(&space(&pie), &theme(), 200.0, 150.0);
+    let colour = |t: &str| {
+        items.iter().find_map(|it| match it {
+            GraphicItem::Text { text, color, .. } if text == t => Some(*color),
+            _ => None,
+        })
+    };
+    assert_eq!(colour("1"), Some(Rgb::WHITE), "a filled slice's label");
+    assert!(colour("2").is_some_and(|c| c != Rgb::WHITE), "the empty slice's label: {:?}", colour("2"));
+}
+
 /// The centre of the text item that reads `text`.
 fn text_centre(items: &[GraphicItem], text: &str) -> Option<(f32, f32)> {
     items.iter().find_map(|it| match it {
