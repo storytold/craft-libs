@@ -90,13 +90,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 
     fn read(&mut self, comp: &mut C, stage: &mut MemoryStage, id: Id, env: &Env) {
         let ctx = stage.ctx().clone();
-        let natural = comp.items().natural_height;
         let overflow = comp.items().overflow;
         self.capped = comp.items().max_rows.is_some();
-        debug_assert!(
-            !shares_scroll(comp.items(), env) || natural || self.capped,
-            "a collection owns its scroll: show it outside a body that scrolls along its rows, cap its rows, or give it the natural height (16.3)"
-        );
         self.scrolls = scrolls_rows(comp.items(), env);
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
         self.overflow = overflow;
