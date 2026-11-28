@@ -87,7 +87,8 @@ pub fn default_inset(major: u32) -> MacInset {
     inset_from_lights(lights).unwrap_or_default()
 }
 
-/// The measured inset, kept as app state and re-measured when the scale changes or full screen ends.
+/// The measured inset, kept as app state and re-measured when the scale changes or full screen ends. Anything else
+/// that moves the lights, such as [`set_unified_toolbar`] after the first measurement, needs a new `Cache::default()`.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
     measured: Option<MacInset>,
@@ -245,6 +246,9 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
 /// them there through resizing, full screen and appearance changes. An app-drawn bar under a transparent title bar
 /// takes its height (twice `centre_from_top`) and its leading room from [`measure`]. Like [`set_opacity`] it finds
 /// the window by title. Returns whether a window titled `title` has the toolbar. Does nothing off macOS.
+///
+/// Call it before the first [`Cache::inset`], or reset the cache after it. [`measure`] reads the first titled
+/// full-size-content window, so give the toolbar to every such window of the app, not to some of them.
 pub fn set_unified_toolbar(title: &str) -> bool {
     #[cfg(all(feature = "appkit", target_os = "macos"))]
     {
