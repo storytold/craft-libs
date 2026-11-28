@@ -21,15 +21,26 @@ fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
     fixture.room(egui::vec2(1000.0, 700.0));
     host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
     fixture.settle();
-    let cell = |fixture: &Fixture| {
-        let keyed = fixture.tree().find_key("shortcuts.cell.file.save");
-        let [node] = keyed.as_slice() else { panic!("the cell's key names one node, not {}", keyed.len()) };
-        fixture.target(*node).expect("the cell is on screen")
+    let keyed = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).expect("the node is on screen")
     };
-    let idle = cell(&fixture);
+    let idle = keyed(&fixture, "shortcuts.cell.file.save");
     fixture.click(&idle).settle();
-    let recording = cell(&fixture);
+    let recording = keyed(&fixture, "shortcuts.cell.file.save");
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field under the cell's key holds key focus");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+
+    // From the search field, a command found with no shortcut: its None cell records and takes the focus from the field.
+    let search = keyed(&fixture, "shortcuts.search");
+    fixture.click(&search).settle();
+    fixture.type_text("Front");
+    fixture.settle();
+    let none = keyed(&fixture, "shortcuts.cell.object.front");
+    fixture.click(&none).settle();
+    let recording = keyed(&fixture, "shortcuts.cell.object.front");
+    assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field took the focus from the search field");
 }
 
 /// The hosted dialog edits the keymap it was handed, which the app reads live while it is open, and leaves the app's
