@@ -1211,6 +1211,18 @@ fn in_owner_space(phase: PressPhase, target: &Hit, xf: Option<LayerMap>) -> Pres
     }
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    static KNOWN_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread searched an owner's parts of the last pass for a part it reads (`part_press_in`).
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn known_part_lookups() -> u64 {
+    KNOWN_LOOKUPS.with(std::cell::Cell::get)
+}
+
 fn known_in(state: &ArenaState, owner: Id) -> Vec<(PartKey, Option<u64>)> {
     let parts: &[PartDecl] = if state.root.is_some_and(|root| root.id == owner) {
         &state.previous_own
@@ -1255,7 +1267,8 @@ fn part_results_in(
 }
 
 /// One part's press: the phase when it is the press winner, `Hover` when it is the topmost shape under the pointer,
-/// else idle. A part not in `known` reads idle.
+/// else idle. A part not in `known` reads idle. `known` is searched only for a part that a hit of the pass names, so
+/// an owner with many parts reads them in time linear in their count.
 fn part_press_in(
     outcome: &Outcome,
     known: &[(PartKey, Option<u64>)],
@@ -1263,10 +1276,14 @@ fn part_press_in(
     owner: Id,
     part: PartRef,
 ) -> PartPress {
-    let is_known = known.contains(&(part.key, part.index));
-    let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part);
-    let won = outcome.target.filter(|target| is_known && mine(target));
-    let hover = outcome.hover.find(|hit| is_known && mine(hit));
+    let is_known = || {
+        #[cfg(feature = "testing")]
+        KNOWN_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
+        known.contains(&(part.key, part.index))
+    };
+    let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part) && is_known();
+    let won = outcome.target.filter(|target| mine(target));
+    let hover = outcome.hover.find(|hit| mine(hit));
     let hovered = hover.is_some();
     let hover_pos = hover.zip(at).map(|(hit, at)| if hit.local { outcome.xf.map_or(at, |map| map.to_layer(at)) } else { at });
     let phase = match (won, outcome.phase) {
@@ -1275,7 +1292,7 @@ fn part_press_in(
         _ => PressPhase::Idle,
     };
     let captured = won.is_some() && outcome.dragging && phase.is_drag();
-    let context = aside_at(outcome, |hit| is_known && mine(hit));
+    let context = aside_at(outcome, mine);
     let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context);
     PartPress { press, hovered, hover_pos }
 }
