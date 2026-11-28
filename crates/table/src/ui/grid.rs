@@ -385,6 +385,12 @@ impl Collection for CellGrid<'_> {
         space.merges(self.model.merges()).selectable(&*self.selectable)
     }
 
+    /// Its columns at the zoom: under a body sized from its content (a chart's data in a dialog) the sheet is as wide as
+    /// its cells, as it is as tall as its rows with the natural height.
+    fn ideal_width(&self, _: Option<Vec2>, _: usize, _: &StyleCx<'_>) -> f32 {
+        self.model.columns().total() as f32 * self.zoom
+    }
+
     fn item_layout(&self, _: &dyn ItemSource<u32>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
         self.sheet_layout()
     }
