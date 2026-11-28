@@ -326,7 +326,8 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         enabled: core.resolved.enabled && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
-        context_menu: false,
+        // A part that takes a secondary click offers its context menu to AccessKit too.
+        context_menu: core.resolved.enabled && declared.is_some_and(|(decl, _)| decl.sense.contains(Sense::CONTEXT_CLICK)),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,

@@ -904,6 +904,8 @@ fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, rou
             push(routed, owner, Intent::Access(request.request(node.part)), false)
         }
         ActionKind::Click if node.part.is_some() && !node.focusable => push(routed, owner, Intent::Access(request.request(node.part)), false),
+        // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).
+        ActionKind::ShowContextMenu if node.part.is_some() => push(routed, owner, Intent::Access(request.request(node.part)), false),
         ActionKind::Click => match focus::stop_rec(ctx, (node.owner, node.part)).filter(|rec| rec.stop.group.is_some()) {
             Some(rec) => route_activate(ctx, &rec, routed, activated),
             None => push(routed, owner, Intent::Activate, false),

@@ -12,12 +12,12 @@ use std::sync::Arc;
 pub(crate) mod stories;
 
 use craft_behavior::{
-    Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, Intent, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
+    Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
     PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Access, Common, Component, ContentPainter, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
     Remember as _, Role, Styled as _,
 };
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
@@ -1443,20 +1443,10 @@ fn stripes(draw: &craft_ui::primitives::Draw<'_>, body: Rect, look: &ClipLook) {
     }
 }
 
-/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, or the Menu key
-/// or Shift+F10 while it holds the focus (then its bottom start corner). The intent is taken, so the component's
-/// generic context request is not recorded. The flag is true when a secondary click asked, and the position is then the
-/// pointer's.
+/// Where `part` of the component was asked for its context menu in this pass (`Cx::part_context_menu`); the flag is
+/// true when a secondary click asked, and the position is then the pointer's.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<(Pos2, bool)> {
-    let part = part.into();
-    let result = cx.part_if_declared(part)?;
-    let (press, rect) = (result.press, result.rect);
-    if let PressPhase::Release { start, pos, .. } = press.phase
-        && start.button == PointerButton::Secondary
-    {
-        return Some((pos, true));
-    }
-    (cx.active_part() == Some(part) && cx.intents().take(Intent::ContextMenu)).then(|| (rect.left_bottom(), false))
+    cx.part_context_menu(part)
 }
 
 /// The lane's clips and the numbers its rules read.

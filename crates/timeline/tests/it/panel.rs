@@ -788,6 +788,22 @@ fn context_at(panel: &mut Panel, at: Pos2) -> Option<ContextTarget> {
     panel.menus().into_iter().find_map(|(_, target)| target)
 }
 
+/// AccessKit's context-menu action on a clip's node asks for that clip's menu, as a secondary click on the clip does:
+/// the node offers the action, and the request reaches the lane with the part it was made on.
+#[trial]
+fn the_context_menu_action_on_a_clips_node_asks_for_that_clips_menu() {
+    let mut panel = panel();
+    let clip = keyed_target(&panel.fixture, "timeline.clip.1");
+    assert!(
+        panel.fixture.tree().declares_key(clip.node, craft_ui::runtime::egui::access::Declared::ContextMenu),
+        "the clip's node offers its context menu"
+    );
+    panel.clear();
+    panel.fixture.access(craft_ui::testing::focus::AccessActionKind::ShowContextMenu, &clip).settle();
+    let menus = panel.menus();
+    assert!(menus.iter().any(|(_, target)| *target == Some(ContextTarget::Clip(ClipId(1)))), "the request targets the clip: {menus:?}");
+}
+
 /// A secondary click resolves edge (inside the clip), then body, then gap, and a narrow gap beats the outer edge zones
 /// of the clips beside it. An edge's kind is the trim a press there starts: Roll under Rolling (Trim with nothing
 /// behind the edge), Ripple under Ripple, and under every other tool the Selection tool's kind with no modifiers,

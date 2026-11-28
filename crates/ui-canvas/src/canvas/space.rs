@@ -6,14 +6,14 @@
 //! `CanvasOutput::space`.
 
 use super::PasteboardColor;
-use crate::contract::{Component, Cx, Focus as _, Pointer as _};
+use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
 use crate::runtime::memory::{sub, with_session};
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{Axis, CanvasView, Intent, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
+use craft_behavior::{Axis, CanvasView, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
 use craft_keymap::Mods;
 use egui::{Pos2, Vec2};
 use std::ops::RangeInclusive;
@@ -420,17 +420,14 @@ pub fn context_click(press: &PressState) -> Option<Pos2> {
     }
 }
 
-/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, or the Menu key
-/// or Shift+F10 while it holds the focus (then its bottom start corner). The intent is taken, so the component's
-/// generic context request is not recorded.
+/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, one beside a
+/// press it holds (`context_click`), or what `Cx::part_context_menu` reads besides.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<Pos2> {
     let part = part.into();
-    let result = cx.part_if_declared(part)?;
-    let (press, rect) = (result.press, result.rect);
-    if let Some(at) = context_click(&press) {
+    if let Some(at) = cx.part_if_declared(part).and_then(|result| context_click(&result.press)) {
         return Some(at);
     }
-    (cx.active_part() == Some(part) && cx.intents().take(Intent::ContextMenu)).then(|| rect.left_bottom())
+    cx.part_context_menu(part).map(|(at, _)| at)
 }
 
 /// The env value that carries the space of the innermost canvas; `None` outside a canvas and inside a canvas that

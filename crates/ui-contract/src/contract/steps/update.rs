@@ -120,11 +120,14 @@ pub(crate) fn secondary_click(core: &CxCore<'_>) -> bool {
 
 /// Step 9, after `update`: a secondary release on the component (its text part included, which is a widget of its
 /// own over it), or a `ContextMenu` intent it did not take, records a context request that the overlay step and the
-/// popups shown after it read in this pass (9.2 rule 3). The request is at the part under the pointer for a release,
-/// at the active part for the intent, else at the component.
+/// popups shown after it read in this pass (9.2 rule 3), as does an AccessKit `ShowContextMenu` on a part's node it did
+/// not take. The request is at the part under the pointer for a release, at the active part for the intent, at the
+/// named part for the AccessKit request, else at the component.
 pub(crate) fn record_context(core: &CxCore<'_>) {
     let part = if core.intents.untaken(&Intent::ContextMenu) {
         focus::active_part(&core.ctx, core.id)
+    } else if let Some(part) = core.intents.access_context() {
+        Some(part)
     } else if secondary_click(core) {
         core.results.iter().find(|(_, result)| result.hovered).map(|(&(key, index), _)| PartRef { key, index })
     } else {
