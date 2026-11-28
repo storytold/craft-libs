@@ -361,6 +361,52 @@ fn a_drop_in_a_free_layout_reports_its_spot_and_the_empty_space_its_screen_point
     assert!(menu.iter().any(|at| (*at - activated[0]).length() < SAME), "the point a secondary click there reports: {menu:?}");
 }
 
+/// An item panned into view from above the board's top left (a negative y in the items' own space) takes an `Onto`
+/// drop where it shows: the drop is below the board's top on screen, though its point in the board's layer is above.
+#[trial]
+fn an_onto_drop_reaches_an_item_panned_in_from_above_the_origin() {
+    let pan = Vec2::new(0.0, 100.0);
+    let words = Words::flat(&["a", "b", "c"]);
+    let (rows, board_at) = (Shown::default(), Shown::default());
+    let events = RefCell::new(Events::new());
+    let mut frames = Frames::new();
+    let items = vec![Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::splat(40.0)), Rect::from_min_size(Pos2::new(150.0, -60.0), Vec2::splat(40.0))];
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(150.0, 100.0)), |ui| {
+            let _ = List::new(SelectMode::Single).reorder().id_salt("rows").show_items(ui, &words, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+        });
+        in_region(ui, Rect::from_min_size(Pos2::new(200.0, 10.0), Vec2::new(400.0, 300.0)), |ui| {
+            let onto = DropKind::new(DropPlace::Onto, |_: &ListDrag<usize>, _: &DropAt<usize>| true);
+            let board = Board::new(items.clone()).takes_drop(onto).transformed(CanvasTransform::new(1.0, pan));
+            let out = board.id_salt("board").show_items(ui, &Count(2), &mut |key, cx| {
+                board_at.note(*key, cx.rect);
+                Row::new()
+            });
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    // The item's place in the board's untransformed layer, and where the pan shows it.
+    let layer = board_at.rect(1).center();
+    let to = layer + pan;
+    assert!(layer.y < board_at.rect(0).min.y && to.y > board_at.rect(0).min.y, "the item lies above the rows' top only in the layer");
+    let from = rows.rect(0).center();
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(to)], &mut show);
+    frames.idle(2, &mut show);
+    let got: Vec<DropAt<usize>> =
+        events.borrow().iter().filter_map(|event| if let CollectionEvent::Dropped { at, .. } = event { Some(at.clone()) } else { None }).collect();
+    assert_eq!(got, [DropAt::Onto(1)], "the drop lands onto the item where it shows");
+}
+
 /// What the `Move` events of a run were: begins, updates, commits with their offset, and cancels.
 #[derive(Debug, Default, PartialEq)]
 struct Moves {
