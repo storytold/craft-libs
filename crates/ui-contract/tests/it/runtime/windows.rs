@@ -1039,6 +1039,31 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
     assert!(!own_window(&out) && in_root(&out), "the main window went full screen: the dialog shows in it and is still open");
 }
 
+/// A viewport mount whose spec opens over a full-screen window (a presenter's window beside its show) keeps a window
+/// of its own from a full-screen, or on Wayland maximized, main window, where a mount without it shows in that window.
+#[trial]
+fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("Presenter", Some(WindowSpec::tool().over_full_screen(true))).show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let own_window = |out: &Out, title: &str| out.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some(title));
+    for (backend, fullscreen, maximized) in [(Backend::X11, true, false), (Backend::Wayland, true, false), (Backend::Wayland, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { fullscreen: Some(fullscreen), maximized: Some(maximized), ..ViewportInfo::default() });
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(frame(&windows));
+        }
+        let out = out.expect("the frames ran");
+        let case = format!("{backend:?}, full screen {fullscreen}, maximized {maximized}");
+        assert!(own_window(&out, "Presenter"), "{case}: the window that opens over full screen has its own");
+        assert!(!own_window(&out, "Tool"), "{case}: another mount shows in the main window");
+    }
+}
+
 /// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
 /// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]
