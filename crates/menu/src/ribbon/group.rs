@@ -16,7 +16,7 @@ use craft_ui::runtime::memory::key_salt;
 use craft_ui::style::TypeRole;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
-use super::{GroupLevel, RibbonLook, RibbonRow};
+use super::{GroupLevel, RibbonFit, RibbonLook, RibbonRow};
 
 craft_ui::words! {
     /// The words of a ribbon group.
@@ -196,7 +196,12 @@ impl RibbonRow<'_> {
         let id = self.base.with(("ribbon.group", group.key));
         let mut shown = None;
         let room = TitleRoom { line: self.title_line, launcher_side: self.launcher_side, icons: self.icons, launcher: self.launcher.clone() };
-        levelled_unit(self.ui, id, LEVELS.len(), |ui, at| {
+        // A scrolling fit offers the row the full level alone, so no group gives up its labels for room.
+        let levels = match self.icons.fit {
+            RibbonFit::Scroll => 1,
+            _ => LEVELS.len(),
+        };
+        levelled_unit(self.ui, id, levels, |ui, at| {
             let level = LEVELS.get(at).copied().unwrap_or(GroupLevel::Collapsed);
             // A ribbon's controls take the ribbon's look: flat buttons, fields as long as the ribbon's.
             let rect = with_env(

@@ -128,3 +128,33 @@ fn a_length_at_the_measured_precision_shows_finer_decimals() {
     let whole = number(720.0, Some(NumberPrecision::Measured));
     assert!(!whole.is_empty() && whole == number(720.0, None), "a whole length shows no trailing zeros: {whole:?}");
 }
+
+/// At the hundredths precision a point size shows the second decimal the standard precision rounds away, an inch
+/// length drops the standard's third, and a percentage reads whole.
+#[trial]
+fn the_hundredths_precision_shows_two_decimals_and_whole_percents() {
+    let shown = |value: f64, kind: UnitKind, precision: Option<NumberPrecision>| {
+        let mut fixture = Fixture::new(move |ui| {
+            if kind == UnitKind::Percent {
+                NumberField::new("Opacity", Bind::bound(&mut Some(value))).unit_kind(kind).range(0.0..=100.0).show(ui);
+            } else {
+                NumberField::length("X", Bind::bound(&mut Some(value)), LengthUnits::new(kind, kind, 72.0)).show(ui);
+            }
+        });
+        if let Some(precision) = precision {
+            fixture.root_value(precision);
+        }
+        fixture.settle();
+        let tree = fixture.tree();
+        let decimals = tree
+            .keys()
+            .into_iter()
+            .find_map(|key| tree.value_of(key).filter(|text| text.starts_with(&value.trunc().to_string())).map(str::to_owned))
+            .unwrap_or_default();
+        decimals.split(['.', ',']).nth(1).map_or(0, |after| after.chars().take_while(char::is_ascii_digit).count())
+    };
+    let hundredths = Some(NumberPrecision::Hundredths);
+    assert!(shown(0.75, UnitKind::Points, hundredths) > shown(0.75, UnitKind::Points, None), "a point size keeps its hundredths");
+    assert!(shown(2.7778, UnitKind::Inches, hundredths) < shown(2.7778, UnitKind::Inches, None), "an inch length drops its thousandths");
+    assert!(shown(60.4, UnitKind::Percent, hundredths) < shown(60.4, UnitKind::Percent, None), "a percentage reads whole");
+}

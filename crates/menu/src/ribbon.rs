@@ -31,7 +31,7 @@ use craft_ui::tabs::{StripEnd, Tab, TabKind, TabRole, TabStrip, TabStripOutput};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2, vec2};
 
 pub use backstage::{BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
-pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonLook};
+pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonFit, RibbonLook};
 pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput};
 pub use group::{GroupWords, RibbonGroup};
 pub use plan::{GroupWidths, plan};
@@ -504,8 +504,6 @@ struct RegionStyle {
     start: f32,
     /// The body's fill selected by `RibbonLook::body`.
     fill: Option<craft_ui::style::StyleColor>,
-    /// The divider ink around a card.
-    edge: craft_ui::style::StyleColor,
     /// The corner radius of a card body: a surface's, as a card standing inset on the window's surface takes.
     radius: f32,
     /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
@@ -593,7 +591,6 @@ impl Component for Region {
             },
             radius: cx.tokens.shape.radius.surface,
             inset,
-            edge: cx.color(cx.tokens.color.line.divider),
         };
         style.metrics = style.metrics.padding(style.inset);
         style
@@ -603,7 +600,7 @@ impl Component for Region {
         if self.senses { Sense::SURFACE | Sense::CONTEXT_CLICK } else { Sense::empty() }
     }
 
-    /// The outer region paints the band's rules, or the card's rounded edge around the chosen surface inside its margin.
+    /// The outer region paints the band's rules, or the card: the chosen surface, rounded and edgeless, inside its margin.
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(fill) = cx.style.fill.filter(|_| self.senses) else { return };
         let draw = ui.draw();
@@ -611,7 +608,6 @@ impl Component for Region {
             let card = craft_behavior::Flow::new(cx.rect, cx.env.direction().is_rtl()).inset(cx.style.inset);
             let shape = craft_ui::primitives::PaintShape::Rect(card, craft_ui::style::UiTokens::corner(cx.style.radius));
             draw.fill(&shape, fill);
-            draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.edge);
             return;
         }
         draw.fill(&craft_ui::primitives::PaintShape::Rect(cx.rect, egui::CornerRadius::ZERO), fill);

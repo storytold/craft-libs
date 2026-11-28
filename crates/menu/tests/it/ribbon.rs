@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, MotionMode};
 use craft_keymap::CommandRef;
-use craft_menu::ribbon::{GroupWords, RibbonLook, RibbonWords};
+use craft_menu::ribbon::{GroupWords, RibbonFit, RibbonLook, RibbonWords};
 use craft_menu::{GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan};
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
@@ -124,6 +124,26 @@ fn groups_with_the_same_title_keep_their_own_level() {
     fixture.settle();
     assert!(fixture.by_label("Alpha1").is_none(), "the wide group stays collapsed after the groups swap places");
     assert!(fixture.by_label("Only").is_some(), "the narrow group stays whole after the groups swap places");
+}
+
+/// Under the scrolling fit a row too narrow for its groups keeps every group whole, labels and all, and scrolls
+/// instead: the room that collapses the wide group under the default fit leaves it open, wider than the room.
+#[trial]
+fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            group(row, "wide", "Group", &WIDE);
+            group(row, "narrow", "Other", &["Only"]);
+        });
+    });
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    let first = fixture.by_label("Alpha1").expect("the wide group keeps its first button");
+    let last = fixture.by_label("Alpha12").expect("the wide group keeps its last button");
+    assert!(last.rect.right() - first.rect.left() > 420.0, "the open group is wider than the room, so the row scrolls");
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
 }
 
 /// A collapsed group opens a popover; a menu opened from a split button inside it and a pick from that menu leave
@@ -429,14 +449,21 @@ fn an_untitled_ribbon_draws_no_group_titles_and_keeps_their_names() {
 }
 
 /// A card body is a raised card that stands in from the ribbon's sides, below its tab strip, and holds every group:
-/// painted over the whole row, it met the window's edges and read as a flat band.
+/// painted over the whole row, it met the window's edges and read as a flat band. The card has no edge, as the old
+/// ribbon's card had none.
 #[trial]
 fn a_card_body_stands_in_from_the_ribbons_edges_and_holds_its_groups() {
-    fn fills(shapes: &[egui::Shape], out: &mut Vec<(egui::Rect, egui::Color32)>) {
+    fn fills(shapes: &[egui::Shape], out: &mut Vec<(egui::Rect, egui::Color32)>, edges: &mut Vec<egui::Rect>) {
         for shape in shapes {
             match shape {
-                egui::Shape::Vec(inner) => fills(inner, out),
-                egui::Shape::Rect(rect) => out.push((rect.rect, rect.fill)),
+                egui::Shape::Vec(inner) => fills(inner, out, edges),
+                egui::Shape::Rect(rect) => {
+                    out.push((rect.rect, rect.fill));
+                    if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 {
+                        edges.push(rect.rect);
+                    }
+                }
+                egui::Shape::Path(path) if path.stroke.width > 0.0 => edges.push(path.visual_bounding_rect()),
                 _ => {}
             }
         }
@@ -457,8 +484,8 @@ fn a_card_body_stands_in_from_the_ribbons_edges_and_holds_its_groups() {
         });
         fixture.direction(direction).room(vec2(900.0, 400.0)).motion(MotionMode::Reduced).settle();
         let (room, raised) = seen.get();
-        let mut painted = Vec::new();
-        fills(&fixture.frame_shapes(), &mut painted);
+        let (mut painted, mut edges) = (Vec::new(), Vec::new());
+        fills(&fixture.frame_shapes(), &mut painted, &mut edges);
         let groups = fixture.by_label("First").expect("the first group").rect.union(fixture.by_label("Second").expect("the second group").rect);
         let card = painted
             .iter()
@@ -469,6 +496,8 @@ fn a_card_body_stands_in_from_the_ribbons_edges_and_holds_its_groups() {
         let tab = fixture.by_label("Home").expect("the tab").rect;
         assert!(card.left() > room.left() && card.right() < room.right(), "the card stands in from both sides of {room:?}: {card:?}");
         assert!(card.top() >= tab.bottom(), "the card sits below the tab strip {tab:?}: {card:?}");
+        let framed = edges.iter().find(|edge| edge.expand(1.0).contains_rect(card) && card.expand(1.0).contains_rect(**edge));
+        assert!(framed.is_none(), "the card {card:?} has no edge: {framed:?}");
     }
 }
 
