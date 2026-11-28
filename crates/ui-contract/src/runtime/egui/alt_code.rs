@@ -35,10 +35,9 @@ struct Echo {
     byte_code: bool,
 }
 
-/// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`. `numpad` lists the keys the
-/// platform reports pressed on the keypad in this input (`RawInput::numpad_keys`): only those digits enter a code, so a
-/// main-row Alt+digit stays a shortcut, and a press the platform says nothing about (injected input) is no keypad
-/// digit. `os` is the platform the events
+/// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`. Only a digit whose physical key
+/// is on the keypad (`Key::Numpad0`…`Numpad9`) enters a code, so a main-row Alt+digit stays a shortcut, and a press
+/// with no physical key (injected input) is no keypad digit. `os` is the platform the events
 /// come from: on Windows (a browser on Windows too) the platform composes the code itself and sends its character
 /// after the Alt release. Returns whether an Alt release in `events` ended a hold in which digits were typed (a code,
 /// or one a focus loss dropped), so the key stage does not take it for a lone Alt. The caller does not call it on macOS, where Option+digit types its own characters.
@@ -46,24 +45,17 @@ struct Echo {
 /// `claimed` tells whether the key stage takes a press as a chord the key target claims (the focused component, or with
 /// nothing focused the window's document canvas) or a capture holds: such an Alt+digit is its owner's, as an app's
 /// shortcut goes before Alt-code entry, and it ends the entry like any other key.
-pub(crate) fn fold(
-    entry: &mut AltCodeEntry,
-    events: &mut Vec<Event>,
-    numpad: &[Key],
-    pages: AltCodePages,
-    os: Os,
-    claimed: &dyn Fn(&Event) -> bool,
-) -> bool {
+pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: AltCodePages, os: Os, claimed: &dyn Fn(&Event) -> bool) -> bool {
     let composes = os == Os::Windows;
     let mut ended = false;
     let mut out = Vec::with_capacity(events.len() + 1);
     for event in events.drain(..) {
         match &event {
-            Event::Key { key, pressed: true, repeat, modifiers, .. } => {
+            Event::Key { key, physical_key, pressed: true, repeat, modifiers } => {
                 entry.swallow_text = false;
                 entry.echo = None;
                 match digit(*key).filter(|_| alt_only(modifiers) && !claimed(&event)) {
-                    Some(d) if numpad.contains(key) => {
+                    Some(d) if physical_key.is_some_and(on_keypad) => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
                         if !*repeat && entry.code.len() < MAX_DIGITS {
                             entry.code.push(d);
@@ -143,8 +135,25 @@ pub(crate) fn fold(
     ended
 }
 
-/// The digit `key` adds to a code. egui names keypad and main-row digits alike (`Key::Num0`…`Num9`); `fold` tells them
-/// apart by the keypad presses the platform reports.
+/// Whether `physical` is a digit key of the numeric keypad.
+fn on_keypad(physical: Key) -> bool {
+    matches!(
+        physical,
+        Key::Numpad0
+            | Key::Numpad1
+            | Key::Numpad2
+            | Key::Numpad3
+            | Key::Numpad4
+            | Key::Numpad5
+            | Key::Numpad6
+            | Key::Numpad7
+            | Key::Numpad8
+            | Key::Numpad9
+    )
+}
+
+/// The digit `key` adds to a code. egui names keypad and main-row digits alike as logical keys (`Key::Num0`…`Num9`);
+/// `fold` tells them apart by the physical key (`on_keypad`).
 fn digit(key: Key) -> Option<char> {
     let n = match key {
         Key::Num0 => 0,

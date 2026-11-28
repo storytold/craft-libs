@@ -753,10 +753,10 @@ pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
     let macos = os == Os::Mac;
     // A chord the key target claims or a capture holds goes to its owner before Alt-code entry.
     let claimed = crate::runtime::keys::claims_press(ctx, input);
-    let (events, numpad) = (&mut input.events, &input.numpad_keys);
+    let events = &mut input.events;
     PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
         // On macOS Option+digit types its own characters (¡ ™ £…): there is no Alt code there.
-        state.alt_code_ended = !macos && super::alt_code::fold(&mut state.alt_code, events, numpad, pages, os, &claimed);
+        state.alt_code_ended = !macos && super::alt_code::fold(&mut state.alt_code, events, pages, os, &claimed);
     });
     cap_text(&mut input.events);
     let events = &mut input.events;
