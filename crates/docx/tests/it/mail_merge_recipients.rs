@@ -246,6 +246,7 @@ fn structurally_malformed_recipient_xml_refuses_docx_and_native_saves() {
             format!("{valid}&amp;"),
             format!("{valid}<!-- bad--comment -->"),
             format!("{valid}<?xml version=\"1.0\"?>"),
+            format!("{valid}<?p!?>"),
             valid.replace("</v:recipients>", "<?xml version=\"1.0\"?></v:recipients>"),
         ];
         for payload in malformed {
@@ -259,7 +260,7 @@ fn structurally_malformed_recipient_xml_refuses_docx_and_native_saves() {
             assert!(craft_docx::write(&native).unwrap_err().to_string().contains("mail merge"));
         }
         // Legal surrounding markup and whitespace stay byte-identical, not regenerated.
-        let decorated = format!("<?xml version=\"1.0\"?>\n<!-- original -->{valid}\n<?preserve original?>").into_bytes();
+        let decorated = format!("<?xml version=\"1.0\"?>\n<!-- original -->{valid}\n<?preserve !?>").into_bytes();
         let mut input = original;
         input.insert("word/recipientData.xml".into(), decorated.clone());
         let output = unzip(&craft_docx::write(&craft_docx::read(&zip(&input)).unwrap()).unwrap());

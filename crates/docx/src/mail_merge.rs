@@ -134,8 +134,13 @@ fn check_recipient_limits(text: &str, bytes: &[u8]) -> Result<(), DocxError> {
                 }
                 check_declaration(&declaration, bytes)?;
             }
-            Event::PI(pi) if pi.target().eq_ignore_ascii_case(b"xml") => {
-                return Err(DocxError::MailMerge("reserved processing instruction in recipient XML".into()));
+            Event::PI(pi) => {
+                if pi.target().eq_ignore_ascii_case(b"xml") {
+                    return Err(DocxError::MailMerge("reserved processing instruction in recipient XML".into()));
+                }
+                if !std::str::from_utf8(pi.target()).is_ok_and(craft_xml::is_name) {
+                    return Err(DocxError::MailMerge("invalid processing instruction target in recipient XML".into()));
+                }
             }
             Event::End(_) => depth = depth.saturating_sub(1),
             Event::Eof => return Ok(()),
