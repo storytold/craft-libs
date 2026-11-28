@@ -597,6 +597,46 @@ fn a_memoized_view_sits_on_the_rows_line() {
     }
 }
 
+/// A wrapping `SpaceBetween` row whose children fit on one line spreads them over its room: the first starts at the
+/// row's start, the last ends at its end, and the short child sits at the middle of the tall one's line. Too narrow
+/// for one line, it wraps the last child onto a second line from the row's start. The children keep their ids when
+/// the row starts wrapping.
+#[trial]
+fn a_wrapping_space_between_row_spreads_children_that_fit_one_line() {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let row = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, shown_row) = (Rc::clone(&seen), Rc::clone(&row));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+        let panel = Panel::new().layout(layout).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+            for (i, (seen, size)) in shown.iter().zip([ITEM, Vec2::new(40.0, 30.0)]).enumerate() {
+                Probe::new(seen).size(size).id_salt(i).show(ui);
+            }
+        });
+        shown_row.set(panel.output.rect);
+    });
+    let mut ids = Vec::new();
+    for (width, fits) in [(300.0, true), (70.0, false)] {
+        fixture.room(Vec2::new(width, 400.0)).settle();
+        ids.push(seen.each_ref().map(|seen| seen.borrow().id));
+        let rects = || seen.each_ref().map(|seen| seen.borrow().rect);
+        let ([first, last], row) = (rects(), row.get());
+        let dump = format!("width {width}: row {row:?}, first {first:?}, last {last:?}");
+        assert!((first.min.x - row.min.x).abs() < SLACK, "the first child starts at the row's start: {dump}");
+        if fits {
+            assert!((last.max.x - row.max.x).abs() < SLACK, "the last child ends at the row's end: {dump}");
+            assert!((first.center().y - last.center().y).abs() < SLACK, "the children share one line: {dump}");
+        } else {
+            assert!(last.top() >= first.bottom() - SLACK, "the last child wraps onto a second line: {dump}");
+            assert!((last.min.x - row.min.x).abs() < SLACK, "the second line starts at the row's start: {dump}");
+        }
+        let settled = rects();
+        fixture.idle(3);
+        assert_eq!(rects(), settled, "width {width}: the frames that reuse the measurement place the children alike");
+    }
+    assert_eq!(ids[0], ids[1], "the children keep their ids when the row starts wrapping");
+}
+
 /// An unwrapped row in a row sits on the outer row's line by its own line, whatever its alignment: a row that places
 /// its block from its start, at its end, centred or spread reports its line as its first line alike.
 #[trial]
