@@ -131,8 +131,11 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
-        // The sizing stays with the component: the layout hooks after step 1 read it through `Component::fills`.
-        self.comp.get().common_mut(Internal::new()).sizing = common.sizing;
+        // The sizing and fill weight stay with the component: the layout hooks after step 1 read them (`Component::fills`,
+        // `layout::weight_of`).
+        let kept = self.comp.get().common_mut(Internal::new());
+        kept.sizing = common.sizing;
+        kept.fill_weight = common.fill_weight;
         common
     }
 
