@@ -123,6 +123,16 @@ fn picture_fit(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A portrait preview in the middle of a short, wide room at its own aspect: a slide a window centres in its body.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_fit_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ui.allocate_ui(vec2(300.0, 120.0), |ui| {
+        Picture::painter("Centred preview", ThumbAspect::new(3, 4), |cx, rect| cx.checker(rect)).extent(PictureSize::FitCentred).show(ui)
+    })
+    .inner
+    .into()
+}
+
 /// A rendered picture without the transparency grid, for a mask that sits on the surface.
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_rendered_without_checker(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

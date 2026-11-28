@@ -39,6 +39,9 @@ pub enum PictureSize {
     /// The largest rect at the picture's aspect inside the room in both axes, at its reading start.
     /// A width-only proposal behaves as `Fill`; otherwise the proposal or parent's height bounds the picture.
     Fit,
+    /// The whole room the parent gives, with the picture drawn as `Fit` draws it but in the room's middle: a slide
+    /// preview that a window centres in its body. A room unbounded in either axis behaves as `Fit`.
+    FitCentred,
 }
 
 /// The style of a picture.
@@ -168,7 +171,7 @@ impl Component for Picture<'_> {
     fn style(cx: &StyleCx<'_>, key: PictureStyleKey) -> PictureStyle {
         let thumbs = &cx.tokens.size.thumb;
         let height = match key.extent {
-            PictureSize::Icon | PictureSize::DevicePixels | PictureSize::Fill | PictureSize::Fit => cx.control().icon,
+            PictureSize::Icon | PictureSize::DevicePixels | PictureSize::Fill | PictureSize::Fit | PictureSize::FitCentred => cx.control().icon,
             PictureSize::Thumb(step) => step.pick([thumbs.sm, thumbs.md, thumbs.lg]),
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
         };
@@ -183,7 +186,7 @@ impl Component for Picture<'_> {
             let texture = store(ctx).get_or_put(ctx, (cx.resolved.id, *key), self.revision, *image);
             return texture.size_vec2() / ctx.pixels_per_point();
         }
-        if matches!(self.extent, PictureSize::Fill | PictureSize::Fit) {
+        if matches!(self.extent, PictureSize::Fill | PictureSize::Fit | PictureSize::FitCentred) {
             // The room less the padding the pipeline adds, so the picture shrinks to a narrower room and never overflows it.
             // An unbounded room (a horizontal row or scroll) gives no width to fill: the icon side then sets the height.
             // The aspect is the set one, else the SVG's own, else a square (`width` at a unit height).
@@ -194,13 +197,17 @@ impl Component for Picture<'_> {
                 None if ratio > 0.0 && ratio.is_finite() => width / ratio,
                 None => width,
             };
-            if self.extent == PictureSize::Fit {
+            if matches!(self.extent, PictureSize::Fit | PictureSize::FitCentred) {
                 // A width-only measure asks for the picture's natural height; a bounded room asks it to fit.
                 let room = match cx.proposal {
                     Proposal::Size(room) => room,
                     Proposal::Width(_) => return Vec2::new(width, height),
                     _ => cx.ui.available_size(),
                 };
+                if self.extent == PictureSize::FitCentred && room.is_finite() {
+                    // `paint` draws the fitted picture in the middle of the room.
+                    return room.max(Vec2::ZERO);
+                }
                 let width = width.min(room.x.max(0.0));
                 let scale = width.min(room.y.max(0.0) * ratio) / ratio;
                 return Vec2::new(ratio * scale, scale);
@@ -225,20 +232,22 @@ impl Component for Picture<'_> {
         if cx.style.height <= 0.0 {
             return;
         }
+        // A centred picture's rect is its room; it draws at its aspect in the room's middle.
+        let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, Vec2::new(self.width(1.0), 1.0)) } else { cx.content_rect };
         match &self.source {
             Source::Image { key, image } => {
                 let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, *image);
-                let target = fit_rect(cx.content_rect, texture.size_vec2());
+                let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
             }
-            Source::Painter(paint) => paint(&ui.content_painter(cx), cx.content_rect),
+            Source::Painter(paint) => paint(&ui.content_painter(cx), rect),
             Source::Rendered { paint } => {
-                paint(&cx.ctx, &ui.content_painter(cx), cx.content_rect, self.checker);
+                paint(&cx.ctx, &ui.content_painter(cx), rect, self.checker);
             }
             Source::Svg(svg) => {
                 let ppp = cx.ctx.pixels_per_point();
-                let size = cx.content_rect.size() * ppp;
+                let size = rect.size() * ppp;
                 let (width, height) = (size.x.round(), size.y.round());
                 if !(width >= 1.0 && height >= 1.0) {
                     return;
@@ -259,7 +268,7 @@ impl Component for Picture<'_> {
                         }
                     },
                 };
-                let target = fit_rect(cx.content_rect, texture.size_vec2());
+                let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
             }
