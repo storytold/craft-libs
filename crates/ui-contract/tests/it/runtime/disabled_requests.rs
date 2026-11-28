@@ -4,7 +4,7 @@
 
 use craft_behavior::{AccessAction, AccessData, Input, PartKey, PlainText, Sense};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Overlays as _, PartsCx,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Overlays as _, PaintUi, PartsCx,
     Pointer as _, Props as _, Role, Show as _, Trigger,
 };
 use craft_ui::primitives::{TextKey, TextOptions};
@@ -354,4 +354,71 @@ fn a_disabled_text_part_disables_its_owners_node_for_requests_that_act_on_it() {
     let set = |enabled| send_to_field(enabled, AccessAction::SetValue, AccessData::Value("Typed".into())).1;
     assert_eq!(set(true), "Typed", "an enabled text part takes the value");
     assert_eq!(set(false), "Kept", "a disabled text part keeps its value");
+}
+
+/// An enabled component that shows the field as its own control (`PaintUi::inner`).
+#[derive(craft_ui::contract::Component)]
+struct Wrapper {
+    #[common]
+    common: Common,
+    value: Rc<RefCell<String>>,
+    text_enabled: bool,
+    requests: Rc<RefCell<Vec<AccessAction>>>,
+}
+
+impl Component for Wrapper {
+    const ROLE: Role = Role::TEXT_INPUT;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: WrapperStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(120.0, 24.0)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let mut text = self.value.borrow_mut();
+        let field = Field { common: Common::new(), value: Bind::bound(&mut *text), text_enabled: self.text_enabled, requests: self.requests.clone() };
+        ui.inner("field", cx.rect, field.label("Field"));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// Shows the wrapper with its inner field's text part enabled or not, sends `action` to the wrapper's node and returns
+/// the access requests that reached the inner field and its value.
+fn send_to_wrapper(text_enabled: bool, action: AccessAction, data: AccessData) -> (Vec<AccessAction>, String) {
+    let value = Rc::new(RefCell::new(String::from("Kept")));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, taken, seen) = (value.clone(), requests.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let wrapper = Wrapper { common: Common::new(), value: held.clone(), text_enabled, requests: taken.clone() };
+        seen.set(wrapper.label("Wrapper").show(ui).id);
+    });
+    fixture.settle();
+    requests.borrow_mut().clear();
+    let request = ActionRequest { action, target_tree: TreeId::ROOT, target_node: id.get().accesskit_id(), data: Some(data) };
+    fixture.frame(vec![Event::AccessKitActionRequest(request)]).settle();
+    let reached = requests.borrow().clone();
+    let value = value.borrow().clone();
+    (reached, value)
+}
+
+/// The node of a component that shows a field through `PaintUi::inner` stands for the field's text part and is
+/// disabled with it: a request that acts on the node reaches the field, or sets its value, only while the text part
+/// is enabled.
+#[trial]
+fn a_disabled_inner_text_part_disables_the_wrappers_node_for_requests_that_act_on_it() {
+    let replace = |enabled| send_to_wrapper(enabled, AccessAction::ReplaceSelectedText, AccessData::Value("Typed".into())).0;
+    assert!(replace(true).contains(&AccessAction::ReplaceSelectedText), "an enabled inner text part takes ReplaceSelectedText");
+    assert!(replace(false).is_empty(), "a disabled inner text part takes no ReplaceSelectedText");
+    let set = |enabled| send_to_wrapper(enabled, AccessAction::SetValue, AccessData::Value("Typed".into())).1;
+    assert_eq!(set(true), "Typed", "an enabled inner text part takes the value");
+    assert_eq!(set(false), "Kept", "a disabled inner text part keeps its value");
 }
