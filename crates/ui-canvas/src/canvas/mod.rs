@@ -855,15 +855,10 @@ impl<'a> Canvas<'a> {
         // A press that stopped an autoscroll is the autoscroll's until its release.
         let press = if self.settled.is_some_and(|settled| settled.swallowing) { PressState::IDLE } else { self.background_press(cx).0 };
         let caps_lock = lock_keys::caps_lock(&cx.response.ctx);
-<<<<<<< HEAD
         let scheme = cx.env.get::<ZoomScheme>();
-        let space = self.space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme);
-=======
-        let scheme = Env::of_root(&cx.response.ctx).view().get::<ZoomScheme>();
         let space = self
             .space(cx.response.id, cx.env.scale().0, BackgroundPress::of(&press, self.context_key), caps_lock, scheme)
             .map(|space| space.with_space_held(tool_host::space_held(&cx.response.ctx)));
->>>>>>> 481e96b831
         ToolPass {
             id: cx.response.id,
             rect: cx.response.rect,

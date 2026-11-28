@@ -1,5 +1,5 @@
-//! `Segmented`'s layout: the default keeps its segments on one row; `SegmentedLayout::Wrap` flows them onto further
-//! lines, a control high and `space.gap.item` apart, inside the room it is offered.
+//! `Segmented`'s layout: `SegmentedLayout::Row` keeps its segments on one row; `SegmentedLayout::Wrap` flows them onto
+//! further lines, a control high and `space.gap.item` apart, inside the room it is offered.
 
 use craft_ui::choice::{Segmented, SegmentedLayout};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
@@ -30,7 +30,7 @@ fn shown(layout: SegmentedLayout) -> (Rect, Vec<Rect>, f32) {
 fn a_segmented_row_wraps_inside_its_room() {
     let (row, segments, _) = shown(SegmentedLayout::Row);
     let dump = format!("{row:?}: {segments:?}");
-    assert!(segments.iter().all(|segment| (segment.top() - segments[0].top()).abs() < 0.5), "the default stays one row: {dump}");
+    assert!(segments.iter().all(|segment| (segment.top() - segments[0].top()).abs() < 0.5), "Row stays one row: {dump}");
     assert!(segments.iter().map(Rect::width).sum::<f32>() > ROOM, "premise: one row is wider than the room: {dump}");
 
     let (row, segments, gap) = shown(SegmentedLayout::Wrap);

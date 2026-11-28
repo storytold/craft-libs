@@ -418,14 +418,9 @@ fn park(held: Held) {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod binding_tests {
-<<<<<<< HEAD
-    use super::{Parked, PassState, bound, hold, in_component_tree, release, visit, with_component_tree};
+    use super::{Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
     use crate::runtime::egui::memory::Service;
-    use crate::runtime::frame::{PerViewport, Stored};
-=======
-    use super::{PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
-    use crate::runtime::frame::PassFacts;
->>>>>>> 481e96b831
+    use crate::runtime::frame::{PassFacts, PerViewport, Stored};
     use crate::testing::trial;
     use egui::{Context, ViewportId};
 

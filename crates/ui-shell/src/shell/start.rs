@@ -1173,19 +1173,12 @@ fn greeting_body(page: &Page<'_>, ui: &mut Ui, headings: GreetingHeadings<'_>, t
             None => templates_grid(page, ui, templates),
         }
     }
-<<<<<<< HEAD
-    if let Some(label) = headings.more_templates
-        && clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))
-    {
-        page.push(StartAction::MoreTemplates);
-=======
-    if let Some(label) = more_templates {
+    if let Some(label) = headings.more_templates {
         // The theme holds link text to the text minimum on the panel surface, not on the surround.
         let panel = Stack::new().id_salt("more-templates-panel").surface(SurfaceKind::Panel).pad(Pad::Control);
         if panel.show(ui, |ui, _| clicked(&Link::new(label.clone()).id_salt("more-templates").show(ui))).inner == Some(true) {
             page.push(StartAction::MoreTemplates);
         }
->>>>>>> 481e96b831
     }
     let recent_rows = |ui: &mut Ui| {
         let mut list = RecentList::new(recent).max_recent(max_recent).now(page.now);

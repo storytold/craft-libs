@@ -156,13 +156,8 @@ pub struct ChordRecorder {
 
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
-<<<<<<< HEAD
     pub fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None }
-=======
-    pub(crate) fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
         ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None, take_focus: true }
->>>>>>> 481e96b831
     }
 
     /// Salts the field's id.

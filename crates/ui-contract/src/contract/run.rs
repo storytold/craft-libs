@@ -342,19 +342,12 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
         let room = crate::layout::leaf_fill_room(ui, place);
         // A leaf is given an axis its enclosing body does not size from its content: there it fills, elsewhere it keeps
         // its measured size, so it never sets that size.
-<<<<<<< HEAD
-        let content = Env::of(ui).content;
+        let content = place.content;
         let common = comp.common(super::Internal::new());
         let weight = crate::layout::body::weight_of(common);
         let fill = |measured: f32, offered: f32, along: Axis| {
             let given = if along == Axis::X { !content.0 } else { !content.1 };
-            crate::layout::fill_size(ui, id, along, measured, offered, given, weight)
-=======
-        let content = place.content;
-        let fill = |measured: f32, offered: f32, along: Axis| {
-            let given = if along == Axis::X { !content.0 } else { !content.1 };
-            crate::layout::fill_size(ui, place, id, along, measured, offered, given)
->>>>>>> 481e96b831
+            crate::layout::fill_size(ui, place, id, along, measured, offered, given, weight)
         };
         // The control beside an inspector's label fills the cell the label leaves, unless its caller sized it to its
         // content.

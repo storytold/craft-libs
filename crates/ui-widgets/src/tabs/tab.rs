@@ -397,13 +397,10 @@ impl Component for Tab<'_> {
             TypeRole::BodyStrong
         } else if text_only || key.large {
             TypeRole::Body
-<<<<<<< HEAD
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::PillCaption {
             TypeRole::SectionCaption
-=======
         } else if strong {
             TypeRole::TabTitle
->>>>>>> 481e96b831
         } else {
             TypeRole::Label
         };

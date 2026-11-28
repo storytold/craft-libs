@@ -434,11 +434,7 @@ impl Component for SliderField<'_> {
         let field_view = look.field(&name, shown, Some(bind.check_of()));
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-<<<<<<< HEAD
         let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
-        let dragged = ui.child("slider", place(track), slider);
-=======
-        let slider = look.slider(&name, shown, Some(bind.check_of()), face).read_only(cx.resolved.read_only);
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {
@@ -467,7 +463,6 @@ impl Component for SliderField<'_> {
             }
         };
         self.out_of_range = typed.out_of_range.clone();
->>>>>>> 481e96b831
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {

@@ -153,13 +153,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         };
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
-<<<<<<< HEAD
             let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
-            let found = built.into_iter().find_map(|at| {
-=======
-            let (_, built) = self.built(layout, place.rect, place.offset);
             let found = built.into_iter().filter(|&at| self.source.enabled(at)).find_map(|at| {
->>>>>>> 481e96b831
                 let key = self.source.key(at);
                 self.header
                     .toggle_columns()
