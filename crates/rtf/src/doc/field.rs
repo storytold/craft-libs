@@ -33,6 +33,8 @@ pub(super) struct OpenField {
     locked: bool,
     /// Hidden text of its result was left out: the result is not what showed.
     hidden: bool,
+    /// Opened in hidden text: a `\plain` inside the group cannot reveal it at the close.
+    opened_hidden: bool,
 }
 
 impl Reader {
@@ -49,7 +51,17 @@ impl Reader {
             _ => None,
         };
         let (depth, para, start) = (self.depth(), self.para_seq, self.para.inlines.len());
-        self.open_fields.push(OpenField { depth, index, para, start, tail_from, result: false, locked: false, hidden: false });
+        self.open_fields.push(OpenField {
+            depth,
+            index,
+            para,
+            start,
+            tail_from,
+            result: false,
+            locked: false,
+            hidden: false,
+            opened_hidden: self.st.hidden,
+        });
     }
 
     /// `\fldrslt` and `\fldlock`, read in a field's group.
@@ -94,8 +106,9 @@ impl Reader {
             return;
         }
         let Some(f) = self.open_fields.pop() else { return };
-        // Hidden at the close: the whole field sits in hidden text, and stays out with it.
-        if !f.result || f.hidden || f.para != self.para_seq || self.st.hidden {
+        // Hidden at the close — or at the open, which a `\plain` inside the group cannot
+        // undo: the whole field sits in hidden text, and stays out with it.
+        if !f.result || f.hidden || f.para != self.para_seq || self.st.hidden || f.opened_hidden {
             return;
         }
         let instr = self.fields.get(f.index).map_or("", |s| s.trim());
