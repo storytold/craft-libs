@@ -129,13 +129,26 @@ impl Session {
         self.frames.idle(1, &mut show);
     }
 
-    /// Plays `frames` of input, each frame running two passes, then a frame with none; returns what they typed.
+    /// Plays `frames` of input with their digits on the keypad, each frame running two passes, then a frame with none;
+    /// returns what they typed.
     fn send(&mut self, frames: Vec<Vec<Event>>) -> Typed {
+        self.play(frames, true)
+    }
+
+    /// `send` with the digits on the main row.
+    fn send_main_row(&mut self, frames: Vec<Vec<Event>>) -> Typed {
+        self.play(frames, false)
+    }
+
+    fn play(&mut self, frames: Vec<Vec<Event>>, keypad: bool) -> Typed {
         let mut show = self.show();
         take_output(&self.frames.ctx);
         self.typed.borrow_mut().clear();
         self.rerun.set(true);
         for events in frames {
+            if keypad {
+                self.frames.on_numpad(&digit_presses(&events));
+            }
             let passes = self.frames.frame(events, &mut show);
             assert_eq!(passes, 2, "each input frame runs a second pass, which gets none of the frame's events");
         }
@@ -147,10 +160,23 @@ impl Session {
 
 const ALT: Modifiers = Modifiers::ALT;
 
-/// The keypad digit key of `digit`; egui names keypad and top-row digits alike.
+const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+
+/// The digit key of `digit`; egui names keypad and main-row digits alike, and the platform tells them apart
+/// (`Frames::on_numpad`).
 fn digit_key(digit: char) -> Key {
-    const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
     DIGITS[digit.to_digit(10).expect("a decimal digit") as usize]
+}
+
+/// The digit keys `events` press, for the platform to report them pressed on the keypad.
+fn digit_presses(events: &[Event]) -> Vec<Key> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Key { key, pressed: true, .. } if DIGITS.contains(key) => Some(*key),
+            _ => None,
+        })
+        .collect()
 }
 
 fn key_release(key: Key, modifiers: Modifiers) -> Event {
@@ -203,6 +229,9 @@ fn an_alt_numpad_code_types_its_character_once() {
         assert_eq!(lone, Typed { text: String::new(), lone_alt: true }, "{os:?}: a lone Alt in the field alerts");
 
         assert_eq!(session.send(code("0233")), typed("é"), "{os:?}: a leading 0 reads the ANSI page, the digits type nothing");
+        // Alt with main-row digits is a shortcut, never a code: egui names those digits as it names the keypad's.
+        let main_row = session.send_main_row(code("0233"));
+        assert!(main_row.text.is_empty(), "{os:?}: main-row digits enter no code and type nothing: {main_row:?}");
         assert_eq!(session.send(code("233")), typed("Θ"), "{os:?}: no leading 0 reads the OEM page");
         assert_eq!(session.send(code("8364")), typed("€"), "{os:?}: above 255 the code is the Unicode character");
         // With the repeat counted the code would be 02333, U+091D.
@@ -255,7 +284,8 @@ const ALT_3: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::
 
 /// An app's Alt+digit shortcut on Windows and Linux: the app's own egui canvas (`host_canvas`) claims Alt+3. With
 /// nothing focused the canvas is the window's key target, so Alt-code entry leaves the claimed press and egui's input
-/// keeps it for the app, while an unclaimed Alt+5 still folds into a code. With the canvas focused, the claimed press
+/// keeps it for the app, while an unclaimed keypad Alt+5 still folds into a code; a main-row Alt+5 is never a code, so
+/// it reaches the app claimed or not (egui names both digits `Num5`). With the canvas focused, the claimed press
 /// still reaches egui. A focused text field types Alt codes again, with the claimed digit among them.
 #[trial]
 fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_codes() {
@@ -286,29 +316,35 @@ fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_cod
         craft_ui::testing::windows::set_os(&frames.ctx, os);
         frames.root(RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)));
         frames.idle(3, &mut show);
-        // Plays `sequence`, then a frame with none; returns the Alt presses that reached egui and the field's text.
-        let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+        // Plays `sequence` with its digits on the keypad, or on the main row, then a frame with none; returns the Alt
+        // presses that reached egui and the field's text.
+        let play = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>, keypad: bool| {
             reached.borrow_mut().clear();
             typed.borrow_mut().clear();
             for events in sequence {
+                if keypad {
+                    frames.on_numpad(&digit_presses(&events));
+                }
                 frames.frame(events, &mut *show);
             }
             frames.frame(Vec::new(), &mut *show);
             (reached.take(), typed.take())
         };
 
-        let (keys, _) = send(&mut frames, &mut show, code("3"));
+        let (keys, _) = play(&mut frames, &mut show, code("3"), true);
         assert!(keys.contains(&Key::Num3), "{os:?}: with nothing focused, the canvas's claimed Alt+3 reaches egui: {keys:?}");
-        let (keys, _) = send(&mut frames, &mut show, code("5"));
-        assert!(!keys.contains(&Key::Num5), "{os:?}: an unclaimed Alt+5 folds into an Alt code: {keys:?}");
+        let (keys, _) = play(&mut frames, &mut show, code("5"), true);
+        assert!(!keys.contains(&Key::Num5), "{os:?}: an unclaimed keypad Alt+5 folds into an Alt code: {keys:?}");
+        let (keys, _) = play(&mut frames, &mut show, code("5"), false);
+        assert!(keys.contains(&Key::Num5), "{os:?}: an unclaimed main-row Alt+5 is no code and reaches egui: {keys:?}");
 
         request(&frames.ctx, FocusTarget::Id(canvas));
-        let (keys, _) = send(&mut frames, &mut show, code("3"));
+        let (keys, _) = play(&mut frames, &mut show, code("3"), true);
         assert!(keys.contains(&Key::Num3), "{os:?}: the focused canvas's claimed Alt+3 reaches egui: {keys:?}");
 
         click(&mut frames, AT.center(), &mut show);
         frames.idle(1, &mut show);
-        let (keys, text) = send(&mut frames, &mut show, code("0233"));
+        let (keys, text) = play(&mut frames, &mut show, code("0233"), true);
         assert_eq!(text, "é", "{os:?}: the focused field types the code, its 3 included");
         assert!(keys.is_empty(), "{os:?}: no digit of the code reaches egui: {keys:?}");
     }
