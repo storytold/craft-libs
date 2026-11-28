@@ -506,7 +506,7 @@ struct RegionStyle {
     fill: Option<craft_ui::style::StyleColor>,
     /// The divider ink around a card.
     edge: craft_ui::style::StyleColor,
-    /// The panel radius of a card body.
+    /// The corner radius of a card body: a surface's, as a card standing inset on the window's surface takes.
     radius: f32,
     /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
     inset: craft_behavior::Insets,
@@ -591,7 +591,7 @@ impl Component for Region {
                 RibbonBody::Card => Some(cx.color(cx.tokens.color.surface.raised)),
                 _ => None,
             },
-            radius: cx.tokens.shape.radius.panel,
+            radius: cx.tokens.shape.radius.surface,
             inset,
             edge: cx.color(cx.tokens.color.line.divider),
         };
