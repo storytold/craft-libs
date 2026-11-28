@@ -93,6 +93,9 @@ pub(super) const MAX_OLD_WORDS: usize = 64;
 /// Most authors read from a `\revtbl` (hostile input).
 pub(super) const MAX_REV_AUTHORS: usize = 10_000;
 
+/// Most tab stops one paragraph keeps (hostile input: the stops a group holds clone with it).
+pub(super) const MAX_TABS: usize = 256;
+
 /// Tracked-change character properties: `\revised` / `\deleted`, their authors (`\revtbl`
 /// indices) and dates (DTTM).
 #[derive(Clone, Copy, Debug, Default)]

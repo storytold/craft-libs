@@ -1,4 +1,4 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, MAX_OLD_WORDS, RevSt, St};
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, MAX_OLD_WORDS, MAX_TABS, RevSt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
@@ -201,13 +201,31 @@ impl Reader {
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
             // Tab stops: a `\tq*`/`\tl*` word sets the alignment or leader of the next `\tx`.
+            // The stops a group holds clone with it (`open` copies the whole state), so the
+            // collection is bounded; a discarded stop still consumes its pending alignment and
+            // leader, so they do not apply to a later stop.
             "tx" => {
-                let stop = craft_wordmodel::props::TabStop {
-                    pos: (pv.max(0) as f32) / 20.0,
-                    align: self.st.tab_align.take().unwrap_or_default(),
-                    leader: self.st.tab_leader.take().unwrap_or_default(),
-                };
-                self.st.tabs.push(stop);
+                let align = self.st.tab_align.take();
+                let leader = self.st.tab_leader.take();
+                if self.st.tabs.len() < MAX_TABS {
+                    self.st.tabs.push(craft_wordmodel::props::TabStop {
+                        pos: (pv.max(0) as f32) / 20.0,
+                        align: align.unwrap_or_default(),
+                        leader: leader.unwrap_or_default(),
+                    });
+                }
+            }
+            // A bar tab position: `\tb n` (twips from the left margin), beside the `\tbar`
+            // alignment word.
+            "tb" => {
+                let leader = self.st.tab_leader.take();
+                if self.st.tabs.len() < MAX_TABS {
+                    self.st.tabs.push(craft_wordmodel::props::TabStop {
+                        pos: (pv.max(0) as f32) / 20.0,
+                        align: craft_wordmodel::props::TabAlign::Bar,
+                        leader: leader.unwrap_or_default(),
+                    });
+                }
             }
             "tql" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Left),
             "tqr" => self.st.tab_align = Some(craft_wordmodel::props::TabAlign::Right),

@@ -2332,3 +2332,40 @@ fn tab_stops_with_alignment_and_leader_are_read() {
     assert_eq!(x(paras[1])[1].align, craft_wordmodel::props::TabAlign::Right);
     assert!(x(paras[2]).is_empty(), "a paragraph without tx keeps none");
 }
+
+/// `\tb n` reads a bar stop at its position, like `\tx` with the `\tbar` alignment, and keeps
+/// the pending leader.
+#[test]
+fn a_bar_tab_position_is_read() {
+    let d = import(br"{\rtf1\ansi\pard\tldot\tb1440 Bar\par\pard\tx960 Plain\par}").unwrap();
+    let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    let x = |p: &craft_wordmodel::Paragraph| p.props.tabs.clone().unwrap_or_default();
+    assert_eq!(
+        x(paras[0]),
+        vec![craft_wordmodel::props::TabStop {
+            pos: 72.0,
+            align: craft_wordmodel::props::TabAlign::Bar,
+            leader: craft_wordmodel::props::TabLeader::Dot
+        }],
+        "one bar stop at 72 pt with a dot leader"
+    );
+}
+
+/// The stop collection is bounded: stops past the cap are dropped, but a dropped stop still
+/// consumes the pending alignment and leader.
+#[test]
+fn the_tab_stop_collection_is_bounded() {
+    // 300 stops, a right alignment on each: the cap keeps the first 256, and no pending
+    // alignment leaks onto a kept stop from a dropped one.
+    let mut rtf = String::from(r"{\rtf1\ansi\pard");
+    for _ in 0..300 {
+        rtf.push_str(r"\tqr\tx100");
+    }
+    rtf.push_str(r"\tx200 Text\par}");
+    let f = parse(rtf.as_bytes()).unwrap();
+    let paras: Vec<_> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None }).collect();
+    let x: Vec<craft_wordmodel::props::TabStop> = paras[0].extra.as_ref().and_then(|e| e.tabs.clone()).unwrap_or_default();
+    assert_eq!(x.len(), 256, "stops past the cap are dropped");
+    assert_eq!(x.last().map(|t| t.pos), Some(5.0), "the kept stops end at the cap (200 twips was dropped)");
+    assert_eq!(x.last().map(|t| t.align), Some(craft_wordmodel::props::TabAlign::Right), "the kept stops carry their own alignment");
+}

@@ -215,6 +215,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "outlinelevel"
             | "pagebb"
             | "tx"
+            | "tb"
             | "tql"
             | "tqr"
             | "tqc"
