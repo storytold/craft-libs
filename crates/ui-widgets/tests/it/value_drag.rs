@@ -7,6 +7,8 @@ pub(crate) mod dials;
 
 pub(crate) mod thumb_row;
 
+pub(crate) mod slider_field;
+
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;
