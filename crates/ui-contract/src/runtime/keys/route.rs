@@ -988,9 +988,13 @@ fn nudge_of(press: &Press) -> Option<Nudge> {
     Some(Nudge { direction, mods: press.mods, held: press.held.clone() })
 }
 
-/// Routes an AccessKit action request to the owner of its target node, whatever the focus (9.2 rule 2).
+/// Routes an AccessKit action request to the owner of its target node, whatever the focus (9.2 rule 2). A request
+/// that acts on a disabled node is dropped before it moves focus.
 fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, routed: &mut HashMap<Option<Id>, Routed>, activated: &mut IdMap<Id>) {
     let Some(node) = nodes.get(&request.node()).copied() else { return };
+    if !node.enabled && request.acts() {
+        return;
+    }
     let owner = Some(node.owner);
     // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is.
     if node.focusable && !request.scrolls() {
