@@ -6,6 +6,7 @@ use craft_ui::testing::style::{tokens, with_cx};
 
 pub(crate) mod render;
 
+pub(crate) mod body_drag;
 pub(crate) mod focus;
 pub(crate) mod menu_requests;
 pub(crate) mod panel_menu;

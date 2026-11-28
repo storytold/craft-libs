@@ -11,6 +11,7 @@ use craft_ui::runtime::access::Politeness;
 use craft_ui::sections::Section;
 use egui::Ui;
 
+use crate::shortcuts::footer_undoes;
 use crate::shortcuts::rows::Filter;
 use crate::shortcuts::state::{Answer, DialogState, Env, Prompt, binding_error};
 use crate::shortcuts::words::{ShortcutWords, around_chord};
@@ -92,14 +93,20 @@ fn message(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
     let text = around_chord(env.text.rtl(), &m.text, m.chord.as_deref().unwrap_or_default());
     let tone = if m.refused { Tone::Warn } else { Tone::Info };
     let mut notice = Notice::new(tone, text).id_salt("shortcuts.message").layout(NoticeLayout::Inline).dismiss().announce(Politeness::Polite);
-    // The footer's Undo takes back a reassignment the message reports; the message offers no second one.
     let goto = m.goto.clone();
+    // Where the footer has Undo, that one takes back the reassignment the message reports: the message offers no second.
+    let undo = m.undo && !footer_undoes(env.options) && state.can_undo() && !state.modal();
     if goto.is_some() {
         notice = notice.action(NoticeAction::new(words.go_to_conflict.clone()));
     }
+    if undo {
+        notice = notice.action(NoticeAction::new(words.undo.clone()));
+    }
     let out = notice.show(ui);
-    if let (Some(0), Some(command)) = (out.action, &goto) {
-        state.go_to(env, command);
+    match (out.action, &goto) {
+        (Some(0), Some(command)) => state.go_to(env, command),
+        (Some(1), Some(_)) | (Some(0), None) if undo => state.undo(env),
+        _ => {}
     }
     if out.dismissed {
         state.message = None;

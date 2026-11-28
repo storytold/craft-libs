@@ -635,6 +635,12 @@ enum Act {
     Close,
 }
 
+/// Whether the footer shows Undo and Redo: an editable dialog in the table layout. Without them, a reassignment's
+/// message offers its own Undo.
+pub(crate) fn footer_undoes(options: &Options) -> bool {
+    options.editable && options.layout != Layout::CommandLists
+}
+
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run.
 fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
     let mut buttons = Vec::new();
@@ -651,7 +657,7 @@ fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
         add(Act::Close, word!(env, close), DialogRole::Accept, false);
         return (buttons, acts);
     }
-    if editable {
+    if footer_undoes(env.options) {
         add(Act::Undo, word!(env, undo), DialogRole::Other, true);
         add(Act::Redo, word!(env, redo), DialogRole::Other, true);
         add(Act::ResetAll, word!(env, reset_all_more), DialogRole::Other, true);

@@ -389,6 +389,10 @@ pub struct ParamDialog<'a> {
     /// While no value differs from the one the dialog opened with, a Close button stands in place of OK and Cancel.
     #[prop]
     close_unchanged: bool,
+    /// Whether an Enter no row takes answers OK, as [`FormDialog::enter_confirms`]; the default is true. Off, Enter in
+    /// a value row only applies the typed value.
+    #[prop]
+    enter_confirms: bool,
     /// Whether the dialog has the Preview check box: the host previews its values while the box is on.
     #[prop]
     previews: bool,
@@ -524,6 +528,7 @@ impl<'a> ParamDialog<'a> {
             caption_column: false,
             closable: true,
             close_unchanged: false,
+            enter_confirms: true,
             previews: false,
             preview_on: None,
             preview: None,
@@ -652,6 +657,7 @@ impl<'a> ParamDialog<'a> {
             caption_column,
             closable,
             close_unchanged,
+            enter_confirms,
             previews,
             preview_on,
             preview,
@@ -699,6 +705,7 @@ impl<'a> ParamDialog<'a> {
             .collection_body(collection_body || tabbed)
             .closable(closable)
             .close_unchanged(close_unchanged)
+            .enter_confirms(enter_confirms)
             .answers(answers);
         if let Some(held) = held {
             form = form.held(held);
