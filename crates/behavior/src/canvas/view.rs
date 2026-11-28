@@ -174,6 +174,11 @@ impl CanvasView {
         self.zoom * self.sx() * self.stretched()[0]
     }
 
+    /// Screen points per document unit along the document's y axis: `zoom`, stretched.
+    pub fn zoom_y(&self) -> f64 {
+        self.zoom * self.stretched()[1]
+    }
+
     /// The screen size of the box that holds document rect `r` at the view's zoom, rotation,
     /// aspect and flip: the bounding box of [`CanvasView::quad`].
     pub fn extent(&self, r: Rect) -> ScreenVec {
@@ -201,7 +206,7 @@ impl CanvasView {
     /// A screen distance in document units along the document's y axis (divide by
     /// [`zoom_x`](Self::zoom_x) for its x axis).
     pub fn doc_len(&self, points: f32) -> f64 {
-        f64::from(points) / (self.zoom * self.stretched()[1])
+        f64::from(points) / self.zoom_y()
     }
 
     /// The transform a canvas body is shown through when this view only scales and moves the document: unturned,

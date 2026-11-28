@@ -125,7 +125,9 @@ pub struct TaskBar<'a> {
     #[prop]
     hang_gap: TaskBarHang,
     /// Centre the bar on `area` sideways instead of on its anchor: the reference application's transform bar sits
-    /// on the document window's centre line whatever the box's place.
+    /// on the document window's centre line whatever the box's place. It holds for a bar hung above or below its
+    /// anchor, whatever alignment [`side`](TaskBar::side()) names; a bar hung before or after its anchor has no sideways
+    /// place to centre and keeps that alignment.
     #[prop(flag)]
     centred_on_area: bool,
 }
@@ -405,11 +407,13 @@ impl<'a> TaskBar<'a> {
                 };
                 // A fixed bar keeps the gap on both sides of its anchor: it opens above when there is no room below.
                 let rect = if kind == TaskBarKind::Fixed { bounds.expand2(Vec2::new(0.0, gap)) } else { hang_rect(bounds, gap, side) };
-                // Centred on the area, the bar hangs from the area's whole width at the anchor's height.
-                let rect = if centred_on_area && room {
-                    Rect::from_min_max(Pos2::new(area.min.x, rect.min.y), Pos2::new(area.max.x, rect.max.y))
+                // Centred on the area, a bar above or below its anchor hangs from the middle of the area's whole width at
+                // the anchor's height, whatever alignment `side` named.
+                let centred = centred_on_area && room && matches!(side, Side::Above | Side::Below);
+                let (rect, align) = if centred {
+                    (Rect::from_min_max(Pos2::new(area.min.x, rect.min.y), Pos2::new(area.max.x, rect.max.y)), Align::Center)
                 } else {
-                    rect
+                    (rect, align)
                 };
                 (room && bounds.is_finite()).then(|| Hung {
                     rect,

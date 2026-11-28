@@ -1256,6 +1256,64 @@ fn a_zoom_ease_keeps_its_anchor_snaps_when_animation_turns_off_and_stops_on_a_wh
     assert!(retargeted.view.to_screen(doc).distance(screen) > 1.0, "the old anchor is dropped");
 }
 
+/// The origins the canvas showed in the frames of an ease, in device pixels: a view at `zoom` stretched by `stretch`
+/// eased, at that zoom, between two centres that put the origin between pixels.
+fn eased_origins(zoom: f64, stretch: [f64; 2]) -> Vec<Pos2> {
+    let start = CanvasView::new(egui::Rect::ZERO, Point::new(2000.3, 2000.7), zoom).stretch(stretch);
+    let app = Rc::new(RefCell::new(EaseApp { view: start, ease: None, jumped: false, options: navigation(true, true, false), space: None }));
+    let shared = Rc::clone(&app);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut app = shared.borrow_mut();
+        let mut given = app.view;
+        given.rect = ui.available_rect_before_wrap();
+        let mut canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(app.options).view(given);
+        if let Some((from, anchor)) = app.ease.take() {
+            canvas = canvas.ease_from(from, anchor);
+        }
+        let shown = canvas.show(ui, |_, _| {});
+        app.view = shown.output.view.unwrap_or(given);
+        app.space = shown.output.space;
+    });
+    fixture.motion(MotionMode::Full);
+    fixture.settle();
+    {
+        let mut app = app.borrow_mut();
+        let before = app.view;
+        app.view.center = Point::new(2090.4, 2031.9);
+        app.ease = Some((before, None));
+    }
+    let mut origins = Vec::new();
+    for frame in 0.. {
+        fixture.frame(vec![]);
+        let space = EaseApp::space(&app);
+        if !space.easing() {
+            break;
+        }
+        assert!((space.view.zoom - zoom).abs() < 1e-12 && space.view.stretch == stretch, "the ease keeps the zoom and the stretch");
+        origins.push(space.view.to_screen(Point::ZERO) * space.pixels_per_point);
+        assert!(frame < 120, "the ease ends");
+    }
+    assert!(origins.len() > 1, "the move eased over several frames");
+    origins
+}
+
+/// An ease frame is put on whole pixels only when both axes are drawn at a whole number of device pixels per document
+/// unit, the stretch counted: a nominal zoom of 1 stretched to 1.5 along y is shown as it is, and a nominal zoom of a
+/// half stretched to 1 along both axes is aligned.
+#[trial]
+fn an_ease_frame_is_put_on_whole_pixels_by_the_scale_each_axis_is_drawn_at() {
+    let whole = |at: &Pos2| (at.x - at.x.round()).abs() < 1e-3 && (at.y - at.y.round()).abs() < 1e-3;
+
+    let plain = eased_origins(1.0, [1.0, 1.0]);
+    assert!(plain.iter().all(whole), "a whole scale along both axes: every frame on whole pixels: {plain:?}");
+
+    let fractional = eased_origins(1.0, [1.0, 1.5]);
+    assert!(!fractional.iter().any(whole), "1.5 device pixels a unit along y: the frames are shown as they are: {fractional:?}");
+
+    let stretched_whole = eased_origins(0.5, [2.0, 2.0]);
+    assert!(stretched_whole.iter().all(whole), "a half stretched to a whole scale: every frame on whole pixels: {stretched_whole:?}");
+}
+
 #[trial]
 fn autoscroll_stops_at_the_shown_image_edge() {
     let rect = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
