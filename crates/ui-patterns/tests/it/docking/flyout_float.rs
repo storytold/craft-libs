@@ -126,6 +126,14 @@ fn a_flyout_has_no_float_button_by_default() {
     assert!(fixture.by_label("Float").is_none(), "the flyout's header shows no Float button");
 }
 
+/// A flyout narrower than `DockConfig::tab_only_narrower_than` keeps its Float button.
+#[trial]
+fn a_narrow_flyout_keeps_its_float_button_under_tab_only() {
+    let config = DockConfig::default().flyout_float_button(true).tab_only_narrower_than(1000);
+    let (fixture, _, _) = open_flyout_with(&[PANEL], config, |_| Validity::Ok);
+    assert!(fixture.by_label("Float").is_some(), "the flyout's header shows the Float button");
+}
+
 /// A drag of the flyout's tab into empty room floats the only panel of a collapsed dock column expanded, as the flyout
 /// showed it.
 #[trial]

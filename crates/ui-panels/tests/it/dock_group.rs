@@ -117,6 +117,48 @@ fn the_panel_menu_button_stands_level_with_pill_block_and_underlined_tabs() {
     }
 }
 
+/// The names of the header buttons and tabs of a lone tab-only group that `with` changes.
+fn tab_only_header(with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Vec<&'static str> {
+    tab_only_header_of(PanelTitle::new(PanelKey::new(1), "Layers"), with)
+}
+
+/// [`tab_only_header`] of a group whose lone panel is `panel`, titled "Layers".
+fn tab_only_header_of(panel: PanelTitle, with: impl Fn(DockGroup<'static, usize>) -> DockGroup<'static, usize> + 'static) -> Vec<&'static str> {
+    use craft_ui::menu::PanelRow;
+    let panels = vec![panel];
+    let mut fixture = Fixture::new(move |ui| {
+        let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).menu(Vec::<PanelRow>::new).tab_only(true);
+        let _ = with(group).show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 240.0)), |_, _| ());
+    });
+    fixture.settle();
+    ["Layers", "Panel Menu", "Float"].into_iter().filter(|name| fixture.by_label(name).is_some()).collect()
+}
+
+/// A tab-only header gives way to what a tab cannot stand for: a titled header has no tab to open the panel menu, and
+/// a flyout's Float button has no other place. Both keep their parts, whatever the order of the builders.
+#[trial]
+fn a_tab_only_group_keeps_the_header_of_a_titled_group_and_of_a_float_button() {
+    assert_eq!(tab_only_header(|group| group), ["Layers"], "the tab alone");
+    assert!(tab_only_header(DockGroup::titled).contains(&"Panel Menu"), "a titled header keeps the menu button");
+    let float = tab_only_header(DockGroup::float_button);
+    assert_eq!(float, ["Layers", "Panel Menu", "Float"], "the Float button keeps the header whole");
+}
+
+/// A tab with a menu of its own opens only that one, so the header keeps the button that opens the group's.
+#[trial]
+fn a_tab_only_group_with_a_tab_menu_keeps_its_panel_menu_button() {
+    use craft_ui::menu::PanelRow;
+    assert!(tab_only_header(|group| group.tab_menu(vec![PanelRow::Separator])).contains(&"Panel Menu"), "the menu button stays");
+    assert_eq!(tab_only_header(|group| group.tab_menu(Vec::new())), ["Layers"], "a tab menu with no rows opens the group's menu");
+}
+
+/// A panel that hides its tab while it is alone leaves no tab to stand for the header, so the header keeps its parts.
+#[trial]
+fn a_tab_only_group_whose_lone_tab_is_hidden_keeps_its_panel_menu_button() {
+    let panel = PanelTitle::new(PanelKey::new(1), "Layers").hide_lone_tab(true);
+    assert!(tab_only_header_of(panel, |group| group).contains(&"Panel Menu"), "no tab shows, so the menu button stays");
+}
+
 // A titled group shows the shown panel's name as a heading with its count and a close button, not a tab strip: the
 // panel's name is not cut to a tab's width, and the close button closes the shown panel. Each title is a tab (L-224),
 // the shown panel's the group's stop (L-233).

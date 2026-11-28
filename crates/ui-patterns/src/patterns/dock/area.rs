@@ -1044,6 +1044,30 @@ impl From<GroupAt> for GroupRun {
     }
 }
 
+/// Whether a group shows only its tab (`DockConfig::tab_only_narrower_than`): it has one tab (one panel, no documents)
+/// and is narrower than the dock's bound. A group whose header does more than its tab can keeps it: a titled header or
+/// a panel that hides its lone tab has no tab, a flyout has its Float button, a minimized group has its band, whose
+/// double press expands it, and with a tab menu of its own only the menu button opens the whole panel menu. The panels
+/// the host hides count as tabs: the band and the menu act on the whole group.
+fn shows_only_its_tab<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, members: &[P], look: Look, at: GroupRun) -> bool {
+    let width = match at {
+        GroupRun::At(GroupAt::Measure(width)) => width,
+        GroupRun::At(GroupAt::Show(rect)) => rect.width(),
+        // The width is what this run asks for, so there is none to compare: the header is measured whole.
+        GroupRun::Ideal => return false,
+    };
+    let narrow = width < f32::from(scene.config.tab_only_narrower_than);
+    let spec = scene.spec(&members[0]);
+    let lone_tab = members.len() == 1 && spec.documents.is_empty() && !spec.hide_lone_tab;
+    let needs_header = look.in_window || look.flyout || look.minimized || scene.config.titled_headers || scene.config.tab_context_menu;
+    lone_tab && !needs_header && narrow && alone_in_layout(scene, &members[0])
+}
+
+/// Whether `panel` has its group to itself in the workspace's layout, the panels the host hides counted.
+fn alone_in_layout<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panel: &P) -> bool {
+    scene.unpruned.closed_by(&Action::close_group(panel.clone())).is_ok_and(|members| members.len() == 1)
+}
+
 /// What a group's header shows besides its panels' bodies: the tab titles, whether the host gave any panel menu rows,
 /// whether the panel menu has any row at all, the tab menu's rows when the dock shows one, and the panel commands'
 /// states.
@@ -2418,6 +2442,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
+        let tab_only = shows_only_its_tab(scene, members, look, at);
         // The group with `members[at]` shown: as it shows, or as it is measured.
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
@@ -2451,6 +2476,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
+                .tab_only(tab_only)
                 .command_states(states.clone());
             if *menu {
                 group = group.menu(move || panel_menu_rows(scene, &mut **panels.borrow_mut(), words, shown).0);
@@ -2682,7 +2708,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     });
                     Action::float(panel.clone(), Rect::from_min_size(at - Vec2::new(size.x * 0.5, scene.space.chrome * 0.5), size))
                 }
-                None => float_drop(&DragUnit::Panel(panel.clone()), scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action,
+                None => {
+                    let unit = if output.torn_group { DragUnit::Group(panel.clone()) } else { DragUnit::Panel(panel.clone()) };
+                    float_drop(&unit, scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action
+                }
             };
             (panel, action)
         });

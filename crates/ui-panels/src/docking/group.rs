@@ -4,7 +4,7 @@
 use super::commands::DockCommands;
 use super::drop::{self, DragUnit, start_group_drag};
 use super::panels::{HeaderPlace, HeaderShare};
-use super::targets::{DockSizes, DockSpot, DockTargets, ZoneRule};
+use super::targets::{DockSizes, DockSpot, DockTargets, GroupDrag, ZoneRule};
 use super::words::DockWords;
 use super::{PanelDrag, PanelKey, PanelTitle, Titles};
 use crate::buttons::IconButton;
@@ -364,6 +364,9 @@ pub struct DockGroupOutput {
     pub float: bool,
     /// A panel tab was dragged out of the dock's windows.
     pub torn_off: Option<TornOff<PanelKey>>,
+    /// The torn off tab stands for its whole group ([`tab_only`](DockGroup::tab_only)): the group floats, with what it
+    /// keeps of its size.
+    pub torn_group: bool,
     /// A drag started on the group this pass: of the whole group on its band or its strip's empty room, or of a tab.
     /// The host may add the size
     /// the dragged unit floats at with `drag::amend` in this pass.
@@ -414,6 +417,7 @@ struct Reported {
     title_double_pressed: bool,
     float: bool,
     torn_off: Option<TornOff<PanelKey>>,
+    torn_group: bool,
     drag_started: bool,
     /// A drag started on the strip's empty room, which `finish` starts as a drag of the group.
     empty_drag: bool,
@@ -452,6 +456,12 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The wheel over the tabs shows the next or previous panel, one per wheel notch.
     #[prop(flag)]
     wheel_selects_tabs: bool,
+    /// The header is the tab's alone: no drag band and no panel menu button ([`DockConfig::tab_only_narrower_than`](super::DockConfig::tab_only_narrower_than)).
+    /// A [`titled`](DockGroup::titled) header, which has no tab, one with a
+    /// [`float_button`](DockGroup::float_button) and one with a [`tab_menu`](DockGroup::tab_menu) of its own keep their
+    /// parts. A lone tab drags the whole group, as the band does.
+    #[prop]
+    tab_only: bool,
     /// The look of the tabs: [`tab_look`](DockGroup::tab_look).
     tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
@@ -561,6 +571,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             movable: true,
             closable: false,
             wheel_selects_tabs: false,
+            tab_only: false,
             tab_look: PanelTabLook::Plain,
             titled: false,
             centered_title: false,
@@ -776,10 +787,24 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         let panels = self.panels.as_slice();
         let env = crate::runtime::env::Env::of(cx.ui);
         let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
-        let whole =
-            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        let whole = self.measured_strip().ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
         // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
         whole.ceil()
+    }
+
+    /// Whether the header shows the tab alone: [`tab_only`](DockGroup::tab_only), where a tab can stand for the header.
+    fn only_tab(&self) -> bool {
+        let hidden = matches!(self.panels.as_slice(), [panel] if panel.hide_lone_tab);
+        self.tab_only && !self.titled && !self.float_button && self.tab_menu.is_empty() && !hidden
+    }
+
+    /// The tab strip as the header measures it: titles and padding as the shown strip has them.
+    fn measured_strip(&self) -> TabStrip<'static, PanelKey> {
+        let mut strip = panel_strip(Label::default(), self.tab_look);
+        if self.only_tab() {
+            strip = strip.compact_tabs();
+        }
+        strip
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.
@@ -809,6 +834,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     /// beside [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`], [`PanelTabLook::Block`] and
     /// [`PanelTabLook::Underline`] tabs, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.only_tab() {
+            return;
+        }
         let Some(mut slot) = cx.header_slot(HeaderEdge::End) else { return };
         let line = cx.tokens.size.panel_header;
         if self.centered_title {
@@ -1066,6 +1094,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             title_double_pressed,
             float,
             torn_off,
+            torn_group,
             drag_started,
             tabs,
             overflow,
@@ -1085,6 +1114,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             title_double_pressed,
             float,
             torn_off,
+            torn_group,
             drag_started,
             tabs,
             grip,
@@ -1106,6 +1136,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     /// stays visible. The host's items count with the width the header last handed forward for them; before it has,
     /// they count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
+        if self.only_tab() {
+            return HeaderParts::NONE;
+        }
         let menu = self.menu_room(cx);
         let float = self.float_room(cx);
         let close = self.close_room(cx);
@@ -1369,7 +1402,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // none, and handing that forward made every real run's width a change, a discard pass each frame.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
-                        let strip = panel_strip(Label::default(), self.tab_look);
+                        let strip = self.measured_strip();
                         let dressed = || listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env));
                         let tabs_ideal = strip.ideal_width(ui, dressed());
                         let shown_key = shown_tab(self.panels.as_slice(), self.active);
@@ -1442,6 +1475,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
+                    compact: self.only_tab(),
                     look: self.tab_look,
                     take_focus: self.take_focus,
                     dock: self.dock,
@@ -1516,7 +1550,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     }
                     reported.menu = Some(request);
                 }
-                TabEvent::TornOff(torn) => reported.torn_off = Some(torn),
+                TabEvent::TornOff(torn, group) => {
+                    reported.torn_off = Some(torn);
+                    reported.torn_group = group;
+                }
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,
                 TabEvent::EmptyDouble => reported.toggle_minimized = true,
@@ -1525,6 +1562,10 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 TabEvent::DragStarted => {
                     reported.drag_started = true;
                     crate::runtime::drag::amend::<PanelDrag>(ui.ctx(), |drag| {
+                        drag.started = started;
+                        drag.source = Some(size);
+                    });
+                    crate::runtime::drag::amend::<GroupDrag<P>>(ui.ctx(), |drag| {
                         drag.started = started;
                         drag.source = Some(size);
                     });
@@ -1552,8 +1593,8 @@ enum TabEvent {
     Closed(PanelKey),
     /// A context request on a tab: the group menu opens at its point.
     Menu(ContextMenuRequest<PanelKey>),
-    /// A tab was dragged out of the dock's windows.
-    TornOff(TornOff<PanelKey>),
+    /// A tab was dragged out of the dock's windows; whether it stands for its whole group.
+    TornOff(TornOff<PanelKey>, bool),
     /// A drag started on the strip's empty room: the group's drag.
     EmptyDrag,
     /// A double click on the strip's empty room.
@@ -1593,6 +1634,7 @@ struct TabRow<'a, P> {
     active: PanelKey,
     closable: bool,
     wheel_selects: bool,
+    compact: bool,
     look: PanelTabLook,
     /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
     /// takes it while it runs.
@@ -1843,10 +1885,21 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         // Group, column and icon drags name what they move inside the drop region; a tab drag does the same.
         .drag_preview(crate::contract::RowPreview::Named)
         .can_close(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key && tab.closes))
-        .can_drag(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key))
-        .drag_payload(move |drag: &ListDrag<PanelKey>| {
+        .can_drag(move |key: &PanelKey| tabs.iter().any(|tab| &tab.key == key));
+    // A header of one tab alone has no band to drag the group by: its tab drags the group, with what it keeps of its size
+    // and any panel that joins it meanwhile.
+    strip = if row.compact && tabs.len() == 1 {
+        let anchor = row.anchor.clone();
+        strip.drag_payload(move |drag: &ListDrag<PanelKey>| {
+            let unit = DragUnit::Group(anchor.clone());
+            Some(GroupDrag { unit, active: drag.grabbed, source: None, strip: None, press: None, started: None, title_row: false })
+        })
+    } else {
+        strip.drag_payload(move |drag: &ListDrag<PanelKey>| {
             (!documents.contains(&drag.grabbed)).then_some(PanelDrag { panel: drag.grabbed, from, source: None, started: None })
-        });
+        })
+    };
+    let dragged = group_dragged::<P>(ui.ctx(), panels);
     // A panel's document tabs reorder within that panel's documents; the dock reports the move and the host reorders its
     // spec. Panel tabs keep moving through the dock's tab spots.
     if tabs.iter().any(|tab| tab.document) {
@@ -1856,6 +1909,9 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     }
     if row.wheel_selects {
         strip = strip.wheel_selects();
+    }
+    if row.compact {
+        strip = strip.compact_tabs();
     }
     // The strip takes the focus while it runs, so it runs focused and the keys of the next pass route through it.
     if row.take_focus {
@@ -1890,7 +1946,8 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     if let Some(dock) = row.dock {
         register_insertions(ui.ctx(), dock, &row.anchor, panels, &strip.tab_rects, rtl);
     }
-    if crate::runtime::drag::started(ui.ctx()) != drags && crate::runtime::drag::active::<PanelDrag>(ui.ctx()).is_some_and(|drag| drag.from == from) {
+    let own = || crate::runtime::drag::active::<PanelDrag>(ui.ctx()).is_some_and(|drag| drag.from == from) || group_dragged::<P>(ui.ctx(), panels);
+    if crate::runtime::drag::started(ui.ctx()) != drags && own() {
         row.sent.send(TabEvent::DragStarted);
     }
     if let Some(key) = strip.picked {
@@ -1907,7 +1964,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         && is_panel(&torn.grabbed)
     {
         torn.keys.retain(is_panel);
-        row.sent.send(TabEvent::TornOff(torn));
+        row.sent.send(TabEvent::TornOff(torn, dragged));
     }
     if strip.empty_drag {
         row.sent.send(TabEvent::EmptyDrag);
@@ -1916,6 +1973,13 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         row.sent.send(TabEvent::EmptyDouble);
     }
     (strip.response.response.id, strip.tab_rects, strip.overflow)
+}
+
+/// Whether the running drag moves the whole group of `panels`. The group is known by the panel it was grabbed at: a panel
+/// that joins during the drag may take the first place, and with it the group's anchor.
+fn group_dragged<P: Send + Sync + 'static>(ctx: &egui::Context, panels: &[PanelTitle]) -> bool {
+    crate::runtime::drag::active::<GroupDrag<P>>(ctx)
+        .is_some_and(|drag| matches!(drag.unit, DragUnit::Group(_)) && panels.iter().any(|panel| panel.key == drag.active))
 }
 
 /// Where a drag of `keys` may land at strip position `insert`: only one panel's document tabs move, and only among
