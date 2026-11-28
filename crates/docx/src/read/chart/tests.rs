@@ -1945,7 +1945,10 @@ fn a_hidden_points_legend_key_is_blank_and_keeps_its_name() {
     let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]), hide);
     let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
     // A one-series column chart with a formatted point lists its categories too (#5978).
-    for (plot, what) in [(pie, "pie"), (column_chart("", std::slice::from_ref(&s)), "column")] {
+    // With `c:varyColors` off too, as Word shows it: the hidden point alone makes the legend list
+    // the categories.
+    let off = column_chart(r#"<c:varyColors val="0"/>"#, std::slice::from_ref(&s));
+    for (plot, what) in [(pie, "pie"), (column_chart("", std::slice::from_ref(&s)), "column"), (off, "column, varyColors off")] {
         let items = with_legend(&plot, "r", 300.0, 200.0);
         // The keys (left edge, centre height), and the legend's names: the texts that start
         // where a key's name does, so a category axis label doesn't count.

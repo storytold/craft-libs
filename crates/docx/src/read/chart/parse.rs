@@ -82,7 +82,9 @@ impl Chart {
             vary,
             point_legend: matches!(kind, Kind::Pie | Kind::Doughnut)
                 || vary
-                || (can_vary && series.iter().any(|s| s.points.iter().any(PointFmt::coloured))),
+                // A bar hidden by its own `a:noFill` counts as formatted too: Word lists the
+                // categories, with its key blank.
+                || (can_vary && series.iter().any(|s| s.points.iter().any(|p| p.coloured() || (kind == Kind::Bar && p.no_fill && p.fill.is_none())))),
             n,
             series_n,
             cats,
