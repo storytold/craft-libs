@@ -202,7 +202,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let width = if self.content_sized(comp) || self.from_content.0 {
             size.x
         } else {
-            let weight = comp.common(Internal::new()).fill_weight.unwrap_or(1.0);
+            let weight = crate::layout::body::weight_of(comp.common(Internal::new()));
             crate::layout::body::fill_size(ui, id, Axis::X, size.x, self.room.x, true, weight)
         };
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {

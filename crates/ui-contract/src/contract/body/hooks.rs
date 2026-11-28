@@ -382,6 +382,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
 
     fn sized(&self, comp: &C, ui: &Ui, id: Id, size: Vec2) -> Vec2 {
         let props = comp.props(Internal::new());
+        let weight = layout::body::weight_of(comp.common(Internal::new()));
         match self.sizing(props) {
             Sizing::Fill => {
                 use craft_behavior::Axis;
@@ -390,8 +391,8 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 // size once the room is less.
                 let room = crate::layout::flow_room(ui);
                 let (x, y) = (
-                    crate::layout::fill_size(ui, id, Axis::X, size.x, room.x, self.given.0, 1.0), // P3(views-w2): vw.F2
-                    crate::layout::fill_size(ui, id, Axis::Y, size.y, room.y, self.given.1, 1.0), // P3(views-w2): vw.F2
+                    crate::layout::fill_size(ui, id, Axis::X, size.x, room.x, self.given.0, weight),
+                    crate::layout::fill_size(ui, id, Axis::Y, size.y, room.y, self.given.1, weight),
                 );
                 Vec2::new(x, y)
             }
@@ -404,18 +405,16 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 let room = if held { room.min(crate::layout::flow_room(ui).x) } else { room };
                 // Given the height of the row line it sits on, it fills that line (`given_axes`).
                 let height = if self.given.1 {
-                    crate::layout::fill_size(ui, id, craft_behavior::Axis::Y, size.y, crate::layout::flow_room(ui).y, true, 1.0) // P3(views-w2): vw.F2
+                    crate::layout::fill_size(ui, id, craft_behavior::Axis::Y, size.y, crate::layout::flow_room(ui).y, true, weight)
                 } else {
                     size.y
                 };
-                // P3(views-w2): vw.F2
-                Vec2::new(crate::layout::fill_size(ui, id, craft_behavior::Axis::X, size.x, room, self.given.0 || held, 1.0), height)
+                Vec2::new(crate::layout::fill_size(ui, id, craft_behavior::Axis::X, size.x, room, self.given.0 || held, weight), height)
             }
             // Its content's width, and the height as `Fill` takes it.
             Sizing::FillHeight => {
                 let room = crate::layout::flow_room(ui);
-                // P3(views-w2): vw.F2
-                Vec2::new(size.x, crate::layout::fill_size(ui, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1, 1.0))
+                Vec2::new(size.x, crate::layout::fill_size(ui, id, craft_behavior::Axis::Y, size.y, room.y, self.given.1, weight))
             }
             Sizing::Content => size,
         }
@@ -1881,10 +1880,12 @@ impl BodyHooks<'_> {
         let id = cx.core.id;
         let open = if self.open_given { self.open } else { open_now(comp, &mut *cx.core.memory, id, props) };
         let flows = matches!(at.at, ShowAt::Flow) && self.in_flow(comp);
-        self.measure_open_room(at, id, open, flows)
+        let weight = layout::body::weight_of(comp.common(Internal::new()));
+        self.measure_open_room(at, id, open, flows, weight)
     }
 
-    fn measure_open_room(&mut self, at: &Measuring<'_, '_>, id: Id, open: bool, flows: bool) -> Result<bool, Vec2> {
+    /// `measure_room` once the body knows whether it is open; `weight` is the body's fill weight (`weight_of`).
+    fn measure_open_room(&mut self, at: &Measuring<'_, '_>, id: Id, open: bool, flows: bool, weight: f32) -> Result<bool, Vec2> {
         let props = Arc::clone(&self.props);
         self.open = open || self.shown_closed;
         self.open_at_read = self.open;
@@ -1938,11 +1939,11 @@ impl BodyHooks<'_> {
             return Err(Vec2::ZERO);
         }
         if let Some(share) = crate::layout::fill_share(at.ui, x).filter(|_| flows && self.given.0) {
-            self.room.x = share;
+            self.room.x = share * weight;
         }
         let mut scrolled_share = false;
         if let Some(share) = crate::layout::fill_share(at.ui, y).filter(|_| flows && self.given.1) {
-            self.room.y = share;
+            self.room.y = share * weight;
             scrolled_share = scrolled_y;
         }
         // A body that fills both axes its parent gives it takes the room, whatever its contents take: a parent's
