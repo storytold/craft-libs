@@ -322,7 +322,8 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 ///   on the strip does.
 /// - [`RulerLook::Monitor`]: ticks without labels and the In/Out band with brace ends instead of the work, render and
 ///   split rows. An end drags where its mark is set and the band drags with both set, by the work area's rule,
-///   reported in [`TimelineRulerResponse::in_out`]; Esc cancels. The playhead's head sits over them and scrubs.
+///   reported in [`TimelineRulerResponse::in_out`]; Esc cancels. The playhead's head sits over them and scrubs. With
+///   [`in_out_fixed`](Self::in_out_fixed) the band is drawn but nothing grabs it: a press there scrubs.
 /// - Keyboard: one Tab stop. Left and Right step the playhead one frame (Shift: five), Home and End go to the start
 ///   and the end; each a `Set`.
 /// - A secondary click reports the time under it in [`TimelineRulerResponse::context`].
@@ -338,6 +339,10 @@ pub struct TimelineRuler<'a> {
     /// The Mark In and Mark Out times: the span between them is shaded.
     #[prop]
     in_out: (Option<Tick>, Option<Tick>),
+    /// With [`RulerLook::Monitor`], the In/Out band and its braces are drawn but nothing grabs them: a press there scrubs
+    /// the playhead as anywhere else on the ruler (a subclip's fixed range).
+    #[prop]
+    in_out_fixed: bool,
     /// The work area, drawn as a bar.
     #[prop]
     work_area: Option<TimeRange>,
@@ -385,6 +390,7 @@ impl<'a> TimelineRuler<'a> {
             common: Common::new(),
             playhead,
             in_out: (None, None),
+            in_out_fixed: false,
             work_area: None,
             render_bar: &[],
             split_marks: SplitMarks::default(),
@@ -680,7 +686,9 @@ impl Component for TimelineRuler<'_> {
             .value_part()
             .pointer_only("the arrow keys step the playhead");
         if self.look == RulerLook::Monitor {
-            self.in_out_parts(rect, &axis, cx);
+            if !self.in_out_fixed {
+                self.in_out_parts(rect, &axis, cx);
+            }
             return;
         }
         if let Some(area) = self.work_area.filter(|area| !area.is_empty()) {
@@ -976,7 +984,9 @@ impl Component for TimelineRuler<'_> {
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }
         }
+        // Fixed marks have no parts: the ruler's own slider is all a fixed range offers.
         if self.look == RulerLook::Monitor
+            && !self.in_out_fixed
             && let Some(range) = marked_range(self.in_out, &axis)
         {
             let at = |t: Tick| format_time(t, &axis.format);

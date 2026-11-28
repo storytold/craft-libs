@@ -148,6 +148,8 @@ fn labels_fall_on_ticks_at_every_rate_and_zoom_even_damaged_ones() {
 struct Setup {
     look: RulerLook,
     in_out: (Option<Tick>, Option<Tick>),
+    /// The marks are drawn but not dragged.
+    in_out_fixed: bool,
     work_area: Option<TimeRange>,
     playhead: Tick,
     /// A time the scrub snaps to, with Snap on.
@@ -185,6 +187,7 @@ fn ruler_with(setup: Setup) -> Ruler {
             let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
                 .look(setup.look)
                 .in_out(setup.in_out)
+                .in_out_fixed(setup.in_out_fixed)
                 .automation_key("ruler")
                 .playhead_key("source.playhead")
                 .range_keys("source.range.in", "source.range.out")
@@ -372,6 +375,16 @@ fn monitor_in_out_ends_drag_only_where_set_and_the_playhead_head_wins() {
         assert!(ruler.seen.borrow().in_out.is_empty(), "the head took the press over the end at {under:?}");
         assert!((ruler.playhead() > under) == (by > 0.0) && ruler.playhead() != under, "the head scrubbed from {under:?} to {:?}", ruler.playhead());
     }
+}
+
+/// Fixed marks (a subclip's range): a drag that starts on the In end scrubs the playhead from there and edits no mark.
+#[trial]
+fn a_press_on_a_fixed_in_end_scrubs_and_edits_no_mark() {
+    let (mark_in, mark_out) = (secs(4.0), secs(12.0));
+    let mut ruler = ruler_with(Setup { look: RulerLook::Monitor, in_out: (Some(mark_in), Some(mark_out)), in_out_fixed: true, ..Setup::default() });
+    ruler.fixture.drag_at(ruler.at(mark_in, 2.0), vec2(40.0, 0.0));
+    assert!(ruler.seen.borrow().in_out.is_empty(), "a fixed In end takes no drag");
+    assert!(ruler.playhead() > mark_in, "the press scrubbed the playhead past the In end: {:?}", ruler.playhead());
 }
 
 /// A marker strip over `markers` inside a strip view, its edits kept; with `rerun` set each frame runs a second pass.

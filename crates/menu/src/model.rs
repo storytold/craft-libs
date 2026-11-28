@@ -67,6 +67,8 @@ pub struct Menu {
     pub role: MenuRole,
     /// The menu's entries, top to bottom.
     pub children: Vec<Node>,
+    /// The automation key of the title in the in-window bar, as [`Item::key`] is a row's; native menus ignore it.
+    pub key: Option<String>,
 }
 
 /// What a top-level menu is for, set by the app. macOS treats the app, Window and Help menus
@@ -549,7 +551,7 @@ impl Node {
 impl Menu {
     /// A menu with no special role.
     pub fn new(title: impl Into<String>, children: Vec<Node>) -> Menu {
-        Menu { title: title.into(), english: None, role: MenuRole::Other, children }
+        Menu { title: title.into(), english: None, role: MenuRole::Other, children, key: None }
     }
 
     /// Set the title's English name ([`Menu::english`] field).
