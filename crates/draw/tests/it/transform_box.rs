@@ -1159,6 +1159,45 @@ fn a_live_line_takes_a_press_only_at_its_ends_and_an_end_drag_scales_from_the_ot
     }
 }
 
+/// The Move tool's controls (the band, the inside the tool's): where the box takes the pointer outside itself, as
+/// measured on the reference application (2026-11-28, a box at rest at 100 %; 24 presses). Off the bottom right
+/// corner by the same distance right and down: 4 and 8 take the corner, 9 to 12 the right side, 16 to 24 turn the
+/// box, 26 and 34 are the tool's. Below the bottom side, three quarters along it: 3 to 12 take the side, 13 to 24
+/// turn, beyond is the tool's.
+#[trial]
+fn the_move_tools_box_takes_the_pointer_outside_it_as_measured() {
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.zone = RotateZone::Band;
+        config.inside_moves = false;
+        config.reference_point = false;
+    });
+    let (corner, side) = (BoxPart::Corner(2), BoxPart::Edge(1));
+    let off_corner = [
+        (4.0, Some(corner)),
+        (8.0, Some(corner)),
+        (9.0, Some(side)),
+        (10.0, Some(side)),
+        (11.0, Some(side)),
+        (12.0, Some(side)),
+        (16.0, Some(BoxPart::Outside)),
+        (20.0, Some(BoxPart::Outside)),
+        (22.0, Some(BoxPart::Outside)),
+        (24.0, Some(BoxPart::Outside)),
+        (26.0, None),
+        (34.0, None),
+    ];
+    for (d, part) in off_corner {
+        hover(&mut h, Point::new(RECT.x1 + d, RECT.y1 + d));
+        assert_eq!(h.host.borrow().hovered, part, "{d} right and down of the bottom right corner");
+    }
+    let below = [3.0, 6.0, 10.0, 11.0, 12.0].map(|d| (d, Some(BoxPart::Edge(2))));
+    let turns = [13.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0].map(|d| (d, Some(BoxPart::Outside)));
+    for (d, part) in below.into_iter().chain(turns).chain([(26.0, None)]) {
+        hover(&mut h, Point::new(RECT.x0 + 0.76 * RECT.width(), RECT.y1 + d));
+        assert_eq!(h.host.borrow().hovered, part, "{d} below the bottom side");
+    }
+}
+
 /// A press on the rotate band at any corner keeps rotating when the box it began on hands the drag to a box that
 /// takes the whole outside (the Move tool's controls opening Free Transform): both declare the outside near corner
 /// `i` under one part.
@@ -1172,7 +1211,8 @@ fn a_band_press_at_any_corner_rotates_after_the_hand_off_to_the_whole_outside() 
         });
         let quad = h.state().quad;
         let centre = quad[0].midpoint(quad[2]);
-        let out = (quad[corner] - centre).normalize() * 14.0;
+        // Past the corner's and the sides' own reaches (11 and 12 points), inside the band (24).
+        let out = (quad[corner] - centre).normalize() * 22.0;
         let start = h.screen(quad[corner] + out);
         frame(&mut h, vec![pointer::moved(start)]);
         frame(&mut h, vec![pointer::press(start)]);

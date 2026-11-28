@@ -127,8 +127,7 @@ const SIDE_BAND_IN_HANDLES: f32 = 1.5;
 const CORNER_ALONG_IN_HANDLES: f32 = 1.625;
 const HIT_IN_HANDLES: f32 = 1.5;
 const ROTATE_REACH_IN_HANDLES: f32 = 4.5;
-const BAND_INNER_IN_HANDLES: f32 = 0.625;
-const BAND_OUTER_IN_HANDLES: f32 = 2.25;
+const BAND_OUTER_IN_HANDLES: f32 = 3.0;
 
 /// Where a press outside the box rotates it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -137,7 +136,8 @@ pub enum RotateZone {
     /// Anywhere outside (PhotoCraft's Free Transform); the rotate pointer shows within the rotate reach of a corner.
     #[default]
     Outside,
-    /// Only the band outside a corner (PhotoCraft's Move tool controls); the rest of the outside is the tool's.
+    /// Only the band round the box, past the sides' and corners' own reaches (PhotoCraft's Move tool controls); the rest
+    /// of the outside is the tool's.
     Band,
     /// A round handle on a stem above the box's top side, or below its bottom side when the canvas has no room above.
     /// It rotates like the outside under the grab pointer (grabbing while it turns), and no outside region is declared.
@@ -351,7 +351,7 @@ pub struct TransformBoxStyle {
     hit: f32,
     /// How far from a corner the rotate pointer shows outside the box.
     rotate_reach: f32,
-    band_inner: f32,
+    /// How far outside the box the rotate band of [`RotateZone::Band`] reaches.
     band_outer: f32,
     pivot_radius: f32,
     pivot_arm: f32,
@@ -616,6 +616,14 @@ impl<'a> TransformBox<'a> {
             .with_allow(BoxAllow::new(false, false, false).with_warp(false))
             .with_min_side(4.0);
         Self::new(label, state, start, 0.0).rules(rules).reference_point(false).inside_moves(false).rotate_zone(RotateZone::Band)
+    }
+
+    /// Whether the sides and corners take a press as the Free Transform box's do (the corner's own reach, then one of
+    /// its sides past both ends, the sides read where the view reads the pointer): a box whose inside moves it, and the
+    /// Move tool's controls. A box that offers the band without a turn (a text frame) keeps its own rule: its line
+    /// takes the side.
+    fn presses_as_free(&self) -> bool {
+        self.inside_moves || (self.rotate_zone == RotateZone::Band && self.rules.allows(BoxPart::Outside))
     }
 
     /// The width of the move strips outside the frame when the box offers only them; `None` for the whole box.
@@ -970,7 +978,7 @@ impl<'a> TransformBox<'a> {
                 .filter(|&k| self.rules.allows(BoxPart::Corner(k)))
                 .flat_map(|k| [0, 1].map(|end| (CORNER_REACH.at(2 * u64::from(k) + end), BoxPart::Corner(k)))),
         );
-        if self.inside_moves {
+        if self.presses_as_free() {
             // The side each zone belongs to follows the box's shape, so every side that may take one is listed.
             parts.extend(
                 (0..4u8)
@@ -1405,7 +1413,6 @@ impl Component for TransformBox<'_> {
             corner_along: handle.md * CORNER_ALONG_IN_HANDLES,
             hit: handle.md * HIT_IN_HANDLES,
             rotate_reach: handle.md * ROTATE_REACH_IN_HANDLES,
-            band_inner: handle.md * BAND_INNER_IN_HANDLES,
             band_outer: handle.md * BAND_OUTER_IN_HANDLES,
             pivot_radius: cx.tokens.size.handle.sm / 2.0,
             pivot_arm: hit.target,
@@ -1509,7 +1516,12 @@ impl Component for TransformBox<'_> {
         // and left of it at 100 %), so a press on the top or left side's line takes the side and one on the right or
         // bottom side's line moves the box; on one whose inside is the tool's, half a point inside the line under the
         // pointer itself, so the line takes the side.
-        let (line, sides) = if self.inside_moves {
+        // The Move tool's controls ([`RotateZone::Band`]) take a press outside themselves as the reference application's
+        // do, which is as its Free Transform box does (measured 2026-11-28, 24 presses off the bottom right corner and
+        // below the bottom side of a box at rest: the corner to 8 on the diagonal, then the right side to 12, the bottom
+        // side to 12 below it, a turn from 13 to 24, the tool's own drag from 26).
+        let as_free = self.presses_as_free();
+        let (line, sides) = if as_free {
             let read = space.view.map_vec(space.view.pointer_offset());
             (0.0, quad.map(|corner| corner - read))
         } else {
@@ -1527,7 +1539,7 @@ impl Component for TransformBox<'_> {
                 .priority(HitPriority::new(HitLevel::Handle, EDGE_SUB))
                 .pointer_only(EDGE_BY_KEY);
         }
-        if self.inside_moves {
+        if as_free {
             // Beside a corner, past the corner's own reach, one of its two sides takes the press past its end, into
             // the other side's band too, as in the reference application.
             for k in 0..4u8 {
@@ -1546,7 +1558,7 @@ impl Component for TransformBox<'_> {
         }
         for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Corner(k))) {
             let corner = usize::from(k);
-            if self.inside_moves {
+            if as_free {
                 // The corner's own reach where the view reads the pointer, and no more of the bands: past it the side
                 // beside the corner takes the press, as in the reference application.
                 cx.part(CORNER_REACH.at(2 * u64::from(k)), HitShape::circle(sides[corner], style.handle_reach))
@@ -1584,11 +1596,13 @@ impl Component for TransformBox<'_> {
                 }
             }
             RotateZone::Band if self.rules.allows(BoxPart::Outside) => {
-                for (corner, ring) in band_rings(&screen, style).into_iter().enumerate() {
+                for (corner, ring) in band_rings(&sides, style.band_outer).into_iter().enumerate() {
                     cx.part(OUTSIDE.at(corner as u64), HitShape::Polygon(ring))
                         .sense(Sense::DRAG | Sense::CLICK | outside)
                         .priority(HitPriority::new(HitLevel::Body, 0))
-                        .pointer_only(ROTATE_BY_KEY);
+                        .pointer_only(ROTATE_BY_KEY)
+                        // The band ends where it was measured to end: never grown to the pointer's target size.
+                        .exact_hit();
                 }
             }
             // A box whose rules refuse the outside leaves it to the tool, but for the press beyond its apply reach,
@@ -2060,17 +2074,13 @@ fn clipped_to(polygon: &[Pos2], rect: Rect) -> Vec<Pos2> {
     out
 }
 
-/// The rotate band at each corner of `screen`: the L-shaped ring outside the box between the band's inner and outer
-/// reach, as long as the outer reach along both edges.
-fn band_rings(screen: &BoxState, style: &TransformBoxStyle) -> [Vec<Pos2>; 4] {
-    let corners: [Pos2; 4] = screen.quad.map(pos);
-    let inner = quad::outset(&corners, style.band_inner);
-    let outer = quad::outset(&corners, style.band_outer);
-    std::array::from_fn(|i| {
-        let toward = |k: usize| (corners[k % 4] - corners[i]).normalized() * style.band_outer;
-        let (previous, next) = (toward(i + 3), toward(i + 1));
-        vec![inner[i] + previous, outer[i] + previous, outer[i], outer[i] + next, inner[i] + next, inner[i]]
-    })
+/// The rotate band round the box `quad`, in four pieces: piece `i` is the part of the ring from the box's own line out
+/// to `outer` that lies nearest corner `i` (from the middle of the side that ends there to the middle of the one that
+/// starts there). The handles' and sides' own reaches rank above it, so the band is what is left of the ring past them.
+fn band_rings(quad: &[Pos2; 4], outer: f32) -> [Vec<Pos2>; 4] {
+    let far = quad::outset(quad, outer);
+    let mid = |points: &[Pos2; 4], k: usize| points[k % 4].lerp(points[(k + 1) % 4], 0.5);
+    std::array::from_fn(|i| vec![quad[i], mid(quad, i), mid(&far, i), far[i], mid(&far, i + 3), mid(quad, i + 3)])
 }
 
 /// `state` with its corners on whole units, when it is an upright rectangle of at least one unit each way;
