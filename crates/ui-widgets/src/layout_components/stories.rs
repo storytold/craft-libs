@@ -83,6 +83,23 @@ fn stack_fill_height(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// Two panels side by side that share a row's width 55 : 45 by their fill weights, as an information panel beside a
+/// histogram.
+#[story(Row, covers = [], title = "Shared by weight")]
+fn a_row_shared_by_weight(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    outlined(ui, |ui| {
+        // design: allow[contract/allocate, literal-size/vec2](the story gives the row a fixed stage box to show its weighted split)
+        ui.allocate_ui(egui::vec2(400.0, 120.0), |ui| {
+            Row::new().fill().show(ui, |ui, _| {
+                Stack::new().fill().fill_weight(55.0).pad(Pad::Regular).show(ui, |ui, _| words(ui, 0..2));
+                Stack::new().fill().fill_weight(45.0).pad(Pad::Regular).show(ui, |ui, _| words(ui, 2..4));
+            })
+        })
+        .inner
+        .into()
+    })
+}
+
 /// The two width roles of a content-sized stack: a side menu held at its least width with short items, and a column
 /// of settings whose paragraph breaks at the column's line length instead of widening it. The column also holds a
 /// dialog's least width, wider than its line length: where a paragraph's lines break moves with the text size, and the

@@ -5,7 +5,9 @@
 //! While a menu is open the pointer moving onto another title switches to that menu, and Left and Right at the top
 //! of the menu move to the previous and next one. Titles that do not fit go into a trailing "…" menu that holds them
 //! as submenus, or all of them into one "Menu". Under `MenuPlacement::ScreenTop` the bar shows nothing: the OS menu
-//! bar takes the same items.
+//! bar takes the same items. A bar that belongs to a view (`in_view`) is always drawn in its window, with the same
+//! hover switching, mnemonics and Tab stop; the app's F10, Alt and Alt+letter keys stay with the app menu, so the
+//! caller turns `keyboard` off on it.
 //!
 //! Keys follow spec 9.7: Alt and a letter open the menu with that mnemonic (also while another is open). F10 or a
 //! lone Alt closes an open menu; with none open it moves focus to the first title, and the next F10 or lone Alt, an
