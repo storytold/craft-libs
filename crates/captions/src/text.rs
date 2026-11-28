@@ -205,6 +205,16 @@ mod tests {
     }
 
     #[test]
+    fn round_ticks_reads_negative_times_as_zero() {
+        let ds = TICKS_PER_SECOND / 10;
+        assert_eq!(round_ticks(Tick(-1), ds), 0);
+        assert_eq!(round_ticks(Tick(-ds), ds), 0);
+        assert_eq!(round_ticks(Tick(i64::MIN), TICKS_PER_MS), 0);
+        let up = i64::from(i64::MAX % ds >= ds / 2);
+        assert_eq!(round_ticks(Tick(i64::MAX), ds), i64::MAX / ds + up);
+    }
+
+    #[test]
     fn malformed_caption_markup_is_preserved_without_repeated_suffix_scans() {
         let angle = "<".repeat(10_000);
         let ssa = format!("{{\\{}", "{".repeat(10_000));
