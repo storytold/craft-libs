@@ -99,6 +99,29 @@ fn a_click_on_a_named_control_lands_on_it() {
     assert_eq!(rig.find(json!({"name": "Name"})).expect("found")["focused"], json!(true), "the click focused the field");
 }
 
+/// `ui.move {label}` puts the pointer inside the one widget with that label, ignoring case, and clicks nothing; a
+/// label two widgets share or none has is refused before anything is queued.
+#[trial]
+fn a_move_to_a_label_hovers_that_widget() {
+    let mut rig = Rig::kept(["Save", "Cancel"]);
+    let rect: Vec<f64> = rig.find(json!({"name": "Cancel"})).expect("found")["rect"]
+        .as_array()
+        .expect("a rect")
+        .iter()
+        .map(|v| v.as_f64().expect("a number"))
+        .collect();
+    rig.send("ui.move", json!({"label": "cancel"})).expect("valid");
+    let at = rig.pointer.get().expect("the pointer arrived");
+    let (x, y) = (f64::from(at.x), f64::from(at.y));
+    assert!(x >= rect[0] && x <= rect[0] + rect[2] && y >= rect[1] && y <= rect[1] + rect[3], "{at:?} lies in {rect:?}");
+    assert_eq!(rig.counts(), [0, 0], "a move clicks nothing");
+
+    let mut twins = Rig::kept(["Go", "Go"]);
+    assert!(twins.send("ui.move", json!({"label": "Go"})).is_err(), "two widgets share the label");
+    assert!(twins.send("ui.move", json!({"label": "Stop"})).is_err(), "no widget has it");
+    assert!(twins.host.injected_idle(), "nothing was queued");
+}
+
 /// A name two controls share needs an `index`; an unknown name matches none; neither queues anything. Before the
 /// first kept pass there is no tree to look in.
 #[trial]

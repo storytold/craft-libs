@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_automation::access::NO_TREE;
-use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
+use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
 use craft_ui::runtime::windows::WindowHost;
@@ -121,6 +121,29 @@ fn a_held_press_stays_down_until_its_release() {
     assert!(!rig.now().primary_down, "the release lets it go");
     rig.send("ui.click", json!({"x": 10, "y": 10}));
     assert!(!rig.now().primary_down, "a click without hold releases");
+}
+
+/// `ui.drag` presses at its start, moves with the button down through `steps` points towards its end, each on a pass
+/// of its own, and lets go at the end. Its points are mapped as every request's are.
+#[trial]
+fn a_drag_presses_moves_held_and_releases_at_its_end() {
+    let mut rig = Rig::new();
+    rig.fx.settle();
+    rig.take();
+    rig.send("ui.drag", json!({"x": 200, "y": 100, "toX": 600, "toY": 300, "coordinates": "document", "steps": 4}));
+    let (from, to) = (pos2(100.0, 50.0), pos2(300.0, 150.0));
+    let passes = rig.take();
+    let held: Vec<Pos2> = passes.iter().filter(|pass| pass.primary_down).filter_map(|pass| pass.pos).collect();
+    assert_eq!(held.first(), Some(&from), "the press goes down at the mapped start");
+    let moved: Vec<Pos2> = held.iter().copied().filter(|at| *at != from).collect();
+    assert!(moved.len() >= 3, "the moves land on passes of their own with the button down: {held:?}");
+    assert!(moved.windows(2).all(|pair| pair[1].x >= pair[0].x && pair[1].y >= pair[0].y), "they head for the end: {moved:?}");
+    let released = passes.iter().flat_map(|pass| &pass.events).find_map(|event| match event {
+        Event::PointerButton { pressed: false, pos, .. } => Some(*pos),
+        _ => None,
+    });
+    assert_eq!(released, Some(to), "the release is at the mapped end");
+    assert!(passes.last().is_some_and(|pass| !pass.primary_down), "nothing stays held");
 }
 
 /// A move's modifiers stay held after it (a hover with modifiers); a click that holds nothing lets its own go.
@@ -373,6 +396,10 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.focus", json!({})),
         ("ui.drop", json!({"paths": []})),
         ("ui.drop", json!({"paths": ["a.pdf"], "alt": true})),
+        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50})),
+        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50, "toY": 50, "steps": 0})),
+        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50, "toY": 50, "steps": MAX_DRAG_STEPS + 1})),
+        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50, "toY": 50, "shift": true})),
     ];
     for (method, params) in &refused {
         let answer = input_method(method, params, &host, ViewportId::ROOT, &map);
