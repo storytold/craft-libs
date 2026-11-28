@@ -114,8 +114,9 @@ fn cancel_and_escape_keep_nothing_of_the_typed_name() {
     host.borrow_mut().open(dialog(LayerStylePage::Styles, Some("Top")));
     fixture.idle(10);
     retype(&mut fixture, "Top 2");
-    fixture.key(Key::Escape, Modifiers::NONE).idle(2).key(Key::Escape, Modifiers::NONE).idle(4);
-    assert_eq!(answer(&host), Some(DialogResult::Cancel), "Escape cancels, the field's own Escape first");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(answer(&host), Some(DialogResult::Cancel), "one Escape in the field cancels the dialog");
+    assert!(name_field(&fixture).is_none(), "and closes it, so no OK can answer with the typed name");
 }
 
 /// The body reports typing in the Name field beside the style edit, never as one: Undo in the dialog never moves the
