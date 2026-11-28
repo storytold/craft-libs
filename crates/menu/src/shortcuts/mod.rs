@@ -82,7 +82,7 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::edit_history::Step;
 use craft_keymap::{Binding, Builtins, CommandDef, CommandRef, ForeignSet, ImportOptions, Keymap, ProfileError, Profiles, Trigger};
-use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, SaveKey, ShowContainer as _};
+use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, Props as _, SaveKey, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogOutput};
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::overlay::CloseReason;
@@ -423,9 +423,16 @@ pub struct ShortcutsDialog<'a> {
     options: Option<&'a Options>,
     tabs: Option<Box<dyn pages::TabSet + 'a>>,
     holds: Option<&'a mut HoldSetting>,
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> ShortcutsDialog<'a> {
+    /// Keys the dialog `key` for automation: the dialog's own node.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
     /// Shows the Hold Shortcuts switch, its delay and the explanation, and a Hold column recorded like the
     /// shortcut column. Cancel restores the setting; the app saves it on [`Outcome::Ok`].
     pub fn holds(mut self, holds: &'a mut HoldSetting) -> Self {
@@ -435,7 +442,7 @@ impl<'a> ShortcutsDialog<'a> {
 
     /// A dialog editing `keymap`; without further builder calls it has no sets and default options.
     pub fn new(keymap: &'a mut Keymap) -> Self {
-        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None }
+        ShortcutsDialog { keymap, sets: None, options: None, tabs: None, holds: None, automation_key: None }
     }
 
     /// Shows and edits named sets.
@@ -518,7 +525,8 @@ impl<'a> ShortcutsDialog<'a> {
     /// Cancel. The dialog's place and size are remembered.
     pub fn show(self, ui: &mut Ui, state: &mut DialogState) -> ShortcutsOutput {
         let say = Say::of(ui);
-        self.with_env(&say, |env| frame(ui, env, state))
+        let key = self.automation_key.clone();
+        self.with_env(&say, |env| frame(ui, env, state, key))
     }
 
     /// OK, for hosts that draw their own button.
@@ -616,7 +624,7 @@ struct Session<'s, 'e> {
 }
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
-fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOutput {
+fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
     state.begin(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
@@ -631,7 +639,12 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     let asked = env.options.size.filter(|size| size.is_finite());
     let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT)));
     let session = RefCell::new(Session { env, state });
-    let shown = Dialog::new(title)
+    let dialog = Dialog::new(title);
+    let dialog = match key {
+        Some(key) => dialog.automation_key(key),
+        None => dialog,
+    };
+    let shown = dialog
         .resizable(true)
         .overlay(|overlay| match size {
             Some(size) => overlay.size(size),
