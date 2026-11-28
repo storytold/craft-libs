@@ -16,7 +16,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, Draw, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -599,27 +599,10 @@ impl Component for ListRow<'_> {
         let widths = self.widths(sizes, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
-        if self.lead_fill.is_some() {
-            // Keep the focus ring inside existing row outlines and clear of the row's color marker.
-            let mut focus_bounds = if self.layer || self.run.is_some() { rect.shrink(ui.draw().width(StrokeWidth::Thin)) } else { rect };
-            if let Some((_, width)) = self.stripe {
-                let width = ui.draw().width(width);
-                if rtl {
-                    focus_bounds.max.x = focus_bounds.max.x.min(placed.band.right() - width);
-                } else {
-                    focus_bounds.min.x = focus_bounds.min.x.max(placed.band.left() + width);
-                }
-            }
-            if self.corner_mark {
-                if rtl {
-                    focus_bounds.min.x = focus_bounds.min.x.max(rect.left() + sizes.handle);
-                } else {
-                    focus_bounds.max.x = focus_bounds.max.x.min(rect.right() - sizes.handle);
-                }
-            }
-            if focus_bounds.is_positive() {
-                self.lead_focus_bounds = Some(focus_bounds);
-            }
+        if self.lead_fill.is_some()
+            && let Some(bounds) = self.focus_bounds(&ui.draw(), cx, &placed)
+        {
+            self.lead_focus_bounds = Some(bounds);
         }
         {
             let draw = ui.draw();
@@ -646,31 +629,7 @@ impl Component for ListRow<'_> {
             let runs = [run];
             ui.with_style(cx.resolved.variant, |scx| DocText::new(&runs).layout(&cx.ctx, scx.tokens, cx.env.text_direction()).size().y)
         });
-        if let (Some(slot), Some(column)) = (placed.icon, &mut self.lead) {
-            let text_height = ui.draw().layout(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
-            let heights: Vec<_> = column.line_heights(text_height).collect();
-            let height = heights.iter().sum::<f32>() + sizes.gap_row * column.lines.len().saturating_sub(1) as f32;
-            let mut top = rect.center().y - height / 2.0;
-            for (at, (line, line_height)) in column.lines.iter_mut().zip(heights).enumerate() {
-                match line {
-                    LeadLine::Text(text) => {
-                        let draw = ui.draw();
-                        let run = lead_run(text, self.lead_role).color(cx.resolve(&style.detail.color));
-                        let shown = draw.layout(&run, slot.width());
-                        let x = if rtl { slot.left() } else { slot.right() - shown.size().x };
-                        draw.galley(Pos2::new(x, top + (line_height - shown.size().y) / 2.0), &shown);
-                    }
-                    LeadLine::Field(field) => {
-                        if let Some(item) = field.item.take() {
-                            item.show(ui, lead_key(at), Rect::from_min_size(Pos2::new(slot.left(), top), Vec2::new(slot.width(), line_height)));
-                        }
-                    }
-                }
-                top += line_height + sizes.gap_row;
-            }
-        } else if let (Some(slot), Some(paint)) = (placed.icon, self.lead_paint.take()) {
-            let _ = ui.child("lead", Rect::from_x_y_ranges(slot.x_range(), rect.y_range()), RowThumb::new(paint));
-        }
+        self.paint_lead(ui, cx, &placed);
         if let Some(open) = self.group
             && placed.disclosure.is_some()
             && !self.disclosure_by_host
@@ -756,6 +715,66 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// The bounds of the focus ring on a lead row: inside the row's outline and clear of its stripe and corner mark.
+    /// None when nothing is left.
+    fn focus_bounds(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, placed: &Placed) -> Option<Rect> {
+        let rtl = cx.env.direction().is_rtl();
+        let rect = cx.rect;
+        let handle = cx.style.sizes.handle;
+        let mut bounds = if self.layer || self.run.is_some() { rect.shrink(draw.width(StrokeWidth::Thin)) } else { rect };
+        if let Some((_, width)) = self.stripe {
+            let width = draw.width(width);
+            if rtl {
+                bounds.max.x = bounds.max.x.min(placed.band.right() - width);
+            } else {
+                bounds.min.x = bounds.min.x.max(placed.band.left() + width);
+            }
+        }
+        if self.corner_mark {
+            if rtl {
+                bounds.min.x = bounds.min.x.max(rect.left() + handle);
+            } else {
+                bounds.max.x = bounds.max.x.min(rect.right() - handle);
+            }
+        }
+        bounds.is_positive().then_some(bounds)
+    }
+
+    /// Paints the lead column in its slot: its lines, centred on the row as a block, or the lead picture.
+    fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
+        let rtl = cx.env.direction().is_rtl();
+        let rect = cx.rect;
+        let gap_row = cx.style.sizes.gap_row;
+        let Some(slot) = placed.icon else { return };
+        let Some(column) = &mut self.lead else {
+            if let Some(paint) = self.lead_paint.take() {
+                let _ = ui.child("lead", Rect::from_x_y_ranges(slot.x_range(), rect.y_range()), RowThumb::new(paint));
+            }
+            return;
+        };
+        let text_height = ui.draw().layout(&lead_run(&column.widest, self.lead_role), f32::INFINITY).size().y;
+        let heights: Vec<_> = column.line_heights(text_height).collect();
+        let height = heights.iter().sum::<f32>() + gap_row * column.lines.len().saturating_sub(1) as f32;
+        let mut top = rect.center().y - height / 2.0;
+        for (at, (line, line_height)) in column.lines.iter_mut().zip(heights).enumerate() {
+            match line {
+                LeadLine::Text(text) => {
+                    let draw = ui.draw();
+                    let run = lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color));
+                    let shown = draw.layout(&run, slot.width());
+                    let x = if rtl { slot.left() } else { slot.right() - shown.size().x };
+                    draw.galley(Pos2::new(x, top + (line_height - shown.size().y) / 2.0), &shown);
+                }
+                LeadLine::Field(field) => {
+                    if let Some(item) = field.item.take() {
+                        item.show(ui, lead_key(at), Rect::from_min_size(Pos2::new(slot.left(), top), Vec2::new(slot.width(), line_height)));
+                    }
+                }
+            }
+            top += line_height + gap_row;
+        }
+    }
+
     /// Reports the width of the row's content in each of its columns (`MeasureCx::cell_width`): `own` for the label
     /// column, which holds everything but the toggle and text cells, less the empty toggle columns its band spans,
     /// and a text cell's line with its insets. A toggle cell's column has its own width.
