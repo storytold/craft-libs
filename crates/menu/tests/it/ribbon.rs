@@ -428,6 +428,50 @@ fn an_untitled_ribbon_draws_no_group_titles_and_keeps_their_names() {
     }
 }
 
+/// A card body is a raised card that stands in from the ribbon's sides, below its tab strip, and holds every group:
+/// painted over the whole row, it met the window's edges and read as a flat band.
+#[trial]
+fn a_card_body_stands_in_from_the_ribbons_edges_and_holds_its_groups() {
+    fn fills(shapes: &[egui::Shape], out: &mut Vec<(egui::Rect, egui::Color32)>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => fills(inner, out),
+                egui::Shape::Rect(rect) => out.push((rect.rect, rect.fill)),
+                _ => {}
+            }
+        }
+    }
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let seen = Rc::new(Cell::new((egui::Rect::NOTHING, egui::Color32::TRANSPARENT)));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let [r, g, b, a] = Env::of(ui).tokens.tokens().color.surface.raised.0;
+            held.set((ui.max_rect(), egui::Color32::from_rgba_unmultiplied(r, g, b, a)));
+            let tabs = [RibbonTab::new(0_usize, "Home")];
+            let look = RibbonLook::new(30, 17).row(22).body(craft_menu::ribbon::RibbonBody::Card);
+            Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+                group(row, "first", "First", &["One"]);
+                group(row, "second", "Second", &["Two"]);
+            });
+        });
+        fixture.direction(direction).room(vec2(900.0, 400.0)).motion(MotionMode::Reduced).settle();
+        let (room, raised) = seen.get();
+        let mut painted = Vec::new();
+        fills(&fixture.frame_shapes(), &mut painted);
+        let groups = fixture.by_label("First").expect("the first group").rect.union(fixture.by_label("Second").expect("the second group").rect);
+        let card = painted
+            .iter()
+            .filter(|(rect, fill)| *fill == raised && rect.contains_rect(groups))
+            .map(|(rect, _)| *rect)
+            .next()
+            .unwrap_or_else(|| panic!("a raised card holds the groups {groups:?}: {painted:?}"));
+        let tab = fixture.by_label("Home").expect("the tab").rect;
+        assert!(card.left() > room.left() && card.right() < room.right(), "the card stands in from both sides of {room:?}: {card:?}");
+        assert!(card.top() >= tab.bottom(), "the card sits below the tab strip {tab:?}: {card:?}");
+    }
+}
+
 /// Each tab keeps its own offset, including while hidden. The query includes a pending chevron jump before
 /// layout applies it, and rerunning the input frame does not apply the click again.
 #[trial]
