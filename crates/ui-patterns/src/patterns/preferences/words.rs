@@ -16,6 +16,7 @@ craft_ui::words! {
         empty_page: "preferences.emptyPage" = "These settings aren't available yet.";
         apply: "preferences.apply" = "Apply";
         help: "preferences.help" = "Help";
+        previous: "preferences.previous" = "Previous";
         prev: "preferences.prev" = "Prev";
         next: "preferences.next" = "Next";
         reset_section: "preferences.resetSection" = "Reset Section";

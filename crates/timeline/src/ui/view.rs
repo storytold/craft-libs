@@ -751,12 +751,11 @@ impl Component for TimelineView<'_> {
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
         let before_user = next;
-        let pointer = cx.response.hover_pos().unwrap_or_else(|| cx.rect.center());
         let span = cx.flow.span(self.inset(), width);
         let left = span.left();
         if let Some(wheel) = cx.take_wheel() {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
-            let pointer = wheel.at.unwrap_or(pointer);
+            let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
             let at = next.time_at(pointer.x.max(left), left);
             self.wheel(wheel, &mut next, at, width);
         }

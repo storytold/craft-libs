@@ -62,6 +62,7 @@ pub enum NoticeIcon<'a> {
 pub struct NoticeAction {
     label: Label,
     command: Option<CommandRef>,
+    enabled: bool,
     default: bool,
     /// The name of the action's part in the notice's automation key.
     part: Option<&'static str>,
@@ -70,12 +71,19 @@ pub struct NoticeAction {
 impl NoticeAction {
     /// An action named `label`; the notice reports it as `NoticeOutput.action`.
     pub fn new(label: impl Into<Label>) -> Self {
-        NoticeAction { label: label.into(), command: None, default: false, part: None }
+        NoticeAction { label: label.into(), command: None, enabled: true, default: false, part: None }
     }
 
     /// An action that shows `command`'s label and fires it when taken; the notice reports it as well.
     pub fn command(command: impl Into<CommandRef>) -> Self {
-        NoticeAction { label: Label::Empty, command: Some(command.into()), default: false, part: None }
+        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false, part: None }
+    }
+
+    /// Sets whether the action can be focused or taken. Disabled actions remain visible.
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// Names the action's part: its automation key is `<notice key>.<name>`, `<notice key>.action.<index>` without a
@@ -87,7 +95,7 @@ impl NoticeAction {
     }
 
     /// Makes this the notice's default action: a layer with `Initial::Default` focuses it when it opens, so Enter
-    /// takes it. When several actions are marked, the last one is the default.
+    /// takes it. When several enabled actions are marked, the last one is the default.
     #[must_use]
     pub fn default_action(mut self) -> Self {
         self.default = true;
@@ -375,10 +383,14 @@ impl<'a> Notice<'a> {
             .map(|action| match &action.command {
                 Some(command) => {
                     cx.resolve_command(command.clone()).map_or(ResolvedAction { label: Label::Empty, enabled: false, hint: None }, |resolved| {
-                        ResolvedAction { label: Label::from(resolved.label.clone()), enabled: resolved.enabled, hint: resolved.hint.clone() }
+                        ResolvedAction {
+                            label: Label::from(resolved.label.clone()),
+                            enabled: action.enabled && resolved.enabled,
+                            hint: resolved.hint.clone(),
+                        }
                     })
                 }
-                None => ResolvedAction { label: action.label.clone(), enabled: true, hint: None },
+                None => ResolvedAction { label: action.label.clone(), enabled: action.enabled, hint: None },
             })
             .collect()
     }
@@ -794,7 +806,7 @@ impl Component for Notice<'_> {
         if let Some(more) = &texts.more {
             cx.selectable_text(MORE, &self.run(more, cx.style.more.role));
         }
-        let default = self.actions.iter().rposition(|action| action.default);
+        let default = self.actions.iter().zip(&placed.labels).rposition(|(action, resolved)| resolved.enabled && action.default);
         for (at, rect) in placed.actions.iter().enumerate() {
             let action = &placed.labels[at];
             if action.enabled {
@@ -811,7 +823,7 @@ impl Component for Notice<'_> {
         if let Some(rect) = placed.dismiss {
             cx.part(DISMISS, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
         }
-        if !self.footer_actions && (!placed.actions.is_empty() || placed.dismiss.is_some()) {
+        if !self.footer_actions && (placed.labels.iter().any(|action| action.enabled) || placed.dismiss.is_some()) {
             cx.roving(Roving::new(NavShape::Flat));
         }
         self.placed = Some(placed);
@@ -819,7 +831,9 @@ impl Component for Notice<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         for (at, action) in self.actions.iter().enumerate() {
-            if let Some(source) = cx.part_activated(ACTION.at(at as u64)) {
+            if action.enabled
+                && let Some(source) = cx.part_activated(ACTION.at(at as u64))
+            {
                 self.taken = Some(at);
                 if let Some(command) = &action.command {
                     cx.fire(command.clone(), source);

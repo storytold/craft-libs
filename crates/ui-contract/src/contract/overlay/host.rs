@@ -171,7 +171,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         placed.at += nudge.offset();
     }
     let tier = overlay::layer_tier(ctx, overlay.rank);
-    if (sized || layer.size.is_some()) && areas::layer_rect(ctx, area).is_none() {
+    // A toast or a tooltip shows first at its room, never in egui's hidden sizing pass; a container's layer starts its
+    // `Area` at its measured size (`LayerSpec::size`).
+    if sized && areas::layer_rect(ctx, area).is_none() {
         areas::seed_area(ctx, areas::layer_of(tier, area), placed.at, placed.room);
     }
     // A modal's cover: it takes the presses below the modal while the modal is open, and paints the scrim if it has one.
@@ -194,6 +196,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         id: area,
         tier,
         at: placed.at,
+        size: layer.size.and(size),
         interactable: overlay.rank != Rank::Tooltip && !layer.exiting && !overlay.passive_input,
         root: None,
     };
@@ -405,6 +408,7 @@ fn show_in_popup(
         id: area,
         tier,
         at: window.min,
+        size: layer.size.map(|size| Vec2::new(size.x.max(min_width), size.y)),
         interactable: overlay.rank != Rank::Tooltip && !layer.exiting && !overlay.passive_input,
         root: None,
     };

@@ -2,6 +2,7 @@
 
 pub(crate) mod area_gamut;
 pub(crate) mod balance_wheel;
+pub(crate) mod choice;
 pub(crate) mod color_parts;
 pub(crate) mod gradient_bar;
 pub(crate) mod paint_chip;
