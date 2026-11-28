@@ -52,7 +52,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         },
         Mount::FullWindow => full_window(props.focus),
         Mount::Viewport { fallback, spec } => {
-            let viewports = windows::mount_window(ctx, at.id);
+            let viewports = windows::mount_window(ctx, at.id, spec.as_ref());
             // A full-window container without OS windows covers the main window, as `Mount::FullWindow` does.
             if !viewports && fallback.is_full_window() {
                 full_window(fallback.focus)

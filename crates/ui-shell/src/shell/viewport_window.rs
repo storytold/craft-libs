@@ -7,6 +7,7 @@ use crate::contract::{Bind, BodyCx, NoValue, Outcome, Overlay, Pattern, Props, S
 use crate::dialog::Dialog;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::{Backdrop, CloseReason};
+use crate::runtime::windows::WindowSpec;
 use egui::{Response, Ui};
 
 /// What a window pass reports.
@@ -36,7 +37,8 @@ impl Outcome for ViewportWindowOutput {
 ///
 /// - **Placement.** The window opens in its own OS window where there are any, else as a dialog layer over its
 ///   parent. [`overlay`](ViewportWindow::overlay) changes that layer, which also gives the OS window its limits and
-///   place: `size_limits`, `placed` and `resizable`.
+///   place: `size_limits`, `placed` and `resizable`. Opened from a full-screen window it is a layer there, unless
+///   [`opens_over_full_screen`](ViewportWindow::opens_over_full_screen) keeps it in an OS window of its own.
 /// - **App-modal.** By default the window blocks nothing. [`app_modal`](ViewportWindow::app_modal) makes the app's
 ///   other windows ignore input while it is open, and a press on one raises this window.
 /// - **Keys.** Escape asks to close an app-modal window, unless a popup in it is open; a tool window ignores it.
@@ -60,12 +62,16 @@ pub struct ViewportWindow {
     /// to the window under it: for a window that stands in front of the one it covers while it is shown.
     #[prop(flag)]
     takes_unfocused_keys: bool,
+    /// Opens the OS window also from a full-screen window, where a window otherwise shows as a layer over it: for a
+    /// window that stands beside a full-screen one, as a presenter's window beside its show, usually on another display.
+    #[prop(flag)]
+    opens_over_full_screen: bool,
 }
 
 impl ViewportWindow {
     /// A window titled `title` that blocks nothing.
     pub fn new(title: impl Into<Label>) -> Self {
-        ViewportWindow { title: title.into(), modal: None, overlay: None, remember: None, takes_unfocused_keys: false }
+        ViewportWindow { title: title.into(), modal: None, overlay: None, remember: None, takes_unfocused_keys: false, opens_over_full_screen: false }
     }
 
     /// Changes the layer the window falls back to, which starts as the resizable dialog layer: the smallest and
@@ -81,7 +87,7 @@ impl ViewportWindow {
 
     /// Shows the window for this pass with `body` as its content.
     pub fn show(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> ViewportWindowOutput {
-        let ViewportWindow { title, modal, overlay, remember, takes_unfocused_keys } = self;
+        let ViewportWindow { title, modal, overlay, remember, takes_unfocused_keys, opens_over_full_screen } = self;
         let mut dialog = Dialog::new(title).resizable(true);
         if let Some(change) = overlay {
             dialog = dialog.overlay(change);
@@ -90,7 +96,13 @@ impl ViewportWindow {
             Some(backdrop) => dialog.backdrop(backdrop),
             None => dialog.modeless(),
         };
-        dialog = dialog.viewport();
+        dialog = if opens_over_full_screen {
+            // The window a viewport mount opens by its rank: a dialog window for an app-modal one, else a tool window.
+            let spec = if modal.is_some() { WindowSpec::dialog() } else { WindowSpec::tool() };
+            dialog.viewport_with(spec.over_full_screen(true))
+        } else {
+            dialog.viewport()
+        };
         if let Some(key) = remember {
             dialog = dialog.remember(key);
         }
