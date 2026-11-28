@@ -537,6 +537,17 @@ fn moved<P: Clone>(
     Some(next)
 }
 
+/// `edited`, an edit of the layout [`SplitArea::alone`] showed, put back into `layout`: its root as the first child of
+/// `layout`'s root split, which keeps its second child and its share.
+fn with_first<P: Clone>(layout: &Layout<P>, mut edited: Layout<P>) -> Layout<P> {
+    let mut root = layout.root.clone();
+    if let (Some(Node::Split { first, .. }), Some(body)) = (root.as_mut(), edited.root.take()) {
+        **first = body;
+    }
+    edited.root = root;
+    edited
+}
+
 impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitArea<'_, P> {
     const ROLE: Role = Role::GROUP;
     const KEYS: KeyUse = KeyUse::SPLITTER;
@@ -572,16 +583,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let Some(layout) = cx.value().cloned() else { return };
         let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes, self.rules);
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, &layout, rect, &sizes, rtl);
-        // The divider edits apply to the layout as shown.
-        let layout = self.alone(&layout, rect, &sizes).unwrap_or(layout);
+        // The divider edits apply to the layout as shown; with the first body alone, the edited body goes back in as the
+        // root's first child, so the second body stays in the layout.
+        let alone = self.alone(&layout, rect, &sizes);
+        let shown = alone.as_ref().unwrap_or(&layout);
+        let whole = |next: Layout<P>| if alone.is_some() { with_first(&layout, next) } else { next };
         let mut edited = false;
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
             match divider::pointer(cx, HANDLE, at as u64, &divider) {
                 Some(Drag::Start) => cx.begin(),
                 Some(Drag::To(coord)) => {
-                    if let Some(next) = moved(&layout, rect, &sizes, &rules, handle, coord - divider.at) {
-                        cx.propose(next);
+                    if let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
+                        cx.propose(whole(next));
                         edited = true;
                     }
                 }
@@ -595,9 +609,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
             if let Some((_, coord)) = divider::keys(cx, HANDLE, &[(index, divider)], sizes.step, sizes.jump)
-                && let Some(next) = moved(&layout, rect, &sizes, &rules, handle, coord - divider.at)
+                && let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
             {
-                cx.set(next);
+                cx.set(whole(next));
                 edited = true;
             }
         }

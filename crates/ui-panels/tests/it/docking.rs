@@ -37,6 +37,43 @@ fn floats(workspace: &Workspace<usize>) -> bool {
     matches!(workspace.layout().place(&LIBRARY), Some(PanelPlace::Floating { .. }))
 }
 
+/// With the first body shown alone, a drag on a divider inside it edits that body and keeps the second body in the
+/// layout: the edit goes back into the whole layout, not in its place.
+#[trial]
+fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
+    use craft_ui::contract::{Bind, Role, ShowContainer as _, SizeLimits};
+    use craft_ui::docking::SplitArea;
+    use craft_ui::docking::tree::FrameRules;
+    use craft_ui::testing::Fixture;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let first = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), first, Node::tabs(vec![2usize], 0));
+    let start = Layout::new(Some(root), Vec::new());
+    let layout = Rc::new(RefCell::new(start.clone()));
+    let (bound, revision) = (layout.clone(), Rc::new(Cell::new(0u128)));
+    let mut fixture = Fixture::new(move |ui| {
+        // Body 2 needs more room than the area has, so the first body shows alone.
+        let limits = |body: &usize| if *body == 2 { SizeLimits::at_least(vec2(10_000.0, 0.0)) } else { SizeLimits::default() };
+        let mut layout = bound.borrow_mut();
+        let before = layout.clone();
+        SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get())
+            .first_alone_when_tight()
+            .show(ui, |_, _| ());
+        if *layout != before {
+            revision.set(revision.get() + 1);
+        }
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let handles = fixture.by_role(Role::SPLITTER);
+    let [handle] = handles.as_slice() else { panic!("the first body alone shows its own divider only: {}", handles.len()) };
+    fixture.drag_at(handle.rect.center(), vec2(0.0, 40.0)).settle();
+    let layout = layout.borrow();
+    assert_ne!(*layout, start, "the drag edited the layout");
+    assert!(layout.contains(&0) && layout.contains(&1) && layout.contains(&2), "every body stays in the layout: {:?}", layout.root);
+}
+
 #[trial]
 fn dock_panel_returns_a_floated_panel_to_its_own_split() {
     let mut workspace = workspace();
