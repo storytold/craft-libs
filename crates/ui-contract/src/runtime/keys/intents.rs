@@ -4,7 +4,7 @@ use super::route::push;
 use super::{Nudge, Source, Stage, current, with};
 use crate::runtime::focus::{self};
 use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
-use craft_behavior::{AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
+use craft_behavior::{AccessAction, AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Vec2};
 use std::sync::Arc;
@@ -42,14 +42,14 @@ impl Intents {
     /// Whether an AccessKit click names some part of the component; reads without taking.
     pub(crate) fn any_access_click(&self) -> bool {
         self.items.iter().any(|(item, taken)| {
-            !taken && matches!(item, Intent::Access(request) if request.target.is_some() && request.action == accesskit::Action::Click)
+            !taken && matches!(item, Intent::Access(request) if request.target.is_some() && request.action == AccessAction::Click)
         })
     }
 
     /// The part an AccessKit `ShowContextMenu` the component did not take names; reads without taking.
     pub(crate) fn access_context(&self) -> Option<PartRef> {
         self.items.iter().find_map(|(item, taken)| match item {
-            Intent::Access(request) if !taken && request.action == accesskit::Action::ShowContextMenu => request.target,
+            Intent::Access(request) if !taken && request.action == AccessAction::ShowContextMenu => request.target,
             _ => None,
         })
     }
@@ -57,7 +57,7 @@ impl Intents {
     /// Takes an AccessKit `ShowContextMenu` that names `part`, once per pass.
     pub(crate) fn take_access_context(&mut self, part: PartRef) -> bool {
         let found = self.items.iter().position(|(item, taken)| {
-            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == accesskit::Action::ShowContextMenu)
+            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == AccessAction::ShowContextMenu)
         });
         if let Some(at) = found {
             self.items[at].1 = true;
@@ -68,7 +68,7 @@ impl Intents {
     /// Whether an AccessKit click names `part`; reads without taking.
     pub(crate) fn access_click(&self, part: PartRef) -> bool {
         self.items.iter().any(|(item, taken)| {
-            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == accesskit::Action::Click)
+            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == AccessAction::Click)
         })
     }
 

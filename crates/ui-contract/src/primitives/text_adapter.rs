@@ -99,6 +99,17 @@ pub(crate) fn text_id(id: Id, key: PartKey) -> Id {
     crate::runtime::memory::sub(id, ("text", key))
 }
 
+/// Starts the text widget `widget` afresh: it forgets its undo history and its composition, and the input events
+/// already queued for it are dropped, so nothing typed for an old target reaches a new one.
+pub(crate) fn restart(ctx: &Context, widget: Id) {
+    text_edit::clear_history(ctx, widget);
+    ime::request_interrupt(ctx, widget);
+    // Input was folded before the part ran; discard events already queued for the old target too.
+    let _ = ime::take(ctx, widget, false);
+    // A focus change may already have handed the old composition to this adapter.
+    let _ = ime::take_leaving(ctx, widget);
+}
+
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
 pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> KeyUse {
     // A part whose Tab inserts or reports keeps Tab, so the focus service never moves focus on it. A part whose Tab

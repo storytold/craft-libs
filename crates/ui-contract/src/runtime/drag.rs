@@ -850,10 +850,13 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     access::report_sub(ctx, &decl);
 }
 
+/// The mark node a drop target names for an accepted drop (its key and name), with the mark it draws.
+type NotedMark = ((Arc<str>, Label), DropMark);
+
 /// A zone target that notes the mark node and the mark of the drop it accepted this pass.
 struct Noted<'t, P, T: DropTarget<P>> {
     target: Typed<'t, P, T>,
-    seen: std::cell::RefCell<Option<((Arc<str>, Label), DropMark)>>,
+    seen: std::cell::RefCell<Option<NotedMark>>,
 }
 
 impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Noted<'_, P, T> {
