@@ -407,6 +407,29 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         .label(label)
     }
 
+    /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
+    /// pictures at, so a thumbnail is made at the size the cells show it.
+    pub fn cell_picture_side(&self, ui: &Ui) -> f32 {
+        let style = self.sizes_in(ui);
+        self.picture_side(&style, None, style.around.get(self.caption, self.detail_line))
+    }
+
+    /// The width the grid takes to show one column of its cards at their size, from its style in the env of `ui`: the
+    /// least width of a pane that holds the grid, under which its cards shrink.
+    pub fn column_width(&self, ui: &Ui) -> f32 {
+        let style = self.sizes_in(ui);
+        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
+        let around = style.around.get(self.caption, self.detail_line);
+        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset
+    }
+
+    /// The grid's sizes in the env of `ui`.
+    fn sizes_in(&self, ui: &Ui) -> GridSizes {
+        let env = crate::runtime::env::Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        GridSizes::of(&cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place)
+    }
+
     /// The size of the tiles: a factor the host holds, or one the grid steps itself through a binding.
     #[must_use]
     pub fn zoom(mut self, mut zoom: GridZoom<'a>) -> Self {
