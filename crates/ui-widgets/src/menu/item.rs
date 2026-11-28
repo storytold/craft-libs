@@ -641,6 +641,10 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
+            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
+            if !enabled && takes_over && level.clear_submenu() {
+                frame::request_repaint(&ctx);
+            }
             self.opens = asked || (enabled && forward) || (enabled && takes_over);
             if self.opens {
                 let replaces_sibling = level.sibling_submenu_open(cx.id);
