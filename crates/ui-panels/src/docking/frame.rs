@@ -86,7 +86,7 @@ pub fn maximize<'a, P: Clone + Eq + Hash>(
         }
         place @ PanelPlace::Dock { .. } => {
             let group = layout.group(&place)?;
-            Some((panel.clone(), path_of(&place), Node::tabs(group.panels.clone(), group.active)))
+            Some((panel.clone(), path_of(&place), tabs_of(group.clone())))
         }
         _ => None,
     });
@@ -136,6 +136,15 @@ fn visible<P>(node: &Node<P>, hidden: &dyn Fn(&P) -> bool) -> bool {
     }
 }
 
+/// `group` as a frame of the tree, its tab strip hidden or shown as the group has it.
+fn tabs_of<P>(group: Group<P>) -> Node<P> {
+    let mut node = Node::tabs(group.panels, group.active);
+    if let Node::Tabs { tabs_hidden, .. } = &mut node {
+        *tabs_hidden = group.tabs_hidden;
+    }
+    node
+}
+
 /// `node` without hidden panels; a split with one visible side becomes that side. Records the layout path of every
 /// split kept, by its path in the pruned tree.
 fn prune<P: Clone + PartialEq>(
@@ -158,9 +167,10 @@ fn prune<P: Clone + PartialEq>(
             (false, true) => prune(second, child(&path, true), at, hidden, paths),
             (false, false) => None,
         },
-        Node::Tabs { panels, active, .. } => {
-            let group = prune_group(&Group::new(panels.clone(), *active), hidden)?;
-            Some(Node::tabs(group.panels, group.active))
+        Node::Tabs { panels, active, tabs_hidden, .. } => {
+            let mut group = Group::new(panels.clone(), *active);
+            group.tabs_hidden = *tabs_hidden;
+            prune_group(&group, hidden).map(tabs_of)
         }
         Node::Stack { entries, .. } => {
             let entries: Vec<_> = entries.iter().filter(|entry| !hidden(&entry.panel)).cloned().collect();

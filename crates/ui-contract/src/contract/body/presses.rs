@@ -2,8 +2,8 @@
 
 use super::BodyHooks;
 use super::window::MOVE_BAND;
-use crate::contract::cx::BodyCx;
-use crate::contract::cx::CxCore;
+use crate::contract::Container;
+use crate::contract::cx::{BodyCx, Cx, CxCore};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer;
@@ -89,6 +89,14 @@ impl BodyCx<'_> {
         if !self.memory.is_peek() {
             crate::runtime::cursor::request(self.memory.ctx(), cursor.into(), priority);
         }
+    }
+}
+
+impl<C: Container> Cx<'_, C> {
+    /// [`BodyCx::surface_pressed`] for the container's own `finish`, which runs with or without a header, a footer or
+    /// an open body: whether the primary press of this pass went down on the container's own surface.
+    pub fn surface_pressed(&self) -> bool {
+        self.core.memory.recall::<SurfacePress>(sub(sub(self.core.id, "body"), "surface_press")).pressed
     }
 }
 

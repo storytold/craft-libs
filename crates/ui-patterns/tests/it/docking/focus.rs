@@ -3,8 +3,8 @@
 //! empty body does.
 
 use super::Numbered;
-use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::{Axis, PartKey};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, Tracked, clicked};
 use craft_ui::docking::{DockConfig, DockPanels};
@@ -293,4 +293,49 @@ fn the_hosts_focus_request_brings_the_panels_floating_window_to_the_front() {
     request.set(Some(0));
     fixture.idle(2);
     assert_eq!(top_at(&fixture, overlap), Some(a), "a docked panel's request leaves the windows' order alone");
+}
+
+/// The host's focus request for a panel whose group hides its tabs moves key focus to the mark that shows them, the
+/// group's only stop.
+#[trial]
+fn the_hosts_focus_request_reaches_a_group_with_hidden_tabs() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1, 2], 0));
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply(Action::set_tabs_hidden(1, true)).unwrap();
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let request = Rc::new(Cell::new(None));
+    let (asked, specs) = (Rc::clone(&request), Tracked::new(Numbered));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = Panels;
+        let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
+        if let Some(panel) = asked.take() {
+            area = area.focus(panel);
+        }
+        area.show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    request.set(Some(1));
+    fixture.idle(2);
+    let part = fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key);
+    assert_eq!(part, Some(PartKey::new("show_tabs")), "the request focuses the mark");
+}
+
+/// A press on the empty body of a group with hidden tabs moves key focus to the mark that shows them, as a press on the
+/// empty body of a group with a tab row moves it to the row.
+#[trial]
+fn a_press_on_the_empty_body_of_a_group_with_hidden_tabs_focuses_its_mark() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1, 2], 0));
+    let mut layout = Layout::new(Some(root), Vec::new());
+    layout.apply(Action::set_tabs_hidden(1, true)).unwrap();
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let specs = Tracked::new(Numbered);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let part = |fixture: &Fixture| fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key);
+    fixture.click_at(Pos2::new(300.0, 400.0)).settle();
+    assert_ne!(part(&fixture), Some(PartKey::new("show_tabs")), "the other group holds the focus");
+    fixture.click_at(Pos2::new(900.0, 400.0)).settle();
+    assert_eq!(part(&fixture), Some(PartKey::new("show_tabs")), "the press focuses the mark");
 }

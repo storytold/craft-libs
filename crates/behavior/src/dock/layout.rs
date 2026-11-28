@@ -12,7 +12,8 @@ use super::{
     edit::{node_at, valid_column},
     groups::{Column, ColumnLocation, DockEdge, Group, GroupLocation, Moving, PanelPlace, PanelState, Target},
     inner::{
-        check_group, check_leaf, group_location, node_location, restore_around_subtree, restore_parent_size, restore_stack_kind, stack_entry_mut,
+        check_group, check_leaf, group_location, node_location, restore_around_subtree, restore_parent_size, restore_stack_kind, restore_tabs_hidden,
+        stack_entry_mut,
     },
     limits::{MAX_DEPTH, MAX_NODES, MAX_PANELS, valid_height, valid_offset, valid_rect, valid_size, valid_width},
     node::{Floating, Node},
@@ -276,6 +277,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         location.floating = floating;
         location.group = Some(GroupLocation {
             minimized: own.minimized,
+            tabs_hidden: own.tabs_hidden,
             height: own.height,
             flyout_height: own.flyout_height,
             flyout_width: own.flyout_width,
@@ -315,7 +317,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         let showing = match self.place(panel) {
             None => return PanelState::Hidden,
             Some(place @ PanelPlace::Node(_)) => match self.node_of(&place) {
-                Some(Node::Tabs { panels, active }) => panels.get(*active) == Some(panel),
+                Some(Node::Tabs { panels, active, .. }) => panels.get(*active) == Some(panel),
                 Some(Node::Stack { entries }) => entries.iter().any(|e| &e.panel == panel && e.open),
                 _ => false,
             },
@@ -357,6 +359,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 panels: vec![panel.clone()],
                 active: 0,
                 minimized: state.is_some_and(|s| s.minimized),
+                tabs_hidden: state.is_some_and(|s| s.tabs_hidden),
                 height: state.and_then(|s| s.height),
                 flyout_height: state.and_then(|s| s.flyout_height),
                 flyout_width: state.and_then(|s| s.flyout_width),
@@ -426,9 +429,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
             }
         } else if proposed.root.is_none() {
-            proposed.root = Some(Node::Tabs { panels: vec![panel.clone()], active: 0 });
+            proposed.root = Some(Node::tabs(vec![panel.clone()], 0));
         } else {
             return Err(DockError::MissingTarget);
+        }
+        if state.is_some_and(|s| s.tabs_hidden)
+            && let Some(root) = proposed.root.as_mut()
+        {
+            restore_tabs_hidden(root, &panel);
         }
         if let Some((open, height)) = location.stack
             && let Some(root) = proposed.root.as_mut()
@@ -449,7 +457,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
     pub fn open_at_edge(&mut self, panel: P) -> Result<(), DockError> {
         let mut proposed = self.clone();
         if self.root.is_none() {
-            proposed.root = Some(Node::Tabs { panels: vec![panel], active: 0 });
+            proposed.root = Some(Node::tabs(vec![panel], 0));
         } else {
             let anchor = self
                 .panels()

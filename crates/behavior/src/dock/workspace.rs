@@ -12,7 +12,7 @@ use super::{
     DockSide,
     action::{Action, DockPlacement, Location},
     edit::tree_panels,
-    groups::{Column, DockEdge, PanelPlace, Target, Unit},
+    groups::{Column, DockEdge, GroupLocation, PanelPlace, Target, Unit},
     layout::Layout,
     limits::MAX_PANELS,
     node::Node,
@@ -494,7 +494,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         let used = (0..chain.len())
             .rev()
             .find_map(|i| {
-                let location = Location { group: own.clone().or_else(|| chain[i].1.group.clone()), ..chain[i].1.clone() };
+                let location = Location { group: own_state(own.as_ref(), chain[i].1.group.as_ref()), ..chain[i].1.clone() };
                 match layout.restore(panel.clone(), &location) {
                     Err(DockError::MissingTarget) => None,
                     result => Some(result.map(|()| i)),
@@ -726,6 +726,13 @@ fn close_locations<P: Clone + Eq + Hash>(layout: &Layout<P>, closed: &[P]) -> Ve
     }
     locations.reverse();
     locations
+}
+
+/// The group state a panel restores with at the location of a hidden neighbour: its `own`, with the neighbour's column
+/// where its own group was in none, else the `neighbour`'s without its hidden tabs, which are the neighbour's alone.
+fn own_state(own: Option<&GroupLocation>, neighbour: Option<&GroupLocation>) -> Option<GroupLocation> {
+    let Some(own) = own else { return neighbour.map(|group| group.clone().with_tabs_hidden(false)) };
+    Some(GroupLocation { column: own.column.or_else(|| neighbour.and_then(|group| group.column)), ..own.clone() })
 }
 
 /// The location of a hidden panel beside `panel`, whose `location` anchors on it: the same
