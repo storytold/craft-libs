@@ -2330,3 +2330,17 @@ fn up_and_dn_are_positions_not_superscript() {
     assert_eq!(props("Super").vert_align, Some(craft_wordmodel::props::VertAlign::Superscript), "super stays superscript");
     assert_eq!(props("Sub").vert_align, Some(craft_wordmodel::props::VertAlign::Subscript), "sub stays subscript");
 }
+
+/// A bare `\up` or `\dn` (no parameter) defaults to six half-points — the same ±3 pt raise
+/// `\super`/`\sub` produce — while `\up0`/`\dn0` stay resets.
+#[test]
+fn bare_up_and_dn_default_to_three_points() {
+    let d = import(br"{\rtf1\ansi {\up Raised} {\dn Dropped} {\up0 Flat}}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let props = |needle: &str| -> craft_wordmodel::props::CharProps {
+        p.run_ranges().find(|(r, _)| p.text[r.clone()].contains(needle)).map(|(_, props)| props.clone()).expect(needle)
+    };
+    assert_eq!(props("Raised").position, Some(3.0), "{:?}", props("Raised"));
+    assert_eq!(props("Dropped").position, Some(-3.0), "{:?}", props("Dropped"));
+    assert_eq!(props("Flat").position, None, "{:?}", props("Flat"));
+}

@@ -156,10 +156,12 @@ impl Reader {
             }
             // Exact raises and lowers are half-point positions, not superscript/subscript:
             // the amount is the run's `w:position`, which superscript would lose (#7132).
+            // An omitted parameter defaults to six half-points for both controls.
             "up" => {
                 let x = self.st.fmt.extra.get_or_insert_with(Default::default);
-                if on && pv > 0 {
-                    x.position = Some((pv as f32 / 2.0).clamp(-1584.0, 1584.0));
+                let half = p.unwrap_or(6);
+                if on && half > 0 {
+                    x.position = Some((half as f32 / 2.0).clamp(-1584.0, 1584.0));
                     self.st.fmt.sup = false;
                     self.st.fmt.sub = false;
                 } else {
@@ -168,8 +170,9 @@ impl Reader {
             }
             "dn" => {
                 let x = self.st.fmt.extra.get_or_insert_with(Default::default);
-                if on && pv > 0 {
-                    x.position = Some((-(pv as f32) / 2.0).clamp(-1584.0, 1584.0));
+                let half = p.unwrap_or(6);
+                if on && half > 0 {
+                    x.position = Some((-(half as f32) / 2.0).clamp(-1584.0, 1584.0));
                     self.st.fmt.sup = false;
                     self.st.fmt.sub = false;
                 } else {
