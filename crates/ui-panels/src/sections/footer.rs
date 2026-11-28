@@ -905,7 +905,11 @@ impl FooterBar {
         if !room.x.is_finite() {
             return EndPlacement::default();
         }
-        let id = ui.next_auto_id().with("footer.end_probe");
+        // The probes and the kept placements take their ids from the id the bar is shown under next, and the shown
+        // placement goes with the bar's other shown state.
+        let owner = self.next_id(ui);
+        let id = owner.with("footer.end_probe");
+        let placement_id = id.with("footer.placement");
         // The probe carries the bar's props (its size, glyph role and look), under an id of its own.
         let mut probe = FooterBar {
             common: self.common.clone(),
@@ -919,35 +923,34 @@ impl FooterBar {
             armed_for: self.armed_for,
         }
         .id(id);
+        // Each probe hands its answer forward inside its own measure, so a measure that serves again without running
+        // the body, in this pass or a later one, brings back the answer it found.
+        let wraps_id = placement_id.with("wraps");
         let ran_past = Cell::new(None);
         probe.measure_in(ui, Proposal::Size(room), |ui, bar| {
             body(ui, bar, EndGroup::Probe(&ran_past));
+            hand_forward(ui.ctx(), wraps_id, ran_past.get());
         });
-        // A measure that this pass already took serves again without running the body: the answer it found then stands.
         let ctx = ui.ctx();
-        let kept = ctx.data(|data| data.get_temp::<EndPlacement>(id)).unwrap_or_default();
-        let wraps = ran_past.get().unwrap_or(kept.wraps);
+        let wraps = ran_past.get().or_else(|| found(ctx, wraps_id)).unwrap_or(false);
         let below = if wraps {
+            let below_id = placement_id.with("below");
             let ran_past = Cell::new(None);
             probe = probe.id(id.with("wrapped"));
             probe.measure_in(ui, Proposal::Size(room), |ui, bar| {
                 body(ui, bar, EndGroup::WrappedProbe(&ran_past));
+                hand_forward(ui.ctx(), below_id, ran_past.get());
             });
-            ran_past.get().unwrap_or(kept.below)
+            ran_past.get().or_else(|| found(ctx, below_id)).unwrap_or(false)
         } else {
             false
         };
         let placement = EndPlacement { wraps, below };
-        ctx.data_mut(|data| data.insert_temp(id, placement));
         // The bar's kept measure holds the group's old placement: a pass whose placement differs from the last shown
-        // one runs again, measuring the bar afresh.
-        if !crate::runtime::measure::active(ctx) {
-            let shown = id.with("shown");
-            let was = ctx.data_mut(|data| {
-                let was = data.get_temp::<EndPlacement>(shown);
-                data.insert_temp(shown, placement);
-                was
-            });
+        // one runs again, measuring the bar afresh. Only a real run keeps the shown placement: a bar that is only
+        // measured registers no owner, and its slot would never be evicted.
+        if !crate::runtime::measure::active(ctx) && !ui.is_sizing_pass() {
+            let was = Placements::put(ctx, owner, id.with("shown"), placement);
             if was.is_some_and(|was| was != placement) {
                 if frame::discardable(ctx) {
                     frame::discard_pass(ctx, "a footer bar's end group changed lines");
@@ -979,6 +982,33 @@ struct EndPlacement {
     below: bool,
 }
 
+/// Hands one probe's answer, whether the end group ran past the bar's line, forward through layout memory under `id`.
+/// Called inside the probe's measure, it is recorded with that measure and comes back when the measure serves again.
+fn hand_forward(ctx: &Context, id: Id, ran_past: Option<bool>) {
+    let text = ran_past.map(|ran_past| if ran_past { "past" } else { "within" });
+    crate::runtime::layout_memory::emit_text(ctx, id, text);
+}
+
+/// The answer a probe of this pass handed forward under `id`.
+fn found(ctx: &Context, id: Id) -> Option<bool> {
+    match crate::runtime::layout_memory::text(ctx, id).as_deref() {
+        Some("past") => Some(true),
+        Some("within") => Some(false),
+        _ => None,
+    }
+}
+
+/// The end-group placement a real run of a bar with leading controls last showed, in a shown slot of the bar shown
+/// under `owner`: it is evicted with the bar.
+struct Placements;
+
+impl Placements {
+    /// Sets the placement under `id` and returns the one it replaces.
+    fn put(ctx: &Context, owner: Id, id: Id, placement: EndPlacement) -> Option<EndPlacement> {
+        crate::runtime::memory::with_shown(ctx, owner, id, |kept: &mut Option<EndPlacement>| kept.replace(placement))
+    }
+}
+
 /// The id of the member at `at` in the given order of a bar whose members take their ids from `base`.
 fn member_id(base: Id, at: usize) -> Id {
     base.with(("footer.member", at))
@@ -994,7 +1024,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
             // In a room without an end, the group takes its one-line length.
             let unbounded = Proposal::Size(Vec2::new(f32::INFINITY, room.height()));
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(line.x, 0.0), egui::Sense::hover());
+            let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
                 // Half a point: less than a pixel shows at any scale the box runs.
                 ran_past.set(Some(rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5));

@@ -851,6 +851,12 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         run::measure_container(self, ui, proposal, &mut body)
     }
 
+    /// The container id the next [`show`](Self::show) of the container in `ui` takes (its body's `BodyCx::id` is
+    /// derived from it). Nothing is registered, so `show` takes the same id after it.
+    fn next_id(&self, ui: &Ui) -> Id {
+        run::next_id(self, ui)
+    }
+
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
         let place = Env::of(ui);

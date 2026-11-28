@@ -600,6 +600,13 @@ pub(crate) fn show_container<C: Container, R>(
     Inner { output, inner, settle }
 }
 
+/// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
+/// `Auto` ordinals do not advance.
+pub(crate) fn next_id<C: Component>(comp: &C, ui: &Ui) -> Id {
+    let facts = TypeFacts::of::<C>();
+    steps::id(ui, &comp.common(Internal::new()).id, false, false, facts.style_key, facts.name)
+}
+
 /// A layer-like container that shows nothing this pass runs no pipeline: it takes its id as step 3 would, without
 /// registering it, and returns its output's unshown form. Its shown life ends at once: the first pass it shows
 /// nothing forgets its layer and drops its shown and press entries, so a reopen is a first pass. `None` when it
