@@ -50,6 +50,32 @@ fn a_status_tip_shows_on_hover() {
     }
 }
 
+/// A keyed tile's offline sign, the band of an offline file or the badge of an unreadable one, is its own node
+/// `<key>.offline` inside the tile, and the reason shows on hovering it.
+#[trial]
+fn a_keyed_tiles_offline_sign_is_keyed_and_hovers_with_its_reason() {
+    use craft_ui::testing::{Fixture, pointer};
+    use craft_ui::tile_grid::TileStatus;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for status in [TileStatus::Offline(None), TileStatus::Unreadable] {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(Tile::new("Asset").status(status.clone()).status_tip("Permission denied".into()).automation_key("item.7").show(ui).response.rect);
+        });
+        fixture.settle();
+        let nodes = fixture.tree().find_key("item.7.offline");
+        assert_eq!(nodes.len(), 1, "the offline sign is one keyed node");
+        let sign = fixture.tree().bounds_of(nodes[0]).expect("the sign has bounds");
+        assert!(rect.get().contains_rect(sign) && sign.area() < rect.get().area(), "the sign is a part inside the tile");
+        let shown = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == "Permission denied" && !run.elided).count();
+        let before = shown(&fixture);
+        fixture.frame(vec![pointer::moved(sign.center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        assert!(shown(&fixture) > before, "the reason shows on hovering the sign");
+    }
+}
+
 #[trial]
 fn a_cut_caption_shows_its_full_name_on_hover() {
     use craft_ui::testing::{Fixture, pointer};

@@ -24,7 +24,7 @@ use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle,
     TextLook, UiTokens,
 };
-use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
+use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
@@ -113,7 +113,7 @@ const PILL: PartKey = PartKey::new("pill");
 const MARK: PartKey = PartKey::new("mark");
 const PICTURE: PartKey = PartKey::new("picture");
 const ACTION: PartKey = PartKey::new("action");
-const BAND_TIP: PartKey = PartKey::new("band_tip");
+const OFFLINE_BAND: PartKey = PartKey::new("offline_band");
 const CAPTION_TIP: PartKey = PartKey::new("caption_tip");
 
 const CHECK_REASON: &str = "In a tile grid with checks, Space toggles the lead tile's check";
@@ -998,10 +998,11 @@ impl Component for Tile<'_> {
             placed.picture = cx.content_rect;
         }
         let _ = cx.part(PICTURE, placed.picture).sense(Sense::HOVER);
-        if let (Some(band), TileStatus::Offline(text)) = (placed.band, &self.status)
-            && let Some(tip) = self.status_tip.as_ref().or(text.as_ref())
-        {
-            cx.part(BAND_TIP, band).tooltip(tip.clone());
+        if let (Some(band), TileStatus::Offline(text)) = (placed.band, &self.status) {
+            let part = cx.part(OFFLINE_BAND, band);
+            if let Some(tip) = self.status_tip.as_ref().or(text.as_ref()) {
+                let _ = part.tooltip(tip.clone());
+            }
         }
         if let Some((area, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), &placed)
             && cx.layout_at(&run, area.width()).elided
@@ -1092,6 +1093,16 @@ impl Component for Tile<'_> {
         }
         if self.check.is_some() {
             access.node(CHECK, Role::CHECK_BOX).name = Name::Text(words.select.fill(&[("name", label)]));
+        }
+        // The file's offline sign, keyed `<key>.offline` either way: the band of an offline file, or the badge of one
+        // that cannot be read (`corner_badges` adds it last).
+        let offline = match &self.status {
+            TileStatus::Offline(text) => Some((PartRef::from(OFFLINE_BAND), text.as_ref().unwrap_or(&words.offline))),
+            TileStatus::Unreadable => self.pills.len().checked_sub(1).map(|last| (PILL.at(last as u64), &words.unreadable)),
+            _ => None,
+        };
+        if let Some((part, text)) = offline.filter(|(part, _)| cx.part_if_declared(*part).is_some()) {
+            access.node(part, Role::LABEL).automation_key("offline").name = Name::Text(text.as_str().to_owned());
         }
         // Only the actions `parts` declared show; a named one takes its name over the command's label.
         for (at, (_, _, name)) in self.actions.iter().enumerate() {
