@@ -390,9 +390,10 @@ pub(crate) fn accepted_by_options(word: &str, opts: &Options) -> bool {
         || (opts.ignore_numbers && w.chars().any(|c| c.is_ascii_digit()))
         // Only a word with a cased letter is in capitals: a Hebrew or Thai word has none.
         || (opts.ignore_uppercase && spelling::in_capitals(w))
-        // The whole word: the languages split a hyphenated word into its parts, and an added
-        // `Unigranrio-RJ` is none of them (#2082).
-        || in_user_dictionary(&w.to_lowercase())
+        // Keep the full spelling range for explicit entries, including Dutch apostrophes
+        // and whole compounds such as `Unigranrio-RJ` (#2082). Also accept older trimmed entries.
+        || in_user_dictionary(&word.to_lowercase())
+        || (w != word && in_user_dictionary(&w.to_lowercase()))
 }
 
 /// Is the space at byte `space` of `text` the first of a score or ratio's `3 : 1`, which keeps
