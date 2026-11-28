@@ -833,8 +833,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 let text = self.ruled(&cx.env, false, names).format(value);
                 if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
             });
+            // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
             let span = if self.options.tabular { span.tabular() } else { span };
+            let span = if self.options.mono { span.mono() } else { span };
             cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
