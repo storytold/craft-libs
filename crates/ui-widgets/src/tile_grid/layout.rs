@@ -533,7 +533,6 @@ pub(super) fn normalize_columns(columns: usize) -> usize {
 }
 
 /// Searches column counts once for both grouped grids and the ungrouped fitting query.
-
 pub(super) fn fit_candidates(count: usize, most: usize, mut picture: impl FnMut(usize) -> f32) -> (usize, f32) {
     let mut best = (1, 0.0_f32);
     for columns in 1..=normalize_columns(count).min(normalize_columns(most)) {

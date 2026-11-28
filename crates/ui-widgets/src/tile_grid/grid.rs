@@ -465,7 +465,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     }
 
     /// Queries the grid arrangement in the supplied room through the same style and column rule.
-
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
         self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
     }

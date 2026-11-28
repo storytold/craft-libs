@@ -35,7 +35,7 @@ fn a_segmented_row_in_a_narrow_room_wraps_without_cutting_a_segment() {
             assert!(!one.rect.shrink(0.5).intersects(other.rect.shrink(0.5)), "segments do not overlap: {:?} and {:?}", one.rect, other.rect);
         }
     }
-    let last = segments.last().expect("the last segment").clone();
+    let last = *segments.last().expect("the last segment");
     assert!(last.rect.top() > segments[0].rect.top(), "the row wraps to a second line");
     fixture.click(&last).settle();
     assert_eq!(usize::from(picked.get()), MODES.len() - 1, "the wrapped last segment picks");
