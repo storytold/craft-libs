@@ -122,8 +122,10 @@ fn hosted_new_document_discards_pending_recent_actions_after_the_list_changes() 
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = super::hosted::measured_fixture(&host);
     let a = recent_at_size(1024, 768);
+    let mut bad = a.clone();
+    bad.pixels_per_inch = f64::NAN;
     let b = recent_at_size(1280, 720);
-    let initial = vec![a, b.clone()];
+    let initial = vec![a, bad, b.clone()];
     host.borrow_mut().open(
         HostedNewDocument::new(fixture.ctx(), DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options)).recent_menu(true))
             .recent(initial.clone()),

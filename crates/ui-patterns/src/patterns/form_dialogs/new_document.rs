@@ -933,7 +933,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
 
     /// Updates the open dialog's Recent list. A pending edit is discarded when the list changes.
     pub fn replace_recent(&mut self, list: Vec<S>) {
-        if self.recent_action.is_some() && self.recent != list {
+        if self.recent_action.is_some() && cards::recent_items(&self.recent).ne(cards::recent_items(&list)) {
             self.recent_action = None;
         }
         self.recent = list;
