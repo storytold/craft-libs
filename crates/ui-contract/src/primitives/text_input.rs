@@ -110,6 +110,10 @@ pub struct TextOptions {
     /// Enter does something in the field itself (it saves or runs a search): the field takes the `Submit` intent, so the
     /// enclosing dialog's default button does not act on it.
     pub submits: bool,
+    /// An Enter that commits, and Escape, end the edit and give up the focus, as leaving the field does: a field the
+    /// user types one value into and goes back to what they were doing (a timecode). An Enter whose text is no value
+    /// keeps the draft and the focus, and Escape then puts the value back. A dialog's own Escape keeps its rule.
+    pub enter_leaves: bool,
     /// The component's value is mixed: the part shows no text, whatever its codec, and typing starts from empty text.
     /// The value handed to the part is the start the codec parses against; committing empty text that the codec
     /// rejects leaves the value mixed.
@@ -193,6 +197,7 @@ impl Default for TextOptions {
             keep_caret_on_open: false,
             select_all: false,
             submits: false,
+            enter_leaves: false,
             mixed: false,
             centred: false,
             end_aligned: false,

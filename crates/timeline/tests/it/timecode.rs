@@ -50,6 +50,40 @@ fn left_on_the_selected_timecode_starts_from_its_last_digit() {
     assert!(edited != start() && edited > Tick::from_seconds_f64(1.0), "Backspace took a digit of the frames, not nothing at the start");
 }
 
+#[trial]
+fn enter_and_escape_end_the_edit_and_a_time_that_is_no_time_stays_until_escape() {
+    let mut fixture = fixture();
+    let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+    let type_and = |fixture: &mut Fixture, text: &str, key: Key| {
+        fixture.click(&target);
+        fixture.settle();
+        fixture.type_text(text);
+        fixture.key(key, Modifiers::NONE);
+        fixture.settle();
+    };
+
+    type_and(&mut fixture, "100", Key::Enter);
+    let entered = time(&mut fixture);
+    assert_ne!(entered, start(), "Enter committed the typed time");
+    assert!(fixture.focused().is_none(), "a good Enter ends the edit and gives up the focus");
+
+    type_and(&mut fixture, "200", Key::Escape);
+    assert_eq!(time(&mut fixture), entered, "Escape put the time back");
+    assert!(fixture.focused().is_none(), "Escape ends the edit and gives up the focus");
+
+    type_and(&mut fixture, "abc", Key::Enter);
+    assert_eq!(time(&mut fixture), entered, "text that is no time commits nothing");
+    assert!(fixture.focused().is_some(), "a bad Enter keeps the field in edit, its text marked");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(time(&mut fixture), entered, "Escape after a bad Enter keeps the time");
+    assert!(fixture.focused().is_none(), "Escape after a bad Enter ends the edit");
+    let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+    fixture.drag(&target, Vec2::new(20.0, 0.0));
+    fixture.settle();
+    assert!(time(&mut fixture) > entered, "the field out of edit scrubs again");
+}
+
 fn rows() -> TimecodePanelSettings {
     TimecodePanelSettings::new(
         [TimecodeRowKind::CurrentTime, TimecodeRowKind::Duration, TimecodeRowKind::Remaining]

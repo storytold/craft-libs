@@ -646,6 +646,10 @@ pub(crate) fn run<C: Component>(
         cx.core.intents.pass_on(craft_behavior::Intent::Cancel);
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
+    // An Enter the run took (it committed, or found nothing to commit) ends the edit; a rejected one is not submitted.
+    if resolved.submitted && part.options.enter_leaves {
+        crate::runtime::focus::apply(&ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+    }
     if resolved.refused {
         crate::runtime::frame::refuse(&ctx);
     }
