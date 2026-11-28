@@ -629,7 +629,9 @@ pub struct ClipLane<'a> {
     /// caption track.
     #[prop]
     clip_word: &'a str,
-    /// The trim edges reach only into their clip, as a caption's do: a press just outside a caption is the lane's.
+    /// The trim edges reach only into their clip, not past it, as a caption's do: a press just outside the clip is the
+    /// lane's and sweeps a box.
+    #[prop]
     edges_inside: bool,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
@@ -669,12 +671,6 @@ impl<'a> ClipLane<'a> {
         }
         .label(label)
         .ltr_axis()
-    }
-
-    /// The trim edges reach only into their clip, not past it, so a press just outside the clip sweeps a box.
-    pub(super) fn edges_inside(mut self, inside: bool) -> Self {
-        self.edges_inside = inside;
-        self
     }
 
     /// The tool that decides what a press does; [`TimelineTool::Selection`] by default. `None` shows the clips with no
