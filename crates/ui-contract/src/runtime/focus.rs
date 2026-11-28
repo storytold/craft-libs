@@ -151,6 +151,10 @@ pub(crate) struct RowGroups {
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) stops: Vec<StopRec>,
+    /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
+    /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
+    pub(crate) tab_all_controls: bool,
+    pub(crate) dialog_tab: TabReach,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -614,6 +618,16 @@ pub(crate) fn end_body(ctx: &Context, container: Id) {
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {
         state.groups.insert(group.id, group);
+    });
+}
+
+/// Names the member Tab arrives at in the roving group `group` registered in the running pass, once its members have
+/// registered. A group not registered in this pass is left as it is.
+pub(crate) fn name_group_arrival(ctx: &Context, group: Id, member: StopKey) {
+    with(ctx, |state| {
+        if let Some(group) = state.groups.get_mut(&group) {
+            group.selected = Some(member);
+        }
     });
 }
 
