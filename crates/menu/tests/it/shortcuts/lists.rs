@@ -5,6 +5,7 @@ use craft_menu::shortcuts::{Layout, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
+use serde_json::json;
 
 use super::fixture::{Rig, options};
 
@@ -36,6 +37,31 @@ fn remove_identifies_the_retained_shortcut_that_blocks_saving() {
     rig.click("Remove");
     assert_eq!(rig.bindings("text.save"), [retained.to_string(), "Cmd+S".into()]);
     assert!([Role::STATUS, Role::ALERT].into_iter().any(|role| !rig.names_with(role, "for Save Text cannot be saved").is_empty()));
+}
+
+/// The controls named Undo, of any role.
+fn undos(rig: &Rig) -> usize {
+    [Role::BUTTON, Role::LINK].into_iter().flat_map(|role| rig.names_with(role, "Undo")).filter(|name| name == "Undo").count()
+}
+
+/// A reassignment is taken back by one Undo: the footer's where the dialog has one, else the message's own.
+#[trial]
+fn a_reassignment_offers_one_undo_the_footers_or_else_the_messages() {
+    let mut rig = Rig::mac();
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
+    rig.click("Take It");
+    assert_eq!(undos(&rig), 1, "beside the footer's Undo the message offers none");
+
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Bring to Front");
+    record(&mut rig, Key::E);
+    rig.click("Assign");
+    assert!(rig.bindings("file.export").is_empty(), "the chord is taken from its holder");
+    assert_eq!(undos(&rig), 1, "with no footer Undo the message offers its own");
+    rig.click("Undo");
+    assert!(rig.bindings("object.front").is_empty(), "Undo takes the chord back");
+    assert!(!rig.bindings("file.export").is_empty(), "and gives it to its holder again");
 }
 
 /// Production applies each change at once and has no Cancel: an Escape that rolled back would silently lose them.

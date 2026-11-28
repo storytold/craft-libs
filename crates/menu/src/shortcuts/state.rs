@@ -187,6 +187,8 @@ pub(crate) struct Message {
     pub refused: bool,
     /// Offers Go to Conflict.
     pub goto: Option<CommandRef>,
+    /// Offers Undo, where the footer has none (`footer_undoes`).
+    pub undo: bool,
     /// The chord text inside `text`, which stays where it is when the text around it changes sides.
     pub chord: Option<String>,
 }
@@ -442,7 +444,7 @@ impl DialogState {
     /// or the next action's message replaces it: for the app's own errors while the dialog is
     /// open, such as an import file it could not read.
     pub fn show_error(&mut self, text: impl Into<String>) {
-        self.message = Some(Message { text: text.into(), refused: true, goto: None, chord: None });
+        self.message = Some(Message { text: text.into(), refused: true, goto: None, undo: false, chord: None });
     }
 
     // ---- Frame ----
@@ -814,11 +816,11 @@ impl DialogState {
     }
 
     fn refuse(&mut self, text: String) {
-        self.message = Some(Message { text, refused: true, goto: None, chord: None });
+        self.message = Some(Message { text, refused: true, goto: None, undo: false, chord: None });
     }
 
     fn refuse_chord(&mut self, text: String, chord: String) {
-        self.message = Some(Message { text, refused: true, goto: None, chord: Some(chord) });
+        self.message = Some(Message { text, refused: true, goto: None, undo: false, chord: Some(chord) });
     }
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
@@ -846,7 +848,7 @@ impl DialogState {
         }
     }
 
-    /// Applies with Steal or Keep and says what it did, with Go to Conflict.
+    /// Applies with Steal or Keep and says what it did, with Go to Conflict (and Undo for Steal, where the footer has none).
     fn apply_and_say(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> bool {
         let chord = env.chord_text(&binding.trigger);
         let Some(a) = self.apply(env, command, old, binding, policy) else { return false };
@@ -861,7 +863,7 @@ impl DialogState {
             fill!(env, also_used_by_label, ("label", &label))
         };
         let goto = holders.first().map(|h| h.command.clone());
-        self.message = Some(Message { text, refused: false, goto, chord: Some(chord) });
+        self.message = Some(Message { text, refused: false, goto, undo: policy == Policy::Steal, chord: Some(chord) });
         true
     }
 
