@@ -87,6 +87,33 @@ fn rule_group_heads_take_no_title_no_tab_stop_and_never_close() {
     assert!(!grouped, "a click on a rule reports no group event: {:?}", events.borrow());
 }
 
+/// Where a group header's detail is painted and the header's heading node lies, in a grid of `tiles` tiles in a room
+/// 400 points high.
+fn header_detail(tiles: usize) -> (Rect, Rect) {
+    const DETAIL: &str = "128 tiles";
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..tiles).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(1000usize, 0, tiles, "Alpha").detail(DETAIL)];
+        let _ = TileGrid::new("Library").groups(&groups).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    let detail = fixture.texts().iter().find(|run| run.text == DETAIL).map(|run| run.rect).expect("the header's detail is painted");
+    let head = fixture.by_label("Alpha, 128 tiles").expect("the header's heading node").rect;
+    (detail, head)
+}
+
+/// While the grid scrolls, a group header ends at its scroll bar, so the detail at the header's end stays clear of it.
+#[craft_ui::testing::trial]
+fn a_group_header_ends_at_the_scroll_bar() {
+    let (still, still_head) = header_detail(3);
+    let (scrolled, scrolled_head) = header_detail(TILES);
+    assert!(scrolled_head.right() < still_head.right() - 1.0, "the header ends before the bar: {scrolled_head:?} against {still_head:?}");
+    assert!(scrolled.right() < still.right() - 1.0, "the detail moves clear of the bar: {scrolled:?} against {still:?}");
+    assert!(scrolled.right() <= scrolled_head.right() + 0.5, "and stays inside its header: {scrolled:?} in {scrolled_head:?}");
+}
+
 /// A grid in a stack beside another takes its rows' height in the row's measuring run, so the stack holds the whole
 /// grid and what follows it: a button under the grid takes clicks.
 #[craft_ui::testing::trial]

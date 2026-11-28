@@ -693,12 +693,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         let pinned = if rule { None } else { arrangement.pinned(offset.y as f32) };
         let shift = view.min.to_vec2() - vec2(offset.x as f32, offset.y as f32);
         let clip = area;
+        // Headers and tail rows end at the scroll bar while it shows, so a header's detail stays clear of it.
+        let clear = cx.rows_view().unwrap_or(view);
+        let clear_of_bar = |rect: Rect| Rect::from_x_y_ranges(rect.min.x.max(clear.min.x)..=rect.max.x.min(clear.max.x), rect.y_range());
         for (group, header) in arrangement.headers.iter().enumerate() {
             let (rect, held) = match pinned {
                 Some((at, lifted)) if at == group => (lifted, true),
                 _ => (*header, false),
             };
-            let rect = Self::group_rect(rect.translate(shift), view, rtl);
+            let rect = clear_of_bar(Self::group_rect(rect.translate(shift), view, rtl));
             let Some(declared) = self.groups.get(group) else { continue };
             if !rect.intersects(clip) {
                 continue;
@@ -721,7 +724,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             }
         }
         for (at, (row, rect)) in self.tail.iter().zip(&arrangement.tails).enumerate() {
-            let rect = Self::group_rect(rect.translate(shift), view, rtl);
+            let rect = clear_of_bar(Self::group_rect(rect.translate(shift), view, rtl));
             if !rect.intersects(clip) {
                 continue;
             }
