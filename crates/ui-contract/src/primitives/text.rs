@@ -658,7 +658,7 @@ impl TextRun<'_> {
 
     /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
     /// that fit `max_width`; whole when it fits.
-    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> (Arc<Galley>, Vec<(Range<usize>, Tone)>) {
+    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> Cut {
         let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
         let whole = text_layout::layout(ctx, job);
         if whole.size().x <= max_width {
@@ -686,13 +686,7 @@ impl TextRun<'_> {
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
     /// by bisection over the character count; at least the ellipsis alone.
-    fn fit(
-        layout: &dyn Fn(&[Piece]) -> (Arc<Galley>, Vec<(Range<usize>, Tone)>),
-        full: &str,
-        kept: Range<usize>,
-        wrap: Wrap,
-        max_width: f32,
-    ) -> (Arc<Galley>, Vec<(Range<usize>, Tone)>) {
+    fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
         let text = full.get(kept.clone()).unwrap_or_default();
         let ends: Vec<usize> = text.char_indices().map(|(at, _)| kept.start + at).chain([kept.end]).collect();
         let total = ends.len() - 1;
@@ -746,6 +740,9 @@ impl TextRun<'_> {
 const ELLIPSIS: &str = "\u{2026}";
 /// The ellipsis followed by a right-to-left mark.
 const RTL_ELLIPSIS: &str = "\u{2026}\u{200f}";
+
+/// A laid-out cut of a text and the tone of each of its ranges.
+type Cut = (Arc<Galley>, Vec<(Range<usize>, Tone)>);
 
 /// A piece of a cut run: a byte range of its text kept, or the ellipsis.
 enum Piece {

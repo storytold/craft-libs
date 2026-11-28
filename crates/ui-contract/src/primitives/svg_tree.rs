@@ -38,11 +38,6 @@ pub(crate) fn icon_text(svg: &[u8]) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// Splits consecutive non-shared top-level parts of equal class into complete SVG documents.
-pub(crate) fn split_runs(svg: &[u8]) -> Result<Vec<String>, String> {
-    Ok(classified_runs(svg)?.into_iter().map(|(_, document)| document).collect())
-}
-
 /// Splits complete run documents while retaining the class chosen during grouping.
 pub(super) fn classified_runs(svg: &[u8]) -> Result<Vec<(Class, String)>, String> {
     let text = icon_text(svg)?;

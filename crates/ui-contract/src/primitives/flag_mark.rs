@@ -80,11 +80,18 @@ pub fn paint_galley_flags(
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod trials {
-    use super::*;
+    #![allow(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "trial code: clippy.toml allows expect and panic in tests, and trials are compiled into the library"
+    )]
+
+    use super::{FlagMark, paint_flag_mark};
     use crate::primitives::{Draw, DrawEnv, PaintRecord, Span, TextLayout, TextRun, Wrap};
     use crate::style::Ink;
     use crate::testing::{Frames, trial};
     use craft_theme::{Contrast, Mode, variant::Tone};
+    use egui::{Color32, Pos2, Shape, Stroke, vec2};
     use std::cell::RefCell;
 
     #[trial]
