@@ -46,6 +46,25 @@ impl Intents {
         })
     }
 
+    /// The part an AccessKit `ShowContextMenu` the component did not take names; reads without taking.
+    pub(crate) fn access_context(&self) -> Option<PartRef> {
+        self.items.iter().find_map(|(item, taken)| match item {
+            Intent::Access(request) if !taken && request.action == accesskit::Action::ShowContextMenu => request.target,
+            _ => None,
+        })
+    }
+
+    /// Takes an AccessKit `ShowContextMenu` that names `part`, once per pass.
+    pub(crate) fn take_access_context(&mut self, part: PartRef) -> bool {
+        let found = self.items.iter().position(|(item, taken)| {
+            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == accesskit::Action::ShowContextMenu)
+        });
+        if let Some(at) = found {
+            self.items[at].1 = true;
+        }
+        found.is_some()
+    }
+
     /// Whether an AccessKit click names `part`; reads without taking.
     pub(crate) fn access_click(&self, part: PartRef) -> bool {
         self.items.iter().any(|(item, taken)| {
