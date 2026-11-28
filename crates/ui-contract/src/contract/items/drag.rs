@@ -659,13 +659,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Where a drop kind at `place` would take a drop at `at` (the collection's layer space), with its mark.
+    /// Where a drop kind at `place` would take a drop at `at` (the collection's layer space; `screen` is the same point
+    /// on screen), with its mark.
     fn kind_spot(
         &self,
         layout: &C::ItemLayout,
         (rect, offset, rtl): (Rect, ScrollPos, bool),
         place: DropPlace,
-        at: Pos2,
+        (screen, at): (Pos2, Pos2),
         spot_side: f32,
     ) -> Option<(DropAt<C::Key>, DropMark)> {
         match place {
@@ -687,7 +688,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 Some((DropAt::Spot { over, at: own }, DropMark::Into(mark)))
             }
             DropPlace::Onto => {
-                let over = (at.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten()?;
+                // Below the header is read on screen: under a body transform an item's layer point can lie above the
+                // rows' rect.
+                let over = (screen.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten()?;
                 if !self.source.enabled(over) {
                     return None;
                 }
@@ -697,10 +700,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Whether `at` lies over the middle of a row, between the top and bottom shares where a drop lands before or
-    /// after it.
-    fn over_middle(&self, layout: &C::ItemLayout, (rect, offset, rtl): (Rect, ScrollPos, bool), at: Pos2) -> bool {
-        let Some(over) = (at.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten() else { return false };
+    /// Whether `at` (layer space; `screen` on screen) lies over the middle of a row, between the top and bottom shares
+    /// where a drop lands before or after it.
+    fn over_middle(&self, layout: &C::ItemLayout, (rect, offset, rtl): (Rect, ScrollPos, bool), (screen, at): (Pos2, Pos2)) -> bool {
+        let Some(over) = (screen.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten() else { return false };
         let row = self.screen(layout, rect, over, offset, rtl);
         let from_top = if row.height() > 0.0 { (at.y - row.min.y) / row.height() } else { 0.0 };
         (reorder::GROUP_EDGE..1.0 - reorder::GROUP_EDGE).contains(&from_top)
@@ -725,10 +728,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
             let onto_too = || drops.iter().any(|other| matches!(other.place(), DropPlace::Onto) && other.payload() == kind.payload());
-            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, point) {
+            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, (at, point)) {
                 continue;
             }
-            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), point, spot_side).filter(|(at, _)| kind.accepts(&*payload, at)) else {
+            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
+            else {
                 continue;
             };
             if !own {
