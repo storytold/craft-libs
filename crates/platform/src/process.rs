@@ -71,7 +71,8 @@ mod tests {
         #[cfg(windows)]
         {
             // TYPE writes the fixture bytes to its redirected stdout; /D disables AutoRun.
-            Ok(block_on(script(&format!("type \"{path}\""), TIMEOUT)))
+            let program = std::env::var_os("COMSPEC").map(std::path::PathBuf::from).unwrap_or_else(|| "cmd.exe".into());
+            Ok(block_on(capture(&program, &["/D", "/Q", "/C", "type", path], TIMEOUT)))
         }
         #[cfg(unix)]
         {
