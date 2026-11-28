@@ -121,12 +121,20 @@ pub struct StatusProgress {
     left: Option<Duration>,
     cancel: Option<Label>,
     refused: Option<Label>,
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl StatusProgress {
     /// A task named `label`, `fraction` done between 0 and 1, or `None` while it has reported nothing.
     pub fn new(label: impl Into<Label>, fraction: Option<f32>) -> Self {
-        StatusProgress { label: label.into(), fraction, estimates: false, left: None, cancel: None, refused: None }
+        StatusProgress { label: label.into(), fraction, estimates: false, left: None, cancel: None, refused: None, automation_key: None }
+    }
+
+    /// Keys the task's parts under `key`: the progress bar `<key>.progress` and the cancel button `<key>.cancel`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Adds a cancel button named `label`.
@@ -161,7 +169,14 @@ impl StatusProgress {
             Some(fraction) => Progress::new(fraction),
             None => Progress::indeterminate(),
         };
-        let response = bar.label(self.label).show(ui);
+        let key = self.automation_key;
+        let part = |part: &str| key.as_ref().map(|key| format!("{key}.{part}"));
+        let bar = bar.label(self.label);
+        let bar = match part("progress") {
+            Some(key) => bar.automation_key(key),
+            None => bar,
+        };
+        let response = bar.show(ui);
         let env = Env::of(ui);
         if let Some(fraction) = fraction {
             let percent = env.format().percent(f64::from(Progress::clamped(fraction)), 0);
@@ -186,6 +201,10 @@ impl StatusProgress {
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer.
             let button = match refused {
                 Some(reason) => button.tooltip(TooltipSpec::new(label).disabled_text(reason)).enabled(false),
+                None => button,
+            };
+            let button = match part("cancel") {
+                Some(key) => button.automation_key(key),
                 None => button,
             };
             crate::contract::clicked(&button.show(ui))

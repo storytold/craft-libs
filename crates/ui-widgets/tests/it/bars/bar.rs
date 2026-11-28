@@ -725,6 +725,34 @@ fn time_left_fixture(left: Rc<Cell<Duration>>, bar: Rc<Cell<Rect>>) -> Fixture {
     })
 }
 
+/// A keyed task keys its bar and its cancel button under its key, and a click on the keyed cancel reports the cancel.
+#[trial]
+fn a_keyed_task_keys_its_bar_and_cancel_under_its_key() {
+    let cancelled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&cancelled);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Status", BarKind::Status)
+            .trailing(|ui, _| {
+                let output = StatusProgress::new("Exporting", Some(0.46)).cancel("Cancel").automation_key("status.job").show(ui);
+                seen.set(seen.get() || output.cancelled);
+            })
+            .show(ui, |ui, _| {
+                Text::new("Ready").show(ui);
+            });
+    });
+    fixture.settle();
+    let one = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+    };
+    let bar = one(&fixture, "status.job.progress");
+    let cancel = one(&fixture, "status.job.cancel");
+    assert!(craft_ui::testing::relations::left_of(bar.rect, cancel.rect), "the bar leads, the cancel follows: {:?} {:?}", bar.rect, cancel.rect);
+    fixture.click(&cancel).settle();
+    assert!(cancelled.get(), "the keyed cancel cancels the task");
+}
+
 /// The time left after an export's percentage goes from hours to seconds while the bar's start stays where it was, so
 /// the progress does not jump as its estimate shortens (production reserved the longest clock's room).
 #[trial]
