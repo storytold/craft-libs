@@ -367,3 +367,53 @@ fn the_search_shows_how_many_settings_match() {
     fixture.click(&search).type_text("snap").settle();
     assert!(fixture.texts().iter().any(|t| t.text == "1 match"), "{:?}", fixture.texts().iter().map(|t| &t.text).collect::<Vec<_>>());
 }
+
+/// One page whose Reset Section presses are recorded.
+#[derive(Default)]
+struct Resets {
+    reset: Vec<String>,
+}
+
+impl PreferencesModel for Resets {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(true))])]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn reset_page(&mut self, page: &str) {
+        self.reset.push(page.to_owned());
+    }
+}
+
+impl PreferencesDraft for Resets {
+    fn differs(&self) -> bool {
+        false
+    }
+    fn apply(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&mut self) {}
+}
+
+/// A keyed window keys its page's Reset Section under its own key (`<window key>.reset`), and a press on that node
+/// resets the shown page.
+#[trial]
+fn a_keyed_windows_reset_section_is_keyed_under_the_window() {
+    let model = Rc::new(RefCell::new(Resets::default()));
+    let host = Rc::clone(&model);
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PreferencesWindow::new(Bind::bound(&mut state)).embedded().automation_key("settings").show(ui, &mut *host.borrow_mut());
+    });
+    fixture.room(egui::vec2(1000.0, 700.0)).settle();
+    let keyed = fixture.tree().find_key("settings.reset");
+    let [node] = keyed.as_slice() else { panic!("settings.reset names one node, not {}", keyed.len()) };
+    let target = fixture.target(*node).expect("the Reset Section button is on screen");
+    fixture.click(&target).settle();
+    assert_eq!(model.borrow().reset, vec!["general".to_owned()], "the keyed button resets the shown page");
+}

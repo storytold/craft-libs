@@ -65,6 +65,8 @@ pub struct PreferencesPage<'a> {
     /// Lays the pages out as `layout` says.
     #[prop]
     layout: PreferencesLayout,
+    /// The key the page's controls are keyed under: its Reset Section is `<key>.reset`.
+    automation_key: Option<Arc<str>>,
 }
 
 /// What a [`PreferencesPage`] reports: its response, the colour the host should pick and the page shown.
@@ -111,13 +113,22 @@ struct PageRun {
 impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
-        PreferencesPage { state, layout: PreferencesLayout::default() }
+        PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None }
+    }
+
+    /// Keys the page's controls under `key`: Reset Section is `<key>.reset`, and in [`PreferencesLayout::Cards`], where
+    /// each card has its own, `<key>.reset.<page id>`.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
     /// the body's real run, so a measuring run of the body applies nothing.
     pub fn show<H: PreferencesModel + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesPageOutput {
-        let PreferencesPage { mut state, layout } = self;
+        let PreferencesPage { mut state, layout, automation_key } = self;
+        let key = automation_key.as_deref();
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let units = env.units();
@@ -138,13 +149,13 @@ impl<'a> PreferencesPage<'a> {
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic => {
                     let snap = snapshot(&*host, &matcher, &work.selected);
-                    show_body(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout }, &mut out);
+                    show_body(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout, key }, &mut out);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
                     snap.shown.map(|page| page.id)
                 }
                 PreferencesLayout::Cards => {
                     let snap = cards_snapshot(&*host, &matcher);
-                    show_cards(ui, &mut *host, &snap, &mut work, &words, &units, &mut out);
+                    show_cards(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout, key }, &mut out);
                     listed = snap.shown.iter().map(|page| page.id.clone()).collect();
                     let shown = snap.shown.iter().find(|page| page.id == work.selected).or(snap.shown.first());
                     shown.map(|page| page.id.clone())
@@ -265,12 +276,13 @@ fn shown_page(matcher: &Matcher, listed: &Listed, page: &PageSpec<'_>) -> ShownP
     }
 }
 
-/// What a paged body draws with: the words, the units and the layout.
+/// What a body draws with: the words, the units, the layout and the key its controls are keyed under.
 #[derive(Clone, Copy)]
 struct Look<'a> {
     words: &'a PreferencesWords,
     units: &'a Units,
     layout: PreferencesLayout,
+    key: Option<&'a str>,
 }
 
 /// The page list's rows: one per listed page, keyed by the page id.
@@ -333,7 +345,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
 
 /// The page's title, groups, footnote and Reset Section.
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
-    let Look { words, units, layout } = *look;
+    let Look { words, units, layout, key } = *look;
     let classic = layout == PreferencesLayout::Classic;
     if !classic {
         Text::new(page.title.clone()).role(TypeRole::Title).show(ui);
@@ -368,7 +380,8 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     if let Some(note) = &page.footnote {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone()) {
+    if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone(), key.map(|key| format!("{key}.reset")))
+    {
         out.reset = Some(page.id.clone());
     }
 }
@@ -380,10 +393,10 @@ fn show_cards<H: PreferencesModel + ?Sized>(
     host: &mut H,
     snap: &CardsSnapshot,
     state: &mut PreferencesState,
-    words: &PreferencesWords,
-    units: &Units,
+    look: &Look<'_>,
     out: &mut BodyOut,
 ) {
+    let words = look.words;
     Row::new().fill_width().show(ui, |ui, _| {
         TextField::search(words.search_label.clone(), Bind::bound(&mut state.search)).placeholder(words.search_placeholder.clone()).show(ui);
         if snap.searching {
@@ -403,7 +416,7 @@ fn show_cards<H: PreferencesModel + ?Sized>(
     Stack::new().fill().scroll(Scroll::vertical()).label(words.cards_label.clone()).show(ui, |ui, _| {
         for page in &snap.shown {
             let top = ui.cursor().min;
-            show_card(ui, host, page, snap.searching, words, units, out);
+            show_card(ui, host, page, snap.searching, look, out);
             if jump && page.id == state.selected {
                 ui.scroll_to_rect(egui::Rect::from_min_size(top, egui::vec2(1.0, 1.0)), Some(egui::Align::TOP));
             }
@@ -420,10 +433,10 @@ fn show_card<H: PreferencesModel + ?Sized>(
     host: &mut H,
     page: &ShownPage,
     searching: bool,
-    words: &PreferencesWords,
-    units: &Units,
+    look: &Look<'_>,
     out: &mut BodyOut,
 ) {
+    let Look { words, units, key, .. } = *look;
     Stack::new().fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).label(page.title.clone()).id_salt(page.id.as_str()).show(ui, |ui, _| {
         Text::new(page.title.clone()).role(TypeRole::Heading).show(ui);
         if page.custom {
@@ -450,7 +463,8 @@ fn show_card<H: PreferencesModel + ?Sized>(
         if let Some(note) = &page.footnote {
             Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         }
-        if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone()) {
+        let reset_key = key.map(|key| format!("{key}.reset.{}", page.id));
+        if !searching && (page.custom || !page.groups.is_empty()) && reset_button(ui, words.reset_section.clone(), reset_key) {
             out.reset = Some(page.id.clone());
         }
     });

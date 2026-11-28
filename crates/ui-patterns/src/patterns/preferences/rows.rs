@@ -300,7 +300,12 @@ fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The Reset Section button of a page. Returns whether it was pressed.
-pub(super) fn reset_button(ui: &mut Ui, label: Label) -> bool {
-    clicked(&Button::new(label).id_salt("reset").show(ui))
+/// The Reset Section button of a page, keyed `key` when the page has one. Returns whether it was pressed.
+pub(super) fn reset_button(ui: &mut Ui, label: Label, key: Option<String>) -> bool {
+    let button = Button::new(label).id_salt("reset");
+    let button = match key {
+        Some(key) => button.automation_key(key),
+        None => button,
+    };
+    clicked(&button.show(ui))
 }

@@ -290,7 +290,7 @@ impl<'a> PreferencesWindow<'a> {
         if let Some(key) = remember {
             dialog = dialog.remember(key);
         }
-        if let Some(key) = automation_key {
+        if let Some(key) = automation_key.clone() {
             dialog = dialog.automation_key(key);
         }
         let shown = dialog
@@ -307,7 +307,12 @@ impl<'a> PreferencesWindow<'a> {
                 let mut guard = session.borrow_mut();
                 let session = &mut *guard;
                 session.begin(cx);
-                let shown = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).show(ui, &mut *session.host);
+                let page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
+                let page = match &automation_key {
+                    Some(key) => page.automation_key(key.clone()),
+                    None => page,
+                };
+                let shown = page.show(ui, &mut *session.host);
                 if let Some(request) = shown.pick_color {
                     pick_color = Some(request);
                 }
