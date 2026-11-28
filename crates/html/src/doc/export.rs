@@ -435,7 +435,19 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                 // the same level and of the same kind, a different id starts a new `<ol>`/`<ul>`.
                 let mut stack: Vec<(bool, u32, bool)> = Vec::new(); // (ordered, list id, li open)
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
-                    let Some(li) = q.list else { break };
+                    let Some(li) = q.list else {
+                        // A list item's further paragraph, in its item (its sublists end first).
+                        let Some(lv) = model::continues_list(blocks, i).map(usize::from) else { break };
+                        while stack.len() > lv + 1 {
+                            close_list(&mut stack, out);
+                        }
+                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.2) {
+                            break;
+                        }
+                        out.push_str(&para_html(q, false));
+                        i += 1;
+                        continue;
+                    };
                     let lv = li.level.min(8) as usize;
                     while stack.len() > lv + 1 {
                         close_list(&mut stack, out);
