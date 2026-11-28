@@ -3,7 +3,7 @@
 //! short view to the picture.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{MostHeight, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::{MostHeight, Scroll, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
