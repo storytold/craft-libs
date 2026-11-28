@@ -252,15 +252,14 @@ pub(super) fn recent_body(
             .show_items(ui, &source, &mut |path, _| {
                 let Some(file) = file_of(path) else { return ListRow::new(Label::Empty) };
                 let row = ListRow::new(Label::from(file.name.clone())).detail(folder_of(&file.path)).tooltip(file.path.display().to_string());
-                let row = match page.recent_detail(file) {
-                    Some(age) => row.trailing(age),
-                    None => row,
-                };
+                let detail = page.recent_detail(file);
                 let (face, name) =
                     (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
+                // The first trailing item is the outermost: an always-shown remove part comes first, so every row's
+                // remove keeps the end column and a row's age or note stands before it.
                 let row = match page.remove {
-                    RecentRemove::Revealed => row.trailing_part_revealed(REMOVE, face, name),
-                    RecentRemove::Always => row.trailing_part(REMOVE, face, name),
+                    RecentRemove::Revealed => with_detail(row, detail).trailing_part_revealed(REMOVE, face, name),
+                    RecentRemove::Always => with_detail(row.trailing_part(REMOVE, face, name), detail),
                 };
                 match page.thumbnails {
                     Some((thumbnails, source)) => {
@@ -300,4 +299,12 @@ pub(super) fn recent_body(
         });
     }
     cx.keep::<Leads>().recent = lead;
+}
+
+/// `row` with its age or note, when it has one, as its next trailing text.
+fn with_detail(row: ListRow<'_>, detail: Option<String>) -> ListRow<'_> {
+    match detail {
+        Some(detail) => row.trailing(detail),
+        None => row,
+    }
 }
