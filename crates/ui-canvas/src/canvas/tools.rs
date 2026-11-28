@@ -29,7 +29,8 @@ const ARTBOARD_MARGIN: Vec2 = Vec2::new(30.0, 30.0);
 /// The room Fit Layers on Screen leaves around the layers' bounds, in points.
 const LAYERS_MARGIN: Vec2 = Vec2::new(20.0, 20.0);
 
-/// The room Fit on Screen leaves around the document on each side, in points.
+/// The room Fit on Screen leaves around the document on each side, in points, for a target no canvas fits; a canvas
+/// fits with the theme's `space.inset.fit`.
 const FIT_MARGIN: f64 = 20.0;
 
 /// Photoshop's default Screen Resolution (Preferences, Units & Rulers), in pixels per inch.
@@ -68,6 +69,9 @@ pub struct ViewTarget {
     pub fit_ceiling: f64,
     /// The policy shared by initial fitting and Fit on Screen.
     pub fit: ViewFit,
+    /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
+    /// canvas.
+    pub(crate) fit_margin: f64,
 }
 
 impl ViewTarget {
@@ -80,7 +84,7 @@ impl ViewTarget {
 
     /// A document of `size` with no artboard and no resolution.
     pub fn new(document: Size) -> Self {
-        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, fit: ViewFit::Editor }
+        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, fit: ViewFit::Editor, fit_margin: FIT_MARGIN }
     }
 
     /// The artboard Fit Artboard on Screen shows.
@@ -225,7 +229,7 @@ impl ViewCommands {
             }
             ViewCommands::FitOnScreen => {
                 let (ceiling, margin) = match target.fit {
-                    ViewFit::Editor => (target.fit_ceiling, FIT_MARGIN),
+                    ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
                     ViewFit::EdgeToEdge => (scheme.max_device(), 0.0),
                 };
                 zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme);

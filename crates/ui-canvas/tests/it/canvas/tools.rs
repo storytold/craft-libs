@@ -249,6 +249,35 @@ fn edge_to_edge_fitting_fills_within_the_scoped_zoom_room_and_preserves_editor_f
     }
 }
 
+/// A canvas fits its document with the theme's `space.inset.fit` at each side, so an app whose editor kept a wider
+/// margin (DeckCraft's slide) sets it in its sizes rather than every app taking it.
+#[trial]
+fn a_canvas_fits_its_document_inside_the_themes_fit_inset() {
+    let document = Size::new(1600.0, 900.0);
+    let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let fitted = |inset: Option<f32>| {
+        let mut sizes = craft_theme::AppSizes::default();
+        if let Some(inset) = inset {
+            sizes.all.insert("space.inset.fit".to_owned(), craft_theme::SizeValue::Number(inset));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(sizes);
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let output = Canvas::new("Document").document(ViewTarget::new(document)).view(given).show_at(ui, room, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.root(root).room(room.size()).settle();
+        view.get().extent(Rect::from_origin_size(Point::ZERO, document))
+    };
+    let standard = fitted(None);
+    let wide = fitted(Some(60.0));
+    assert!(wide.x < standard.x - 1.0, "a wider fit inset fits the document smaller: {standard:?} then {wide:?}");
+    assert!(wide.x <= room.width() - 2.0 * 60.0 + 0.5, "the document leaves the inset at each side: {wide:?} in {room:?}");
+}
+
 #[trial]
 fn zoom_drag_keeps_the_press_point_and_fits_the_rectangle() {
     // Device zoom is the view's zoom times the pixels per point, so each case runs at 1 and at 2. Overscroll is on, so
