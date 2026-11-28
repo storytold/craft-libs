@@ -450,3 +450,42 @@ fn a_property_rows_key_names_its_keyed_value_widget() {
     assert!(reset.rect.is_positive(), "the row's controls still compose from the key");
     let _ = one(&fixture, "fx.effect.motion");
 }
+
+/// A keyed property row's keys sit under the row, each keyed by the tail its host names (`<row>.keyframe.<tail>`),
+/// inside the lane keyed `<row>.lane`, left to right in time order; a key without a tail is keyed by its id.
+#[trial]
+fn a_keyed_rows_keys_are_keyed_under_the_row_by_their_hosts_tail() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let keys = [
+            KeyframeMark::new(KeyframeId::new(7), seconds(4.0), KeyframeInterpolation::Linear).key("96000"),
+            KeyframeMark::new(KeyframeId::new(8), seconds(1.0), KeyframeInterpolation::Linear).key("24000"),
+            KeyframeMark::new(KeyframeId::new(9), seconds(6.0), KeyframeInterpolation::Linear),
+        ];
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(2), RowKind::property(Some(true), None, None, true), "Scale".to_owned())
+                .keys(&keys)
+                .automation_key("fx.motion.scale"),
+        ];
+        let selection = Selection::default();
+        let _ = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .show(ui, |_, _, _| {});
+    });
+    fixture.room(ROOM).settle();
+    let one = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+    };
+    let lane = one(&fixture, "fx.motion.scale.lane");
+    let early = one(&fixture, "fx.motion.scale.keyframe.24000");
+    let late = one(&fixture, "fx.motion.scale.keyframe.96000");
+    let untailed = one(&fixture, "fx.motion.scale.keyframe.9");
+    for key in [&early, &late, &untailed] {
+        assert!(lane.rect.intersects(key.rect), "a key sits on its lane: {:?} on {:?}", key.rect, lane.rect);
+    }
+    assert!(early.rect.center().x < late.rect.center().x && late.rect.center().x < untailed.rect.center().x, "keys in time order");
+    assert!(fixture.tree().find_key("fx.motion.scale.lane.keyframe.96000").is_empty(), "no key composes from the lane's own key");
+}

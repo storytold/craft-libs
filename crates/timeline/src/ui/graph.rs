@@ -25,7 +25,7 @@ use std::ops::Deref;
 
 use super::DragEvent;
 use super::clips::context_menu;
-use super::keyframes::{KeyframeId, KeyframeInterpolation};
+use super::keyframes::{KeyframeId, KeyframeInterpolation, held_menu};
 use super::ruler::{ruler_ladder, ruler_ticks};
 use super::view::{TimeAxis, time_axis};
 use crate::time::Tick;
@@ -1147,7 +1147,8 @@ impl Component for GraphEditor<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> GraphEditorOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> GraphEditorOutput {
+        let context_held = held_menu(&mut cx, self.context);
         GraphEditorOutput {
             range: cx.edit_response(),
             selection: self.picked,
@@ -1155,6 +1156,7 @@ impl Component for GraphEditor<'_> {
             handle_moved: self.handle,
             actions: self.actions,
             context: self.context,
+            context_held,
         }
     }
 }
@@ -1249,6 +1251,9 @@ pub struct GraphEditorOutput {
     pub actions: Vec<GraphAction>,
     /// A secondary click on a key, in both layouts.
     pub context: Option<KeyframeId>,
+    /// The key whose menu is open: [`context`](Self::context) in the pass it asks, then every pass while a menu hung
+    /// from the editor's response (`Menu::context`) stays open; `None` once it closes.
+    pub context_held: Option<KeyframeId>,
 }
 
 impl Deref for GraphEditorOutput {

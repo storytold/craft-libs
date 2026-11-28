@@ -119,7 +119,8 @@ impl<'a> RowKind<'a> {
 }
 
 /// One row, with the parts keyed `<key>.twirl`, `.gate`, `.graphs`, `.stopwatch`, `.name`, `.prevKeyframe`,
-/// `.addKeyframe`, `.nextKeyframe`, `.reset`, `.separator` and `.keyframe.<ticks>`. A property row's key itself names
+/// `.addKeyframe`, `.nextKeyframe`, `.reset`, `.separator`, `.lane` and `.keyframe.<tail>` (each key's tail, which
+/// [`KeyframeMark::key`] names). A property row's key itself names
 /// the value widget the host shows in its value cell, keyed with the row's key: the row's own node gives the key away.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -328,11 +329,10 @@ impl<'a> PropertyRows<'a> {
                     Stack::new().show_at(ui, rect, |ui, _| cell(ui, row.key, part));
                 }
                 if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
-                    // PLAN: the lane's key parts (`.keyframe.<ticks>`) compose from the lane's own automation key, which
-                    // effects-w1's lane owns; the lane is keyed `<row key>.lane` so it does not share the row's node key.
+                    // The lane is `<row key>.lane`; its keys sit under the row, `<row key>.keyframe.<tail>`.
                     let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection).group(&group).enabled(row.enabled);
                     let lane_view = match &row.automation_key {
-                        Some(key) => lane_view.automation_key(format!("{key}.lane")),
+                        Some(key) => lane_view.automation_key(format!("{key}.lane")).parts_key(Arc::clone(key)),
                         None => lane_view,
                     };
                     let out = lane_view.show_at(ui, lane);

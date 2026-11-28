@@ -9,9 +9,10 @@ use craft_timeline::ui::{
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView, format_time};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Modifiers, Rect, vec2};
+use egui::{Key, Modifiers, Rect, vec2};
 
 fn secs(value: f64) -> Tick {
     Tick::from_seconds_f64(value)
@@ -25,6 +26,8 @@ struct Seen {
     keys: Vec<GraphKeyMove>,
     handles: Vec<HandleMove>,
     contexts: Vec<KeyframeId>,
+    /// Each output's key whose menu is open; the key's menu hangs from the editor while it is reported.
+    held: Vec<Option<KeyframeId>>,
     range_events: usize,
 }
 
@@ -70,6 +73,12 @@ fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>
             }
             if let Some(key) = out.context {
                 seen.contexts.push(key);
+            }
+            seen.held.push(out.context_held);
+            if out.context_held.is_some() {
+                Menu::context("Keyframe", &out.range.response).show(ui, |ui, _| {
+                    MenuItem::new("Delete").show(ui);
+                });
             }
         }
     });
@@ -123,6 +132,31 @@ fn an_inline_key_drag_keeps_its_time_and_a_handle_drag_keeps_its_value() {
         fixture.frame(vec![secondary(pos, true)]);
         fixture.frame(vec![secondary(pos, false)]);
         assert_eq!(seen.borrow().contexts.as_slice(), &[KeyframeId::new(1)]);
+    }
+}
+
+/// A secondary click on a key reports it as held in every later pass while the menu hung from the editor stays open,
+/// input or none, in both layouts; once Escape closes the menu no key is held.
+#[trial]
+fn a_keys_menu_is_held_each_pass_until_it_closes() {
+    for layout in [GraphLayout::Full, GraphLayout::Inline] {
+        let (mut fixture, _, seen) = graph(layout);
+        let pos = target(&fixture, "").center();
+        fixture.frame(vec![moved(pos)]);
+        fixture.frame(vec![secondary(pos, true)]);
+        fixture.frame(vec![secondary(pos, false)]);
+        assert!(fixture.by_label("Delete").is_some(), "{layout:?}: the key's menu opened");
+        seen.borrow_mut().held.clear();
+        fixture.frame(Vec::new());
+        fixture.frame(vec![moved(pos + vec2(5.0, 0.0))]);
+        let held = std::mem::take(&mut seen.borrow_mut().held);
+        assert!(!held.is_empty() && held.iter().all(|key| *key == Some(KeyframeId::new(1))), "{layout:?}: each pass names the key: {held:?}");
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.frame(Vec::new());
+        assert!(fixture.by_label("Delete").is_none(), "{layout:?}: Escape closed the menu");
+        seen.borrow_mut().held.clear();
+        fixture.frame(Vec::new());
+        assert!(seen.borrow().held.iter().all(Option::is_none), "{layout:?}: a closed menu holds no key");
     }
 }
 

@@ -66,7 +66,7 @@ pub enum KeyframeInterpolation {
 }
 
 /// A keyframe on a lane.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KeyframeMark {
     /// The keyframe's identity.
@@ -75,12 +75,22 @@ pub struct KeyframeMark {
     pub time: Tick,
     /// How the segment after the keyframe interpolates.
     pub interpolation: KeyframeInterpolation,
+    /// The tail of the key's automation key after `keyframe.`, which the host names (FilmCraft: the key's media
+    /// ticks); without one, the key's id.
+    pub key: Option<Arc<str>>,
 }
 
 impl KeyframeMark {
     /// A keyframe `id` at `time` that interpolates as `interpolation`.
     pub const fn new(id: KeyframeId, time: Tick, interpolation: KeyframeInterpolation) -> Self {
-        KeyframeMark { id, time, interpolation }
+        KeyframeMark { id, time, interpolation, key: None }
+    }
+
+    /// Keys the key's part `<lane parts key>.keyframe.<tail>`.
+    #[must_use]
+    pub fn key(mut self, tail: impl Into<Arc<str>>) -> Self {
+        self.key = Some(tail.into());
+        self
     }
 }
 
@@ -191,6 +201,10 @@ pub struct KeyframeLane<'a> {
     /// The group whose selected keys move and snap together.
     #[prop]
     group: Option<&'a KeyGroup<'a>>,
+    /// The key the keys' parts compose from, when it is not the lane's own: a property row's keys are
+    /// `<row key>.keyframe.<tail>` beside the lane's `<row key>.lane`.
+    #[prop(into)]
+    parts_key: Option<Arc<str>>,
     report: Report,
 }
 
@@ -216,7 +230,7 @@ struct Report {
 impl<'a> KeyframeLane<'a> {
     /// A lane named `label` for `keys`, with the app's key `selection`.
     pub fn new(label: impl Into<Label>, keys: &'a [KeyframeMark], selection: &'a Selection<KeyframeId>) -> Self {
-        KeyframeLane { common: Common::new(), keys, selection, group: None, report: Report::default() }.label(label).ltr_axis()
+        KeyframeLane { common: Common::new(), keys, selection, group: None, parts_key: None, report: Report::default() }.label(label).ltr_axis()
     }
 
     fn sorted(&self) -> Vec<&'a KeyframeMark> {
@@ -253,8 +267,8 @@ impl<'a> KeyframeLane<'a> {
         (delta, snapped_at)
     }
 
-    fn glyph_rect(&self, key: &KeyframeMark, axis: &TimeAxis, lane: Rect, glyph: f32) -> Rect {
-        Rect::from_center_size(pos2(axis.x_of(key.time, lane.left()), lane.center().y), vec2(glyph, glyph))
+    fn glyph_rect(time: Tick, axis: &TimeAxis, lane: Rect, glyph: f32) -> Rect {
+        Rect::from_center_size(pos2(axis.x_of(time, lane.left()), lane.center().y), vec2(glyph, glyph))
     }
 }
 
@@ -298,7 +312,7 @@ impl Component for KeyframeLane<'_> {
         let glyph = cx.style.glyph;
         let keys = self.sorted();
         for key in keys {
-            let at = self.glyph_rect(key, &axis, rect, glyph);
+            let at = Self::glyph_rect(key.time, &axis, rect, glyph);
             if !rect.expand(glyph / 2.0).intersects(at) {
                 continue;
             }
@@ -428,9 +442,7 @@ impl Component for KeyframeLane<'_> {
             } else {
                 Tick::ZERO
             };
-            let mut displayed = **key;
-            displayed.time += delta;
-            let rect = self.glyph_rect(&displayed, &axis, lane, glyph);
+            let rect = Self::glyph_rect(key.time + delta, &axis, lane, glyph);
             if lane.expand(glyph / 2.0).intersects(rect) {
                 out.places.push((key.id, rect));
             }
@@ -459,9 +471,7 @@ impl Component for KeyframeLane<'_> {
             } else {
                 Tick::ZERO
             };
-            let mut displayed = *key;
-            displayed.time += delta;
-            let at = self.glyph_rect(&displayed, &axis, lane, style.glyph);
+            let at = Self::glyph_rect(key.time + delta, &axis, lane, style.glyph);
             if !lane.expand(style.glyph / 2.0).intersects(at) {
                 continue;
             }
@@ -482,21 +492,17 @@ impl Component for KeyframeLane<'_> {
             let node = access.node(KEY.at(key.id.get()), Role::LIST_BOX_OPTION);
             node.name = Name::Text(format_time(key.time, &axis.format));
             node.position = Some(SetPosition::new(at).of(sorted.len()));
+            let tail = key.key.as_deref().map_or_else(|| format!("keyframe.{}", key.id.get()), |tail| format!("keyframe.{tail}"));
+            match &self.parts_key {
+                Some(owner) => node.full_key(craft_ui::runtime::access::part_key(owner, &tail)),
+                None => node.automation_key(&tail),
+            };
         }
     }
 
     fn finish(mut self, mut cx: Cx<'_, Self>) -> KeyframeLaneOutput {
         let context = self.report.context;
-        // The key whose menu is open: this pass's request, else the last one while a menu hung from the lane's response
-        // stays open. The menu a request asks for opens after the lane shows, so the request's own pass counts as open.
-        let open = craft_ui::contract::overlay::opened_from(&cx.response.ctx, cx.response.id);
-        let menu = &mut cx.memory::<MenuKey>().0;
-        if context.is_some() {
-            *menu = context;
-        } else if !open {
-            *menu = None;
-        }
-        let context_held = *menu;
+        let context_held = held_menu(&mut cx, context);
         let Report { delta, select, double_clicked, delete, clicked, marquee, marquee_ended, snapped_at, places, .. } =
             std::mem::take(&mut self.report);
         KeyframeLaneOutput {
@@ -514,6 +520,20 @@ impl Component for KeyframeLane<'_> {
             places,
         }
     }
+}
+
+/// The key whose menu is open: this pass's request `context`, else the last one while a menu hung from the component's
+/// response stays open. The menu a request asks for opens after the component shows, so the request's own pass counts
+/// as open.
+pub(super) fn held_menu<C: Component>(cx: &mut Cx<'_, C>, context: Option<KeyframeId>) -> Option<KeyframeId> {
+    let open = craft_ui::contract::overlay::opened_from(&cx.response.ctx, cx.response.id);
+    let menu = &mut cx.memory::<MenuKey>().0;
+    if context.is_some() {
+        *menu = context;
+    } else if !open {
+        *menu = None;
+    }
+    *menu
 }
 
 /// The selection change `base` makes against `current`: the selection a cancelled marquee restores.
