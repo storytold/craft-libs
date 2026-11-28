@@ -1,8 +1,13 @@
 //! `Segmented`: one of a few options as a strip of segments. A leaf with a part per segment; each segment wears a
 //! face that is flat and muted, with a hover fill, and takes the selection fill and edge while it is picked. The row is one Tab stop over its segments: arrows, Home and End move focus between them, Space,
+<<<<<<< HEAD
 //! Enter or a click picks the focused one.
 //! With `SegmentedLayout::Wrap` the segments flow onto further lines in a room narrower than one row; they stay one Tab
 //! stop, in reading order.
+=======
+//! Enter or a click picks the focused one. In a column narrower than the strip, the segments that do not fit move to
+//! the next line; in a row or bar the strip keeps one line.
+>>>>>>> 481e96b831
 
 use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
@@ -12,10 +17,14 @@ use crate::contract::{
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
-use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Roving, Sense, Value};
+use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States};
+<<<<<<< HEAD
 use egui::{Pos2, Rect, Vec2};
 use std::ops::Range;
+=======
+use egui::{Rect, Vec2, pos2, vec2};
+>>>>>>> 481e96b831
 
 const SEGMENT: PartKey = PartKey::new("segment");
 
@@ -83,6 +92,76 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     fn widths(&self, cx: &MeasureCx<'_, Self>) -> Vec<f32> {
         self.entries.iter().map(|entry| cx.face(Self::face(entry)).x).collect()
     }
+
+    /// The segments measured and flowed into lines `room` wide. At the least proposal the room is the widest segment,
+    /// so each segment keeps its whole face. In a row or bar the strip keeps one line, so its least is the whole line
+    /// and the row's shrink step never wraps it.
+    fn arrange(&self, cx: &MeasureCx<'_, Self>, room: f32) -> Placement {
+        let wants = self.widths(cx);
+        let room = if cx.in_row() {
+            f32::INFINITY
+        } else if cx.proposal == Proposal::Min {
+            wants.iter().copied().fold(0.0, f32::max).min(room)
+        } else {
+            room
+        };
+        place(&wants, room, cx.style.gap)
+    }
+}
+
+/// Where the segments sit: each segment's line and its start offset in the line, in reading order.
+struct Placement {
+    /// The width each segment wants: its face's measure.
+    wants: Vec<f32>,
+    /// Each segment's width, cut to the line.
+    widths: Vec<f32>,
+    cells: Vec<(usize, f32)>,
+    lines: usize,
+    /// The extent of the longest line.
+    extent: f32,
+}
+
+/// Flows segments `wants` wide into lines `room` wide, `gap` apart: a segment that does not fit what is left of a
+/// line starts the next, and a segment wider than a line is cut to the line. With widths 36, 36 and 36 in a room of
+/// 90 and a gap of 8 the first two share line 0 (at 0 and 44, ending at 80) and the third starts line 1 at 0.
+fn place(wants: &[f32], room: f32, gap: f32) -> Placement {
+    let mut cells = Vec::with_capacity(wants.len());
+    let mut widths = Vec::with_capacity(wants.len());
+    let (mut line, mut at, mut extent) = (0, 0.0_f32, 0.0_f32);
+    for &want in wants {
+        let width = want.min(room);
+        if at > 0.0 && at + width > room {
+            line += 1;
+            at = 0.0;
+        }
+        cells.push((line, at));
+        widths.push(width);
+        extent = extent.max(at + width);
+        at += width + gap;
+    }
+    let lines = if wants.is_empty() { 0 } else { line + 1 };
+    Placement { wants: wants.to_vec(), widths, cells, lines, extent }
+}
+
+impl Placement {
+    /// The strip's size: its longest line, and its lines `height` tall and `gap` apart.
+    fn size(&self, height: f32, gap: f32) -> Vec2 {
+        let lines = self.lines.max(1) as f32;
+        Vec2::new(self.extent, lines * height + (lines - 1.0) * gap)
+    }
+
+    /// The rect of segment `at` in `rect`, its lines sharing the height `rect` leaves after the gaps between them, and
+    /// each line's start edge the reading start. A segment that reaches past `rect` is cut at its edges.
+    fn rect(&self, at: usize, rect: Rect, gap: f32, rtl: bool) -> Rect {
+        let (line, start) = self.cells[at];
+        let lines = self.lines.max(1) as f32;
+        let height = ((rect.height() - (lines - 1.0) * gap) / lines).max(0.0);
+        let top = rect.min.y + line as f32 * (height + gap);
+        let line = Rect::from_min_size(pos2(rect.min.x, top), vec2(rect.width(), height));
+        let cell = Flow::new(line, rtl).span(start, self.widths[at]);
+        let clamp = |x: f32| x.clamp(line.min.x, line.max.x);
+        Rect::from_x_y_ranges(clamp(cell.min.x)..=clamp(cell.max.x), cell.y_range())
+    }
 }
 
 impl<T: Value + 'static> Component for Segmented<'_, T> {
@@ -101,7 +180,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         }
     }
 
+    /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+<<<<<<< HEAD
         let widths = self.widths(cx);
         let (gap, height) = (cx.style.gap, cx.style.height);
         // A wrapping row's height follows the width it is offered; `parts` splits the rect it is given by the same rule.
@@ -114,13 +195,19 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         let widest = lines.iter().map(width_of).fold(0.0, f32::max);
         let count = lines.len().max(1) as f32;
         Vec2::new(widest, count * height + (count - 1.0) * gap)
+=======
+        self.arrange(cx, cx.column_room().unwrap_or(f32::INFINITY)).size(cx.style.height, cx.style.gap)
+>>>>>>> 481e96b831
     }
 
     fn sense(&self) -> Sense {
         Sense::HOVER
     }
 
+    /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
+    /// that line. A segment with an icon, or one cut to its line, shows its label as its tooltip.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+<<<<<<< HEAD
         let widths = self.widths(cx);
         let (gap, height) = (cx.style.gap, cx.style.height);
         let current = self.position_of(cx.value());
@@ -146,6 +233,24 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
                 if current == Some(at) {
                     part.flags(Flags::CHECKED).selected();
                 }
+=======
+        let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
+        let one_line = rect.height() < 2.0 * cx.style.height + gap - 0.5;
+        let placement = if one_line { place(&self.widths(cx), f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
+        let current = self.position_of(cx.value());
+        for (at, entry) in self.entries.iter().enumerate() {
+            let cell = placement.rect(at, rect, gap, rtl);
+            let mut part = cx.part(Self::part(at), cell);
+            if entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5 {
+                part = part.tooltip(entry.label().clone());
+            }
+            if !entry.is_enabled() {
+                continue;
+            }
+            let part = part.sense(Sense::CLICK | Sense::FOCUS).focusable();
+            if current == Some(at) {
+                part.flags(Flags::CHECKED).selected();
+>>>>>>> 481e96b831
             }
         }
         // Parts are keyed by entry index, so the flat roving order is reading order across lines.
