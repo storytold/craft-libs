@@ -1181,6 +1181,31 @@ fn a_row_whose_text_does_not_parse_holds_ok() {
     assert_eq!(answered.borrow().as_ref().and_then(|fields| fields.int("size")), Some(42), "OK answers the typed value");
 }
 
+// With `enter_confirms` off, Enter in a number row applies the typed value and the dialog stays open: only OK answers.
+#[trial]
+fn enter_in_a_number_row_of_a_form_without_enter_confirms_applies_the_value_and_keeps_the_dialog() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let answered = Rc::new(Cell::new(false));
+    let (held, done) = (Rc::clone(&fields), Rc::clone(&answered));
+    let row = Param::new("size", "Size", ParamKind::int(Some(1), Some(100), 10));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut fields = held.borrow_mut();
+        let dialog = ParamDialog::new("row", "Row", vec![row.clone()]).values(Bind::bound(&mut *fields)).enter_confirms(false);
+        if dialog.show(ui).result.is_some() {
+            done.set(true);
+        }
+    });
+    fixture.settle();
+    let opened = fields.borrow().int("size");
+    let field = fixture.by_label("Size").expect("the size row has a field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("42");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!answered.get(), "Enter answers nothing");
+    assert!(fixture.by_label("OK").is_some(), "the dialog stays open");
+    assert_ne!(fields.borrow().int("size"), opened, "Enter applied the typed value");
+}
+
 // Shift+Enter in a row's field confirms the dialog with the typed value.
 #[trial]
 fn shift_enter_in_a_row_answers_ok() {
