@@ -1,7 +1,7 @@
 //! Painting a row's trailing items, toggles, thumbnails, text and cells.
 
 use super::placement::{Placed, StatusMeasure, action_link};
-use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
+use super::show::{LINK, STATUS_ACTION, TEXT_CELL};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
@@ -82,7 +82,7 @@ impl ListRow<'_> {
         let icon = cx.style.sizes.mark;
         for (at, cell) in &placed.toggles {
             let toggle = &self.toggles[*at];
-            let part = TOGGLE.at(*at as u64);
+            let part = crate::contract::toggle_cell_part(&toggle.column);
             if let Some(fill) = toggle.fill {
                 ui.draw().data_fill(&PaintShape::Rect(*cell, CornerRadius::ZERO), fill);
             }

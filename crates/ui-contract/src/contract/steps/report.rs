@@ -303,7 +303,7 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
         focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled
             && node.enabled
-            && declared.is_some_and(|(decl, extras)| decl.sense.contains(Sense::CLICK) && !extras.no_access_click),
+            && declared.is_some_and(|(decl, extras)| (decl.sense.contains(Sense::CLICK) && !extras.no_access_click) || extras.toggle_cell),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {
             name: &face.name,

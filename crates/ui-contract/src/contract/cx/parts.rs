@@ -91,6 +91,8 @@ pub(crate) struct PartExtras {
     pub after_header: bool,
     /// The part reports an access node of this role and name though no face is painted for it.
     pub node: Option<(crate::runtime::access::Role, String)>,
+    /// The part shows a collection's toggle cell (`PartsCx::toggle_cell`): its node declares AccessKit `Click`.
+    pub toggle_cell: bool,
 }
 
 impl PartBuilder<'_> {
@@ -396,6 +398,15 @@ impl<C: Component> PartsCx<'_, C> {
         let (decl, declared) = self.decls.push(decl);
         let window = (!self.measure.ui.is_sizing_pass()).then(|| (self.measure.ui.ctx(), self.measure.id));
         PartBuilder { decl, declared, window }
+    }
+
+    /// Declares the part that shows this item's cell of the collection's toggle column `column`, at
+    /// `toggle_cell_part(column)`. The collection takes the pointer's presses on the cell itself, so the part senses
+    /// none; its node declares AccessKit `Click`, and the collection flips the cell on that click as on a press.
+    pub fn toggle_cell(&mut self, column: &craft_behavior::ColumnKey, shape: impl Into<HitShape>) -> PartBuilder<'_> {
+        let builder = self.part(crate::contract::toggle_cell_part(column), shape);
+        builder.declared.toggle_cell = true;
+        builder
     }
 
     /// Declares `rect`, the slot where the component shows its inside label (`EnvView::inside_label`), as the label's
