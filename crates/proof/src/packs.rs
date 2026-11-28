@@ -573,6 +573,8 @@ fn hyphenation_locales(lang: ProofLang) -> Vec<String> {
         ProofLang::Ru => &["ru"],
         ProofLang::Cs => &["cs"],
         ProofLang::Id => &["id"],
+        ProofLang::Gu => &["gu-in", "gu"],
+        ProofLang::Hi => &["hi-in", "hi"],
         ProofLang::Es => &["es-es", "es"],
         ProofLang::EsMx => &["es-mx", "es-419", "es"],
         ProofLang::Es419 => &["es-419", "es"],
@@ -681,11 +683,12 @@ fn remember_patterns(s: &mut State, lang: ProofLang, found: Option<Arc<Patterns>
     s.hyphenation_bytes = s.hyphenation_bytes.saturating_add(bytes);
 }
 
-/// A pack's `hyphenation.pat` (UTF-8 TeX or plain Liang patterns, at most the dictionary cap).
+/// Read installed UTF-8 patterns in the format selected by the pack filename.
 fn load_patterns(path: &Path) -> Result<Patterns, String> {
     let bytes = read_capped(path, crate::hunspell::MAX_FILE)?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
-    let p = Patterns::parse_checked(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let read = if path.file_name().is_some_and(|name| name == NONSTANDARD) { Patterns::from_huhyphn(&text) } else { Patterns::parse_checked(&text) };
+    let p = read.map_err(|e| format!("{}: {e}", path.display()))?;
     if p.is_empty() {
         return Err(format!("{}: no patterns", path.display()));
     }
@@ -722,18 +725,20 @@ mod tests {
             assert!(errors[0].1.starts_with("hyphenation.nonstandard:"));
         }
     }
-    /// Installed NEXTLEVEL files without replacements report the error and retain their standard fallback.
+    /// Rejected installed two-level files retain the standard fallback, with or without a header.
     #[test]
     fn installed_two_level_patterns_keep_standard_fallback() {
         let dir = std::env::temp_dir().join(format!("craft-proof-nextlevel-fallback-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(NONSTANDARD), "UTF-8\na1b\nNEXTLEVEL\nc1d\n").unwrap();
         std::fs::write(dir.join(HYPHENATION), "ba1na").unwrap();
-        let mut errors = Vec::new();
-        let patterns = patterns_from_directory(&dir, &mut errors).unwrap();
-        assert_eq!(patterns.points(&"banana".chars().collect::<Vec<_>>()).unwrap(), vec![2]);
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].1.contains("NEXTLEVEL"), "{:?}", errors);
+        for input in ["UTF-8\na1b\nNEXTLEVEL\nc1d\n", "a1b\nNEXTLEVEL\nc1d\n"] {
+            std::fs::write(dir.join(NONSTANDARD), input).unwrap();
+            let mut errors = Vec::new();
+            let patterns = patterns_from_directory(&dir, &mut errors).unwrap();
+            assert_eq!(patterns.points(&"banana".chars().collect::<Vec<_>>()), Some(vec![2]), "{input}");
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].1.contains(NONSTANDARD) && errors[0].1.contains("NEXTLEVEL"), "{errors:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// Regression: embedded fallback skips locales without the requested resource.

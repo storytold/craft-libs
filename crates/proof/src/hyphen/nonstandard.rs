@@ -25,7 +25,7 @@ fn opportunities_in(word: &str, lim: &Limits, lang: ProofLang, all_caps: bool) -
 /// Collect bounded replacement opportunities while preserving source offsets and limits.
 fn opportunities_with(word: &str, lim: &Limits, lang: ProofLang, patterns: &super::Patterns, all_caps: bool) -> Vec<Opportunity> {
     let mut out = Vec::new();
-    for (offset, text) in word_runs(word) {
+    for (offset, text) in word_runs(word, lang) {
         if text.len() > MAX_HYPHENATION_RUN_BYTES {
             continue;
         }
