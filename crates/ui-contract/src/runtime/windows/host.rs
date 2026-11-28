@@ -277,10 +277,11 @@ impl WindowHost {
         true
     }
 
-    /// Withdraws the injected input of `viewport` (the document changed) at its next input hook: a step whose pass
-    /// has not run and the queue behind it; what is dropped counts as withdrawn
+    /// Withdraws the stale injected input of `viewport` (the document or layout changed) at its next input hook: the
+    /// requests aimed at a screen point and the node actions whose node is gone. Keys, text and input-method steps go to
+    /// the focus current when they run, and the other node actions to their nodes. What is dropped counts as withdrawn
     /// ([`take_injected_withdrawn`](Self::take_injected_withdrawn)). Called from the raw input hook, so every
-    /// request queued before the framework's input hook is dropped with the rest.
+    /// request queued before the framework's input hook is judged with the rest.
     pub fn withdraw_injected(&self, viewport: ViewportId) {
         injected::withdraw(&self.ctx, viewport);
     }
@@ -312,6 +313,12 @@ impl WindowHost {
     /// Whether an injected step was withdrawn since the last call.
     pub fn take_injected_withdrawn(&self) -> bool {
         injected::take_withdrawn(&self.ctx)
+    }
+
+    /// How a failure names the node of a node action ([`inject_access`](Self::inject_access)) withdrawn since the
+    /// last call because its node is gone: its number and its name.
+    pub fn take_injected_gone(&self) -> Option<String> {
+        injected::take_gone(&self.ctx)
     }
 
     /// Asks for one pass of `viewport` after `seconds`; a negative time means now, a non-finite one asks for

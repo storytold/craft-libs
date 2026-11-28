@@ -1232,31 +1232,36 @@ fn a_window_focus_loss_releases_injected_held_keys() {
 }
 
 /// A withdrawal after a step whose pass ran keeps the rest of that step's request (a key press's own release, when the
-/// press opened a dialog that changed the document) and drops the requests queued behind it.
+/// press opened a dialog that changed the document), drops the click at a point queued behind it, whose point now
+/// means another place, and keeps the key queued behind that, which goes to the focus current when it runs.
 #[trial]
-fn a_withdrawal_keeps_the_rest_of_the_request_whose_step_ran() {
+fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
-    let (a_down, b_pressed) = (Cell::new(false), Cell::new(false));
+    let (a_down, b_pressed, clicked) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
             ui.ctx().input(|input| {
                 a_down.set(input.key_down(egui::Key::A));
                 b_pressed.set(b_pressed.get() || input.key_pressed(egui::Key::B));
+                clicked.set(clicked.get() || input.pointer.primary_pressed());
             });
         });
     };
     frame();
     host.inject_key(ViewportId::ROOT, Key::A, Mods::NONE, false);
+    host.inject_click(ViewportId::ROOT, Pos2::new(40.0, 40.0), PointerButton::Primary, 1, Mods::NONE, false);
     host.inject_key(ViewportId::ROOT, Key::B, Mods::NONE, false);
     frame();
     assert!(a_down.get(), "the press of A ran");
     host.withdraw_injected(ViewportId::ROOT);
-    for _ in 0..6 {
+    for _ in 0..8 {
         frame();
     }
     assert!(!a_down.get(), "A's own release still came");
-    assert!(!b_pressed.get(), "the request behind it was dropped");
+    assert!(!clicked.get(), "the click at a point behind it was dropped");
+    assert!(b_pressed.get(), "the key behind the click still ran");
+    assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
 }
 
