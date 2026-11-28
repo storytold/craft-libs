@@ -13,7 +13,7 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates, normalize_columns, slot_at,
 };
 use super::tile::AroundPicture;
-use super::{CaptionPlace, CardText, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
+use super::{CaptionPlace, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
@@ -336,6 +336,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Framed cards use the theme's regular padding around their picture and caption.
     #[prop(flag)]
     regular_card_padding: bool,
+    /// How the edge of every picture shows when the tiles are not cards: open, or framed as slides or pages.
+    #[prop]
+    picture_edge: PictureEdge,
     /// The headers over runs of tiles, in display order.
     #[prop]
     groups: &'a [TileGroup<K>],
@@ -487,6 +490,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             card: false,
             card_text: CardText::File,
             regular_card_padding: false,
+            picture_edge: PictureEdge::Open,
             groups: &[],
             collapsible: false,
             tail: &[],
@@ -1224,12 +1228,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.content_cells
     }
 
-    /// The caption place, the detail line, the card look, the actions' place and whether checks show, which `dress`
+    /// The caption place, the detail line, the card look, the picture edge, the actions' place and whether checks show, which `dress`
     /// gives every tile.
     fn dress_inputs(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (self.caption, self.detail_line, self.card, self.card_text, self.regular_card_padding, self.action_place, self.checks).hash(&mut hasher);
+        (self.caption, self.detail_line, self.card, self.card_text, self.regular_card_padding, self.picture_edge, self.action_place, self.checks)
+            .hash(&mut hasher);
         hasher.finish()
     }
 
@@ -1260,11 +1265,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         layout
     }
 
-    /// Every tile gets the grid's caption place, detail line and actions' place, the card look, and its row's rename
-    /// state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
+    /// Every tile gets the grid's caption place, detail line, picture edge and actions' place, the card look, and its
+    /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
-        let tile =
-            tile.caption(self.caption).detail_line(self.detail_line).action_place(self.action_place).renaming(row.renaming).selected(row.selected);
+        let tile = tile
+            .caption(self.caption)
+            .detail_line(self.detail_line)
+            .picture_edge(self.picture_edge)
+            .action_place(self.action_place)
+            .renaming(row.renaming)
+            .selected(row.selected);
         let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
         if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding) } else { tile }
     }

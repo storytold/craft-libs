@@ -63,6 +63,18 @@ pub enum TileActionPlace {
     Band,
 }
 
+/// How the edge of a picture shows round a tile that is not a card.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureEdge {
+    /// No edge at rest: a thin muted ring under the pointer and a square accent ring while selected or current.
+    #[default]
+    Open,
+    /// Every picture framed, as a slide or a page lying on the pane: a thin frame line at rest, a thin muted ring under
+    /// the pointer, and an accent ring with rounded corners while selected or current.
+    Framed,
+}
+
 /// How a text glyph sizes its cell.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -136,6 +148,8 @@ struct Sizes {
     tight: f32,
     bar: f32,
     glyph: f32,
+    /// A mark under a start caption: a glyph that reads below the caption's cap height.
+    mark: f32,
     band: f32,
     dot: f32,
     range_bar: f32,
@@ -212,6 +226,7 @@ impl Sizes {
             tight: tokens.space.gap.tight,
             bar: control.height,
             glyph: control.icon,
+            mark: tokens.size.icon.glyph_sm,
             band: tokens.size.icon.md,
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
@@ -294,10 +309,14 @@ pub struct TileStyle {
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
     dim: StyleColor,
-    /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer.
+    /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
+    /// line at rest round a framed picture.
     ring: Stateful<StyleColor>,
-    /// The ring's width: thick when selected or current, thin under the pointer, none at rest.
+    /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
+    /// picture).
     ring_width: Stateful<f32>,
+    /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
+    ring_radius: Stateful<f32>,
     /// The halo outside a selected ring, so it reads on any background.
     halo: StyleColor,
     /// The halo's width: thin when selected or current, none otherwise.
@@ -401,6 +420,10 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop(flag)]
     flat_thumbnail: bool,
+    /// How the picture's edge shows when the tile is not a card: the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    picture_edge: PictureEdge,
     /// The paper colour of a page card (document data); replaces the sunken well and draws a crisp frame border.
     #[prop(into)]
     paper: Option<DataColor>,
@@ -516,6 +539,7 @@ impl<'a> Tile<'a> {
             card: false,
             card_text: CardText::File,
             flat_thumbnail: false,
+            picture_edge: PictureEdge::Open,
             paper: None,
             icon_zoom: None,
             detail: None,
@@ -700,8 +724,8 @@ impl<'a> Tile<'a> {
                 let first = name.bottom() + sizes.tight;
                 let marks = (0..self.marks.len())
                     .map(|at| {
-                        let top = first + at as f32 * (sizes.glyph + sizes.tight);
-                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.glyph / 2.0), Vec2::splat(sizes.glyph))
+                        let top = first + at as f32 * (sizes.mark + sizes.tight);
+                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.mark / 2.0), Vec2::splat(sizes.mark))
                     })
                     .collect();
                 (start, name, None, marks)
@@ -888,17 +912,21 @@ impl Component for Tile<'_> {
         } else {
             Stateful::new(c(clear))
         };
-        let (line, accent) = (c(clear), c(colors.accent.solid));
+        let framed = key.picture_edge == PictureEdge::Framed;
+        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.solid));
         let ring = Stateful::new(line)
             .off(States::new(line, c(text.muted), c(text.muted), line))
             .on(States::new(accent, accent, accent, accent))
             .when(Flags::CURRENT, accent);
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
+        let rest = if framed { thin } else { 0.0 };
         let ring_width = if key.action_place == TileActionPlace::Band {
             Stateful::new(0.0)
         } else {
-            Stateful::new(0.0).off(States::new(0.0, thin, thin, 0.0)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
+            Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
         };
+        let round = if framed { tokens.shape.radius.sm } else { 0.0 };
+        let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
         let halo_width = if key.action_place == TileActionPlace::Band {
             Stateful::new(0.0)
         } else {
@@ -940,7 +968,7 @@ impl Component for Tile<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
-            mark: IconLook::new(sizes.glyph, ink(c(text.faint))),
+            mark: IconLook::new(sizes.mark, ink(c(text.faint))),
             stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
@@ -951,6 +979,7 @@ impl Component for Tile<'_> {
             dim: c(colors.surface.scrim.faded(DIM_VEIL)),
             ring,
             ring_width,
+            ring_radius,
             halo: c(colors.overlay.halo),
             halo_width,
             plate,
@@ -1140,12 +1169,13 @@ impl Component for Tile<'_> {
         if !self.flat_thumbnail {
             // Filled from the outside in, under the picture, so the rings sit outside its edge.
             let (ring, halo) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width));
+            let round = UiTokens::corner(cx.resolve(&style.ring_radius));
             let draw = ui.draw();
             if halo > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring + halo), flat), style.halo);
+                draw.fill(&PaintShape::Rect(picture.expand(ring + halo), round), style.halo);
             }
             if ring > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring), flat), cx.resolve(&style.ring));
+                draw.fill(&PaintShape::Rect(picture.expand(ring), round), cx.resolve(&style.ring));
             }
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
             if self.action_place != TileActionPlace::Band {
