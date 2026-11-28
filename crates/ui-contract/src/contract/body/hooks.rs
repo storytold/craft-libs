@@ -50,9 +50,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
-        // A body given both axes that does not scroll takes its room whatever its content takes (`measure_open_room`):
-        // a change in what its content took leaves the container's size as it was, so it does not run the pass again.
-        let body_fixed = self.given == (true, true) && scroll_of(&self.props).is_none();
+        // A body that takes its room (`takes_room`) and does not scroll takes it whatever its content takes: a change in
+        // what its content took leaves the container's size as it was, so it does not run the pass again. A share of a
+        // scrolling view takes at least its content, so its body is still compared.
+        let body_fixed = self.takes_room && scroll_of(&self.props).is_none();
         [
             ("body", self.body_size.filter(|_| !body_fixed)),
             ("header", self.header_size),
@@ -233,12 +234,16 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let (ctx, id) = (at.ui.ctx().clone(), at.resolved.id);
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. });
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
+        self.takes_room = false;
         if !layer || self.open || fading {
             // The measuring run starts from what this run's `read` found: the measuring run of a sizing parent reads
             // the same state.
             let mut stage = MemoryStage::open_peek(&ctx, id);
             let mut fresh = self.measuring_hooks(fading);
             crate::contract::run::measured_extent(comp, &mut *fresh, at, &mut stage, style, shown);
+            let takes_room = fresh.takes_room;
+            drop(fresh);
+            self.takes_room = takes_room;
         }
         let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
         // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
@@ -2000,7 +2005,8 @@ impl BodyHooks<'_> {
         // A body that fills both axes its parent gives it takes the room, whatever its contents take: a parent's
         // measuring run does not run them. It measures them in its own real run. A share of a scrolling view is the
         // least of what it takes: its content may be taller.
-        if at.ui.is_sizing_pass() && self.given == (true, true) && self.room.is_finite() && !scrolled_share {
+        self.takes_room = self.given == (true, true) && self.room.is_finite() && !scrolled_share;
+        if at.ui.is_sizing_pass() && self.takes_room {
             return Err(self.room);
         }
         Ok(scrolled_share)
