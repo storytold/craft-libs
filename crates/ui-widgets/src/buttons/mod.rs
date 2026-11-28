@@ -21,6 +21,7 @@ pub use icon_button::{IconButton, IconButtonStyle, PopupMark, PressFocus};
 pub use link::{Link, LinkStyle};
 pub use split_button::{SplitButton, SplitButtonStyle, SplitMenu, SplitMenuEnablement, SplitOutput};
 pub use toggle_button::{ToggleButton, ToggleButtonOutput, ToggleButtonStyle};
+pub use words::ButtonWords;
 
 /// How much of a ribbon group's content is shown. A group sets it for its content through `Overrides::values`, and
 /// styles and measurements keyed on the env follow a change.

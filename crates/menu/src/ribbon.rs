@@ -42,9 +42,9 @@ craft_ui::words! {
     /// The words of the ribbon's own controls.
     pub struct RibbonWords {
         /// The chevron that reveals groups to the left.
-        scroll_left: "ribbon.scrollLeft" = "Scroll left";
+        scroll_left: "ribbon.scrollLeft" = "Scroll ribbon left";
         /// The chevron that reveals groups to the right.
-        scroll_right: "ribbon.scrollRight" = "Scroll right";
+        scroll_right: "ribbon.scrollRight" = "Scroll ribbon right";
         /// The ribbon's context menu.
         context_menu: "ribbon.contextMenu" = "Ribbon menu";
     }
