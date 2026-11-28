@@ -229,6 +229,9 @@ pub(crate) struct WrapRows(IdMap<WrapTook>);
 struct WrapTook {
     /// Each child placed so far: its line, counted from the row's first, and its height.
     children: Vec<(usize, f32)>,
+    /// What the children took about a line, as an unwrapped row's children do (`RowLines`): the line a real run that
+    /// spreads them on one line sets them on.
+    line: LineTook,
     /// The top of the last child's slot.
     top: Option<f32>,
     /// In a real run, each child's line and that line's height in this pass's measuring run, while every child so far
@@ -246,9 +249,9 @@ fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id) {
 }
 
 /// Ends the children of the wrapping `Row` body `id`, `room` wide; a measuring run records each child's line and the
-/// height of its tallest child. A measuring run returns how many children the row placed and the height of its tallest
-/// child when every one of them sits on its first line.
-fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) -> Option<(usize, f32)> {
+/// height of its tallest child. A measuring run returns how many children the row placed and what they took about a
+/// line when every one of them sits on its first line.
+fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) -> Option<(usize, LineTook)> {
     let took = pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
     if !sizing {
         return None;
@@ -264,7 +267,7 @@ fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) -> Option<
     for (i, &(line, _)) in took.children.iter().enumerate() {
         found(ctx, true, sub(id, ("wrap", i)), room, Vec2::new(line as f32, heights.get(line).copied().unwrap_or_default()));
     }
-    (heights.len() <= 1).then(|| (took.children.len(), heights.first().copied().unwrap_or_default()))
+    (heights.len() <= 1).then_some((took.children.len(), took.line))
 }
 
 /// Whether egui puts the next child `width` wide in `ui`, a wrapping row's block, on a new line (`Layout::next_frame`):
@@ -276,10 +279,11 @@ fn wraps(ui: &Ui, width: f32) -> bool {
 }
 
 /// Counts the next child of `size` placed in `ui`, the block of the wrapping `Row` body that places the children under
-/// `env`, on its line: the line egui sets it on, or a line another allocation started. Returns the height of that line
+/// `env`, on its line: the line egui sets it on, or a line another allocation started. `first` is how far below its
+/// top the child's first line's centre lies, as a child of an unwrapped row reports it. Returns the height of that line
 /// in this pass's measuring run while each child so far went on the line it went on there; `None` outside a wrapping
 /// row, in a measuring run, and once the lines differ.
-fn wrap_line(ui: &Ui, env: &Env, size: Vec2) -> Option<f32> {
+fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> {
     let body = env.flow_body.filter(|_| ui.layout().main_wrap)?;
     let (starts, top) = (wraps(ui, size.x), ui.cursor().top());
     pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
@@ -291,6 +295,7 @@ fn wrap_line(ui: &Ui, env: &Env, size: Vec2) -> Option<f32> {
         };
         let i = took.children.len();
         took.children.push((line, size.y));
+        took.line.add(first, size.y);
         let planned = took.planned.as_ref().and_then(|planned| planned.get(i)).filter(|(at, _)| *at == line).map(|(_, height)| *height);
         if planned.is_none() {
             took.planned = None;
@@ -1480,7 +1485,7 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
     let centre = bracket.and_then(|(_, centre)| centre).or_else(|| line.and_then(|line| line.centre));
     let above = centre.zip(child.first).map_or(0.0, |(centre, first)| (centre - first).max(0.0));
     // A child of a wrapping row takes the height of its line; a one-line child sits at its middle.
-    let wrapped = if line.is_none() { wrap_line(ui, env, size) } else { None };
+    let wrapped = if line.is_none() { wrap_line(ui, env, size, child.first) } else { None };
     let height = line.and_then(|line| line.height).or(wrapped);
     let slot = Vec2::new(size.x, height.map_or(above + size.y, |height| height.max(above + size.y)));
     let (rect, in_cell) = take_in_flow(ui, env, slot);
@@ -2166,6 +2171,14 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         };
         if lines {
             one_line = close_wraps(&ctx, sizing, id, room.size());
+            // Children that the real run may spread on one line sit on the line they take there, as an unwrapped
+            // row's do: the block takes that line's height, which may be more than its tallest child's (a check box
+            // with a detail line under its label sits its first line on the line).
+            let spread = one_line.filter(|(count, _)| align == RowAlign::SpaceBetween && *count >= 2);
+            if let Some(line) = spread.and_then(|(_, took)| spread_line(id, took, shared)) {
+                let top = ui.max_rect().top();
+                alloc::reach_down_to(ui, top + line.y);
+            }
         }
         Env::restore(&ctx, installed);
         if !wrap {
@@ -2178,16 +2191,22 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
     }
     if wrap && align == RowAlign::SpaceBetween {
         // Children that all fit the first line are spread over the row by the real run (`one_line_spread`): their
-        // width at the gap alone and their count, and the line they sit on, at the middle of the tallest one, as
-        // `record_line` records an unwrapped row's. A row that wraps records no count and no line, so it wraps again.
-        let (count, tallest) = one_line.unwrap_or_default();
+        // width at the gap alone and their count, and the line they sit on (`spread_line`), as `record_line` records
+        // an unwrapped row's. A row that wraps records no count and no line, so it wraps again.
+        let count = one_line.map_or(0, |(count, _)| count);
         found(&ctx, sizing, sub(id, "one_line"), room.size(), Vec2::new(took.width(), count as f32));
-        let line = on_line(id, (tallest > 0.0).then_some((tallest / 2.0, tallest)), shared);
-        let spread_line = match (line.centre, line.height) {
-            (Some(centre), Some(height)) if one_line.is_some() && height > 0.0 => Vec2::new(centre, height),
-            _ => Vec2::ZERO,
-        };
-        found(&ctx, sizing, sub(id, "line"), Vec2::new(0.0, shared.unwrap_or(0.0)), spread_line);
+        let line = one_line.and_then(|(_, took)| spread_line(id, took, shared)).unwrap_or(Vec2::ZERO);
+        found(&ctx, sizing, sub(id, "line"), Vec2::new(0.0, shared.unwrap_or(0.0)), line);
     }
     (inner, (align != RowAlign::Start).then(|| took.width()))
+}
+
+/// The line the children of the wrapping `SpaceBetween` row `id` sit on when they `took` one line, with the line
+/// `shared` it shares with its container's inline header or end region: how far below the row's top the line's centre
+/// lies, and the row's height once every child sits on it, as `record_line` finds an unwrapped row's. `None` when the
+/// line has no height.
+fn spread_line(id: Id, took: LineTook, shared: Option<f32>) -> Option<Vec2> {
+    let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+    let line = on_line(id, own, shared);
+    line.centre.zip(line.height).filter(|(_, height)| *height > 0.0).map(|(centre, height)| Vec2::new(centre, height))
 }
