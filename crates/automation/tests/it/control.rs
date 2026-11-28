@@ -168,6 +168,33 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
     drop(open);
 }
 
+/// Peers refused at the connection limit that stay connected without sending anything do not hold up the refusals after
+/// them: each drain runs to its deadline on a thread of its own, and past the cap on drains at once a refused connection
+/// closes without one.
+#[trial]
+fn silent_refused_peers_do_not_delay_the_next_refusal() {
+    // The server's drain deadline for a refused connection (`CLOSE_LINGER`).
+    const DRAIN: Duration = Duration::from_millis(250);
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let connect = || {
+        let stream = TcpStream::connect(server.addr).expect("connected");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        stream
+    };
+    // Unauthenticated, so each holds its place until the authentication deadline.
+    let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
+    // More silent peers than drains may run at once; drained one after another they would take seconds.
+    let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
+    let started = motion::now();
+    let mut reader = BufReader::new(connect());
+    let refused = read_json(&mut reader).expect("a refusal");
+    let waited = started.elapsed();
+    assert_eq!(refused["error"], "connection limit reached", "{refused}");
+    assert!(waited < DRAIN, "the refusal waited {waited:?} behind the silent peers");
+    assert!(rx.try_recv().is_err(), "nothing was dispatched");
+    drop((open, silent));
+}
+
 /// A first frame that is not JSON, and one with a wrong token, each get the `authentication required` refusal and the
 /// connection closes at once, without waiting for the deadline and without dispatching anything: a client cannot keep
 /// guessing on one connection.
