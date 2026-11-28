@@ -152,12 +152,20 @@ pub(crate) struct ChordRecorder {
     shown: Label,
     salt: Option<&'static str>,
     take_focus: bool,
+    automation_key: Option<std::sync::Arc<str>>,
 }
 
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
     pub(crate) fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None, take_focus: true }
+        ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None, take_focus: true, automation_key: None }
+    }
+
+    /// The field's script name; none without it.
+    #[must_use]
+    pub(crate) fn automation_key(mut self, key: Option<std::sync::Arc<str>>) -> Self {
+        self.automation_key = key;
+        self
     }
 
     /// Salts the field's id.
@@ -174,8 +182,9 @@ impl ChordRecorder {
     }
 
     fn component(self) -> (Recorder, Option<&'static str>) {
-        let ChordRecorder { label, recording, shown, salt, take_focus } = self;
-        (Recorder { common: Common::new(), recording, shown, chords: Vec::new(), started: false, take_focus }.label(label), salt)
+        let ChordRecorder { label, recording, shown, salt, take_focus, automation_key } = self;
+        let field = Recorder { common: Common::new(), recording, shown, chords: Vec::new(), started: false, take_focus }.label(label);
+        (if let Some(key) = automation_key { field.automation_key(key) } else { field }, salt)
     }
 
     /// Shows the field.

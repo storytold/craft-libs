@@ -11,6 +11,27 @@ use serde_json::json;
 
 use super::fixture::keymap;
 
+/// A keyed dialog keys a command's shortcut cell `<key>.cell.<command key>`: a click on it records, and the recording
+/// field, which holds key focus, carries the cell's key, so one key names the cell before and while it records.
+#[trial]
+fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Mac)).automation_key("shortcuts"));
+    fixture.settle();
+    let cell = |fixture: &Fixture| {
+        let keyed = fixture.tree().find_key("shortcuts.cell.file.save");
+        let [node] = keyed.as_slice() else { panic!("the cell's key names one node, not {}", keyed.len()) };
+        fixture.target(*node).expect("the cell is on screen")
+    };
+    let idle = cell(&fixture);
+    fixture.click(&idle).settle();
+    let recording = cell(&fixture);
+    assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field under the cell's key holds key focus");
+}
+
 /// The hosted dialog edits the keymap it was handed, which the app reads live while it is open, and leaves the app's
 /// own as it was; a refused import changes nothing; OK hands the edited keymap back.
 #[trial]
