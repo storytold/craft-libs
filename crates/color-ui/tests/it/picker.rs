@@ -715,12 +715,30 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
             .into_iter()
             .find(|target| fixture.tree().name_of(target.node) == Some("Cancel"))
             .expect("the Cancel button after the changed color is shown");
+        let cancel_rect = cancel.rect;
+        let visible = fixture.visible(&cancel).map(|target| target.rect);
+        let content = fixture.ctx().content_rect();
+        let before_serial = dialogs.borrow().open_serial(id);
         fixture.click(&cancel).settle();
+        let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
+        let after_rect = fixture.target(cancel.node).map(|target| target.rect);
+        let host_state = {
+            let host = dialogs.borrow();
+            (
+                before_serial,
+                host.is_open::<ColorPickerDialog>(),
+                host.open_serial(id),
+                host.stack().contains(id),
+                host.get::<ColorPickerDialog>().and_then(|dialog| dialog.current()).map(|picked| picked.color),
+            )
+        };
         assert!(
-            dialogs
-                .borrow_mut()
-                .take::<ColorPickerDialog>()
-                .unwrap_or_else(|| panic!("{layout:?}: a Cancel answer"))
+            answer
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{layout:?}: a Cancel answer; rect={cancel_rect:?}, visible={visible:?}, content={content:?}, after={after_rect:?}, host={host_state:?}"
+                    )
+                })
                 .ok()
                 .is_none()
         );

@@ -1112,7 +1112,8 @@ fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
                 fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
             }
             2 => {
-                fixture.frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle();
+                // A plain wheel belongs to the focused field; the previous Tab focused Other.
+                fixture.click(&target).frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle();
             }
             3 => {
                 fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("0.1").key(Key::Tab, Modifiers::NONE).settle();
