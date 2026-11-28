@@ -315,10 +315,17 @@ impl WindowHost {
     }
 
     /// Asks for one pass of `viewport` after `seconds`; a negative time means now, a non-finite one asks for
-    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own.
+    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own. Any thread may call it:
+    /// outside a pass of this context (the control server's and agent link's threads) it only asks egui, since the
+    /// pass state that records a pass's wake belongs to the thread running the pass.
     pub fn repaint_in(&self, viewport: ViewportId, seconds: f64) {
-        if seconds.is_finite() {
+        if !seconds.is_finite() {
+            return;
+        }
+        if crate::runtime::pass_state::in_pass_here(&self.ctx) {
             crate::runtime::egui::repaint::request_after(&self.ctx, viewport, seconds);
+        } else {
+            self.ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)), viewport);
         }
     }
 
