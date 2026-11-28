@@ -584,6 +584,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
             round_trip_f32: self.round_trip_f32,
+            stored_range: self.range.clone(),
             decimals: self.commit_decimals.filter(|_| !self.round_trip_f32),
             mixed,
             positive_only: self.positive_only,
@@ -892,7 +893,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             drag,
             move |value: &V| value.number().unwrap_or(0.0) * scale,
             move |number| {
-                V::of_number(if exact { in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback) } else { round_to(number, decimals) / scale })
+                V::of_number(if exact {
+                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+                } else {
+                    round_to(number, decimals) / scale
+                })
             },
         )
         .on_field();

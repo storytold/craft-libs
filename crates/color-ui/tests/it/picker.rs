@@ -735,16 +735,28 @@ fn exact_non_rgb_channels_keep_their_declared_track_range() {
     use craft_theme::{Channel, ChannelPrecision, DefaultOn, HsbModel, MAX_CHANNELS, ModelValues};
     struct FloatHue;
     impl ColorModel for FloatHue {
-        fn id(&self) -> &'static str { "hsb" }
-        fn name(&self) -> &'static str { "HSB" }
+        fn id(&self) -> &'static str {
+            "hsb"
+        }
+        fn name(&self) -> &'static str {
+            "HSB"
+        }
         fn channels(&self) -> &[Channel] {
             static HSB: HsbModel = HsbModel;
             HSB.channels()
         }
-        fn channel_precision(&self) -> ChannelPrecision { ChannelPrecision::Float32 }
-        fn from_srgb(&self, c: Srgba) -> ModelValues { HsbModel.from_srgb(c) }
-        fn to_srgb(&self, v: &[f32; MAX_CHANNELS]) -> Srgba { HsbModel.to_srgb(v) }
-        fn default_on(&self) -> DefaultOn { HsbModel.default_on() }
+        fn channel_precision(&self) -> ChannelPrecision {
+            ChannelPrecision::Float32
+        }
+        fn from_srgb(&self, c: Srgba) -> ModelValues {
+            HsbModel.from_srgb(c)
+        }
+        fn to_srgb(&self, v: &[f32; MAX_CHANNELS]) -> Srgba {
+            HsbModel.to_srgb(v)
+        }
+        fn default_on(&self) -> DefaultOn {
+            HsbModel.default_on()
+        }
     }
     let value = Rc::new(RefCell::new(0.0));
     let shown = Rc::clone(&value);

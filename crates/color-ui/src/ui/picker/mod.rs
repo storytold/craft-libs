@@ -8,7 +8,7 @@ mod full;
 pub(crate) mod screen_pick;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-mod value;
+pub(crate) mod value;
 
 use std::sync::Arc;
 

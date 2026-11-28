@@ -125,7 +125,7 @@ impl PickedColor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft_theme::FloatRgbModel;
     use craft_ui::testing::trial;
@@ -161,10 +161,10 @@ mod tests {
 }
 
 #[cfg(test)]
-mod exact_review_tests {
+pub(crate) mod exact_review_tests {
     use super::*;
-    use craft_ui::testing::trial;
     use craft_theme::{FloatRgbModel, RgbModel};
+    use craft_ui::testing::trial;
 
     #[trial]
     fn raw_rgb_metadata_is_converted_before_an_sdr_strip_edit() {
@@ -193,10 +193,7 @@ mod exact_review_tests {
         let snapped = picked.with_alpha(50.0, &Rules { web: true, ..rules.clone() });
         assert_eq!(snapped.color.to_rgb_array(), [1.0, 0.0, 0.0]);
         assert!(snapped.model.is_none());
-        let constrained = picked.with_alpha(50.0, &Rules {
-            constrain: Some(ColorConstraint::new(|c| c.with_alpha(0.25))),
-            ..rules
-        });
+        let constrained = picked.with_alpha(50.0, &Rules { constrain: Some(ColorConstraint::new(|c| c.with_alpha(0.25))), ..rules });
         assert_eq!(constrained.model, picked.model, "alpha-only constraints do not invalidate RGB metadata");
         assert_eq!(constrained.color.a, 0.25);
     }

@@ -1082,15 +1082,47 @@ fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
         fixture.settle();
         let target = fixture.by_label("Bounded exact").expect("the bounded field");
         match action {
-            0 => { fixture.frame(vec![set_value(owner.get().unwrap(), 0.1)]).settle(); }
-            1 => { fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle(); }
-            2 => { fixture.frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle(); }
-            3 => { fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("0.1").key(Key::Tab, Modifiers::NONE).settle(); }
-            _ => { fixture.drag_at(target.rect.center(), Vec2::new(3.0, 0.0)).settle(); }
+            0 => {
+                fixture.frame(vec![set_value(owner.get().unwrap(), 0.1)]).settle();
+            }
+            1 => {
+                fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+            }
+            2 => {
+                fixture.frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle();
+            }
+            3 => {
+                fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("0.1").key(Key::Tab, Modifiers::NONE).settle();
+            }
+            _ => {
+                fixture.drag_at(target.rect.center(), Vec2::new(3.0, 0.0)).settle();
+            }
         }
         let actual = value.borrow().expect("a finite component");
         assert!((0.0..=0.1).contains(&actual), "input route {action} escaped the configured range: {actual}");
         assert_eq!(actual, f64::from(actual as f32), "the in-range value remains exactly representable as f32");
         assert!(actual > 0.05, "input route {action} really changed the value");
+    }
+
+    for (range, held) in [(1e39..=2e39, 1e39), (-2e39..=-1e39, -1e39)] {
+        for exact in [false, true] {
+            let value = Rc::new(RefCell::new(None::<f64>));
+            let host = Rc::clone(&value);
+            let range = range.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = host.borrow_mut();
+                NumberField::new("Outside f32", Bind::bound(&mut *now)).range(range.clone()).round_trip_f32(exact).show(ui);
+                let mut other = None::<f64>;
+                NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Outside f32").expect("the field with no representable f32 in its range");
+            fixture.click(&field).type_text("1").key(Key::Tab, Modifiers::NONE).settle();
+            if exact {
+                assert_eq!(*value.borrow(), None, "typed exact input must refuse an unrepresentable interval");
+            } else {
+                assert_eq!(*value.borrow(), Some(held), "default f64 range holding remains unchanged");
+            }
+        }
     }
 }
