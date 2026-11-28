@@ -190,6 +190,14 @@ impl<'a> Dialog<'a> {
         Dialog { props: self.props.mount(mount), ..self }
     }
 
+    /// [`viewport`](Self::viewport), with the OS window opening as `spec` says.
+    #[must_use]
+    pub fn viewport_with(self, spec: windows::WindowSpec) -> Self {
+        let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
+        let mount = Mount::viewport_with(overlay, spec);
+        Dialog { props: self.props.mount(mount), ..self }
+    }
+
     /// A tool window: no modal layer and no backdrop; its edits are the app's normal edits.
     #[must_use]
     pub fn modeless(self) -> Self {
