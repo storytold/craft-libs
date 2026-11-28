@@ -3,8 +3,7 @@
 
 use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource,
-    PresetState,
+    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
 };
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
