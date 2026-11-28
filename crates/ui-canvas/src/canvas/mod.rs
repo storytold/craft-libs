@@ -107,11 +107,13 @@ use crate::contract::{
 use crate::primitives::{EditorPurpose, ImeStamp};
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::Label;
-use crate::runtime::focus::{EditSet, KeyUse, NudgeMods};
+use crate::runtime::focus::{self, EditSet, FocusRequest, KeyUse, NudgeMods};
 use crate::runtime::frame;
 use crate::runtime::lock_keys;
 use crate::runtime::measure;
+use crate::runtime::memory::{global, with_session};
 use crate::runtime::motion::{Animate as _, spec};
+use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
@@ -279,6 +281,19 @@ pub struct Canvas<'a> {
     tool_regions: Vec<ToolRegion>,
     /// The slot the body's paint reserved for the picture, published in the [`CanvasSpace`]; none in a measuring pass.
     picture: Option<crate::primitives::PaintSlot>,
+    /// What the canvas shows, as a key the app makes of it (the document, and the graph or page of it on view): in the
+    /// first pass that shows a key and whenever it changes, the canvas takes the keyboard, so an opened document's keys
+    /// work at once. It waits while a popup or modal layer it is not drawn in takes the keys (the dialog that opened
+    /// the document), then takes it, and leaves the focus where it is when a text field or shortcut recorder holds it.
+    #[prop(name = "focus_on_show")]
+    shown: Option<u64>,
+}
+
+/// The key a canvas with `focus_on_show` last showed, and whether it still owes itself the keyboard for it.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShownFocus {
+    key: Option<u64>,
+    owed: bool,
 }
 
 /// How a pass's view commands move the view.
@@ -352,6 +367,7 @@ impl<'a> Canvas<'a> {
             follows_pointer: false,
             tool_regions: Vec::new(),
             picture: None,
+            shown: None,
         }
         .label(label)
         .ltr_axis()
@@ -874,6 +890,31 @@ impl<'a> Canvas<'a> {
         self.props = self.props.transform(transform);
         self
     }
+
+    /// Takes the keyboard for a key [`focus_on_show`](Self::focus_on_show) shows for the first time, once no popup or
+    /// modal layer the canvas is not drawn in takes the keys. A text field or shortcut recorder that holds the focus
+    /// then keeps it. A measuring run decides nothing.
+    fn focus_on_show_step(&self, cx: &mut Cx<'_, Self>) {
+        let Some(key) = self.shown else { return };
+        let ctx = cx.core.ctx.clone();
+        if measure::active(&ctx) {
+            return;
+        }
+        let slot = global("craft-ui canvas focus on show", cx.core.id);
+        let mut held = with_session(&ctx, slot, |held: &mut ShownFocus| *held);
+        if held.key != Some(key) {
+            held = ShownFocus { key: Some(key), owed: true };
+        }
+        // Read only while owed, so a settled canvas does not rerun for every layer that opens
+        let covered = || overlay::any_open(&ctx, OpenFilter::Keys) && !overlay::drawing_top_modal(&ctx);
+        if held.owed && !covered() {
+            held.owed = false;
+            if !focus::focused_rec(&ctx).is_some_and(|rec| focus::takes_letters(&rec.stop.keys)) {
+                cx.request_focus(FocusRequest::Take);
+            }
+        }
+        with_session(&ctx, slot, |slot: &mut ShownFocus| *slot = held);
+    }
 }
 
 /// What a canvas reports: its response and the press the tool got.
@@ -1084,6 +1125,7 @@ impl Component for Canvas<'_> {
             self.tool_wheel = cx.take_wheel().map(|wheel| tool_wheel(wheel, &self.navigation));
             None
         };
+        self.focus_on_show_step(cx);
     }
 
     /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view hides an outer canvas's

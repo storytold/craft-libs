@@ -411,6 +411,7 @@ fn blank_core<'a>(
         member_tip: None,
         header_stops: Vec::new(),
         roving_member: false,
+        focus_request: None,
         press_cancel: None,
         scroll_moves: Vec::new(),
         value_parts: Default::default(),
@@ -788,7 +789,7 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
         row: env.row,
         item: env.item == Some(id),
         default_stop: resolved.default_stop,
-        focus_request: resolved.focus_request,
+        focus_request: resolved.focus_request.or(e.core_ref().focus_request),
         doc_key: resolved.doc_key,
     });
 }
