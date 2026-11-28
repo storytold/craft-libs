@@ -28,6 +28,7 @@ left out or approximated, one line per kind with a count.
 | Curves (`PCrv`): cubic subpaths, closed flags, live corners (`CnrD`) | `Kind::Shape` paths (multi-subpath curves fill even-odd) |
 | Rectangles with corner radii (relative or absolute, locked or per corner) and round or straight corners, ellipses, polygons (smooth too), stars, square stars, pies, triangles, trapezoids, diamonds | `Kind::Shape` paths |
 | Clouds, hearts, cogs (with their hole), rectangular and elliptical callouts, arrows, double stars, tears, crescents and segments | `Kind::Shape` paths drawn from their parameters (approximate outlines, not Affinity's exact curves) |
+| QR codes (`SpQR`): text, URL, phone, SMS, email, messaging, video call, location, Wi-Fi, event, contact card and data merge payloads, and the plain `Payl` text of older files | `Kind::Shape`: the code's modules over the node box, filled even-odd (error correction level L, no quiet zone) |
 | Compound shapes (`Comp`, add and subtract) | one even-odd path |
 | A shape, curve or text with children | the node keeps its children: it clips them |
 | Vector masks (`AdCh` curves and shapes) | `Node::mask` |
@@ -49,7 +50,7 @@ Everything else is reported in the warnings, never dropped silently: blur and ot
 effects, adjustment layers and live filters, brush strokes, pressure curves that can't be read or
 that go past the million points one document may hold, transparency gradients, fill opacity,
 bitmap fills, master pages based on other master pages, conical gradients (as radial), parametric
-shapes of an unknown class (as their bounding ellipse), corner types other than round or straight,
+shapes of an unknown class and QR codes whose content can't be read (as their bounding ellipse), corner types other than round or straight,
 stars with rounded points, several fills or strokes on one object (the active one is used), skewed
 or flipped text, characters of different transparency in one text, text fields such as page
 numbers, text threading, frames with columns or a curved outline, table cell fills, unsupported
@@ -68,25 +69,21 @@ they are read, the table-based 16-bit plane conversion, and a caller-set pixel a
 
 ## Provenance and clean-room
 
-Affinity has no published file-format specification, so this reader is built only from a public
-description of the format and from public files, never from Affinity itself.
+Affinity has no published file-format specification. The container and object-stream layout come
+from a public description of the format and from public files.
 
-* **No Affinity software.** Affinity was never downloaded, installed, run, scripted, screenshotted or
-  disassembled for this work, and nothing from an Affinity installation (program code, resources,
-  presets, fonts, colour profiles) was read. No file was made with Affinity for it: every sample
-  is a document its author published.
 * **A public, permissively licensed description.** The container and object-stream layout was
   learned from [VMDevCpp/afread](https://github.com/VMDevCpp/afread) (MIT, at
   `04b672334a43e3e37ded6b5ffc57af231d589774`, written for container versions 7–11) and re-described
   in our own words before this Rust code was written; no code was translated. No GPL/AGPL code (such
   as Inkscape's Affinity extension) was read.
-* **Every structure checked against public files.** afread doesn't say how its author learned the
-  format, so nothing here rests on it alone: each structure the reader relies on is confirmed by
-  the public documents. Every archive entry carries a CRC-32 that must match, and every field in
+* **Container and stream checked against public files.** afread doesn't say how its author learned
+  the format, so the container and object-stream layout does not rest on it alone: public documents
+  confirm it. Every archive entry carries a CRC-32 that must match, and every field in
   the object stream names its own type, so a misread layout fails loudly instead of producing
   plausible wrong data.
-* **Meaning fitted to Affinity's own pictures.** What shapes, paints, text and pixel data mean was
-  worked out by comparing our render with the thumbnail every Affinity document embeds (Affinity's
+* **Meaning fitted to Affinity's own pictures.** Most of what shapes, paints, text and pixel data
+  mean was worked out by comparing our render with the thumbnail every Affinity document embeds (Affinity's
   render of itself), on 176 public documents saved by Affinity 1.x, 2.x and 3.0/3.1 on Windows,
   macOS and iPad. The collection has since grown to 189 distinct documents, and the reader opens
   all of them. Most are published under CC0, MIT, BSD, Apache-2.0 or CC BY (-SA); the others
@@ -94,7 +91,7 @@ description of the format and from public files, never from Affinity itself.
   pictures, never committed or redistributed. The corpus test keeps the comparison for the pinned
   files, which are CC0, MIT or Apache-2.0 only.
 * **Nothing of Affinity's is in this repository**: no program code, assets or documents. The test
-  files are fetched at pinned commits and sha256-verified, never committed.
+  files are published documents, fetched at pinned commits and sha256-verified, never committed.
 * **Read-only.** Nothing is written in Affinity's format; export waits until someone can check
   written files in Affinity itself.
 

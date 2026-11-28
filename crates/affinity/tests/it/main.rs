@@ -14,6 +14,8 @@ mod text_fixture;
 mod import_limits;
 #[cfg(feature = "synth")]
 mod outline_limits;
+#[cfg(feature = "synth")]
+mod qr;
 mod raster;
 mod real_files;
 #[cfg(feature = "synth")]

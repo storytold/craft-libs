@@ -19,6 +19,8 @@ crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Originals embedded in a document: pixel layers read JPEG and PNG, overlays any format below.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp", "tga"] }
+# QR code shapes store their content, not their modules.
+qrcodegen = "1.8"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]

@@ -50,6 +50,14 @@ pub(crate) fn shape(r: &mut Reader, shape: ObjId, b: [f64; 4], world: Affine) ->
     let (cx, cy, rx, ry) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, w / 2.0, h / 2.0);
     let on_ellipse = |a: f64, f: f64| pt(cx + f * rx * a.cos(), cy + f * ry * a.sin());
     let class = r.s.class(shape)?;
+    if class == Tag::of(b"SpQR") {
+        // A QR code's modules come from its content, filled even-odd so its holes stay open.
+        if let Some(path) = crate::qr::outline(r, shape, b) {
+            return Some(finite_or_box(r, path, true, b));
+        }
+        r.warn("a QR code whose content could not be read (imported as its bounding ellipse)");
+        return Some(finite_or_box(r, Path { subpaths: vec![ellipse(cx, cy, rx, ry)] }, false, b));
+    }
     let sub = match &class.0.to_be_bytes() {
         b"ShNR" | b"ShRR" => {
             // Only the four corners are read: a longer array is not scanned or copied, which
@@ -183,14 +191,18 @@ pub(crate) fn shape(r: &mut Reader, shape: ObjId, b: [f64; 4], world: Affine) ->
         }
         multi = true;
     }
-    // A box whose size overflows (finite corners far apart) gives infinite or NaN outline points;
-    // its corners are finite, so the box itself stands in.
+    Some(finite_or_box(r, path, multi, b))
+}
+
+/// `path` with its fill rule, or the box itself: a box whose size overflows (finite corners far
+/// apart) gives infinite or NaN outline points, and its corners are finite.
+fn finite_or_box(r: &mut Reader, path: Path, multi: bool, [x0, y0, x1, y1]: [f64; 4]) -> (Path, bool) {
     let finite = |p: &Point| p.x.is_finite() && p.y.is_finite();
     if !path.subpaths.iter().all(|s| finite(&s.start) && s.segments.iter().flatten().all(finite)) {
         r.warn("a parametric shape too large to compute (imported as its box)");
-        return Some((Path { subpaths: vec![rectangle_sub(x0, y0, x1, y1)] }, false));
+        return (Path { subpaths: vec![rectangle_sub(x0, y0, x1, y1)] }, false);
     }
-    Some((path, multi))
+    (path, multi)
 }
 
 fn cloud(cx: f64, cy: f64, rx: f64, ry: f64, bubbles: usize) -> SubPath {

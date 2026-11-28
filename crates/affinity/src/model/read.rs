@@ -134,6 +134,9 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     master_ids: Vec<ObjId>,
     /// What the rest of the read may use.
     pub(crate) budget: Budget,
+    /// The traced modules of each QR code content read so far, by the object that holds it: a
+    /// shape or payload shared by many layers is encoded once.
+    pub(crate) qr_loops: std::collections::HashMap<ObjId, crate::qr::Traced>,
 }
 
 impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
@@ -151,6 +154,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             pending: None,
             master_ids: Vec::new(),
             budget: Budget::FULL,
+            qr_loops: std::collections::HashMap::new(),
         }
     }
 

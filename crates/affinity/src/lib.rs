@@ -17,6 +17,7 @@ pub mod model;
 pub mod overlay;
 pub mod paint;
 pub mod preview;
+mod qr;
 mod raster;
 mod shapes;
 pub mod stream;
