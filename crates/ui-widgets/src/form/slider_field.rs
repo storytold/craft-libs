@@ -51,7 +51,9 @@ pub struct SliderFieldStyle {
 /// scrub by the enclosing `Field`'s label is one edit stream (begin, updates, commit) of the one binding.
 ///
 /// The step moves the slider's keys and wheel and the field's keys, wheel and scrub; typed values snap to it unless
-/// `typed_decimals` sets their independent precision. Without a step the field steps by a hundredth on a range 10 wide
+/// `typed_decimals` sets their independent precision. Typed values, the field's steps and label scrubs are held to
+/// `range`, or to `typed_range` where it is set, which may reach past the track (unbounded for a value with no limit);
+/// the thumb then sits at the track's nearer end. Without a step the field steps by a hundredth on a range 10 wide
 /// or less and by 1 on a longer one, and by default rounds typed values to the places that step needs. The field and
 /// then the slider are Tab stops. A log or power scale curves the
 /// slider's track only: the field, typing and steps stay linear.
@@ -198,6 +200,7 @@ impl<'a> SliderField<'a> {
         Look {
             track_press: self.track_press,
             range: self.range.clone(),
+            typed_range: self.typed_range.clone(),
             scale: self.scale,
             step: self.step,
             typed_decimals: self.typed_decimals,
@@ -228,6 +231,8 @@ enum FieldMarks {
 struct Look {
     track_press: TrackPress,
     range: RangeInclusive<f64>,
+    /// The number field's range, when wider than the track's.
+    typed_range: Option<RangeInclusive<f64>>,
     scale: SliderScale,
     step: Option<f64>,
     typed_decimals: Option<usize>,
@@ -255,6 +260,16 @@ impl Look {
 
     fn field_step(&self) -> f64 {
         self.set_step().unwrap_or(if (self.range.end() - self.range.start()).abs() <= SHORT_RANGE { SHORT_STEP } else { LONG_STEP })
+    }
+
+    /// `shown` held to the track's range, in either order of its ends: a value typed past the track (inside
+    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show.
+    fn on_track(&self, shown: Mixed<f64>) -> Mixed<f64> {
+        let (start, end) = (*self.range.start(), *self.range.end());
+        match shown {
+            Mixed::Same(value) => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
+            Mixed::Mixed => Mixed::Mixed,
+        }
     }
 
     /// The slider showing `shown`. Its check is the composite's, so a value the composite refuses or warns about
@@ -309,7 +324,7 @@ impl Look {
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
-            .range(self.range.clone())
+            .range(self.typed_range.clone().unwrap_or_else(|| self.range.clone()))
             .step(step)
             .snap_typed(typed_decimals.is_none() && self.set_step().is_some())
             .commit_decimals(typed_decimals.unwrap_or_else(|| decimals_for_step(step)))
@@ -376,7 +391,7 @@ impl Component for SliderField<'_> {
         let shown = shown_of(cx.value());
         let name = cx.label();
         let look = self.look();
-        let slider = cx.child("slider", &mut look.slider(&name, shown, None, None), Proposal::Ideal);
+        let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
         let field = cx.child("field", &mut look.field(&name, shown, None), Proposal::Ideal);
         if cx.proposal == Proposal::Ideal {
             self.field_width = field.x;
@@ -428,7 +443,7 @@ impl Component for SliderField<'_> {
         self.out_of_range = typed.out_of_range.clone();
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look.slider(&name, shown, Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
         let dragged = ui.child("slider", place(track), slider);
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
