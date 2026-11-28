@@ -643,15 +643,20 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
                 self.end_unfit = Some(short);
             }
             self.after_body(ui, env, &mut plan);
-            if plan.real && props.end.is_some() {
-                self.end_step(comp, ui, cx, &mut plan);
-            }
         } else {
             // A collapsed body keeps its last full size in layout memory, so opening it again places by that size
             // and asks for no discard pass.
             self.body_size = if props.collapse.is_some() { None } else { Some(Vec2::ZERO) };
         }
         self.close_label(&mut plan);
+        // The end region's controls are not the label's: the real run shows them once the label scope closed, as the
+        // measuring run did before it opened.
+        if plan.real && plan.is_open && props.end.is_some() {
+            self.end_step(comp, ui, cx, &mut plan);
+            if props.label.is_some() {
+                scope::name_the_container(&plan.ctx, plan.id);
+            }
+        }
         // B4 footer: under the control column of a label-scoped container, which starts where the label step put
         // the control.
         if props.footer.is_some() {
