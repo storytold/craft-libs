@@ -5,7 +5,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use craft_behavior::{EditEvent, GesturePhase, IconId, Mixed};
+use craft_behavior::{EditEvent, GestureId, GesturePhase, IconId, Mixed};
 use craft_cms::convert::CmykConverter;
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::IconButton;
@@ -414,6 +414,8 @@ struct Kept {
     tracks: Vec<(&'static str, usize, ModelValues)>,
     /// A channel gesture is running.
     dragging: bool,
+    /// The host's complete colour before a model gesture, independent of the panel's transform.
+    opening: Option<(GestureId, PanelTarget, PickedColor)>,
     /// The ramp gesture in progress picks for the colour not edited.
     other: bool,
 }
@@ -450,6 +452,7 @@ pub struct ColorPanel<'a> {
     edited: Option<Option<PickedColor>>,
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
+    recent_models: &'a [Option<ModelValues>],
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
 }
@@ -474,6 +477,7 @@ struct Inputs<'a> {
     edited: Option<&'a Option<PickedColor>>,
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
+    recent_models: &'a [Option<ModelValues>],
     recent_setup: Option<&'a RecentSetup>,
 }
 
@@ -492,6 +496,7 @@ impl<'a> ColorPanel<'a> {
             edited: None,
             shown: None,
             recent: None,
+            recent_models: &[],
             recent_setup: None,
             gamut: None,
         }
@@ -541,6 +546,8 @@ impl<'a> ColorPanel<'a> {
 
     /// The colour the rows edit, with its model values; `None` disables the rows (mixed, None, a pattern). The edited
     /// well's colour by default.
+    /// Explicit components take precedence over remembered values for their model, including when the host uses a
+    /// different working-space transform to render the colour.
     pub fn edited(mut self, color: Option<PickedColor>) -> Self {
         self.edited = Some(color);
         self
@@ -559,6 +566,15 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The model values of each Recent Colors chip, in the order of [`recent`](Self::recent). A pick on a chip that has
+    /// them reports them with its color (`PickedColor::in_model`), so a CMYK recent color stays CMYK, and a chip
+    /// that shows the edited color's sRGB in another model still sets it. A chip with `None`, or past the end of
+    /// `models`, works as without this call: a pick sets its sRGB, and a pick of the color already shown sets nothing.
+    pub fn recent_models(mut self, models: &'a [Option<ModelValues>]) -> Self {
+        self.recent_models = models;
+        self
+    }
+
     /// The payload a Recent Colors chip drags.
     pub fn recent_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(usize) -> Option<P> + Send + Sync + 'static) -> Self {
         self.recent_setup = Some(recent_setup(map));
@@ -573,7 +589,8 @@ impl<'a> ColorPanel<'a> {
 
     /// Shows the panel and returns this pass's edits and requests.
     pub fn show(self, ui: &mut Ui) -> ColorPanelOutput {
-        let ColorPanel { state, colors, cmyk, rgb, dynamic, layout, wells, buttons, edited, shown: rows, recent, recent_setup, gamut } = self;
+        let ColorPanel { state, colors, cmyk, rgb, dynamic, layout, wells, buttons, edited, shown: rows, recent, recent_models, recent_setup, gamut } =
+            self;
         let env = Env::of(ui);
         let (words, dialog) = (env.words::<ColorPanelWords>(), env.words::<ColorPickerDialogWords>());
         let mut held = Held::new(state);
@@ -613,6 +630,7 @@ impl<'a> ColorPanel<'a> {
                     edited: edited.as_ref(),
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
+                    recent_models,
                     recent_setup: recent_setup.as_ref(),
                 },
                 now: before,
@@ -1052,12 +1070,11 @@ impl Body<'_> {
     /// The model's values for the edited colour, unrounded: an edit of one channel leaves the others as they are.
     fn values(&self, model: &dyn ColorModel) -> ModelValues {
         let color = self.color();
-        // The host's own values of the colour (typed CMYK, a working space's numbers) stand when they give the colour.
-        let given = self.picked().and_then(|picked| picked.model);
-        let kept = self.kept.values[self.target.index()]
-            .iter()
-            .chain(given.as_ref())
-            .find(|v| v.model == model.id() && model.to_srgb(&v.values).same_rgb8(color));
+        // Current host values are authoritative: its working-space transform may differ from the panel's.
+        if let Some(values) = self.picked().and_then(|picked| picked.model).filter(|values| values.model == model.id()) {
+            return finite_values(values);
+        }
+        let kept = self.kept.values[self.target.index()].iter().find(|v| v.model == model.id() && model.to_srgb(&v.values).same_rgb8(color));
         finite_values(kept.copied().unwrap_or_else(|| self.read(model, color)))
     }
 
@@ -1096,11 +1113,39 @@ impl Body<'_> {
     fn model_event(&mut self, model: &dyn ColorModel, event: EditEvent<ModelValues>) {
         let event = event.map(finite_values);
         self.kept.dragging = matches!(event.phase(), Some(GesturePhase::Begin | GesturePhase::Update));
+        if let EditEvent::Begin { id, .. } = &event {
+            self.kept.opening = self.picked().copied().map(|picked| (*id, self.target, picked));
+        }
         if let Some(values) = event.value() {
             self.remember(model, *values);
         }
         let alpha = self.color().a;
-        let event = event.map(|values| PickedColor { color: model.to_srgb(&values.values).with_alpha(alpha), model: Some(values) });
+        let mut event = event.map(|values| PickedColor { color: model.to_srgb(&values.values).with_alpha(alpha), model: Some(values) });
+        let opening = self.kept.opening.filter(|(id, target, _)| Some(*id) == event.id() && *target == self.target).map(|(_, _, picked)| picked);
+        match &mut event {
+            EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } => {
+                if let (Mixed::Same(value), Some(picked)) = (before, opening) {
+                    *value = picked;
+                }
+            }
+            EditEvent::Cancel { before: Some(Mixed::Same(value)), .. } => {
+                if let Some(picked) = opening {
+                    *value = picked;
+                    if let Some(values) = picked.model.filter(|values| values.model == model.id()) {
+                        self.remember(model, values);
+                    }
+                }
+            }
+            EditEvent::Set { before: Mixed::Same(value), .. } => {
+                if let Some(picked) = self.picked() {
+                    *value = *picked;
+                }
+            }
+            _ => {}
+        }
+        if matches!(event.phase(), Some(GesturePhase::Commit | GesturePhase::Cancel) | None) {
+            self.kept.opening = None;
+        }
         self.push(self.target, event);
     }
 
