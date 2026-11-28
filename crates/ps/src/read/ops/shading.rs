@@ -337,9 +337,10 @@ fn tiling(ip: &mut Interp, p: &PDict, path: &[Seg], eo: bool) -> R {
     let uncolored = p.get_name(b"PaintType").and_then(|o| o.num()) == Some(2.0);
     let color = if uncolored { Some(ip.gs.color.clone()) } else { None };
     // An uncoloured cell's spot ink comes from the base space, which `setcolorspace` can change
-    // under the same pattern and tint: cells for different spot spaces stay apart.
+    // under the same pattern and tint: cells for different spot spaces stay apart. The key is
+    // the space's id, not its address: a freed space's address can come back for another.
     let spot_base = match ip.gs.pattern_base.as_deref() {
-        Some(Space::Tint { written, .. }) if uncolored => std::rc::Rc::as_ptr(written) as usize,
+        Some(Space::Tint { id, .. }) if uncolored => *id,
         _ => 0,
     };
     let tints = color.clone().unwrap_or_default().iter().map(|v| v.to_bits()).collect::<Vec<_>>();
