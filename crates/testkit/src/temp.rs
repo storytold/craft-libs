@@ -57,10 +57,12 @@ impl TempDir {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` when `tag` is empty, `.` or `..`, or holds `/`, `\`, `:` or a NUL character.
+    /// `InvalidInput` when `tag` is empty, `.` or `..`, or holds `/`, `\`, `:`, `<`, `>`, `"`,
+    /// `|`, `?`, `*`, NUL or a control character U+0001 to U+001F, on every platform.
     /// The error from the file system when the folder cannot be made. An error when the folder that
     /// was made is a link or another kind of entry, is open to other users, or is owned by another
-    /// user; such a folder is left in place.
+    /// user; such a folder is left in place. On Unix, `PermissionDenied` when the mode lacks owner
+    /// read, write or search permission; such a folder is also left in place.
     pub fn new(tag: &str) -> io::Result<Self> {
         Self::new_in(tag, &std::env::temp_dir(), RANDOM_CHARS)
     }
@@ -73,7 +75,7 @@ impl TempDir {
         builder.prefix(&prefix).rand_bytes(random);
         #[cfg(unix)]
         builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-        Self::guard(builder.tempdir_in(root)?)
+        Self::guard(builder.tempdir_in(std::fs::canonicalize(root)?)?)
     }
 
     /// Checks the folder `dir` made and returns it with its canonical path. A folder that fails the
@@ -96,8 +98,8 @@ impl TempDir {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` when `name` is empty, `.` or `..`, or holds `/`, `\`, `:` or a NUL
-    /// character, so the path always names an entry directly inside the folder.
+    /// `InvalidInput` when `name` is empty, `.` or `..`, or holds `/`, `\`, `:`, `<`, `>`, `"`,
+    /// `|`, `?`, `*`, NUL or a control character U+0001 to U+001F, on every platform.
     pub fn file(&self, name: &str) -> io::Result<PathBuf> {
         one_name("file name", name)?;
         Ok(self.path.join(name))
@@ -121,7 +123,12 @@ impl AsRef<Path> for TempDir {
 
 /// Returns `InvalidInput` unless `name` is one path component on every platform.
 fn one_name(what: &str, name: &str) -> io::Result<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':', '\0']) {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(|c| c <= '\u{1f}')
+    {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} {name:?} is not a single file name")));
     }
     Ok(())
@@ -150,13 +157,17 @@ fn verify(path: &Path) -> io::Result<()> {
 }
 
 /// Returns an error unless `entry` is a real folder, not a link, with no access for group or other
-/// users, owned by the user `me` returns. `me` runs only after the other checks pass.
+/// users, with owner read, write and search permission on Unix, owned by the user `me` returns.
+/// `me` runs only after the other checks pass.
 fn check(path: &Path, entry: Entry, me: impl FnOnce() -> io::Result<Option<u32>>) -> io::Result<()> {
     if entry.is_symlink || !entry.is_dir {
         return Err(io::Error::other(format!("{}: a link or another kind of entry is in place of the new folder", path.display())));
     }
     if entry.mode.is_some_and(|mode| mode & 0o077 != 0) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: the new folder is open to other users", path.display())));
+    }
+    if entry.mode.is_some_and(|mode| mode & 0o700 != 0o700) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: the owner cannot use the new folder", path.display())));
     }
     if entry.owner != me()? {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: the new folder is owned by another user", path.display())));
@@ -299,6 +310,10 @@ mod tests {
             let err = TempDir::new(tag).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{tag:?}");
         }
+        for c in ['<', '>', '"', '|', '?', '*'].into_iter().chain('\u{1}'..='\u{1f}') {
+            let tag = format!("a{c}b");
+            assert_eq!(TempDir::new(&tag).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{tag:?}");
+        }
     }
 
     #[test]
@@ -308,6 +323,10 @@ mod tests {
         for name in ["", ".", "..", "a/b", "a\\b", "../outside.txt", "..\\outside.txt", "/x", "\\x", "C:\\x", "C:x", "a:stream", "a\0b"] {
             let err = dir.file(name).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+        }
+        for c in ['<', '>', '"', '|', '?', '*'].into_iter().chain('\u{1}'..='\u{1f}') {
+            let name = format!("report{c}.txt");
+            assert_eq!(dir.file(&name).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name:?}");
         }
         let a = dir.file("a.txt").unwrap();
         assert_eq!(a, dir.path().join("a.txt"));
@@ -374,6 +393,10 @@ mod tests {
             let err = check(path, Entry { mode: Some(mode), ..private }, || Ok(Some(1000))).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
         }
+        for mode in [0o40300, 0o40500, 0o40600] {
+            let err = check(path, Entry { mode: Some(mode), ..private }, || panic!("no probe without owner access")).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+        }
         let err = check(path, private, || Ok(Some(1001))).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(check(path, Entry { is_symlink: true, ..private }, || panic!("no probe through a link")).is_err());
@@ -425,8 +448,13 @@ mod tests {
         assert_eq!(dir.path().parent(), Some(real.as_path()), "the path is canonical");
         assert!(dir.path().is_dir());
         let path = dir.path().to_path_buf();
+        let other = root.path().join("other");
+        std::fs::create_dir_all(other.join(path.file_name().unwrap())).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
         drop(dir);
-        assert!(!path.exists());
+        assert!(!path.exists(), "the folder that was made is removed after the link changes");
+        assert!(other.join(path.file_name().unwrap()).is_dir(), "a folder with the same name under the new target stays");
         assert!(real.is_dir() && link.is_symlink(), "the root and the link stay");
     }
 
