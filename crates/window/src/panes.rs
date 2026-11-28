@@ -87,8 +87,8 @@ struct Shared {
     keyboard: Owner,
     /// The first and last widget of the window's own Tab order at its last pass.
     window_tab: Option<(Id, Id)>,
-    /// The nodes of the window's own tree at its last pass.
-    window_nodes: HashSet<NodeId>,
+    /// The nodes egui would focus, in the merged tree of the last pass.
+    focusable: HashSet<NodeId>,
 }
 
 /// The pane's last run, in window points.
@@ -491,7 +491,10 @@ impl egui::plugin::Plugin for Plugin {
                         Some((i, node)) => {
                             let mut request = request.clone();
                             request.target_node = node;
-                            if request.action == accesskit::Action::Focus && shared.keyboard != Owner::Pane(i) {
+                            if request.action == accesskit::Action::Focus
+                                && shared.keyboard != Owner::Pane(i)
+                                && shared.focusable.contains(&request.target_node)
+                            {
                                 surrender(&shared.ctx(ctx, shared.keyboard));
                                 shared.keyboard = Owner::Pane(i);
                             }
@@ -499,10 +502,9 @@ impl egui::plugin::Plugin for Plugin {
                             continue;
                         }
                         None => {
-                            // egui ignores a Focus on a node it doesn't know, so the keyboard stays.
                             if request.action == accesskit::Action::Focus
                                 && shared.keyboard != Owner::Window
-                                && shared.window_nodes.contains(&request.target_node)
+                                && shared.focusable.contains(&request.target_node)
                             {
                                 surrender(&shared.ctx(ctx, shared.keyboard));
                                 shared.keyboard = Owner::Window;
@@ -538,7 +540,6 @@ impl egui::plugin::Plugin for Plugin {
         }
         let mut shared = lock(&self.shared);
         shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
-        shared.window_nodes = output.platform_output.accesskit_update.iter().flat_map(|t| t.nodes.iter().map(|(id, _)| *id)).collect();
         let (hover, capture, keyboard) = (shared.hover, shared.capture, shared.keyboard);
         let mut drag = false;
         // Panes placed before the window's content come first among the root's children, in their order.
@@ -599,6 +600,15 @@ impl egui::plugin::Plugin for Plugin {
         if drag {
             shared.capture = None;
         }
+        // egui ignores a Focus on a node it doesn't know or that is disabled, so such a request leaves the keyboard.
+        shared.focusable = output
+            .platform_output
+            .accesskit_update
+            .iter()
+            .flat_map(|t| &t.nodes)
+            .filter(|(_, n)| n.supports_action(accesskit::Action::Focus) && !n.is_disabled())
+            .map(|(id, _)| *id)
+            .collect();
     }
 }
 
@@ -725,6 +735,7 @@ mod tests {
                 if ui.button("Page").clicked() {
                     clicked.push("Page");
                 }
+                ui.add_enabled(false, egui::Button::new("Off"));
             });
             // No painter here.
             out.textures_delta.clear();
@@ -902,6 +913,9 @@ mod tests {
         assert_ne!(on_title, Owner::Window, "a focus on the title's button gives it the keyboard");
         w.frame(vec![focus(NodeId(u64::MAX))]);
         assert_eq!(keyboard(&w), on_title, "a focus on an unknown node leaves the keyboard where it is");
+        let off = node(&mut w, "Off");
+        w.frame(vec![focus(off)]);
+        assert_eq!(keyboard(&w), on_title, "a focus on a disabled button leaves the keyboard where it is");
         let page = node(&mut w, "Page");
         w.frame(vec![focus(page)]);
         assert_eq!(keyboard(&w), Owner::Window, "a focus on the page's button gives the window the keyboard");
