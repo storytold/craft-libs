@@ -76,6 +76,24 @@ impl PickedColor {
         PickedColor { color, model: rules.same(color, made).then_some(*values) }
     }
 
+    /// An area or strip changes only its edited channels. The RGB controls use legacy units; untouched raw RGB
+    /// components must not pass through their multiply-and-divide conversion.
+    pub(super) fn with_area_values(&self, values: &ModelValues, model: &dyn ColorModel, edited: &[usize], rules: &Rules<'_>) -> PickedColor {
+        if rules.exact_rgb.is_some_and(|rgb| rgb.id() == model.id() && rgb.channel_precision() != model.channel_precision()) {
+            let before = self.area_values(model, rules);
+            let converted = model.to_srgb(&values.values).to_rgb_array();
+            let mut rgb = self.color.to_rgb_array();
+            for &channel in edited {
+                if values.values[channel] != before.values[channel] {
+                    rgb[channel] = converted[channel];
+                }
+            }
+            self.with_color(Srgba::rgb(rgb[0], rgb[1], rgb[2]).with_alpha(self.color.a), rules)
+        } else {
+            self.with_values(values, model, rules)
+        }
+    }
+
     /// Channel `channel` of `model` set to `value`.
     pub(super) fn with_channel(&self, model: &dyn ColorModel, channel: usize, value: f64, rules: &Rules<'_>) -> PickedColor {
         let mut values = self.values_in(model);
@@ -163,7 +181,7 @@ pub(crate) mod tests {
 #[cfg(test)]
 pub(crate) mod exact_review_tests {
     use super::*;
-    use craft_theme::{FloatRgbModel, RgbModel};
+    use craft_theme::{FloatRgbModel, HsbModel, RgbModel};
     use craft_ui::testing::trial;
 
     #[trial]
@@ -174,11 +192,41 @@ pub(crate) mod exact_review_tests {
         let picked = PickedColor { color, model: Some(rgb.from_srgb(color)) };
         let mut values = picked.area_values(&RgbModel, &rules);
         values.values[0] = 127.5;
-        let edited = picked.with_values(&values, &RgbModel, &rules);
+        let edited = picked.with_area_values(&values, &RgbModel, &[0], &rules);
         assert_eq!(edited.color.to_rgb_array(), [0.5, -255.0, -255.0]);
         assert_eq!(edited.color.a, color.a);
+        // The Red strip preserves both untouched components, including an overflowing legacy conversion and a
+        // finite value whose multiply-and-divide conversion rounds to a different f32.
+        for untouched in [f32::MAX, -f32::MAX, 0.123456] {
+            let color = Srgba::rgb(0.25, untouched, -0.123456).with_alpha(0.37);
+            let picked = PickedColor { color, model: Some(rgb.from_srgb(color)) };
+            let mut values = picked.area_values(&RgbModel, &rules);
+            values.values[0] = 127.5;
+            let strip = picked.with_area_values(&values, &RgbModel, &[0], &rules);
+            assert_eq!(strip.color.to_rgb_array(), [0.5, untouched, color.b]);
+            assert_eq!(strip.color.a, color.a);
+            assert_eq!(strip.values_in(&rgb).values[..3], [0.5, untouched, color.b]);
+            // The Red/Blue area can update both coordinates, or only one coordinate with an arrow key.
+            let one_axis = picked.with_area_values(&values, &RgbModel, &[0, 2], &rules);
+            assert_eq!(one_axis.color, strip.color);
+            values.values[2] = 63.75;
+            let area = picked.with_area_values(&values, &RgbModel, &[0, 2], &rules);
+            assert_eq!(area.color.to_rgb_array(), [0.5, untouched, 0.25]);
+            assert_eq!(area.color.a, color.a);
+        }
+        let hsb_values = HsbModel.from_srgb(Srgba::rgb(0.3, 0.4, 0.5));
+        assert_eq!(
+            picked.with_area_values(&hsb_values, &HsbModel, &[1, 2], &rules),
+            picked.with_values(&hsb_values, &HsbModel, &rules),
+            "non-RGB area conversions keep the existing behavior"
+        );
         let legacy = Rules { exact_rgb: None, ..rules };
         assert_eq!(picked.area_values(&RgbModel, &legacy), picked.values_in(&RgbModel), "default metadata retention is unchanged");
+        assert_eq!(
+            picked.with_area_values(&values, &RgbModel, &[0], &legacy),
+            picked.with_values(&values, &RgbModel, &legacy),
+            "default area edits keep the existing behavior"
+        );
     }
 
     #[trial]

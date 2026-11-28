@@ -106,9 +106,9 @@ impl<'a> Body<'a> {
                 strip = strip.quantize(levels);
             }
             let edit = area.show(ui);
-            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_values(v, model, &pass.rules));
+            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_area_values(v, model, &[across, down], &pass.rules));
             let edit = strip.show(ui);
-            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_values(v, model, &pass.rules));
+            got.adopt(edit, pass.shown, |v, mine| *mine = mine.with_area_values(v, model, &[mode.strip()], &pass.rules));
         });
     }
 

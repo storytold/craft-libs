@@ -243,6 +243,18 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
         }
+        // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
+        // spelling is not an edit; range and positive-only checks still apply to the original stored value.
+        if self.round_trip_f32
+            && !self.mixed
+            && !text.trim().is_empty()
+            && text == self.format(start)
+            && let Some(number) = start.number()
+            && (!self.positive_only || number > 0.0)
+            && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
+        }
         let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
         match read {
             Some(number) => {
@@ -251,11 +263,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 }
                 note.held = (number < self.rule.low || number > self.rule.high).then_some(number);
                 let stored = self.held(number) / self.scale;
-                let stored = if self.round_trip_f32 {
-                    in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)?
-                } else {
-                    stored
-                };
+                let stored = if self.round_trip_f32 { in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)? } else { stored };
                 Ok((V::of_number(stored), note))
             }
             None => V::blank().map(|blank| (blank, ParseNote::default())).ok_or(NotAValue),
