@@ -151,6 +151,34 @@ fn a_selected_band_tile_is_outlined() {
     assert!(edges(true) > edges(false), "selected {} against unselected {}", edges(true), edges(false));
 }
 
+/// A framed picture shows its edge at rest, where an open one shows none, and its selection ring has rounded corners,
+/// where an open one's is square.
+#[trial]
+fn a_framed_picture_has_an_edge_at_rest_and_a_rounded_selection_ring() {
+    use craft_ui::tile_grid::PictureEdge;
+    let filled = |edge: PictureEdge, selected: bool| {
+        let mut frames = Frames::new();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                Tile::new("1").picture_edge(edge).selected(selected).show(ui);
+            });
+        }
+        let mut rects: Vec<_> = shapes
+            .into_iter()
+            .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+            .filter(|rect| rect.fill.a() > 0)
+            .collect();
+        rects.sort_by(|a, b| (b.rect.area()).total_cmp(&a.rect.area()));
+        rects
+    };
+    let (open, framed) = (filled(PictureEdge::Open, false), filled(PictureEdge::Framed, false));
+    assert!(framed[0].rect.contains_rect(open[0].rect) && framed[0].rect != open[0].rect, "the frame lies round the picture at rest");
+    let (open, framed) = (filled(PictureEdge::Open, true), filled(PictureEdge::Framed, true));
+    assert!(open[0].corner_radius == egui::CornerRadius::ZERO, "an open picture's ring is square");
+    assert!(framed[0].corner_radius != egui::CornerRadius::ZERO, "a framed picture's ring is rounded");
+}
+
 /// A card of a preset centres its name; a card of a file sets it at the reading start.
 #[trial]
 fn card_text_places_the_name_centred_for_presets_and_at_the_start_for_files() {
