@@ -709,9 +709,21 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
             .open(ColorPickerDialog::new("float", "Float", opening).layout(layout).working_rgb(FloatRgbModel::raw()).web_colors_remembered(false));
         fixture.idle(6);
         assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "color", serde_json::json!([4, 5, 6])), Ok(()));
-        let cancel = fixture.by_label("Cancel").expect("Cancel");
+        fixture.settle();
+        let cancel = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Cancel"))
+            .expect("the Cancel button after the changed color is shown");
         fixture.click(&cancel).settle();
-        assert!(dialogs.borrow_mut().take::<ColorPickerDialog>().expect("a Cancel answer").ok().is_none());
+        assert!(
+            dialogs
+                .borrow_mut()
+                .take::<ColorPickerDialog>()
+                .unwrap_or_else(|| panic!("{layout:?}: a Cancel answer"))
+                .ok()
+                .is_none()
+        );
     }
 }
 
