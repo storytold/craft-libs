@@ -210,12 +210,21 @@ pub struct MenuTitle<'a> {
     holds: Vec<CommandRef>,
     /// The letter that opens the menu in place of the bar's own pick.
     mnemonic: Option<char>,
+    /// The title's whole automation key.
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> MenuTitle<'a> {
     /// A menu titled `label` (a `&` marks the mnemonic) whose rows `body` shows.
     pub fn new(label: impl Into<Label>, body: impl FnMut(&mut Ui) + 'a) -> Self {
-        MenuTitle { label: label.into(), body: Box::new(body), holds: Vec::new(), mnemonic: None }
+        MenuTitle { label: label.into(), body: Box::new(body), holds: Vec::new(), mnemonic: None, key: None }
+    }
+
+    /// Names the title for automation with `key`, a whole key the host supplies (a host's `menu.File`).
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// The letter that opens the menu, in place of the bar's own pick. A letter the title lacks still opens it, with
@@ -726,10 +735,13 @@ impl Component for MenuBar<'_> {
             let node = access.node(Self::slot_part(*slot), Role::MENU_ITEM);
             node.name = Name::Text(name);
             node.has_popup(PopupKind::Menu);
-            if let Open::Title(title) = slot
-                && let Some((letter, _)) = texts[*title].1
-            {
-                node.access_key(letter);
+            if let Open::Title(title) = slot {
+                if let Some((letter, _)) = texts[*title].1 {
+                    node.access_key(letter);
+                }
+                if let Some(key) = &self.titles[*title].key {
+                    node.full_key(key.clone());
+                }
             }
             node.position = Some(SetPosition::new(at).of(slots.len()));
         }

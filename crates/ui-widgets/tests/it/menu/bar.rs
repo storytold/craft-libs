@@ -69,6 +69,32 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
+/// A keyed title's key names that title's node: a click on it opens its own menu.
+#[trial]
+fn a_keyed_title_names_the_title_that_opens_its_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![
+            MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })
+            .automation_key("menu.File"),
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::new("Cu&t").show(ui);
+            })
+            .automation_key("menu.Edit"),
+        ];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let nodes = fixture.tree().find_key("menu.Edit");
+    assert_eq!(nodes.len(), 1, "the key names one title");
+    let edit = fixture.target(nodes[0]).expect("the title has bounds");
+    fixture.click_at(edit.center());
+    fixture.settle();
+    assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
+}
+
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
 #[trial]
 fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
