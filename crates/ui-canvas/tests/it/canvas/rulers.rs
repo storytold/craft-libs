@@ -350,6 +350,39 @@ fn cross_hair_strokes(mode: craft_theme::Mode, contrast: craft_theme::Contrast) 
     (strokes, pasteboard)
 }
 
+/// The rulers' corner marks the draggable zero point with a "+": a level and an upright line, each centred in the
+/// corner and inside it.
+#[trial]
+fn the_ruler_corner_marks_the_zero_point_with_a_plus() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.room(room);
+    fixture.settle();
+    let corner = fixture.by_label("Ruler origin").expect("the rulers' corner").rect;
+    let lines: Vec<[Pos2; 2]> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(*points),
+            Shape::Path(path) if path.points.len() == 2 => Some([path.points[0], path.points[1]]),
+            _ => None,
+        })
+        .filter(|[a, b]| corner.contains(*a) && corner.contains(*b))
+        .collect();
+    // The pointer marker crosses the whole corner under its fill; the plus is shorter than the corner's side.
+    let mark = |length: f32| length > 1.0 && length < corner.width() * 0.75;
+    let centred = |a: Pos2, b: Pos2| ((a + b.to_vec2()) / 2.0 - corner.center()).length() < 1.0;
+    let level = lines.iter().any(|[a, b]| (a.y - b.y).abs() < 0.01 && mark((a.x - b.x).abs()) && centred(*a, *b));
+    let upright = lines.iter().any(|[a, b]| (a.x - b.x).abs() < 0.01 && mark((a.y - b.y).abs()) && centred(*a, *b));
+    assert!(level && upright, "the corner {corner:?} shows a centred plus: lines {lines:?}");
+}
+
 /// With artboards hidden the paper fills the canvas, so the zero point's cross hairs cross the paper as well as the
 /// pasteboard and dark art. Over each, the top line contrasts with what lies under it (the strokes below it over the
 /// backdrop) by the minimum the theme sets for overlay strokes on their halo: 3 to 1, and 4.5 to 1 in high contrast.
