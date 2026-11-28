@@ -142,6 +142,18 @@ pub struct NumberStyle {
     cell: f32,
 }
 
+/// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
+/// on to the scope's default action. A field built with [`NumberField::submits`] keeps Enter whatever this says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum NumberEnter {
+    /// Enter commits the typed value and goes on to the scope's default action: it presses a dialog's OK.
+    #[default]
+    DefaultAction,
+    /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
+    Commits,
+}
+
 /// A number field: a text part over [`NumberCodec`]; empty text is `None`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay, probe(NumberField<'static, Option<f64>>))]
@@ -787,6 +799,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             self.options.role = self.value_role();
         }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         if self.options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {

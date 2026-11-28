@@ -57,12 +57,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let at = xf.map_or(at, |map| map.to_layer(at)) - rect.min.to_vec2();
             if layout.mirrors() && rtl { flow.to_physical(Rect::from_min_size(at, Vec2::ZERO)).min } else { at }
         };
+        // Whether a screen point is below the header, over the rows: read on screen, since under a body transform an
+        // item's layer point can lie above the rows' rect (a graph node at a negative document y).
+        let in_rows = |at: Pos2| at.y >= rect.min.y;
         let mods_now = crate::runtime::pointer::frame_raw(&ctx).mods;
         // A click on a row the collection does not take (a caption, a disabled row) is no pick: the layers around the
         // collection (a dropdown's list) stay open.
         if cx.core.activation.as_ref().is_some_and(|activation| !activation.by_key)
             && let Some(pos) = crate::runtime::pointer::frame_raw(&ctx).pos
-            && local(pos).y >= 0.0
+            && in_rows(pos)
             && layout
                 .hit(local(pos), offset)
                 .is_some_and(|at| !self.source.enabled(at) || (self.source.is_section(at) && !self.source.section_stop(at)))
@@ -71,7 +74,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         self.pressed = match cx.core.press.phase {
             PressPhase::Down { start, .. } | PressPhase::Held { start, .. }
-                if start.button == craft_behavior::PointerButton::Primary && local(start.origin).y >= 0.0 =>
+                if start.button == craft_behavior::PointerButton::Primary && in_rows(start.origin) =>
             {
                 let origin = local(start.origin);
                 layout.hit(origin, offset).filter(|&at| self.source.enabled(at) && layout.shown(at)).and_then(|at| {
@@ -88,7 +91,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // (`CollectionEvent::MiddleClick`: a tab strip closes the tab), so the press picks no row there either.
         let middle_clicks = cx.core.root_sense.contains(craft_behavior::Sense::MIDDLE_CLICK);
         if let PressPhase::Down { start, .. } = cx.core.press.phase
-            && local(start.origin).y >= 0.0
+            && in_rows(start.origin)
             && !(start.button == PointerButton::Middle && (props.middle_button == MiddleButton::AutoScroll || middle_clicks))
         {
             // A second press, slow or not, ends the wait of the first.
@@ -186,7 +189,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let outcome = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id));
         if let (Some(PressPhase::Down { start, .. }), Some(target)) = (outcome.phase, outcome.target)
             && target.part.is_some()
-            && local(start.origin).y >= 0.0
+            && in_rows(start.origin)
         {
             let row = layout
                 .hit(local(start.origin), offset)
@@ -224,7 +227,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && start.button == craft_behavior::PointerButton::Primary
             && target.part.is_some()
             && target.sense.contains(Sense::PICKS_ITEM)
-            && local(start.origin).y >= 0.0
+            && in_rows(start.origin)
             && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
         {
             // A modified click is a command on the thumbnail (load as selection, and so on), not a pick.
@@ -277,7 +280,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 if click
                     && start.button == PointerButton::Middle
                     && props.middle_button != MiddleButton::AutoScroll
-                    && local(start.origin).y >= 0.0
+                    && in_rows(start.origin)
                     && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
                 {
                     self.events.push(CollectionEvent::MiddleClick(self.source.key(at)));

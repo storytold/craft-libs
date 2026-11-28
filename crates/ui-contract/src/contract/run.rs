@@ -178,6 +178,11 @@ pub(crate) trait ShapeHooks<C: Component> {
         KeyRole::new()
     }
 
+    /// The keys the root keeps, from the component's own `own`.
+    fn keys(&self, _comp: &C, own: focus::KeyUse) -> focus::KeyUse {
+        own
+    }
+
     /// The roving rules of the body's members, when the shape's body forms one group.
     fn roving(&self, _comp: &C) -> Option<Roving> {
         None

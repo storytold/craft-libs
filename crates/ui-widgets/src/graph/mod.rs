@@ -22,6 +22,7 @@ use crate::contract::{
     PartsCx, Pointer as _, Role, RowState, SelectMode, Sizing, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
+use crate::runtime::focus::{KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
@@ -150,6 +151,9 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     #[prop]
     port_labels: PortLabels,
     zoom: CanvasTransform,
+    /// A bare Tab on the focused graph stays in it instead of moving focus; a scoped command around the graph that
+    /// binds Tab runs.
+    keeps_tab: bool,
     backdrops: &'a [Backdrop<'a>],
     notes: &'a [Note<'a>],
     markers: &'a [Marker<'a>],
@@ -246,6 +250,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             wire_selection: None,
             port_labels: PortLabels::default(),
             zoom,
+            keeps_tab: false,
             backdrops: &[],
             notes: &[],
             markers: &[],
@@ -298,6 +303,14 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     pub fn zoom(mut self, zoom: CanvasTransform) -> Self {
         self.props = self.props.transform(zoom);
         self.zoom = zoom;
+        self
+    }
+
+    /// A bare Tab on the focused graph stays in it instead of moving focus to the next stop, so a command around the
+    /// graph bound to Tab (a node search) runs; Shift+Tab still moves focus back.
+    #[must_use]
+    pub fn keeps_tab(mut self, keeps: bool) -> Self {
+        self.keeps_tab = keeps;
         self
     }
 
@@ -358,6 +371,10 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     const ROLE: Role = Role::GROUP;
     type Style = NodeGraphStyle;
     type Output = NodeGraphResponse<E>;
+
+    fn keys(&self) -> KeyUse {
+        if self.keeps_tab { Self::KEYS.with_keep(KeepKeys::Tab) } else { Self::KEYS }
+    }
 
     fn style(cx: &StyleCx<'_>, _: NodeGraphStyleKey<E>) -> NodeGraphStyle {
         let color = &cx.tokens.color;
