@@ -553,8 +553,15 @@ impl<'a> ShortcutsDialog<'a> {
                 &fallback
             }
         };
-        let mut env =
-            Env { keymap: self.keymap, sets: self.sets, options, tabs: self.tabs.as_deref_mut().map(pages::shorten), text: say, holds: self.holds };
+        let mut env = Env {
+            keymap: self.keymap,
+            sets: self.sets,
+            options,
+            tabs: self.tabs.as_deref_mut().map(pages::shorten),
+            text: say,
+            holds: self.holds,
+            key: self.automation_key.clone(),
+        };
         f(&mut env)
     }
 
