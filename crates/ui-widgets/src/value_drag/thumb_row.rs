@@ -18,7 +18,7 @@ use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::access::Name;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TrackLook};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, StyleCx, TrackLook};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
@@ -180,7 +180,6 @@ pub struct Thumb {
     falling: bool,
     split: bool,
     alt_reports: bool,
-    #[allow(dead_code)] // P3(panels-w2): pn.C11
     locked: bool,
 }
 
@@ -240,6 +239,15 @@ impl Thumb {
     #[must_use]
     pub fn reset(mut self, value: f64) -> Self {
         self.reset = Some(value);
+        self
+    }
+
+    /// With `on`, the thumb shows a value set elsewhere (a parameter driven by an input or a function): it keeps its
+    /// place and look, shows its value on hover, takes no press, key, focus or reset, and its node is read-only. A
+    /// press near it moves the nearest thumb that is not locked.
+    #[must_use]
+    pub const fn locked(mut self, on: bool) -> Self {
+        self.locked = on;
         self
     }
 
@@ -696,7 +704,21 @@ impl<'r, const N: usize> Layout<'r, N> {
     /// press.
     fn press(&self, values: &[f64; N], x: f32) -> Option<Press> {
         let xs = self.xs(values);
-        let press = self.side_of_tip(self.pick.press(&xs, x)?, &xs, x);
+        // A locked thumb keeps its place but no press picks it: the pick runs over the unlocked thumbs, and its
+        // indices map back to row indices before anything else reads them.
+        let unlocked: Vec<usize> = (0..N).filter(|&i| !self.rules.thumbs[i].locked).collect();
+        let open: Vec<f32> = unlocked.iter().map(|&i| xs[i]).collect();
+        let picked = match self.pick.press(&open, x)? {
+            Press::Grab(i) => Press::Grab(unlocked[i]),
+            Press::Jump(i) => Press::Jump(unlocked[i]),
+            Press::Either { first, last } => Press::Either { first: unlocked[first], last: unlocked[last] },
+            Press::Span => Press::Span,
+        };
+        // The half on the press's side of a split pair's tip, unless that half is locked.
+        let press = match self.side_of_tip(picked, &xs, x) {
+            Press::Grab(i) | Press::Jump(i) if self.rules.thumbs[i].locked => picked,
+            tipped => tipped,
+        };
         match (press, self.off) {
             (Press::Jump(_), OffThumbs::Ignore) => None,
             _ => Some(press),
@@ -1022,6 +1044,17 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         for i in 0..N {
             let (left, right) = span(xs[i], size.x, halves[i], cx.flow.is_rtl());
             let thumb = Rect::from_min_size(pos2(left, top), Vec2::new(right - left, size.y));
+            if rules.thumbs[i].locked {
+                // Driven from elsewhere: the thumb takes no press and no focus, tells its value on hover, and its node
+                // is read-only. The style has no read-only look, so it draws as an unlocked thumb.
+                let text = rules.scale_of(i).text(&cx.env.units(), shown[i]);
+                cx.part(Thumb::PART.at(i as u64), thumb)
+                    .sense(Sense::HOVER)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .flags(Flags::READ_ONLY)
+                    .tooltip(text);
+                continue;
+            }
             let part = cx
                 .part(Thumb::PART.at(i as u64), thumb)
                 .sense(Sense::DRAG)
@@ -1100,7 +1133,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         }
         let current = |cx: &Cx<'_, Self>| cx.value().cloned().unwrap_or_else(all_mixed);
         if let Some(part) = cx.reset_part().filter(|part| part.key == Thumb::PART)
-            && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N)
+            && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N && !rules.thumbs[*i].locked)
             && let Some(value) = rules.thumbs[thumb].reset
         {
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
@@ -1108,11 +1141,16 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
         for thumb in 0..N {
-            if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running) {
+            if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running && !rules.thumbs[thumb].locked) {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
             }
         }
-        let focused = cx.active_part().filter(|part| part.key == Thumb::PART).and_then(|part| part.index).map(|i| i as usize).filter(|i| *i < N);
+        let focused = cx
+            .active_part()
+            .filter(|part| part.key == Thumb::PART)
+            .and_then(|part| part.index)
+            .map(|i| i as usize)
+            .filter(|i| *i < N && !rules.thumbs[*i].locked);
         let Some(thumb) = focused else { return };
         let falling = rules.thumbs[thumb].falling;
         let direction = |mv: NavMove| if falling { against(mv) } else { mv };

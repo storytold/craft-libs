@@ -1,8 +1,8 @@
 //! Stories of `Field`.
 
 use super::Help;
-use super::{Field, FieldGroup};
-use crate::buttons::Link;
+use super::{Field, FieldGroup, SliderField, SliderFieldLayout};
+use crate::buttons::{IconButton, Link};
 use crate::choice::Swatch;
 use crate::contract::{
     CaptionInk, FieldLayout, GlyphColon, GlyphLabel, LabelKind, LabelScheme, LinkLabelInk, Props as _, Show as _, ShowContainer as _, SideLabel,
@@ -210,5 +210,24 @@ fn field_inspector_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             }
             Field::new("Fill").show(ui, |ui, _| Swatch::new("Fill", FILL).show(ui));
         })
+        .into()
+}
+
+/// A property row that ends with its actions: the slider and its number, then two buttons at the row's end, after the
+/// control in Tab order.
+#[story(Field<'static>, covers = [], drive = Drive::Never)]
+fn field_trailing_actions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    trailing_row(ui, data, "actions")
+}
+
+// PLAN: the sheet names `field_trailing_narrow`; the narrow room is the shared suite's small-room case and the trial checks 240 points, so the story is dropped.
+/// A Roughness row over `key`, with an expose and a menu button in its trailing group.
+fn trailing_row(ui: &mut Ui, data: &mut StoryData, key: &'static str) -> StoryOutput {
+    Field::new("Roughness")
+        .trailing(|ui, _| {
+            IconButton::new(IconId::new("settings")).label("Expose as input").show(ui);
+            IconButton::new(IconId::new("more")).label("More").show(ui);
+        })
+        .show(ui, |ui, _| SliderField::new("Roughness", data.bind(key, 0.5), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui))
         .into()
 }

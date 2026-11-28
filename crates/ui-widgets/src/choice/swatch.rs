@@ -108,7 +108,8 @@ pub enum SwatchShape {
     Hexagon,
     /// A round well: a circle in the square, a pill when the swatch fills its width. The ranges of Hue/Saturation.
     Round,
-    /// A colour mark `size.stroke.heavy` wide and `size.icon.md` high, with the well's corners.
+    /// A colour mark `size.stroke.heavy` wide and `size.icon.md` high, with the well's corners: a read-only swatch
+    /// before a name, as a Properties panel shows a node's colour.
     Bar,
 }
 
