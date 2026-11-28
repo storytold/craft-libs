@@ -11,7 +11,7 @@ use craft_ui::tabs::StripEnd;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::{Event, Modifiers, PointerButton, Ui};
 
-use super::{Ribbon, RibbonBody, RibbonGroup, RibbonLook, RibbonMenuRequest, RibbonRow, RibbonTab};
+use super::{Ribbon, RibbonBody, RibbonFit, RibbonGroup, RibbonLook, RibbonMenuRequest, RibbonRow, RibbonTab};
 
 #[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
 fn ribbon_card(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -77,6 +77,8 @@ struct Setup {
     menu: bool,
     /// The ribbon takes an app look (`Ribbon::look`): icon sides, menu arrows, row height, tab ink and underline.
     app_icons: bool,
+    /// The row keeps every group whole and scrolls (`RibbonFit::Scroll`).
+    scroll_fit: bool,
 }
 
 /// The rows of the stories' context menu: a request on a control adds it, any other customises.
@@ -121,6 +123,9 @@ fn show(ui: &mut Ui, data: &mut StoryData, setup: Setup) -> StoryOutput {
     if setup.app_icons {
         ribbon = ribbon.look(RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body(RibbonBody::Band)).launcher_icon(IconId::new("chevron_down"));
     }
+    if setup.scroll_fit {
+        ribbon = ribbon.look(RibbonLook::default().fit(RibbonFit::Scroll));
+    }
     let direction = if setup.rtl { Direction::Rtl } else { Env::of(ui).direction };
     let out = with_env(
         ui,
@@ -154,6 +159,12 @@ fn ribbon_app_icons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
 fn ribbon_compact(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, Setup { room: Some(COMPACT_ROOM), ..Setup::default() })
+}
+
+/// The compact story's room with the scrolling fit: every group keeps its labels and the row scrolls.
+#[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
+fn ribbon_scroll_fit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show(ui, data, Setup { room: Some(COMPACT_ROOM), scroll_fit: true, ..Setup::default() })
 }
 
 #[story(Ribbon<'static, usize>, covers = [], drive = Drive::Never)]
