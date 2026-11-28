@@ -37,7 +37,14 @@ pub struct HostedShortcuts {
 impl HostedShortcuts {
     /// The dialog over `keymap`, with default options and no sets, keyed `shortcuts`.
     pub fn new(keymap: Keymap) -> Self {
-        HostedShortcuts { keymap, sets: None, options: Options::default(), state: DialogState::new(), key: Arc::from("shortcuts"), outcomes: Vec::new() }
+        HostedShortcuts {
+            keymap,
+            sets: None,
+            options: Options::default(),
+            state: DialogState::new(),
+            key: Arc::from("shortcuts"),
+            outcomes: Vec::new(),
+        }
     }
 
     /// Shows and edits the named sets `profiles`, beside the built-in sets `builtins`.

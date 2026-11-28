@@ -10,7 +10,6 @@ pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
 
-
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes, Trigger};
 use craft_menu::shortcuts::HoldSetting;
 use craft_ui::contract::Role;
@@ -175,9 +174,12 @@ fn confirming_an_automation_replacement_checks_the_current_app_rule() {
     let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let rule = accepted.clone();
     let mut rig = Rig::tuned(Platform::Mac, |options| {
-        options.accept = Some(Box::new(move |_, _| {
-            if rule.load(std::sync::atomic::Ordering::Relaxed) { Ok(()) } else { Err("That shortcut is unavailable".into()) }
-        }));
+        options.accept =
+            Some(Box::new(
+                move |_, _| {
+                    if rule.load(std::sync::atomic::Ordering::Relaxed) { Ok(()) } else { Err("That shortcut is unavailable".into()) }
+                },
+            ));
     });
     rig.set_json_field("command", json!("file.save")).unwrap();
     rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+E"})).unwrap();
