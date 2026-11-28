@@ -118,7 +118,17 @@ fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
     } else {
         text
     };
+    let text = one_line(text);
     Named { text: (!text.is_empty()).then_some(text), labelled_by, hidden }
+}
+
+/// A name is read as one line: a label's own line break ("Effect\nOptions", a stacked face's two lines) reads as a
+/// space.
+fn one_line(text: String) -> String {
+    if !text.contains('\n') {
+        return text;
+    }
+    text.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A

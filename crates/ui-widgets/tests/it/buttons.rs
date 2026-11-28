@@ -892,6 +892,35 @@ fn an_independent_split_menu_keeps_its_actions_reachable_without_enabling_the_ma
     }
 }
 
+/// The names of the buttons `fixture` shows, in tree order.
+fn button_names(fixture: &Fixture) -> Vec<String> {
+    fixture.by_role(Role::BUTTON).into_iter().filter_map(|target| fixture.tree().name_of(target.node).map(str::to_owned)).collect()
+}
+
+/// A split button's arrow part without its own label is named after the main part's label, so the two parts never
+/// share one name and a lookup by name finds each of them.
+#[trial]
+fn a_split_buttons_arrow_is_named_after_its_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let entries = [Entry::new(0u8, "Keep Text Only")];
+        let _ = SplitButton::new("Paste", &entries).show(ui);
+    });
+    fixture.settle();
+    let names = button_names(&fixture);
+    assert_eq!(names.iter().filter(|name| *name == "Paste").count(), 1, "one part is the label: {names:?}");
+    assert!(names.iter().any(|name| name.starts_with("Paste") && name != "Paste"), "the arrow is named after the label: {names:?}");
+}
+
+/// A stacked label's own line break ("Effect\nOptions") shows two lines and is read as one: the name has no break.
+#[trial]
+fn a_stacked_labels_line_break_reads_as_a_space() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Button::new("Effect\nOptions").arrangement(Arrangement::Stacked).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(button_names(&fixture), ["Effect Options"]);
+}
+
 /// A click on a split button's arrow opens its menu and never runs the action, read from the output or bound as a
 /// command; a click on the main part runs it.
 #[trial]
@@ -958,7 +987,7 @@ fn a_stacked_splits_icon_runs_its_action_and_its_label_and_chevron_open_the_menu
         }
     });
     fixture.settle();
-    let main = fixture.by_label(label).expect("the stacked split").rect;
+    let main = fixture.by_label("Page Number").expect("the stacked split").rect;
     let arrow = fixture.by_label("Number options").expect("the menu part").rect;
     let lines: Vec<_> = fixture.texts().iter().filter(|run| label.lines().any(|line| line == run.text.as_str())).map(|run| run.rect).collect();
     let first = lines.first().expect("the first label line");
