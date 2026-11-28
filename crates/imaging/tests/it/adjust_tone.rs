@@ -79,6 +79,33 @@ fn a_curves_point_from_a_sample_goes_on_the_shown_channel_or_on_each_colour() {
     assert_eq!((xs(&curves, 1).len(), xs(&curves, 3).len()), (2, 2), "the other colours stay as they were");
 }
 
+/// The plot's transfer curve and the gamma thumb agree: at the input level where the thumb sits, the curve is halfway
+/// between the output ends. The curve climbs to the output white, falls for an inverted output, and holds the output
+/// ends outside the input ends.
+#[trial]
+fn the_transfer_curve_crosses_half_the_output_at_the_gamma_thumb() {
+    let (black, white) = (40.0, 200.0);
+    for gamma in [0.4, 1.0, 2.5] {
+        for (out_black, out_white) in [(10.0, 240.0), (230.0, 20.0)] {
+            let levels = Levels::new(black, gamma, white, out_black, out_white);
+            let thumb = black + (white - black) * 0.5f64.powf(gamma);
+            let middle = (out_black + out_white) / 2.0;
+            let crossed = levels.transfer_at(thumb);
+            assert!((crossed - middle).abs() < 1e-9, "gamma {gamma}: {crossed} at the thumb, the middle is {middle}");
+
+            let samples: Vec<f64> = (0..=64).map(|i| levels.transfer_at(black + (white - black) * f64::from(i) / 64.0)).collect();
+            let rising = out_black < out_white;
+            assert!(
+                samples.windows(2).all(|pair| if rising { pair[1] >= pair[0] } else { pair[1] <= pair[0] }),
+                "gamma {gamma}: the curve follows the output's direction"
+            );
+            assert!(samples.first() != samples.last(), "gamma {gamma}: the curve spans the output");
+            assert_eq!(levels.transfer_at(black - 30.0), out_black, "below the input black the output black holds");
+            assert_eq!(levels.transfer_at(white + 30.0), out_white, "above the input white the output white holds");
+        }
+    }
+}
+
 /// Every value field of the editor holds its value whole: the gamma at both ends of its range and the levels at both
 /// ends of theirs lie inside the field, not cut by its edge.
 #[trial]
