@@ -39,7 +39,7 @@ impl Rig {
             let [peak, high_pass] = &mut now;
             let shown = ResponsePlot::new("Equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
                 .nodes(vec![
-                    PlotNode::new("peak", "Peak", Bind::bound(peak)),
+                    PlotNode::new("peak", "Peak", Bind::bound(peak)).automation_key("eq.node.peak"),
                     PlotNode::new("high-pass", "High pass", Bind::bound(high_pass)).fixed_y(),
                 ])
                 .show(ui);
@@ -117,12 +117,15 @@ fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
 }
 
 /// Equal distances along a log axis are equal frequency ratios, the level follows the pointer on a linear axis, a
-/// node that keeps its level keeps it, Escape restores the value, and one drag is one gesture.
+/// node that keeps its level keeps it, Escape restores the value, and one drag is one gesture. A node is found by the
+/// key its host gives it.
 #[trial]
 fn a_node_drag_on_a_log_axis_reports_frequency_and_db_in_one_gesture() {
     let mut rig = Rig::new();
     let start = rig.value(0);
     assert_eq!(start, (PEAK[0], PEAK[1]), "the plot shows the value it was given");
+    // The node carries the whole key its host names, with no plot key before it.
+    assert_eq!(rig.fixture.tree().find_key("eq.node.peak"), vec![rig.node("Peak").node]);
 
     // Two equal drags to the right: each multiplies the frequency by the same ratio.
     rig.clear_events();
