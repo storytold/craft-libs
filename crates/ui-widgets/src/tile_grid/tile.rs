@@ -157,6 +157,8 @@ struct Sizes {
     dot: f32,
     range_bar: f32,
     face: f32,
+    /// The lines the caption keeps for the name, and their height.
+    name_lines: u8,
     name_line: f32,
     detail_line: f32,
     start: f32,
@@ -173,6 +175,8 @@ struct Sizes {
 pub(super) struct AroundPicture {
     below: Around,
     below_detail: Around,
+    wrapped: Around,
+    wrapped_detail: Around,
     start: Around,
     bare: Around,
 }
@@ -193,6 +197,8 @@ impl AroundPicture {
         AroundPicture {
             below: around(CaptionPlace::Below, false),
             below_detail: around(CaptionPlace::Below, true),
+            wrapped: around(CaptionPlace::BelowWrapped, false),
+            wrapped_detail: around(CaptionPlace::BelowWrapped, true),
             start: around(CaptionPlace::Start, false),
             bare: around(CaptionPlace::None, false),
         }
@@ -203,6 +209,8 @@ impl AroundPicture {
         match (place, detail) {
             (CaptionPlace::Below, false) => self.below,
             (CaptionPlace::Below, true) => self.below_detail,
+            (CaptionPlace::BelowWrapped, false) => self.wrapped,
+            (CaptionPlace::BelowWrapped, true) => self.wrapped_detail,
             (CaptionPlace::Start, _) => self.start,
             _ => self.bare,
         }
@@ -215,7 +223,12 @@ impl Sizes {
     fn of(cx: &StyleCx<'_>, card: bool, text: CardText, place: CaptionPlace, regular_card_padding: bool) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
         let line = tokens.typography.get(TypeRole::Caption).line_height;
-        let name_line = if card { tokens.typography.get(text.name_role()).line_height * f32::from(text.name_lines()) } else { line };
+        let name_lines = match (place, card) {
+            (CaptionPlace::BelowWrapped, _) => 2,
+            (_, true) => text.name_lines(),
+            (_, false) => 1,
+        };
+        let name_line = f32::from(name_lines) * if card { tokens.typography.get(text.name_role()).line_height } else { line };
         let inset = match (card, place) {
             (true, _) if regular_card_padding => tokens.space.pad.regular,
             (true, _) => tokens.space.pad.control,
@@ -234,6 +247,7 @@ impl Sizes {
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
             face: tokens.size.icon.lg,
+            name_lines,
             name_line,
             detail_line: line,
             start: control.height,
@@ -251,7 +265,7 @@ impl Sizes {
     /// The height of the caption band under the picture.
     fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
         match place {
-            CaptionPlace::Below => {
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => {
                 let gaps = if self.card { self.inset } else { 2.0 * self.tight };
                 gaps + self.name_line + if detail { self.detail_line } else { 0.0 }
             }
@@ -721,7 +735,7 @@ impl<'a> Tile<'a> {
         let picture = Rect::from_min_max(rest.rect().min + Vec2::new(0.0, controls), rest.rect().max - Vec2::new(0.0, band_height + controls));
         let band = Rect::from_min_max(egui::pos2(rest.rect().min.x, picture.bottom()), rest.rect().max - Vec2::new(0.0, controls));
         let (caption, name, detail, marks) = match self.caption {
-            CaptionPlace::Below => {
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => {
                 let above = if sizes.card { sizes.inset } else { sizes.tight };
                 let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
                 let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
@@ -1269,7 +1283,7 @@ impl Component for Tile<'_> {
         }
         self.paint_caption(ui, cx, &placed);
         self.caption_rect = match self.caption {
-            CaptionPlace::Below => Some(placed.caption),
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => Some(placed.caption),
             CaptionPlace::Start => Some(placed.name),
             CaptionPlace::None => None,
         };
@@ -1481,7 +1495,7 @@ impl Tile<'_> {
         let ink = cx.resolve(&look.color);
         let mut name_bottom = placed.name.bottom();
         if !self.renaming {
-            let lines = if style.sizes.card { style.sizes.text.name_lines() } else { 1 };
+            let lines = style.sizes.name_lines;
             let run = TextRun::new(cx.resolved.label).role(look.role).color(ink);
             let run = if lines > 1 { run.wrap(Wrap::Clamp(lines)).align(HAlign::Center) } else { run.wrap(Wrap::ElideMiddle) };
             let layout = draw.layout(&run, placed.name.width());
@@ -1497,7 +1511,7 @@ impl Tile<'_> {
             let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(Wrap::ElideMiddle);
             let layout = draw.layout(&run, rect.width());
             // Under a name of fewer lines than the card keeps, the detail follows the name.
-            let top = if style.sizes.card && style.sizes.text.name_lines() > 1 { name_bottom } else { rect.top() };
+            let top = if style.sizes.name_lines > 1 { name_bottom } else { rect.top() };
             draw.galley(Pos2::new(Self::text_x(rect, layout.size().x, cx), top), &layout);
         }
         for (mark, rect) in self.marks.iter().zip(&placed.marks) {

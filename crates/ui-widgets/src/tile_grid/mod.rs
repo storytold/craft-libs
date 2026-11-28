@@ -31,6 +31,9 @@ pub enum CaptionPlace {
     /// Under the picture.
     #[default]
     Below,
+    /// Under the picture, centred on up to two lines: a long name wraps before it is cut. The band keeps room for
+    /// both lines on every tile, so the tiles of a row stay one height (DeckCraft's New page).
+    BelowWrapped,
     /// In a column at the picture's reading start, top aligned: the name, crossed by a slash on a hidden tile, and
     /// the tile's marks under it, one per line. The tile is that much wider than its picture.
     Start,
