@@ -34,7 +34,7 @@ pub const SEED: u64 = 0x5eed_9a7f;
 /// # Panics
 ///
 /// Panics when `PROPTEST_CASES` is set to a value that is not a `u32`, `PROPTEST_RNG_SEED` to a
-/// value that is not a `u64`, or `PROPTEST_RNG_ALGORITHM` to `pt`.
+/// value that is not a `u64`, or `PROPTEST_RNG_ALGORITHM` to a value other than `xs`, `cc` or `rc`.
 pub fn config(cases: u32) -> Config {
     let mut c = Config { failure_persistence: None, ..Config::default() };
     c.cases = match std::env::var_os("PROPTEST_CASES") {
@@ -45,10 +45,25 @@ pub fn config(cases: u32) -> Config {
         None => RngSeed::Fixed(SEED),
         Some(value) => RngSeed::Fixed(parse_var("PROPTEST_RNG_SEED", &value, "a u64")),
     };
+    if let Some(value) = std::env::var_os("PROPTEST_RNG_ALGORITHM") {
+        c.rng_algorithm = parse_rng_algorithm(&value);
+    }
     if c.rng_algorithm == RngAlgorithm::PassThrough {
         reject_pass_through();
     }
     c
+}
+
+// Proptest falls back to ChaCha with only a warning for a value it does not know.
+#[allow(clippy::panic)]
+fn parse_rng_algorithm(value: &OsStr) -> RngAlgorithm {
+    match value.to_str() {
+        Some("xs") => RngAlgorithm::XorShift,
+        Some("cc") => RngAlgorithm::ChaCha,
+        Some("rc") => RngAlgorithm::Recorder,
+        Some("pt") => RngAlgorithm::PassThrough,
+        _ => panic!("PROPTEST_RNG_ALGORITHM={value:?} is not a supported RNG algorithm (expected xs, cc or rc)"),
+    }
 }
 
 // The pass-through generator needs bytes from the caller, so a runner built from it panics later
