@@ -105,6 +105,8 @@ pub struct RowToggle {
     pub check_box: bool,
     /// The row's node for the cell, which the collection's node for the cell goes under.
     pub cell: Id,
+    /// The whole key the host gave the cell, in place of `<row key>.<part>`; `None` without one.
+    pub key: Option<std::sync::Arc<str>>,
 }
 
 /// The toggle cells of one row this pass, by column.
@@ -374,7 +376,7 @@ impl Header {
         let recorded = recorded_toggle_names(ctx, item);
         let mut cell = match &recorded {
             Some(cells) => cells.iter().find(|cell| cell.column == *key).cloned()?,
-            None => RowToggle { column: key.clone(), name: String::new(), mixed: false, check_box: false, cell: item },
+            None => RowToggle { column: key.clone(), name: String::new(), mixed: false, check_box: false, cell: item, key: None },
         };
         if !cell.name.is_empty() {
             return Some(cell);

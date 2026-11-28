@@ -13,6 +13,7 @@ use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx};
@@ -378,6 +379,11 @@ impl<'a> TransitionSpans<'a> {
                 }
                 if let Some((point, pointer)) = context_menu(cx, part) {
                     out.context = Some((info.id, part_rect, pointer.then_some(point)));
+                }
+                // A key or an access click on a part picks its transition, as a plain click does; the click itself is
+                // read from the press below.
+                if matches!(cx.part_activated(part), Some(FireSource::Key | FireSource::Access)) {
+                    out.select = Some(SelectionChange::Set(vec![info.id]));
                 }
                 let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
                 let grab = match (grab, info.ends) {

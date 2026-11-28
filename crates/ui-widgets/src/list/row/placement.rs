@@ -271,6 +271,7 @@ impl ListRow<'_> {
                 mixed: toggle.state == ToggleState::Mixed,
                 check_box: toggle.check_box,
                 cell: if cells { crate::runtime::access::sub_node_id(id, TOGGLE_CELL.at(at as u64)) } else { id },
+                key: toggle.key.clone(),
             })
             .collect();
         crate::contract::put_toggle_names(cx.ui.ctx(), cx.resolved.id, names);

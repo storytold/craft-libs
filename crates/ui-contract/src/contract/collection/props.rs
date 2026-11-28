@@ -273,7 +273,8 @@ pub struct CollectionProps {
     /// The collection takes the full height of its rows and owns no scroll, so it can sit inside a scrolling page:
     /// every row is built, the wheel and the keys that move past an end act on the page's scroll owner, and moving
     /// the lead scrolls the page to keep the row in view. For short collections only; a long one keeps its own
-    /// scroll and is shown outside a scrolling body (16.3).
+    /// scroll and is shown outside a scrolling body (16.3). An uncapped collection shown inside a body that scrolls
+    /// along its rows has no room of its own to scroll in, so it takes its natural height there whatever this says.
     pub natural_height: bool,
     /// The least number of rows the collection is tall: rows it does not have count the row height, so an empty
     /// collection stays a target of its size.

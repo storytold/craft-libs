@@ -167,6 +167,26 @@ fn a_row_range_bounds_the_list_and_it_scrolls_past_the_cap() {
     assert!(seen[0].range().start > first, "the capped list scrolls its rows under the wheel");
 }
 
+/// An uncapped list without the natural height, shown inside a panel that scrolls along its rows, has no room of its
+/// own to scroll: it takes its natural height there, every row shown, and the app goes on.
+#[trial]
+fn an_uncapped_list_in_a_scrolling_panel_takes_its_natural_height() {
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui_test_kit::body::Slab;
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                seen.take(List::new(SelectMode::None).id_salt("list").show_items(ui, &Count(ROWS), &mut |_, _| Row::new()));
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    assert_eq!(seen.range(), 0..ROWS, "the list shows every row");
+    assert!(seen.rect.get().height() > VIEW.y, "the list is as tall as its rows, past the panel: {:?}", seen.rect.get());
+}
+
 /// An end anchor alone follows the end but leaves rows shorter than the view at its start; aligned to the end, they sit
 /// against the view's end. A long end-anchored list starts at its end, and with lead room, scrolled to its start, shows
 /// a row's room before its first row, inside the scroll range.

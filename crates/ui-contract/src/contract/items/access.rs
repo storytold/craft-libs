@@ -12,8 +12,8 @@ use egui::{Context, Id, Rect};
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The access sub-node of each toggle cell of row `(at, key)`, named by its cell, else by its column's header, and carrying its state,
     /// below the row's node for the cell, else the row's node `item`; an AccessKit click on it reaches `toggle_by_access`.
-    /// A row keyed `row_key` keys each cell `<row key>.<part>`: the column's
-    /// [`automation_part`](crate::contract::ToggleColumn::automation_part), else its key.
+    /// A cell the row recorded a whole key for is keyed with it; otherwise a row keyed `row_key` keys each cell
+    /// `<row key>.<part>`: the column's [`automation_part`](crate::contract::ToggleColumn::automation_part), else its key.
     pub(super) fn report_toggle_cells(
         &self,
         ctx: &Context,
@@ -34,7 +34,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             node.name = access::Name::Text(cell.name);
             node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
             node.flags.set(crate::style::Flags::MIXED, cell.mixed);
-            if let Some(row) = row_key {
+            if let Some(whole) = cell.key {
+                node.full_key(whole);
+            } else if let Some(row) = row_key {
                 let part = column.part();
                 node.full_key(access::part_key(row, toggle.automation_part.unwrap_or(&part)));
             }

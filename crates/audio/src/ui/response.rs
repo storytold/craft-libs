@@ -425,10 +425,15 @@ impl Component for ResponsePlot<'_> {
         }
         let mut outputs = Vec::new();
         for node in std::mem::take(&mut self.nodes) {
-            let PlotNode { key, label: name, value, on, fixed_y } = node;
+            let PlotNode { key, automation_key, label: name, value, on, fixed_y } = node;
             let center = map.point(map.placed(value.value().copied().as_ref().unwrap_or(&ALL_MIXED)));
             let rect = Rect::from_center_size(center, Vec2::splat(style.hit));
-            outputs.push(ui.child(key, rect, PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap)));
+            let handle = PlotHandle::new(name, value, map.clone(), on, fixed_y, style.caption.clone(), style.gap);
+            let handle = match automation_key {
+                Some(script) => handle.automation_key(script),
+                None => handle,
+            };
+            outputs.push(ui.child(key, rect, handle));
         }
         self.outputs = outputs;
     }
@@ -438,10 +443,10 @@ impl Component for ResponsePlot<'_> {
     }
 }
 
-/// A ring with its label on a plot. A drag moves it (only along x with `fixed_y`) as one gesture, and Escape cancels; its
-/// key is `<plot key>.<key>`.
+/// A ring with its label on a plot. A drag moves it (only along x with `fixed_y`) as one gesture, and Escape cancels.
 pub struct PlotNode<'a> {
     key: Arc<str>,
+    automation_key: Option<Arc<str>>,
     label: Label,
     value: Bind<'a, [Mixed<f64>; 2]>,
     on: bool,
@@ -449,9 +454,17 @@ pub struct PlotNode<'a> {
 }
 
 impl<'a> PlotNode<'a> {
-    /// A node with `key` and `label` editing `value`.
+    /// A node with `key`, which tells it from the plot's other nodes, and `label`, editing `value`.
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Label>, value: Bind<'a, [Mixed<f64>; 2]>) -> Self {
-        Self { key: key.into(), label: label.into(), value, on: true, fixed_y: false }
+        Self { key: key.into(), automation_key: None, label: label.into(), value, on: true, fixed_y: false }
+    }
+
+    /// The node's script name as its host names it, whole: the plot's key is not put before it (FilmCraft keys a node
+    /// `fxEditor.<effect>.node.<band>` beside its plot's `fxEditor.<effect>.plot`). Without one the node has none.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Whether the node is on.
