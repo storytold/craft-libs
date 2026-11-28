@@ -727,9 +727,17 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
                     let node = fixture.node_of(owner);
                     let is_cancel = node.is_some_and(|target| target.node == cancel.node);
                     let response = is_cancel.then(|| ctx.read_response(owner)).flatten().map(|response| {
+                        let interact_global = ctx
+                            .layer_transform_to_global(response.layer_id)
+                            .map_or(response.interact_rect, |map| map * response.interact_rect);
                         serde_json::json!({
                             "read_response_enabled": response.enabled(),
-                            "read_response_clicked_last_pass": craft_ui::contract::clicked(&response)
+                            "read_response_clicked_last_pass": craft_ui::contract::clicked(&response),
+                            "layer": format!("{:?}", response.layer_id),
+                            "interact_rect": [[response.interact_rect.min.x, response.interact_rect.min.y],
+                                [response.interact_rect.max.x, response.interact_rect.max.y]],
+                            "interact_rect_global": [[interact_global.min.x, interact_global.min.y], [interact_global.max.x, interact_global.max.y]],
+                            "interact_contains_center": interact_global.contains(cancel.center())
                         })
                     });
                     serde_json::json!({
@@ -743,13 +751,39 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
             let pointer = ctx.input(|input| {
                 serde_json::json!({"position": input.pointer.latest_pos().map(|pos| [pos.x, pos.y]), "primary_down": input.pointer.button_down(egui::PointerButton::Primary)})
             });
+            let describe_owner = |owner: egui::Id| {
+                let node = fixture.node_of(owner);
+                serde_json::json!({
+                    "id": format!("{owner:?}"), "node": node.map(|target| format!("{:?}", target.node)),
+                    "role": node.and_then(|target| fixture.tree().role_of(target.node)).map(|role| format!("{role:?}")),
+                    "name": node.and_then(|target| fixture.tree().name_of(target.node))
+                })
+            };
+            // Copy the raw native facts out before querying the context or AccessKit again.
+            let (click_hit, clicked, dragged) = ctx.viewport(|viewport| {
+                (viewport.hits.click, viewport.interact_widgets.clicked, viewport.interact_widgets.dragged)
+            });
+            let click_hit = click_hit.map(|widget| {
+                let interact_global = ctx
+                    .layer_transform_to_global(widget.layer_id)
+                    .map_or(widget.interact_rect, |map| map * widget.interact_rect);
+                serde_json::json!({
+                    "owner": describe_owner(widget.id), "layer": format!("{:?}", widget.layer_id),
+                    "enabled": widget.enabled, "visible": widget.visible, "sense": format!("{:?}", widget.sense),
+                    "interact_rect": [[widget.interact_rect.min.x, widget.interact_rect.min.y],
+                        [widget.interact_rect.max.x, widget.interact_rect.max.y]],
+                    "interact_rect_global": [[interact_global.min.x, interact_global.min.y], [interact_global.max.x, interact_global.max.y]],
+                    "interact_contains_center": interact_global.contains(cancel.center())
+                })
+            });
             eprintln!(
                 "hdr-cancel-hit: {}",
                 serde_json::json!({
                     "layout": format!("{layout:?}"), "stage": stage, "passes": fixture.passes(),
                     "target": format!("{:?}", cancel.node), "target_present": fixture.target(cancel.node).is_some(),
                     "disabled": fixture.tree().is_disabled_key(cancel.node),
-                    "hidden": fixture.tree().is_hidden(cancel.node), "pointer": pointer, "top_layer_shapes": shapes
+                    "hidden": fixture.tree().is_hidden(cancel.node), "pointer": pointer, "top_layer_shapes": shapes,
+                    "native_click_hit": click_hit, "native_clicked": clicked.map(describe_owner), "native_dragged": dragged.map(describe_owner)
                 })
             );
         };
