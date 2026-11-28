@@ -566,8 +566,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
     }
 
     /// Places the tiles from the start edge and the column of buttons at the end edge, and declares them as one
-    /// roving group in reading order. Which items the tiles hold follows the remembered step, which `update`, `paint`
-    /// and `access` read; the part set depends only on the count.
+    /// roving group in reading order. Which items the tiles hold follows the remembered step, which the tiles' tooltips,
+    /// `update`, `paint` and `access` read; the part set depends only on the count.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes = self.sizes(cx);
         let level = cx.env.get::<GroupLevel>();
@@ -577,10 +577,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let (column, rest) = Flow::new(rect, cx.flow.is_rtl()).take_end(if buttons { sizes.button.x } else { 0.0 });
         self.column = if buttons { column } else { Rect::NOTHING };
         self.laid.clear();
+        let start = self.start_of(&cx.recall::<State>(), level);
         for at in 0..shown {
             let cell = rest.span(at as f32 * (sizes.tile.x + sizes.gap), sizes.tile.x);
             self.laid.push(cell);
-            cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // The pointer over a tile fills it and names the item: a captioned tile's name elides.
+            let part = cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
+            if let Some(item) = self.items.get(start + at) {
+                part.tooltip(item.label.clone());
+            }
         }
         let height = column.height() / 3.0;
         let cell = |at: usize| Rect::from_min_size(column.min + Vec2::new(0.0, at as f32 * height), Vec2::new(column.width(), height));

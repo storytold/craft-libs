@@ -384,6 +384,13 @@ impl<C: Component> PartsCx<'_, C> {
         self.stage.and_then(|(stage, id)| stage.recall_press::<T>(id))
     }
 
+    /// A copy of the component's shown slot as `update` left it (`Remember::recall`), so a part can follow what the
+    /// memory holds: the item a stepped strip's tile shows names the tile's tooltip. The default for a collection's
+    /// member.
+    pub fn recall<T: Slot>(&self) -> T {
+        self.stage.map_or_else(T::default, |(stage, id)| stage.recall::<T>(id))
+    }
+
     /// Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.
     pub fn part(&mut self, part: impl Into<PartRef>, shape: impl Into<HitShape>) -> PartBuilder<'_> {
         let part = part.into();
