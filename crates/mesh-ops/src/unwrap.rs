@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn incomplete_or_unaligned_submeshes_leave_the_layout_unchanged() {
-        let original = primitives::cube(1.0);
+        let original = primitives::cube(1.0).unwrap();
         for variant in 0..3 {
             let mut mesh = original.clone();
             match variant {
@@ -556,7 +556,7 @@ mod tests {
         assert!(charts >= 1);
         m.validate().unwrap();
         assert!(m.uvs.iter().all(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y)));
-        let g = UvGBuffer::new(&m, 0, 512, 512);
+        let g = UvGBuffer::new(&m, 0, 512, 512).unwrap();
         let covered = g.covered_count() as f32;
         let coverage = covered / (512.0 * 512.0);
         assert!(coverage > min_coverage, "coverage {coverage} with {charts} charts");
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn cube_unwraps_without_overlaps() {
-        check(primitives::cube(2.0), 0.3);
+        check(primitives::cube(2.0).unwrap(), 0.3);
     }
 
     #[test]
@@ -580,7 +580,7 @@ mod tests {
         ball.uvs.clear();
         auto_unwrap(&mut ball, 2.0, 1024).unwrap();
         for m in 0..ball.materials.len() {
-            let g = UvGBuffer::new(&ball, m, 512, 512);
+            let g = UvGBuffer::new(&ball, m, 512, 512).unwrap();
             assert!((g.overlaps as f32) < g.covered_count() as f32 * 0.005 + 1.0, "material {m}: {} overlaps", g.overlaps);
         }
     }
