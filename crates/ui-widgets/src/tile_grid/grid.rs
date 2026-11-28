@@ -10,7 +10,8 @@ pub(crate) mod stories;
 
 use super::headers::Outline;
 use super::layout::{
-    Around, ArrangeSpacing, GridLayout, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates, normalize_columns, slot_at,
+    Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
+    normalize_columns, slot_at,
 };
 use super::tile::AroundPicture;
 use super::{CaptionPlace, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
@@ -262,7 +263,8 @@ const WHEEL_SHARE: f32 = 1.0 / 3.0;
 /// app holds, or one the grid steps itself through a binding (`GridZoom`). A card is the
 /// picture plus what the tile adds around it, whatever the layout. Pictures are `aspect` wide over high; with
 /// `justified` the tiles keep their own aspects (the source's `ItemSource::size_hint` as `SizeHint::Aspect`) and fill
-/// rows. `groups` put headers over runs of tiles; a header stays pinned at the top while its group scrolls. The grid
+/// rows. `groups` put headers over runs of tiles; a header stays pinned at the top while its group scrolls, unless
+/// `header_scroll` has the headers scroll with their tiles. The grid
 /// decides where every tile's caption goes and whether the cards hold a detail line.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection, probe(TileGrid<'static, usize>))]
@@ -348,6 +350,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Group headers show a disclosure that opens and closes their group.
     #[prop(flag)]
     collapsible: bool,
+    /// Whether a titled header pins at the top while its group scrolls, or scrolls with its tiles.
+    #[prop]
+    header_scroll: HeaderScroll,
     /// Full-width rows after the tiles, below a divider: actions such as "Create preset". A click or Enter on one
     /// reports `CollectionEvent::Activate` with its key.
     #[prop]
@@ -496,6 +501,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             picture_edge: PictureEdge::Open,
             groups: &[],
             collapsible: false,
+            header_scroll: HeaderScroll::Pinned,
             tail: &[],
             rating_keys: RatingKeys::None,
             checks: false,
@@ -678,6 +684,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             };
             let mut arrangement = arrange(&aspects, &groups, width, tiling, spacing, around);
             arrangement.add_tail(self.tail.len(), tail_height, width, spacing);
+            // A rule has nothing to pin.
+            arrangement.header_scroll = if self.group_heads == GroupHeads::Rule { HeaderScroll::WithTiles } else { self.header_scroll };
             if fitted {
                 let occupied = columns.unwrap_or(1) as f32 * (side + around.width()) + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
                 let by = vec2((width - occupied).max(0.0) / 2.0, (room.y - arrangement.height).max(0.0) / 2.0);
@@ -838,8 +846,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         let Some(arrangement) = self.laid.borrow().as_ref().and_then(|layout| layout.arrangement().cloned()) else { return };
         let (view, offset, rtl) = (cx.content_rect, cx.offset(), cx.flow.is_rtl());
         let rule = self.group_heads == GroupHeads::Rule;
-        // A rule has nothing to pin.
-        let pinned = if rule { None } else { arrangement.pinned(offset.y as f32) };
+        let pinned = arrangement.pinned(offset.y as f32);
         let shift = view.min.to_vec2() - vec2(offset.x as f32, offset.y as f32);
         if self.can_move_groups && !rule {
             self.group_gaps.extend(arrangement.headers.iter().map(|header| {
