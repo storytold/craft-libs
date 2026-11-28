@@ -101,6 +101,10 @@ impl<'a> CornerWidgets<'a> {
 
     /// The widest inner angle, in degrees, a widget shows at unless [`hide_above`](Self::hide_above) says otherwise.
     pub const HIDE_ABOVE: f64 = 180.0;
+
+    /// The least distance, in screen points along each side of a right angle, a widget sits inside its corner, at every
+    /// density. A host that hit-tests the widgets itself reads it from here.
+    pub const INSET: f32 = 10.0;
 }
 
 /// What the widgets report: the edit of the targets and what the widgets ask the host to do.
