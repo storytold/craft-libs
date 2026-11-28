@@ -2,6 +2,7 @@
 
 use super::opener::{Opener, Trigger};
 use super::place::{Anchor, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
+use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
@@ -143,6 +144,10 @@ pub struct Overlay {
     /// Whether a container mounted as this layer scrolls its body vertically. Off for a layer whose body fills it and
     /// manages its own scrolling (a dock tree); a body that is one collection uses `collection_body` instead.
     pub body_scroll: bool,
+    /// The padding [`OverlayUi::show`](super::OverlayUi::show) puts around a popup's body closure: `POPUP_PAD` for the
+    /// rows of a menu or a list, which carry their own inset, and `POPOVER_PAD` for a popover's content. A container
+    /// mounted as the layer takes its own padding from its props.
+    pub pad: Pad,
     /// Whether the layer's move band moves the OS window the layer is shown in, in place of the layer: the chrome a
     /// modal puts over the part of a title bar it covers. The layer stays where it is placed.
     pub moves_window: bool,
@@ -195,6 +200,7 @@ impl Overlay {
             bounds: None,
             opacity: 1.0,
             body_scroll: true,
+            pad: POPUP_PAD,
             moves_window: false,
             moved_by_app: false,
             continue_move: None,
@@ -231,11 +237,12 @@ impl Overlay {
     }
 
     /// A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window,
-    /// taking focus in. It closes when the focus moves out of it.
+    /// taking focus in. It closes when the focus moves out of it. Its content stands `POPOVER_PAD` in from the edges.
     pub fn popover() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Popup, FocusPolicy::POPUP);
         overlay.dismiss = Dismiss::new().focus_left(true);
         overlay.min_width = MinWidth::Anchor;
+        overlay.pad = POPOVER_PAD;
         overlay
     }
 
@@ -430,6 +437,12 @@ impl Overlay {
     /// Whether a container mounted as this layer scrolls its body vertically (default on).
     pub fn body_scroll(mut self, on: bool) -> Overlay {
         self.body_scroll = on;
+        self
+    }
+
+    /// Sets the padding [`OverlayUi::show`](super::OverlayUi::show) puts around a popup's body closure.
+    pub fn pad(mut self, pad: Pad) -> Overlay {
+        self.pad = pad;
         self
     }
 
