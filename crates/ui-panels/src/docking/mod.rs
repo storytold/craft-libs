@@ -314,13 +314,10 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     divider_label: Option<Label>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
-<<<<<<< HEAD
     /// The path of the split whose handle was double-clicked this pass.
     reset: Option<Vec<bool>>,
-=======
     /// The frames of this run: the ones its revision keys, or those of the layout its own edit set.
     frames: Option<Arc<SplitFrames<P>>>,
->>>>>>> 481e96b831
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -328,8 +325,18 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// and of everything the rules read: it moves whenever either changes. A mixed layout shows no handles.
     pub fn new(label: impl Into<Label>, layout: Bind<'a, Layout<P>>, rules: FrameRules<'a, P>, revision: u128) -> Self {
         let props = ContainerProps::new().arena(true).sizing(Sizing::Fill).pad(Pad::None);
-<<<<<<< HEAD
-        SplitArea { common: Common::new(), props, layout, rules, divider_label: None, declared: Vec::new(), reset: None }.label(label)
+        SplitArea {
+            common: Common::new(),
+            props,
+            layout,
+            rules,
+            revision,
+            divider_label: None,
+            declared: Vec::new(),
+            reset: None,
+            frames: None,
+        }
+        .label(label)
     }
 
     /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first
@@ -337,24 +344,15 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// (`FixedFirst`, `FixedSecond`), clamped by `rules`; drags and keys keep the unit. The area reports them as
     /// [`SplitAreaOutput::pair_size`] and a double click on the divider as [`SplitAreaOutput::reset`]; the host hands
     /// the size back in the next pass. The body reads each body's rect with [`SplitFramesCx::group_frames`].
-    pub fn pair(label: impl Into<Label>, axis: Axis, bodies: (P, P), size: SplitSize, rules: FrameRules<'a, P>) -> Self {
-        let root = Node::split(axis, size, Node::tabs(vec![bodies.0], 0), Node::tabs(vec![bodies.1], 0));
-        Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules)
-=======
-        SplitArea { common: Common::new(), props, layout, rules, revision, divider_label: None, declared: Vec::new(), frames: None }.label(label)
-    }
-
-    /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first
-    /// body takes `share` of the room left after the divider; the area's response reports the divider's drags and keys
-    /// as [`SplitAreaOutput::share`], and the host hands the share back in the next pass. The body reads each body's
-    /// rect with [`SplitFramesCx::group_frames`]. `revision` is the caller's revision of everything the rules read.
-    pub fn pair(label: impl Into<Label>, axis: Axis, bodies: (P, P), share: f32, rules: FrameRules<'a, P>, revision: u128) -> Self {
+    /// `revision` is the caller's revision of everything the rules read.
+    pub fn pair(label: impl Into<Label>, axis: Axis, bodies: (P, P), size: SplitSize, rules: FrameRules<'a, P>, revision: u128) -> Self {
         let mut key = MemoKey::new();
         revision.key(&mut key);
         (axis == Axis::X).key(&mut key);
-        share.key(&mut key);
+        // `SplitSize` is foreign and non-exhaustive; its `Debug` names the unit and the value's shortest exact digits.
+        format!("{size:?}").key(&mut key);
         key.feed_hash(&bodies);
-        let root = Node::split(axis, SplitSize::Ratio(share), Node::tabs(vec![bodies.0], 0), Node::tabs(vec![bodies.1], 0));
+        let root = Node::split(axis, size, Node::tabs(vec![bodies.0], 0), Node::tabs(vec![bodies.1], 0));
         Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules, key.finish())
     }
 
@@ -366,7 +364,6 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         }
         let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl };
         derived(ctx, id.with("frames"), &key, || SplitFrames::of(layout, rect, sizes, &self.rules, rtl))
->>>>>>> 481e96b831
     }
 }
 
@@ -541,19 +538,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(layout) = cx.value().cloned() else { return };
         let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes, self.rules);
-<<<<<<< HEAD
-        let handles = handles(&layout, rect, &sizes, &rules, rtl);
-        for (at, handle) in handles.iter().enumerate() {
-            if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
-                self.reset = Some(handle.path.clone());
-            }
-            let divider = divider_of(&layout, handle, rect, &sizes, &rules, rtl, false);
-=======
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, &layout, rect, &sizes, rtl);
         let mut edited = false;
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
+            if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
+                self.reset = Some(handle.path.clone());
+            }
             let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
->>>>>>> 481e96b831
             match divider::pointer(cx, HANDLE, at as u64, &divider) {
                 Some(Drag::Start) => cx.begin(),
                 Some(Drag::To(coord)) => {

@@ -211,14 +211,6 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
                 PresetCardLook::Page => CardText::Page,
             })
             .fill_row()
-<<<<<<< HEAD
-            .aspect(2.0)
-            .select(SelectMode::Single)
-            .detail_line()
-            .rows_stamp(stamp)
-            .selection(Bind::given(selection))
-            .show_items(ui, &list, &mut |index, _| tile_of(&cards[*index], look, read.pictures));
-=======
             .aspect(2.0);
         if items {
             // Four smaller cards to a row, about the room three preset cards take.
@@ -227,9 +219,8 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
         let shown = grid.select(SelectMode::Single).detail_line().rows_stamp(stamp).selection(Bind::given(selection)).show_items(
             ui,
             &list,
-            &mut |index, _| tile_of(&cards[*index], look),
+            &mut |index, _| tile_of(&cards[*index], look, read.pictures),
         );
->>>>>>> 481e96b831
         route(shown.response.events, &cards, left);
     }
 }

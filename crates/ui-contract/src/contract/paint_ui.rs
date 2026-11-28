@@ -199,18 +199,18 @@ impl PaintUi<'_> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
     ) -> Inner<C::Output, R> {
         let id = self.id.with(key);
-        self.in_kids(None, |kids| super::Props::id(container, id).show_at(kids, rect, body))
+        self.in_kids(None, |kids, _| super::Props::id(container, id).show_at(kids, rect, body))
     }
 
     /// Shows `child` at `rect` under the composite's `enabled` and `size`, and `inside`, the inside label of the side
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
-        self.in_kids(inside, |kids| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, ShowAt::Rect(rect), tip))
+        self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
-    /// Runs `show` in the children's `Ui` under the composite's `enabled` and `size`, and `inside`, the inside label
-    /// of the side label the child is the control of.
-    fn in_kids<R>(&mut self, inside: Option<Arc<InsideLabel>>, show: impl FnOnce(&mut Ui) -> R) -> R {
+    /// Runs `show` in the children's `Ui`, with the env it installs there: the composite's `enabled` and `size`, and
+    /// `inside`, the inside label of the side label the child is the control of.
+    fn in_kids<R>(&mut self, inside: Option<Arc<InsideLabel>>, show: impl FnOnce(&mut Ui, Env) -> R) -> R {
         let scope = sub(self.id, "children");
         let parent = &mut *self.ui;
         // The kids' `Ui` holds no entry of its own: they inherit the env of the composite's `Ui`.
@@ -235,12 +235,7 @@ impl PaintUi<'_> {
         let installed = Env::install_for(kids, env.clone());
         // The child sits in a rect its owner chose, and the owner's own measure answers for it: no body's transcript
         // holds it.
-<<<<<<< HEAD
-        let output = layout_memory::boundary(&ctx, true, || show(kids));
-=======
-        let output =
-            layout_memory::boundary(&ctx, true, || run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip));
->>>>>>> 481e96b831
+        let output = layout_memory::boundary(&ctx, true, || show(kids, env));
         Env::restore(&ctx, installed);
         output
     }

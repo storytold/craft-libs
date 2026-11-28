@@ -14,12 +14,9 @@ pub(crate) mod disabled_fade;
 pub(crate) mod disabled_response;
 pub(crate) mod field_text_centred;
 pub(crate) mod focus_ring;
-<<<<<<< HEAD
+pub(crate) mod form;
 pub(crate) mod graph;
 pub(crate) mod graph_annotations;
-=======
-pub(crate) mod form;
->>>>>>> 481e96b831
 pub(crate) mod keys;
 pub(crate) mod label;
 pub(crate) mod layer;

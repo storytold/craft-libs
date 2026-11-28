@@ -202,12 +202,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let width = if self.content_sized(comp) || self.from_content.0 {
             size.x
         } else {
-<<<<<<< HEAD
             let weight = crate::layout::body::weight_of(comp.common(Internal::new()));
-            crate::layout::body::fill_size(ui, id, Axis::X, size.x, self.room.x, true, weight)
-=======
-            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true)
->>>>>>> 481e96b831
+            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true, weight)
         };
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
             (true, Sizing::Fill | Sizing::FillHeight) if !self.from_content.1 && !self.capped => self.room.y,
@@ -230,22 +226,19 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let offset = ScrollPos { x: self.offset_x, y: self.offset.clamp(0.0, self.max_offset(view.height())) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
-<<<<<<< HEAD
         // `self.xf` is set later, in `updated`; the transform is read from the props here.
         let xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(view.min, zoom.scale, zoom.offset));
         let (_, order) = self.built(&layout, view, offset, xf);
-        let rects = order.into_iter().map(|at| (self.source.key(at), self.screen(&layout, view, at, offset, rtl))).collect();
-=======
-        let (_, order) = self.built(&layout, view, offset);
         let rects: Vec<(C::Key, Rect)> = order.iter().map(|&at| (self.source.key(at), self.screen(&layout, view, at, offset, rtl))).collect();
         self.row_parts.clear();
         for (&at, (key, rect)) in order.iter().zip(&rects) {
-            let shown = rect.intersect(view);
+            // The row's hover part sits where the row shows: through the body transform, when there is one.
+            let on_screen = xf.map_or(*rect, |map| Rect::from_two_pos(map.to_screen(rect.min), map.to_screen(rect.max)));
+            let shown = on_screen.intersect(view);
             if !self.source.section_stop(at) && shown.is_positive() {
                 self.row_parts.push((key_hash(key), at, shown));
             }
         }
->>>>>>> 481e96b831
         self.layout = Some(layout);
         Some(Rc::new(Rows { rects, offset, view: clear }))
     }

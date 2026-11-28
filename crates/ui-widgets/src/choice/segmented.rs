@@ -1,13 +1,8 @@
 //! `Segmented`: one of a few options as a strip of segments. A leaf with a part per segment; each segment wears a
 //! face that is flat and muted, with a hover fill, and takes the selection fill and edge while it is picked. The row is one Tab stop over its segments: arrows, Home and End move focus between them, Space,
-<<<<<<< HEAD
-//! Enter or a click picks the focused one.
-//! With `SegmentedLayout::Wrap` the segments flow onto further lines in a room narrower than one row; they stay one Tab
-//! stop, in reading order.
-=======
 //! Enter or a click picks the focused one. In a column narrower than the strip, the segments that do not fit move to
-//! the next line; in a row or bar the strip keeps one line.
->>>>>>> 481e96b831
+//! the next line (`SegmentedLayout::Wrap`, the default); in a row or bar, and with `SegmentedLayout::Row`, the strip
+//! keeps one line. Wrapped segments stay one Tab stop, in reading order.
 
 use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
@@ -19,12 +14,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States};
-<<<<<<< HEAD
-use egui::{Pos2, Rect, Vec2};
-use std::ops::Range;
-=======
 use egui::{Rect, Vec2, pos2, vec2};
->>>>>>> 481e96b831
 
 const SEGMENT: PartKey = PartKey::new("segment");
 
@@ -58,11 +48,11 @@ pub struct Segmented<'a, T: Value + 'static> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SegmentedLayout {
-    /// One row of segments.
-    #[default]
+    /// One row of segments, whatever the room: in a narrower one the segments are cut at the strip's edges.
     Row,
-    /// Segments flow onto further rows, each the control height, `space.gap.item` apart, when the room is narrower than
-    /// one row.
+    /// Segments flow onto further rows, each the control height, `space.gap.item` apart, when the column's room is
+    /// narrower than one row; in a row or bar they keep one line.
+    #[default]
     Wrap,
 }
 
@@ -94,11 +84,11 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     }
 
     /// The segments measured and flowed into lines `room` wide. At the least proposal the room is the widest segment,
-    /// so each segment keeps its whole face. In a row or bar the strip keeps one line, so its least is the whole line
-    /// and the row's shrink step never wraps it.
+    /// so each segment keeps its whole face. In a row or bar, and with `SegmentedLayout::Row`, the strip keeps one
+    /// line, so its least is the whole line and the row's shrink step never wraps it.
     fn arrange(&self, cx: &MeasureCx<'_, Self>, room: f32) -> Placement {
         let wants = self.widths(cx);
-        let room = if cx.in_row() {
+        let room = if self.layout == SegmentedLayout::Row || cx.in_row() {
             f32::INFINITY
         } else if cx.proposal == Proposal::Min {
             wants.iter().copied().fold(0.0, f32::max).min(room)
@@ -182,22 +172,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 
     /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-<<<<<<< HEAD
-        let widths = self.widths(cx);
-        let (gap, height) = (cx.style.gap, cx.style.height);
-        // A wrapping row's height follows the width it is offered; `parts` splits the rect it is given by the same rule.
-        let room = if self.layout == SegmentedLayout::Wrap { cx.column_room() } else { None };
-        let lines = match room {
-            Some(width) => rows(&widths, gap, width),
-            None => vec![0..widths.len()],
-        };
-        let width_of = |line: &Range<usize>| widths[line.clone()].iter().sum::<f32>() + gap * line.len().saturating_sub(1) as f32;
-        let widest = lines.iter().map(width_of).fold(0.0, f32::max);
-        let count = lines.len().max(1) as f32;
-        Vec2::new(widest, count * height + (count - 1.0) * gap)
-=======
         self.arrange(cx, cx.column_room().unwrap_or(f32::INFINITY)).size(cx.style.height, cx.style.gap)
->>>>>>> 481e96b831
     }
 
     fn sense(&self) -> Sense {
@@ -207,35 +182,8 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
     /// that line. A segment with an icon, or one cut to its line, shows its label as its tooltip.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-<<<<<<< HEAD
-        let widths = self.widths(cx);
-        let (gap, height) = (cx.style.gap, cx.style.height);
-        let current = self.position_of(cx.value());
-        let lines = if self.layout == SegmentedLayout::Wrap { rows(&widths, gap, rect.width()) } else { vec![0..widths.len()] };
-        // One line spans the rect, as the row it measured; wrapped lines stand a control high, a gap apart.
-        let line_height = if lines.len() > 1 { height } else { rect.height() };
-        let rtl = cx.flow.is_rtl();
-        for (index, line) in lines.into_iter().enumerate() {
-            let top = rect.min.y + index as f32 * (height + gap);
-            let mut flow = Flow::new(Rect::from_min_size(Pos2::new(rect.min.x, top), Vec2::new(rect.width(), line_height)), rtl);
-            for at in line {
-                let entry = &self.entries[at];
-                let (cell, rest) = flow.take_start(widths[at]);
-                flow = rest.take_start(gap).1;
-                let mut part = cx.part(Self::part(at), cell);
-                if entry.icon_spec().is_some() {
-                    part = part.tooltip(entry.label().clone());
-                }
-                if !entry.is_enabled() {
-                    continue;
-                }
-                let part = part.sense(Sense::CLICK | Sense::FOCUS).focusable();
-                if current == Some(at) {
-                    part.flags(Flags::CHECKED).selected();
-                }
-=======
         let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
-        let one_line = rect.height() < 2.0 * cx.style.height + gap - 0.5;
+        let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
         let placement = if one_line { place(&self.widths(cx), f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
         let current = self.position_of(cx.value());
         for (at, entry) in self.entries.iter().enumerate() {
@@ -250,7 +198,6 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             let part = part.sense(Sense::CLICK | Sense::FOCUS).focusable();
             if current == Some(at) {
                 part.flags(Flags::CHECKED).selected();
->>>>>>> 481e96b831
             }
         }
         // Parts are keyed by entry index, so the flat roving order is reading order across lines.
@@ -288,26 +235,6 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<T> {
         cx.edit_response()
     }
-}
-
-/// The lines of a wrapping row: segments of `widths`, `gap` apart, fill a line of `width` in order, and the next that
-/// does not fit starts a new one. A line holds at least one segment, so one wider than `width` takes a line alone.
-fn rows(widths: &[f32], gap: f32, width: f32) -> Vec<Range<usize>> {
-    let mut lines: Vec<Range<usize>> = Vec::new();
-    let mut used = 0.0;
-    for (at, &segment) in widths.iter().enumerate() {
-        match lines.last_mut() {
-            Some(line) if used + gap + segment <= width => {
-                line.end = at + 1;
-                used += gap + segment;
-            }
-            _ => {
-                lines.push(at..at + 1);
-                used = segment;
-            }
-        }
-    }
-    lines
 }
 
 /// The style of one segment: no fill or edge until hovered or picked, then the theme's selection fill and edge.

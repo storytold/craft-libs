@@ -487,18 +487,13 @@ pub enum DocumentTabs {
 /// File > New: category tabs over a grid of preset cards, a details column and Create and Close.
 ///
 /// - Tabs: Recent, the categories and Saved. Recent lists the clipboard's image size first when the app gives one,
-<<<<<<< HEAD
-///   then the recent documents kept under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet among them. Saved lists the user's presets in a list
+///   then the recent documents kept under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet among them
+///   ([`recent_items`](NewDocumentDialog::recent_items): only while there are no recent documents, under "Your Recent
+///   Items (n)", four cards to a row). Saved lists the user's presets in a list
 ///   whose Delete key removes the picked ones, with "No saved presets yet." when there are none. With
 ///   [`DocumentTabs::Presets`] only the categories show, the first one open, and there is no Save Document Preset.
 /// - Pictures: a card that names a picture (`DocumentCard::picture`) shows it square from the store given to
 ///   [`thumbnails`](NewDocumentDialog::thumbnails).
-=======
-///   then the recent documents kept under [`remember_recent`](NewDocumentDialog::remember_recent) (the last 20), then the built-in defaults not yet among them
-///   ([`recent_items`](NewDocumentDialog::recent_items): only while there are no recent documents, under "Your Recent
-///   Items (n)", four cards to a row). Saved lists the user's presets in a list
-///   whose Delete key removes the picked ones, with "No saved presets yet." when there are none.
->>>>>>> 481e96b831
 /// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.

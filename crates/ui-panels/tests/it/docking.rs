@@ -68,7 +68,8 @@ fn a_pair_keeps_each_pane_its_least_size_and_a_double_click_asks_for_reset() {
             let floor = Env::of(ui).tokens.size.control.md;
             least.set(floor);
             let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
-            let area = SplitArea::pair("Pair", Axis::X, (0, 1), size.get(), FrameRules::new(&limits)).show(ui, |_, body| {
+            let revision = u128::from(floor.to_bits());
+            let area = SplitArea::pair("Pair", Axis::X, (0, 1), size.get(), FrameRules::new(&limits), revision).show(ui, |_, body| {
                 *rects.borrow_mut() = body.group_frames::<usize>();
             });
             for event in area.output.pair_size() {

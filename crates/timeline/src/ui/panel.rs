@@ -603,20 +603,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     show_pane(ui, *side, indices);
                 }
                 if both {
-<<<<<<< HEAD
-                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules)
-                    .divider_label(words.divider.clone())
-                    .show(ui, |ui, body| {
-                        for (side, rect) in body.group_frames::<Side>() {
-                            let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
-                            Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
-                        }
-                    });
-                    let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
-                    edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
-=======
                     // The rules read nothing that changes: their revision is fixed.
-                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules, 0)
+                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules, 0)
                         .divider_label(words.divider.clone())
                         .show(ui, |ui, body| {
                             for (side, rect) in body.group_frames::<Side>() {
@@ -624,8 +612,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                                 Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
                             }
                         });
-                    edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
->>>>>>> 481e96b831
+                    let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
+                    edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown);
                 if let Some((dragged, pointer)) = reports.drag {

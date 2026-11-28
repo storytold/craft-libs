@@ -416,12 +416,8 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.sort = node.sort;
     spec.sortable = node.sortable;
     write_states(&mut spec, flags, None, decl.enabled, false);
-<<<<<<< HEAD
     spec.ltr_axis = node.ltr_axis;
-    declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric);
-=======
     declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric, None);
->>>>>>> 481e96b831
     if node.steps && numeric.is_none() {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }

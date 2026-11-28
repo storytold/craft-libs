@@ -798,7 +798,6 @@ fn a_percent_field_shows_the_decimals_its_caller_commits() {
     assert!(default.iter().any(|text| text == "10.0"), "with no decimals set the field shows 10.0%: {default:?}");
 }
 
-<<<<<<< HEAD
 /// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
 /// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
 fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
@@ -842,7 +841,8 @@ fn the_roots_number_enter_decides_whether_a_number_fields_enter_reaches_the_defa
     let (number, committed, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
     assert!(number > 0 && committed == Some(12.0), "by default Enter commits and goes on to the default action: {number} {committed:?}");
     assert!(text > 0, "by default Enter in a plain text field reaches the default action");
-=======
+}
+
 #[trial]
 fn changing_a_number_fields_edit_target_clears_the_old_draft_with_equal_values() {
     use craft_ui::testing::Fixture;
@@ -1028,5 +1028,4 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_composition() {
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("13").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(values[1].get(), Some(13.0), "the new target still accepts fresh input");
     }
->>>>>>> 481e96b831
 }

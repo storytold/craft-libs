@@ -73,18 +73,14 @@ impl Cancel {
         self.0.set.load(Ordering::Relaxed)
     }
 
-<<<<<<< HEAD
     /// The job's own cancel flag, the one [`is_cancelled`](Cancel::is_cancelled) reads, for engine and render steps
-    /// that poll an `AtomicBool`.
+    /// that poll an `AtomicBool`. Set it through [`cancel`](Cancel::cancel), which also wakes the waiters.
     pub fn flag(&self) -> &AtomicBool {
-        &self.0
+        &self.0.set
     }
 
-    /// Sets the flag.
-=======
     /// Sets the flag and wakes every thread blocked in [`wait`](Cancel::wait) or
     /// [`wait_timeout`](Cancel::wait_timeout).
->>>>>>> 481e96b831
     pub fn cancel(&self) {
         let guard = self.0.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.0.set.store(true, Ordering::Relaxed);

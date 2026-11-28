@@ -593,8 +593,8 @@ pub(crate) fn replay(ctx: &Context, id: Id) {
 pub(crate) struct Replay {
     /// The extent its kept run takes in a run of this kind.
     pub(crate) size: Vec2,
-    /// The axis its content filled there (`Measured::fills`).
-    pub(crate) fills: Option<craft_behavior::Axis>,
+    /// The axis its content filled there, with the filling child's weight (`Measured::fills`).
+    pub(crate) fills: Option<(craft_behavior::Axis, f32)>,
     /// What the sizing run whose measure a sizing run takes handed forward; nothing in another run.
     pub(crate) handed: Handed,
     /// The rect the kept real run takes now.

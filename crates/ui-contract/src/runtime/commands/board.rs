@@ -1014,15 +1014,11 @@ fn build_keymap(
     }
     let app_defs: Vec<CommandDef> =
         app.map(|app| app.defs().iter().filter(|def| registry.get(&def.command.id).is_none()).cloned().collect()).unwrap_or_default();
-<<<<<<< HEAD
     // `AppCatalog::new` refuses a context scope, so an app def's scope is the app's or a panel's.
     for def in app_defs.iter().filter(|def| !def.scope.is_app()) {
         scopes = scopes.with_panel(def.scope.as_str());
     }
-    // The window-shortcut yield and the edit chords below read the registry's definitions only.
-=======
     // The window-shortcut yield below reads the registry's definitions only.
->>>>>>> 481e96b831
     let joined = |defs: &[CommandDef]| -> Vec<CommandDef> { defs.iter().chain(&app_defs).cloned().collect() };
     let mut defs = registry.defs_for(platform);
     if let Some(app) = app {
@@ -2312,12 +2308,8 @@ pub(crate) fn begin(ctx: &Context) {
                 // held by its press. The key of a wait or of a hold binding repeats nothing, and a hold binding whose
                 // command is disabled is passed over here as it is at the press.
                 let typing = typing_at(shortcut);
-<<<<<<< HEAD
-                if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold_of(shortcut, typing).is_some() {
-=======
-                let hold = keys.hold(&shortcuts.layout, &shortcut.input, typing).is_some_and(|hold| enabled(&hold.command));
+                let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
->>>>>>> 481e96b831
                     continue;
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
@@ -2333,12 +2325,8 @@ pub(crate) fn begin(ctx: &Context) {
                 // Another key's press settles the wait first: keys act in the order they went down.
                 fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 let typing = typing_at(shortcut);
-<<<<<<< HEAD
+                // A hold binding the keyboard's place does not reach is unbound there (`hold_of`).
                 let hold = key.filter(|_| !typing && !modal_at_start).and_then(|key| hold_of(shortcut, typing).map(|hold| (key, hold)));
-=======
-                let hold = key
-                    .filter(|_| !typing && !modal_at_start)
-                    .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
                 // A hold binding whose command is disabled where the press lands is passed over as a disabled press
                 // binding is: nothing waits on the key, and the press runs the key's enabled tap, or is left over where
                 // the key's other bindings are disabled too. The hold's command is then the one the app hears of below.
@@ -2347,7 +2335,6 @@ pub(crate) fn begin(ctx: &Context) {
                     Some((_, hold)) => (None, Some(hold)),
                     None => (None, None),
                 };
->>>>>>> 481e96b831
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
                 match (hold, tap) {
                     (Some((key, hold)), tap) => {
@@ -2368,11 +2355,8 @@ pub(crate) fn begin(ctx: &Context) {
                     // binding is a disabled hold hears of that hold at its press, as of a disabled press binding, where
                     // before only a press held past the delay was declined.
                     (None, None) => {
-<<<<<<< HEAD
-                        if let Some(hit) = keys.press(&shortcuts.layout, &shortcut.input, typing, None).filter(|hit| reached(&hit.command)) {
-=======
-                        if let Some(hit) = keys.press(&shortcuts.layout, &shortcut.input, typing, None).or(disabled) {
->>>>>>> 481e96b831
+                        let tapped = keys.press(&shortcuts.layout, &shortcut.input, typing, None).filter(|hit| reached(&hit.command));
+                        if let Some(hit) = tapped.or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
                             decline(ctx, hit.clone(), app, &resolved, time);

@@ -388,11 +388,7 @@ pub struct MenuBar<'a> {
 impl<'a> MenuBar<'a> {
     /// A bar named `label` with one title per menu, in reading order.
     pub fn new(label: impl Into<Label>, titles: Vec<MenuTitle<'a>>) -> Self {
-<<<<<<< HEAD
-        MenuBar { common: Common::new(), titles, help: None, keyboard: true, in_view: false, open: false, opened: false }.label(label)
-=======
-        MenuBar { common: Common::new(), titles, help: None, keyboard: true, open: false, natural: 0.0, opened: false }.label(label)
->>>>>>> 481e96b831
+        MenuBar { common: Common::new(), titles, help: None, keyboard: true, in_view: false, open: false, natural: 0.0, opened: false }.label(label)
     }
 
     fn in_window(&self, env: &EnvView<'_>) -> bool {

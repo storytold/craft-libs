@@ -96,14 +96,9 @@ impl Lazy {
         // child that fills it directly.
         let share = env
             .shares()
-<<<<<<< HEAD
             .filter(|_| memo && real)
             .and_then(|axis| lazy::fills(&ctx, id, sizing).filter(|(along, _)| *along == axis))
-            .and_then(|(axis, weight)| crate::layout::fill_share(ui, axis).map(|share| (axis, share * weight)));
-=======
-            .filter(|axis| memo && real && lazy::fills(&ctx, id, sizing) == Some(*axis))
-            .and_then(|axis| crate::layout::fill_share(&env, axis).map(|share| (axis, share)));
->>>>>>> 481e96b831
+            .and_then(|(axis, weight)| crate::layout::fill_share(&env, axis).map(|share| (axis, share * weight)));
         // A memoized view is one unit of the shrinking row around it. A row that narrows it gives it at most the width
         // its measuring run settled on, the room its place then holds, so a new width runs it. A view the row does not
         // narrow shows as in no room, in the row's flow region: its room does not follow its own content's width, so a
@@ -349,18 +344,10 @@ fn share_of(region: Rect, rtl: bool, axis: Axis, share: f32) -> Rect {
 /// Any other view reports its extent to the shrinking row around it: what it takes, in the row's counting sweep, and
 /// its least, in the sweep that asks the row's body units for theirs. Like a body unit, it narrows from what it takes
 /// in no room down to what it takes with every leaf at its least.
-<<<<<<< HEAD
-fn place_unit(ui: &mut Ui, (shrink, fills): (Option<Shrink>, Option<(Axis, f32)>), id: egui::Id, rect: Rect, rtl: bool) -> Rect {
+fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<(Axis, f32)>), id: egui::Id, rect: Rect, rtl: bool) -> Rect {
     let ctx = ui.ctx().clone();
-    let env = Env::of(ui);
     let Some((axis, weight)) = fills.filter(|(axis, _)| env.shares() == Some(*axis)) else {
-        let took = place_view(ui, rect);
-=======
-fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<Axis>), id: egui::Id, rect: Rect, rtl: bool) -> Rect {
-    let ctx = ui.ctx().clone();
-    let Some(axis) = fills.filter(|axis| env.shares() == Some(*axis)) else {
         let took = place_view(ui, env, rect);
->>>>>>> 481e96b831
         match shrink {
             Some(Shrink::Count(row)) => crate::layout::report_shrink(&ctx, row, id, rect.width(), rect.width(), None, (false, None)),
             Some(Shrink::Least(row)) => crate::layout::report_least(&ctx, row, id, rect.width()),
@@ -369,17 +356,10 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills): (Option<Shrink>, Option<A
         return took;
     };
     let content = rect.size();
-<<<<<<< HEAD
-    let along = match crate::layout::fill_share(ui, axis) {
-        Some(share) => Some(share * weight),
-        None if crate::layout::counting_fills(ui, axis) && !env.least => {
-            crate::layout::count_fill_view(ui, weight);
-=======
     let along = match crate::layout::fill_share(env, axis) {
-        Some(share) => Some(share),
+        Some(share) => Some(share * weight),
         None if crate::layout::counting_fills(&ctx, env, axis) && !env.least => {
-            crate::layout::count_fill_view(&ctx, env);
->>>>>>> 481e96b831
+            crate::layout::count_fill_view(&ctx, env, weight);
             Some(0.0)
         }
         None => None,
