@@ -1,4 +1,5 @@
-//! `Segmented`: one of a few options as a strip of segments. A leaf with a part per segment; each segment wears a
+//! `Segmented`: one of a few options as a strip of segments, which wraps to more lines in a room narrower than it,
+//! so no segment is cut. A leaf with a part per segment; each segment wears a
 //! face that is flat and muted, with a hover fill, and takes the selection fill and edge while it is picked. The row is one Tab stop over its segments: arrows, Home and End move focus between them, Space,
 //! Enter or a click picks the focused one.
 
@@ -10,7 +11,7 @@ use crate::contract::{
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
-use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Roving, Sense, Value};
+use craft_behavior::{Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
 use craft_theme::{Rgba, Stateful, States};
 use egui::{Rect, Vec2};
 
@@ -67,6 +68,46 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     }
 }
 
+/// Where a segment lies in the row's band: its line, and its start from the band's reading start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot {
+    line: usize,
+    start: f32,
+}
+
+/// The slots of segments `widths` wide in a band `band` wide, in reading order: a segment that does not fit after the
+/// ones before it on their line starts the next line, so a row narrower than its segments wraps instead of cutting
+/// them. A segment wider than the band has a line of its own.
+fn slots(widths: &[f32], band: f32, gap: f32) -> Vec<Slot> {
+    // Half a pixel of slack: the rect a row is shown at can round below its measured width.
+    let band = band + 0.5;
+    let mut slots = Vec::with_capacity(widths.len());
+    let (mut line, mut end) = (0, None::<f32>);
+    for &width in widths {
+        let start = match end {
+            Some(end) if end + gap + width > band => {
+                line += 1;
+                0.0
+            }
+            Some(end) => end + gap,
+            None => 0.0,
+        };
+        slots.push(Slot { line, start });
+        end = Some(start + width);
+    }
+    slots
+}
+
+/// The size of the lines `slots` lays segments `widths` wide on in a band `band` wide, each line `height` high and
+/// `gap` from the next. A row that wraps takes the whole band, so its width does not follow where its lines broke.
+fn extent(slots: &[Slot], widths: &[f32], band: f32, gap: f32, height: f32) -> Vec2 {
+    let lines = slots.last().map_or(1, |slot| slot.line + 1);
+    let wide = slots.iter().zip(widths).map(|(slot, width)| slot.start + width).fold(0.0, f32::max);
+    let wide = if lines > 1 && band.is_finite() { wide.max(band) } else { wide };
+    let lines = lines as f32;
+    Vec2::new(wide, lines * height + (lines - 1.0) * gap)
+}
+
 impl<T: Value + 'static> Component for Segmented<'_, T> {
     const ROLE: Role = Role::RADIO_GROUP;
     const OVERLAYS: bool = false;
@@ -85,8 +126,14 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let widths = self.widths(cx);
-        let gaps = widths.len().saturating_sub(1) as f32;
-        Vec2::new(widths.iter().sum::<f32>() + cx.style.gap * gaps, cx.style.height)
+        // As a wrapping text: at its least as wide as its widest segment, otherwise one line unless the column is
+        // narrower.
+        let band = match cx.proposal {
+            Proposal::Min => widths.iter().copied().fold(0.0, f32::max),
+            Proposal::Width(width) => width,
+            _ => cx.column_room().unwrap_or(f32::INFINITY),
+        };
+        extent(&slots(&widths, band, cx.style.gap), &widths, band, cx.style.gap, cx.style.height)
     }
 
     fn sense(&self) -> Sense {
@@ -95,12 +142,13 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let widths = self.widths(cx);
-        let gap = cx.style.gap;
+        let (gap, height, rtl) = (cx.style.gap, cx.style.height, cx.flow.is_rtl());
         let current = self.position_of(cx.value());
-        let mut flow = Flow::new(rect, cx.flow.is_rtl());
-        for (at, (entry, width)) in self.entries.iter().zip(widths).enumerate() {
-            let (cell, rest) = flow.take_start(width);
-            flow = rest.take_start(gap).1;
+        let slots = slots(&widths, rect.width(), gap);
+        for (at, ((entry, width), slot)) in self.entries.iter().zip(widths).zip(slots).enumerate() {
+            let left = if rtl { rect.right() - slot.start - width } else { rect.left() + slot.start };
+            let top = rect.top() + slot.line as f32 * (height + gap);
+            let cell = Rect::from_min_size(egui::pos2(left, top), Vec2::new(width, height));
             let mut part = cx.part(Self::part(at), cell);
             if entry.icon_spec().is_some() {
                 part = part.tooltip(entry.label().clone());

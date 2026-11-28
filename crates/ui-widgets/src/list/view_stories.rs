@@ -5,16 +5,16 @@ use super::{
     EventLevel, EventList, EventLog, EventLogState, Finding, Findings, FindingsList, FindingsSummary, List, ListRow, LogEvent, OpenSet, RowEvent,
     RowInk, Severity, ThumbSize, ThumbTarget, ToggleCell, UndoList, UndoMark, UndoRows, footer_text,
 };
-use crate::buttons::Button;
+use crate::buttons::{Button, ControlPlace};
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, Props as _, ReorderRule, ScrollAnchor, Show as _, ShowCollection as _,
-    ShowContainer as _, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
+    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, Props as _, ReorderRule, ScrollAnchor, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
 };
 use crate::layout_components::Stack;
 use crate::menu::Menu;
 use crate::popover::Popover;
 use crate::primitives::{ContentPainterCx, IconSpec, Span};
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, Label, with_env};
 use crate::style::{Corners, SurfaceKind};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, ValueAt, story};
 use crate::tile_grid::GroupHeads;
@@ -53,6 +53,32 @@ fn names(count: usize) -> Vec<String> {
 fn list(ui: &mut Ui, count: usize) -> StoryOutput {
     let names = names(count);
     List::<usize>::new("Layers").empty("No layers").show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone())).into()
+}
+
+/// A page's own list of places beside its content, in the `SideMenu` place: large rows with the large icon and the
+/// large body text, one of them chosen, as a File page's Open places show them.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "In a side menu")]
+fn list_in_side_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let places = [("Home", "home"), ("Browse", "open"), ("Saved", "save")];
+    let names: Vec<String> = places.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let shown = Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ControlPlace::SideMenu);
+            },
+            |ui| {
+                let selection = data.bind("selection", Selection::single(0_usize));
+                List::<usize>::new("Open from")
+                    .select(SelectMode::Single)
+                    .sizing(Sizing::FillWidth)
+                    .natural_height(true)
+                    .selection(selection)
+                    .show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone()).icon(IconSpec::svg(IconId::new(places[*key].1))));
+            },
+        );
+    });
+    shown.into()
 }
 
 const EYE: ColumnKey = ColumnKey::new("eye");

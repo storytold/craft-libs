@@ -4,7 +4,7 @@ use super::ListRow;
 use super::style::{ListRowStyle, ThumbRows};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
-use crate::buttons::Link;
+use crate::buttons::{ControlPlace, Link};
 use crate::contract::{ColumnAlign, RowHeight};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
 use crate::primitives::{HAlign, TextRun, Wrap};
@@ -56,15 +56,24 @@ impl Sizes {
         let (control, tokens) = (cx.control(), cx.tokens);
         let thumbs = &tokens.size.thumb;
         let small = cx.control_of(ControlSize::Sm);
-        let row = if sub_row { small.height } else { rows.of(cx) };
         let tight = cx.env::<ThumbRows>() == ThumbRows::Tight;
+        let label_line = tokens.typography.get(role).line_height;
+        // A row of a page's side menu is a place, as the menu's buttons are: the large icon set off from its name by a
+        // section gap, roomy sides, and `space.pad.segment` above and below its line.
+        let place = cx.env::<ControlPlace>() == ControlPlace::SideMenu && !sub_row;
+        let row = match () {
+            _ if sub_row => small.height,
+            _ if place => rows.of(cx).max(label_line + 2.0 * tokens.space.pad.segment),
+            _ => rows.of(cx),
+        };
+        let icon = if place { control.icon.max(tokens.size.icon.lg) } else { control.icon };
         Sizes {
             row,
-            icon: control.icon,
+            icon,
             indent: if tight { small.icon + tokens.space.gap.tight } else { control.icon },
-            mark: if sub_row { small.icon } else { control.icon },
-            pad: control.pad_x,
-            gap: control.gap,
+            mark: if sub_row { small.icon } else { icon },
+            pad: if place { tokens.space.pad.roomy } else { control.pad_x },
+            gap: if place { control.gap.max(tokens.space.gap.section) } else { control.gap },
             trailing_pad: tokens.space.pad.regular,
             min_label: MIN_LABEL_HEIGHTS * control.height,
             thumbs: [thumbs.sm, thumbs.md, thumbs.lg],
@@ -74,7 +83,7 @@ impl Sizes {
             thumb_row: if tight { row } else { tokens.size.control.md + tokens.space.pad.regular },
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
-            label_line: tokens.typography.get(role).line_height,
+            label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
             cell_inset: control.pad_x,
             // A text row's wrapped cell keeps the room a text row has around its line.

@@ -63,7 +63,9 @@ pub enum LinkLook {
 ///
 /// A page's side menu (a File page's list of pages) sets `SideMenu` for its rows: a `Button` there shows its label in
 /// the large body role (`TypeRole::BodyLarge`), with `space.pad.segment` above and below it and `space.pad.roomy`
-/// at its sides, so the menu reads as a list of places rather than a row of controls.
+/// at its sides, so the menu reads as a list of places rather than a row of controls. A `List`'s rows there take the
+/// same place look (a page's own list of places beside its content: Open's places, Export's tasks): the large body
+/// role and icon, roomy sides, and `space.pad.segment` above and below the line.
 ///
 /// A page's call to action (a start page's primary link) sets `CallToAction`: a `Button` there stands
 /// `size.page.action` high, its label strong.
