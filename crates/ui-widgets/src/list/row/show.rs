@@ -8,6 +8,7 @@ use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key};
 use super::{HueTarget, ListRow, RowDragSpot, RowInk};
+use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
     Styled as _, WordSetCx as _,
@@ -82,7 +83,12 @@ impl Component for ListRow<'_> {
             RowInk::Muted => text.muted,
             RowInk::Dimmed => text.faint,
         };
-        let role = key.role.unwrap_or(if key.strong { TypeRole::BodyStrong } else { TypeRole::Body });
+        // A side menu's row names its place in the large body role, as the menu's buttons do.
+        let role = key.role.unwrap_or(match () {
+            _ if key.strong => TypeRole::BodyStrong,
+            _ if cx.env::<ControlPlace>() == ControlPlace::SideMenu && !key.sub_row => TypeRole::BodyLarge,
+            _ => TypeRole::Body,
+        });
         let sizes = Sizes::of(cx, role, key.rows, key.sub_row);
         let muted = if key.ink == RowInk::Dimmed { text.faint } else { text.muted };
         ListRowStyle {
