@@ -220,6 +220,12 @@ impl<'a, T: Clone + Eq + Hash + Send + Sync + Debug + 'static> Ribbon<'a, T> {
             asked = Some((request, Asker::Row));
         }
         if let Some(body) = self.context_menu.take() {
+            // Every control the menu answers for offers it on its node, as an opener on the control would.
+            for element in controls.iter().flat_map(|recorded| &recorded.elements) {
+                if element.part.is_none() && element.command.is_some() {
+                    craft_ui::contract::overlay::offer_context_menu(ui.ctx(), element.id);
+                }
+            }
             let openers = Openers { strip: strip_response.as_ref(), row: region.as_ref().map(|region| &region.response) };
             context_menu(ui, id, asked, openers, body);
         }
