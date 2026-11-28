@@ -143,6 +143,37 @@ fn the_centred_about_sets_its_blocks_apart_and_centres_the_button_and_links() {
     assert!(blurb.left() < chat.left() - 10.0, "the blurb still starts at the start edge");
 }
 
+// The column layout, as DeckCraft's About: the name, version, each blurb line, the links one to a line and the
+// built-with line stand in that order, every one centred in the dialog, and the button is Close.
+#[trial]
+fn the_column_about_centres_every_line_in_order_and_closes_with_close() {
+    let info = AboutInfo::new("DeckCraft", "Slides in Rust.\nAn open-source project, not affiliated with anyone.", "1.0")
+        .community(AboutLink::new("Chat", "https://chat.example"))
+        .links([AboutLink::new("Website", "https://example.org")])
+        .built_with("MIT");
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Column).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_label("OK").is_none() && fixture.by_label("Close").is_some(), "Close closes the column dialog");
+    let painted = |text: &str| fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).expect("the text shows");
+    let [chat, website] = ["Chat", "Website"].map(|name| fixture.by_label(name).expect("every link shows").rect);
+    let lines = [
+        painted("DeckCraft"),
+        painted("Version 1.0"),
+        painted("Slides in Rust."),
+        painted("An open-source project, not affiliated with anyone."),
+        chat,
+        website,
+        painted("MIT"),
+    ];
+    assert!(lines.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "one line under another, in order: {lines:?}");
+    let middle = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.center().x;
+    for line in lines {
+        assert!((line.center().x - middle).abs() < 1.0, "every line is centred: {line:?} against {middle}");
+    }
+}
+
 /// The listed layout is a wide dialog (`LeastWidth::WideDialog`), as WordCraft's About: wider than the centred one
 /// with the same text.
 #[trial]
