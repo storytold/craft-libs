@@ -506,10 +506,10 @@ struct RegionStyle {
     fill: Option<craft_ui::style::StyleColor>,
     /// The divider ink around a card.
     edge: craft_ui::style::StyleColor,
-    /// The panel radius of a card body.
+    /// The corner radius of a card body: a surface's, as a card standing inset on the window's surface takes.
     radius: f32,
-    /// The regular padding around a card body.
-    inset: f32,
+    /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
+    inset: craft_behavior::Insets,
 }
 
 /// What a row region reports.
@@ -570,7 +570,14 @@ impl Component for Region {
     fn style(cx: &StyleCx<'_>, key: RegionStyleKey) -> RegionStyle {
         let body = 3.0 * cx.control().height + 2.0 * cx.tokens.space.gap.row;
         let title = cx.tokens.typography.caption.line_height;
-        let inset = if key.senses && cx.env::<RibbonLook>().body == RibbonBody::Card { cx.tokens.space.pad.regular } else { 0.0 };
+        // A card stands a regular pad in from the window's sides and its own foot, and a tight gap under the tab strip;
+        // the row stands a chip pad in from the card's top and foot.
+        let space = &cx.tokens.space;
+        let inset = match (cx.env::<RibbonLook>().body, key.senses) {
+            (RibbonBody::Card, true) => craft_behavior::Insets::new(space.pad.regular, space.pad.regular, space.gap.tight, space.pad.regular),
+            (RibbonBody::Card, false) => craft_behavior::Insets::vertical(space.pad.chip),
+            _ => craft_behavior::Insets::default(),
+        };
         let mut style = RegionStyle {
             metrics: Metrics::new(),
             slide: cx.tokens.motion.slide as f32,
@@ -584,11 +591,11 @@ impl Component for Region {
                 RibbonBody::Card => Some(cx.color(cx.tokens.color.surface.raised)),
                 _ => None,
             },
-            radius: cx.tokens.shape.radius.panel,
+            radius: cx.tokens.shape.radius.surface,
             inset,
             edge: cx.color(cx.tokens.color.line.divider),
         };
-        style.metrics = style.metrics.padding(craft_behavior::Insets::uniform(style.inset));
+        style.metrics = style.metrics.padding(style.inset);
         style
     }
 
@@ -596,12 +603,13 @@ impl Component for Region {
         if self.senses { Sense::SURFACE | Sense::CONTEXT_CLICK } else { Sense::empty() }
     }
 
-    /// The outer region paints the band's rules or the card's rounded edge around the chosen surface.
+    /// The outer region paints the band's rules, or the card's rounded edge around the chosen surface inside its margin.
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(fill) = cx.style.fill.filter(|_| self.senses) else { return };
         let draw = ui.draw();
         if cx.env.get::<RibbonLook>().body == RibbonBody::Card {
-            let shape = craft_ui::primitives::PaintShape::Rect(cx.rect, craft_ui::style::UiTokens::corner(cx.style.radius));
+            let card = craft_behavior::Flow::new(cx.rect, cx.env.direction().is_rtl()).inset(cx.style.inset);
+            let shape = craft_ui::primitives::PaintShape::Rect(card, craft_ui::style::UiTokens::corner(cx.style.radius));
             draw.fill(&shape, fill);
             draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.edge);
             return;
