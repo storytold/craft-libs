@@ -7,6 +7,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::pickers::{CalendarPopover, CalendarView, DatePicker, DatePrecision, PickedDate};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::Fixture;
+use craft_ui::testing::snapshot::layer_rects;
 use egui::{Key, Modifiers, Ui};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -111,6 +112,55 @@ fn the_calendar_popover_follows_a_value_set_while_it_is_open() {
     fixture.key(Key::ArrowDown, Modifiers::ALT);
     fixture.idle(4);
     follows(&mut fixture, &value, &titles, "the date picker's calendar");
+}
+
+/// How far the calendar's Previous button stands in from the start edge of the popup layer that holds it. The end
+/// edge is left out: a date picker's popup is at least as wide as its field, so it can be wider than the calendar.
+fn calendar_inset(fixture: &Fixture) -> f32 {
+    let previous = fixture.by_label("Previous").expect("the calendar's previous button is shown").rect;
+    let layers = layer_rects(fixture.ctx());
+    let popup = layers
+        .iter()
+        .copied()
+        .filter(|rect| rect.contains_rect(previous))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap_or_else(|| panic!("no layer holds the calendar's previous button {previous:?}: {layers:?}"));
+    previous.left() - popup.left()
+}
+
+/// The date picker's calendar stands as far in from its popup's start edge as the calendar popover's does, the regular
+/// pad: both are popovers.
+#[craft_ui::testing::trial]
+fn the_date_pickers_calendar_pads_as_the_calendar_popover() {
+    let pad = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&pad);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.tokens().space.pad.regular);
+        let opener = Button::new("Due").show(ui);
+        let mut open = true;
+        let mut now = Some(PickedDate::day(YEAR, AUGUST, 14));
+        CalendarPopover::new("Due date", Bind::bound(&mut open), Bind::bound(&mut now))
+            .precisions(&[DatePrecision::Day])
+            .opened_by(&opener)
+            .show(ui, |_, _| {});
+    });
+    fixture.room(egui::vec2(600.0, 500.0)).settle();
+    let popover = calendar_inset(&fixture);
+
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = Some(PickedDate::day(YEAR, AUGUST, 14));
+        DatePicker::new("From", Bind::bound(&mut now)).precisions(&[DatePrecision::Day]).show(ui);
+    });
+    fixture.room(egui::vec2(600.0, 500.0)).idle(10);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.idle(4);
+    let picker = calendar_inset(&fixture);
+
+    let pad = pad.get();
+    assert!(pad > 0.0, "the tokens give a regular pad");
+    assert!((popover - pad).abs() <= 0.5, "the calendar popover's calendar stands {popover} in, not the regular pad {pad}");
+    assert!((picker - popover).abs() <= 0.5, "the date picker's calendar stands {picker} in from its start edge, the calendar popover's {popover}");
 }
 
 /// A date format keeps the weeks starting where the app puts them, whatever the locale says.
