@@ -1,7 +1,7 @@
 //! List rows: the rename draft, the row menu and the trailing parts a row reveals.
 
 use craft_behavior::{EditEvent, Mixed, keyed};
-use craft_ui::contract::{CollectionEvent, Props as _, ShowCollection as _, request_rename};
+use craft_ui::contract::{CollectionEvent, Props as _, RowHeight, ShowCollection as _, request_rename};
 use craft_ui::list::{List, ListRow, RowEvent};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Vec2};
