@@ -209,4 +209,91 @@ pub(crate) mod tests {
         let old = r"C:\Users\Anna\GridCraft";
         assert_eq!(plan(user(), &p(old), "GridCraft", &profile(), pf()), moved(old, old));
     }
+
+    /// A remove failure must leave the old copy alone; a successful install needs no rollback.
+    #[trial]
+    fn a_move_stops_after_failed_removal_and_never_rolls_back_a_successful_install() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let refused = Reason::new("remove {detail}", &[("detail", "denied {reason}")]);
+        let result = run_move_reason(
+            || {
+                calls.borrow_mut().push("remove");
+                Err(refused.clone())
+            },
+            || {
+                calls.borrow_mut().push("install");
+                Ok(())
+            },
+            || calls.borrow_mut().push("keep log"),
+            || {
+                calls.borrow_mut().push("rollback");
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(refused));
+        assert_eq!(calls.take(), ["remove"]);
+        assert_eq!(
+            run_move_reason(
+                || {
+                    calls.borrow_mut().push("remove");
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("install");
+                    Ok(())
+                },
+                || calls.borrow_mut().push("keep log"),
+                || {
+                    calls.borrow_mut().push("rollback");
+                    Ok(())
+                },
+            ),
+            Ok(())
+        );
+        assert_eq!(calls.take(), ["remove", "install"]);
+    }
+
+    /// The original failure and the rollback's result remain structured until the app displays them.
+    #[trial]
+    fn a_failed_move_keeps_the_install_reason_and_the_rollback_outcome() {
+        use std::cell::RefCell;
+        let translate = |text: &str, args: &[(&str, &str)]| format!("translated[{}]", crate::translate::fill(text, args));
+        for rollback_fails in [false, true] {
+            let calls = RefCell::new(Vec::new());
+            let installed = Reason::new("install {detail}", &[("detail", "denied {reason} Ω")]);
+            let rollback = Reason::new("rollback {detail}", &[("detail", "busy {path}")]);
+            let reason = run_move_reason(
+                || {
+                    calls.borrow_mut().push("remove");
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("install");
+                    Err(installed.clone())
+                },
+                || calls.borrow_mut().push("keep log"),
+                || {
+                    calls.borrow_mut().push("rollback");
+                    if rollback_fails { Err(rollback.clone()) } else { Ok(()) }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls.take(), ["remove", "install", "keep log", "rollback"]);
+            let shown = reason.translated(translate);
+            assert!(shown.contains("translated[install denied {reason} Ω]"), "{shown}");
+            if rollback_fails {
+                assert!(shown.contains("translated[rollback busy {path}]"), "{shown}");
+                assert!(shown.contains("reinstalling it for your account failed too"), "{shown}");
+                assert!(shown.contains("settings and documents are untouched"), "{shown}");
+            } else {
+                assert!(shown.contains("it was updated for your account instead"), "{shown}");
+                assert!(!shown.contains("rollback busy"), "{shown}");
+            }
+            // The persistence representation keeps both authored frames and literal data too.
+            let restored: Reason = serde_json::from_value(serde_json::to_value(&reason).unwrap()).unwrap();
+            assert_eq!(restored.translated(translate), shown);
+            assert!(restored.to_string().contains("install denied {reason} Ω"));
+        }
+    }
 }

@@ -22,6 +22,15 @@ fn explain(code: Option<i32>) -> Result<(), Reason> {
     }
 }
 
+/// The install/reinstall process result; cancellation is reported without a failure-log context.
+fn installed(status: std::io::Result<std::process::ExitStatus>, msi: &Path) -> Result<(), Reason> {
+    let status = status.map_err(|e| Reason::new("couldn't start the Windows Installer ({e})", &[("e", &(e).to_string())]))?;
+    explain(status.code()).map_err(|e| match status.code() {
+        Some(1602) | None => e,
+        _ => e.context("{reason}. Its log is at {path}", &[("path", &msi_log(msi).display().to_string())]),
+    })
+}
+
 /// Runs an MSI with a progress window and no restart. Windows asks for permission itself.
 pub fn run_msi(msi: &Path, destination: Option<&Path>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
     run_msi_reason(msi, destination, stop, phase).map_err(|reason| reason.to_string())
@@ -34,11 +43,7 @@ pub(crate) fn run_msi_reason(msi: &Path, destination: Option<&Path>, stop: &Stop
         if let Some(dir) = destination {
             command.raw_arg(msi_folder_argument(dir)?);
         }
-        let status = command.status().map_err(|e| Reason::new("couldn't start the Windows Installer ({e})", &[("e", &(e).to_string())]))?;
-        explain(status.code()).map_err(|e| match status.code() {
-            Some(1602) | None => e,
-            _ => e.context("{reason}. Its log is at {path}", &[("path", &msi_log(msi).display().to_string())]),
-        })
+        installed(command.status(), msi)
     })
 }
 
@@ -61,11 +66,7 @@ pub(crate) fn reinstall_with_ui_reason(msi: &Path, context: &[&str], folder: Opt
     if let Some(dir) = folder {
         command.raw_arg(msi_folder_argument(dir)?);
     }
-    let status = command.status().map_err(|e| Reason::new("couldn't start the Windows Installer ({e})", &[("e", &(e).to_string())]))?;
-    explain(status.code()).map_err(|e| match status.code() {
-        Some(1602) | None => e,
-        _ => e.context("{reason}. Its log is at {path}", &[("path", &msi_log(msi).display().to_string())]),
-    })
+    installed(command.status(), msi)
 }
 
 /// Runs `work` once no other Windows Installer job of ours is running (a second one would
@@ -113,4 +114,83 @@ pub(crate) fn uninstall_msi_reason(app: &App, stop: &Stop, phase: &mut dyn FnMut
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+    use std::os::windows::process::ExitStatusExt;
+
+    /// Both production install entry points use this result path, with no actual MSI executed here.
+    #[trial]
+    fn installer_status_distinguishes_cancel_and_keeps_failure_log_context() {
+        let msi = Path::new(r"C:\Downloads\{reason} Ω.msi");
+        for code in [0, 3010, 1641] {
+            assert_eq!(installed(Ok(std::process::ExitStatus::from_raw(code)), msi), Ok(()));
+        }
+        let cancelled = installed(Ok(std::process::ExitStatus::from_raw(1602)), msi).unwrap_err();
+        assert_eq!(cancelled, Reason::data(CANCELLED));
+        assert_eq!(cancelled.translated(|_, _| "must not translate".into()), CANCELLED);
+        for (code, message) in [
+            (1618, "another installation is in progress"),
+            (1925, "administrator permission is needed"),
+            (1303, "administrator permission is needed"),
+            (1603, "the Windows Installer stopped with error 1603"),
+        ] {
+            let reason = installed(Ok(std::process::ExitStatus::from_raw(code)), msi).unwrap_err();
+            let translate = |text: &str, args: &[(&str, &str)]| format!("translated[{}]", crate::translate::fill(text, args));
+            let shown = reason.translated(translate);
+            assert!(shown.contains(message), "{shown}");
+            assert!(shown.starts_with("translated["), "{shown}");
+            assert!(shown.contains(r"Its log is at C:\Downloads\{reason} Ω.log"), "{shown}");
+            let restored: Reason = serde_json::from_value(serde_json::to_value(&reason).unwrap()).unwrap();
+            assert_eq!(restored.translated(translate), shown);
+        }
+        let io = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "blocked {reason}");
+        let reason = installed(Err(io), msi).unwrap_err();
+        assert!(reason.to_string().contains("couldn't start the Windows Installer (blocked {reason})"));
+        assert!(!reason.to_string().contains("Its log"), "no process ran and no log is promised");
+    }
+
+    /// Cancel while the actual shared MSI queue is occupied: the waiting work must never start.
+    #[trial]
+    fn a_cancelled_waiting_msi_never_starts_its_installer() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (entered, has_entered) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                let _ = INSTALLER.alone(&|| false, &mut |_| {}, || {
+                    entered.send(()).unwrap();
+                    // A broken cancellation assertion must not leave a forever-waiting fixture.
+                    let _ = released.recv_timeout(Duration::from_secs(30));
+                });
+            });
+            has_entered.recv_timeout(Duration::from_secs(30)).unwrap();
+            let stop = Stop::default();
+            let mut waited = false;
+            let mut ran = false;
+            let result = in_turn(
+                &stop,
+                &mut |phase| {
+                    if matches!(phase, JobPhase::Waiting) {
+                        waited = true;
+                        stop.cancel();
+                    }
+                },
+                JobPhase::Installing,
+                || {
+                    ran = true;
+                    Ok(())
+                },
+            );
+            let _ = release.send(());
+            holder.join().unwrap();
+            assert!(waited, "the actual install queue reported the wait");
+            assert_eq!(result, Err(Reason::data(CANCELLED)));
+            assert!(!ran, "cancelling a waiting MSI must not start even a stub installer");
+        });
+    }
 }
