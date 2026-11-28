@@ -2191,3 +2191,60 @@ fn html_import_keeps_letter_spacing_small_caps_and_position() {
     assert_eq!(props(2).position, Some(5.0), "vertical-align:5pt -> CharProps.position (points, raised)");
     assert_eq!(props(3).position, Some(-5.0), "vertical-align:-5pt -> CharProps.position (points, lowered)");
 }
+
+/// `letter-spacing:normal` is zero additional spacing: it resets a spacing set earlier in the
+/// same declarations.
+#[test]
+fn letter_spacing_normal_resets_the_tracking() {
+    let f = parse(
+        "<p><span style='letter-spacing:2pt;letter-spacing:normal'>Normal</span>\
+<span style='letter-spacing:2pt'>Kept</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |i: usize| ps[0].runs[i].props.clone();
+    assert_eq!(props(0).spacing, Some(0.0), "the second declaration selects normal: {:?}", props(0));
+    assert_eq!(props(1).spacing, Some(2.0), "a later numeric declaration still applies: {:?}", props(1));
+}
+
+/// `em` and `%` letter spacing and baseline shifts resolve against the element's final font
+/// size, whatever order the declarations come in.
+#[test]
+fn relative_lengths_resolve_against_the_final_font_size() {
+    let f = parse(
+        "<p><span style='font-size:24pt;letter-spacing:0.1em'>A</span></p>\
+<p><span style='letter-spacing:0.1em;font-size:24pt'>B</span></p>\
+<p><span style='font-size:24pt;vertical-align:0.5em'>C</span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let run = |i: usize| ps[i].runs[0].props.clone();
+    assert_eq!(run(0).spacing, Some(2.4), "0.1em of 24pt: {:?}", run(0));
+    assert_eq!(run(1).spacing, Some(2.4), "declaration order does not matter: {:?}", run(1));
+    assert_eq!(run(2).position, Some(12.0), "0.5em of 24pt: {:?}", run(2));
+}
+
+/// `small-caps` is recognized inside a valid `font-variant` combination.
+#[test]
+fn small_caps_is_read_from_a_font_variant_combination() {
+    let f = parse("<p><span style='font-variant:small-caps common-ligatures'>Caps</span></p>");
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    assert_eq!(ps[0].runs[0].props.small_caps, Some(true), "{:?}", ps[0].runs[0].props);
+}
+
+/// A keyword `vertical-align` selects the parent baseline instead of an earlier numeric shift
+/// on the same element, and a nested element's shift composes with the parent's.
+#[test]
+fn baseline_resets_a_shift_and_nested_shifts_compose() {
+    let f = parse(
+        "<p><span style='vertical-align:5pt;vertical-align:baseline'>Flat</span>\
+<span style='vertical-align:5pt'>o<span style='vertical-align:3pt'>i</span></span></p>",
+    );
+    let doc = craft_flow::to_doc(&f);
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para().cloned()).collect();
+    let props = |i: usize| ps[0].runs[i].props.clone();
+    assert_eq!(props(0).position, None, "baseline, not the 5pt shift: {:?}", props(0));
+    assert_eq!(props(1).position, Some(5.0), "the outer span's shift: {:?}", props(1));
+    assert_eq!(props(2).position, Some(8.0), "the inner shift composes with the parent's: {:?}", props(2));
+}

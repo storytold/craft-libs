@@ -480,6 +480,25 @@ fn is_valid_bg_layer(layer: &BgLayer<'_>) -> bool {
 }
 
 /// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
+/// A relative length (`em`, `rem` or `%`) at the font size it resolves against: `em` and `%`
+/// are relative to the element's computed font size ([CSS Values 3]).
+fn relative_len_pt(v: &str, size: Option<f32>) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
+    if let Some(x) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
+        Some(num(x)? * size.unwrap_or(12.0))
+    } else if let Some(x) = v.strip_suffix('%') {
+        Some(num(x)? * size.unwrap_or(12.0) / 100.0)
+    } else {
+        None
+    }
+}
+
+fn is_relative_len(v: &str) -> bool {
+    let v = v.trim();
+    v.ends_with("em") || v.ends_with("rem") || v.ends_with('%')
+}
+
 pub(super) fn apply_style(
     css: &str,
     f: &mut Fmt,
@@ -489,6 +508,13 @@ pub(super) fn apply_style(
     page_break_after: &mut bool,
     parent_bg: Option<Rgb>,
 ) {
+    // Relative `letter-spacing` and `vertical-align` lengths resolve against the element's
+    // final font size, so their winning declaration is converted after the loop; a numeric
+    // baseline shift composes with the shift the element inherited.
+    let inherited_position = f.extra.as_ref().and_then(|x| x.position);
+    let mut spacing_rel: Option<String> = None;
+    let mut own_shift: Option<f32> = None;
+    let mut own_shift_rel: Option<String> = None;
     for (k, v) in decls(css) {
         let lv = v.to_ascii_lowercase();
         match k.as_str() {
@@ -589,12 +615,22 @@ pub(super) fn apply_style(
                 }
             }
             "letter-spacing" => {
-                if let Some(p) = css_len_pt(v).filter(|p| p.is_finite()) {
+                // `normal` is zero additional spacing ([CSS Text 3]); it also supersedes an
+                // earlier relative declaration.
+                if lv.trim() == "normal" {
+                    f.extra.get_or_insert_with(Default::default).spacing = Some(0.0);
+                    spacing_rel = None;
+                } else if is_relative_len(&lv) {
+                    spacing_rel = Some(lv.clone());
+                } else if let Some(p) = css_len_pt(v).filter(|p| p.is_finite()) {
                     f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
+                    spacing_rel = None;
                 }
             }
             "font-variant" => {
-                f.extra.get_or_insert_with(Default::default).small_caps = Some(lv == "small-caps");
+                // The shorthand permits several variant keywords; `small-caps` among them
+                // selects it ([CSS Fonts 3]).
+                f.extra.get_or_insert_with(Default::default).small_caps = Some(lv.split_whitespace().any(|t| t == "small-caps"));
             }
             "font-family" => {
                 let fam = css_unescape(v.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']));
@@ -615,8 +651,17 @@ pub(super) fn apply_style(
             "vertical-align" => {
                 f.sup = lv == "super";
                 f.sub = lv == "sub";
-                if let Some(p) = css_len_pt(v).filter(|p| p.is_finite()) {
-                    f.extra.get_or_insert_with(Default::default).position = Some(p.clamp(-1584.0, 1584.0));
+                // A keyword selects its reference on the parent baseline, superseding an
+                // earlier numeric shift; a length shifts the box from the parent's baseline.
+                if matches!(lv.trim(), "baseline" | "super" | "sub" | "top" | "bottom" | "text-top" | "text-bottom" | "middle") {
+                    own_shift = None;
+                    own_shift_rel = None;
+                } else if is_relative_len(&lv) {
+                    own_shift_rel = Some(lv.clone());
+                    own_shift = None;
+                } else if let Some(p) = css_len_pt(v).filter(|p| p.is_finite()) {
+                    own_shift = Some(p);
+                    own_shift_rel = None;
                 }
             }
             "text-align" => {
@@ -633,5 +678,13 @@ pub(super) fn apply_style(
             "page-break-after" | "break-after" => *page_break_after = lv == "always" || lv == "page",
             _ => {}
         }
+    }
+    if let Some(p) = own_shift.or_else(|| own_shift_rel.as_deref().and_then(|raw| relative_len_pt(raw, f.size))) {
+        f.extra.get_or_insert_with(Default::default).position = Some((inherited_position.unwrap_or(0.0) + p).clamp(-1584.0, 1584.0));
+    }
+    if let Some(raw) = spacing_rel.as_deref()
+        && let Some(p) = relative_len_pt(raw, f.size)
+    {
+        f.extra.get_or_insert_with(Default::default).spacing = Some(p.clamp(-1584.0, 1584.0));
     }
 }
