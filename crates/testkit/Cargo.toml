@@ -16,6 +16,9 @@ test = false
 doc = false
 
 [features]
+default = []
+# Image comparison, PNG reading and writing, and golden reference checks.
+image = ["dep:png"]
 # `mcp::McpChild`: an MCP stdio test client.
 mcp = ["dep:serde_json"]
 # Pinned-corpus manifests and the `corpus::pinned` test gate (native only).
@@ -24,10 +27,12 @@ corpus = ["dep:sha2", "dep:libc"]
 font-coverage = ["dep:skrifa"]
 
 [dependencies]
+png = { version = "0.18", optional = true }
 sha2 = { version = "0.10", default-features = false, features = ["std"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 skrifa = { workspace = true, optional = true }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 serde_json = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -36,6 +41,9 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs", "
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [[test]]
 name = "mcp"
