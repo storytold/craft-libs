@@ -64,13 +64,22 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             .rename(props.rename)
             .type_ahead(props.type_ahead)
             .digits(props.digit_keys)
-            .space(true)
+            .space(props.space != crate::contract::collection::SpaceAction::None)
             .multi_select(matches!(props.select, crate::contract::collection::SelectMode::Multi | crate::contract::collection::SelectMode::Cells))
             .moves(true)
             .deletes(props.deletable)
             .owner_arrows(props.item_keys == crate::contract::collection::ItemKeys::Owner)
             .stacked(self.stacked(comp))
             .home_row(self.layout.as_ref().map_or(0, |layout| layout.first_navigable()))
+    }
+
+    /// A collection whose Space is the app's (`SpaceAction::None`) does not activate on it either, so the press stays
+    /// a shortcut candidate.
+    fn keys(&self, comp: &C, own: focus::KeyUse) -> focus::KeyUse {
+        if comp.items().space != crate::contract::collection::SpaceAction::None {
+            return own;
+        }
+        own.with_activate(if own.activate.enter() { focus::ActivateKeys::Enter } else { focus::ActivateKeys::Neither })
     }
 
     fn instance_scope(&self, comp: &C) -> Option<crate::runtime::commands::CommandScope> {

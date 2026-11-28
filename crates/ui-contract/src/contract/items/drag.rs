@@ -679,12 +679,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // `at`: zoomed out, the items' space reaches past `rect`, and the target lies only over the shown body.
             DropPlace::Spot if !matches!(layout.nav(), NavShape::Spatial) => None,
             DropPlace::Spot => {
-                let over = layout
-                    .hit(Self::logical(layout, rect, rtl, at), offset)
-                    .filter(|&over| self.source.enabled(over))
-                    .map(|over| self.source.key(over));
+                let logical = Self::logical(layout, rect, rtl, at);
+                let over = layout.hit(logical, offset).filter(|&over| self.source.enabled(over)).map(|over| self.source.key(over));
                 let mark = Rect::from_center_size(self.on_screen(at), Vec2::splat(spot_side));
-                Some((DropAt::Spot { over, at }, DropMark::Into(mark)))
+                // The items' own space, where the layout's rects are: from the rows' top left, scrolled by `offset`.
+                let own = logical + Vec2::new(offset.x as f32, offset.y as f32);
+                Some((DropAt::Spot { over, at: own }, DropMark::Into(mark)))
             }
             DropPlace::Onto => {
                 let over = (at.y >= rect.min.y).then(|| layout.hit(Self::logical(layout, rect, rtl, at), offset)).flatten()?;
@@ -785,7 +785,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if start.button == PointerButton::Primary => {
                 let origin = layer(start.origin);
-                let hit = (origin.y >= rect.min.y)
+                // The header lies above the rows on screen; under a body transform an item's layer point can lie above
+                // the rows' rect.
+                let hit = (start.origin.y >= rect.min.y)
                     .then(|| layout.hit(Self::logical(layout, rect, rtl, origin), offset))
                     .flatten()
                     .filter(|&at| self.source.enabled(at) && !self.source.section_stop(at) && comp.can_drag(&self.source.key(at)));
@@ -793,12 +795,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     && let Some(at) = hit
                 {
                     if free {
-                        // A move carries the selection: a plain press outside it that the click would have picked
-                        // picks now, so the drag moves the item it started on.
-                        if let Some(key) = self.drags.pick.take()
-                            && let Some(at) = self.index_of(&key)
-                        {
-                            self.click_pick(comp, at, false, false, crate::runtime::pointer::frame_raw(&cx.core.ctx).mods);
+                        // A move carries the selection, so the drag moves the item it started on: a plain press outside
+                        // the selection that the click would have picked picks now, and so does a press a part of the
+                        // item handed on to it (a Dot's body), which left the selection alone.
+                        let mods = crate::runtime::pointer::frame_raw(&cx.core.ctx).mods;
+                        let pick = self.drags.pick.take().and_then(|key| self.index_of(&key));
+                        let handed = (self.drags.moving.is_none() && !(mods.shift || mods.cmd) && !self.holds(at)).then_some(at);
+                        if let Some(at) = pick.or(handed) {
+                            self.click_pick(comp, at, false, false, mods);
                         }
                         self.free_move(cx, origin, layer(pos));
                     } else if (props.reorder.is_some() || !props.drag_payloads.is_empty()) && self.drags.grabbed.is_none() {
