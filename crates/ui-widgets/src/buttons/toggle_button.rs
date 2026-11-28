@@ -152,7 +152,9 @@ impl Component for ToggleButton<'_> {
             (face.surface, face.metrics)
         } else {
             icon.color = icon.color.on(on.text.off);
-            (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))
+            let surface = face::on_surface(cx, &off, &on);
+            let surface = if key.arrangement == Arrangement::Stacked { surface.radius(face::stacked_corners(cx)) } else { surface };
+            (surface, face::metrics_of(cx, &off, key.arrangement))
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
