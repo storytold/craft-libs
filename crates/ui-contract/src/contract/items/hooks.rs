@@ -216,8 +216,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         } else {
             crate::layout::body::fill_size(ui, id, Axis::X, size.x, self.room.x, true)
         };
+        // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
-            (true, Sizing::Fill | Sizing::FillHeight) if !self.from_content.1 && !self.capped => self.room.y,
+            (true, Sizing::Fill | Sizing::FillHeight) if !self.from_content.1 && !self.capped => {
+                crate::layout::body::fill_size(ui, id, Axis::Y, size.y, self.room.y, true)
+            }
             (true, Sizing::Fill | Sizing::FillHeight) => size.y.min(self.room.y),
             (true, Sizing::Content | Sizing::FillWidth) => size.y.min(self.room.y),
             (false, _) => size.y,
