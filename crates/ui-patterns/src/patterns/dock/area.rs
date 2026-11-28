@@ -2683,8 +2683,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some(item) = output.item {
             self.pick(shown, item);
         }
-        self.run_shown(shown, output.commands, source);
+        // The mark shows the tabs of the group it is on, so before a command of this pass moves the shown panel out of it.
         self.report.actions.extend(output.show_tabs.then(|| Action::set_tabs_hidden(shown.clone(), false).into()));
+        self.run_shown(shown, output.commands, source);
         if output.toggle_minimized {
             self.report.actions.push(
                 match look.section {
