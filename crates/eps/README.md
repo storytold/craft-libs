@@ -70,6 +70,6 @@ last 64 KiB (`MAX_HEADER`, `MAX_TRAILER`); a bounding box is four finite numbers
 of a finite size; the binary header's offsets are checked against the file; an EPSI preview is
 at most 8192 pixels a side and must have all its samples; `ascii85::decode` takes the most bytes
 it may produce; a PDF is scanned for the Illustrator keys in its first and last mebibyte
-(`MAX_PDF_SCAN`); `ai_stream::Lexer` reads at most its token limit past the start of a token
-and holds 1,032 bytes before it (`LOOKBEHIND`), and `ascii85::Decoder` stops reading when its
+(`MAX_PDF_SCAN`); `ai_stream::Lexer` reads at most its token limit, plus one byte that tells the end of the stream
+from a token that goes on, past the start of a token and holds 1,032 bytes before it (`LOOKBEHIND`), and `ascii85::Decoder` stops reading when its
 output passes the most bytes it may produce. Each limit has a test. No `unsafe`, no panics outside tests.

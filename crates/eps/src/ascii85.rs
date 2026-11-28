@@ -65,41 +65,8 @@ fn push85(s: &mut String, mut v: u32, n: usize) {
 /// of the text doesn't bound what it becomes.
 pub fn decode(text: &[u8], max: usize) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity((text.len() / 5 * 4).min(max));
-    let mut group = [0u8; 5];
-    let mut n = 0;
-    let mut chars = text.iter().copied().filter(|b| !b.is_ascii_whitespace());
-    while let Some(b) = chars.next() {
-        if out.len() > max {
-            return None;
-        }
-        match b {
-            b'~' => {
-                // A single left-over character can't be a byte.
-                if chars.next() != Some(b'>') || n == 1 {
-                    return None;
-                }
-                if n > 1 {
-                    let mut padded = [b'u'; 5];
-                    for (d, s) in padded.iter_mut().zip(group.iter().take(n)) {
-                        *d = *s;
-                    }
-                    out.extend(value85(&padded)?.to_be_bytes().iter().take(n - 1));
-                }
-                return (out.len() <= max).then_some(out);
-            }
-            b'z' if n == 0 => out.extend([0; 4]),
-            b'!'..=b'u' => {
-                *group.get_mut(n)? = b;
-                n += 1;
-                if n == 5 {
-                    out.extend(value85(&group)?.to_be_bytes());
-                    n = 0;
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
+    Decoder::new(text, max).read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// The value of five base-85 digits; `None` past `u32::MAX`.
@@ -206,10 +173,10 @@ impl State {
 
     /// The first `n` of `bytes` decoded, waiting to be given out.
     fn push(&mut self, bytes: [u8; 4], n: usize) -> Result<(), DecodeError> {
-        self.total = self.total.saturating_add(n);
-        if self.total > self.max {
-            return Err(DecodeError::TooLarge);
-        }
+        self.total = match self.total.checked_add(n) {
+            Some(total) if total <= self.max => total,
+            _ => return Err(DecodeError::TooLarge),
+        };
         self.out = bytes;
         self.at = 0;
         self.len = n;
@@ -246,13 +213,12 @@ impl<R: BufRead> Read for Decoder<R> {
             return Err(e.into());
         }
         let mut written = self.state.drain(buf);
-        while written < buf.len() && !self.state.done {
+        // The reader is asked for more text only while nothing has been decoded, so decoded bytes
+        // are returned without waiting for text the producer may not send yet.
+        while written == 0 && !buf.is_empty() && !self.state.done {
             let input = match self.inner.fill_buf() {
                 Ok(input) => input,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                // The bytes decoded so far are given out first; the next read asks the reader
-                // again.
-                Err(_) if written > 0 => break,
                 Err(e) => return Err(e),
             };
             let mut failure = input.is_empty().then_some(DecodeError::Unterminated);
@@ -277,5 +243,20 @@ impl<R: BufRead> Read for Decoder<R> {
             }
         }
         Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_output_count_is_checked_up_to_usize_max() {
+        let mut d = Decoder::new(&b""[..], usize::MAX);
+        d.state.total = usize::MAX - 2;
+        assert_eq!(d.state.push([0; 4], 4), Err(DecodeError::TooLarge));
+        // A total of exactly the most allowed is not refused.
+        d.state.total = usize::MAX - 4;
+        assert_eq!(d.state.push([0; 4], 4), Ok(()));
     }
 }

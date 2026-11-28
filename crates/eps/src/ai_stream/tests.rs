@@ -226,12 +226,12 @@ proptest! {
 fn a_token_past_the_limit_is_refused_without_reading_it() {
     const LIMIT: usize = 4096;
     let starts: [(&[u8], u8); 7] = [
-        (b"%%BeginData: 99999999999\r\nXI\n", b'x'),
+        (b"%%BeginData: 100000\r\nXI\n", b'x'),
         (b"(", b'x'),
         (b"<", b'1'),
         (b"%AI26_BeginPlacedObjectPreview\r\n", b'x'),
         (b"%%BeginDocument: a.eps\n", b'x'),
-        (b"%%BeginDocument: a.eps\n%%BeginData: 99999999999\n", b'\n'),
+        (b"%%BeginDocument: a.eps\n%%BeginData: 100000\n", b'\n'),
         (b"%", b'x'),
     ];
     for (start, fill) in starts {
@@ -240,7 +240,8 @@ fn a_token_past_the_limit_is_refused_without_reading_it() {
         let reader = Counting { inner: io::Cursor::new(start).chain(io::repeat(fill)), read: read.clone() };
         let mut l = Lexer::with_limit(reader, LIMIT);
         assert!(matches!(l.next_token(), Err(Error::TooLarge { limit: LIMIT })), "{:?}", String::from_utf8_lossy(start));
-        assert!(read.get() <= LIMIT, "{} bytes read for {:?}", read.get(), String::from_utf8_lossy(start));
+        // The limit's bytes, and one byte past them that tells a token going on from the end.
+        assert!(read.get() <= LIMIT + 1, "{} bytes read for {:?}", read.get(), String::from_utf8_lossy(start));
         assert!(l.buf.capacity() <= LIMIT + CHUNK, "{:?}", String::from_utf8_lossy(start));
         // A refused token stays refused.
         assert!(matches!(l.next_token(), Ok(None)));
@@ -251,7 +252,7 @@ fn a_token_past_the_limit_is_refused_without_reading_it() {
     let toks: Vec<_> = Lexer::with_limit(reader, LIMIT).collect();
     assert_eq!(toks.len(), 6001);
     assert!(matches!(toks.last(), Some(Err(Error::TooLarge { .. }))));
-    assert!(read.get() <= 12_000 + LIMIT);
+    assert!(read.get() <= 12_000 + LIMIT + 1);
 }
 
 #[test]
@@ -269,6 +270,77 @@ fn samples_within_the_limit_are_read() {
     }
     // The same count with a lower limit is refused.
     assert!(matches!(Lexer::with_limit(&src[..], 900).next_token(), Err(Error::TooLarge { limit: 900 })));
+}
+
+#[test]
+fn a_count_too_large_for_usize_is_still_a_count() {
+    // The samples are a section, as with any count past the data, not tokens.
+    for count in ["999999999999999999999999999999", "+999999999999999999999999999999"] {
+        let head = format!("%%BeginData: {count} Hex Bytes\nXI\n");
+        let src = [head.as_bytes(), &b"1 ".repeat(1000), b"\n%%EndData\n"].concat();
+        assert!(matches!(Lexer::with_limit(&src[..], 900).next_token(), Err(Error::TooLarge { limit: 900 })));
+        assert!(from_slice(&src).iter().all(|(t, _)| t.tok != Tok::Num(1.0)));
+        assert_agree(&src);
+    }
+}
+
+#[test]
+fn a_non_image_prefix_ends_the_data_check_within_the_limit() {
+    for (suffix, limit) in [(&b"showpage\n"[..], 16), (&b"Xshowpage\n"[..], 17), (&b"%showpage\n"[..], 17), (&b"%_showpage\n"[..], 18)] {
+        let src = [b"%%BeginData: 0\n", suffix].concat();
+        for size in [1, CHUNK] {
+            let reader = Pieces { data: &src, sizes: vec![size], turn: 0 };
+            let toks: Vec<_> = Lexer::with_limit(reader, limit).map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().expect("within the limit");
+            let want: Vec<_> = from_slice(&src).into_iter().map(|(t, _)| t.tok).collect();
+            assert_eq!(toks, want);
+            assert_eq!(toks.first(), Some(&Tok::Comment(b"%BeginData: 0".to_vec())));
+        }
+    }
+}
+
+#[test]
+fn a_large_tokens_buffer_shrinks_after_compaction() {
+    let samples = vec![b'x'; 8 * CHUNK];
+    let count = 16 * CHUNK;
+    let src = [b"(", samples.as_slice(), b") ", &b"1 ".repeat(count)].concat();
+    let mut l = Lexer::new(&src[..]);
+    assert_eq!(l.next_token().expect("large string").map(|t| t.tok), Some(Tok::Str(samples)));
+    let peak = l.buf.capacity();
+    for _ in 0..count {
+        assert_eq!(l.next_token().expect("number").map(|t| t.tok), Some(Tok::Num(1.0)));
+    }
+    assert!(l.buf.capacity() < peak / 2);
+    assert!(l.next_token().expect("end of stream").is_none());
+}
+
+#[test]
+fn consecutive_large_tokens_reuse_the_buffer() {
+    let samples = vec![b'x'; 8 * CHUNK];
+    // Large strings with a few chunks of small tokens between them.
+    let between = CHUNK;
+    let one = [b"(", samples.as_slice(), b") ", &b"1 ".repeat(between)].concat();
+    let src = one.repeat(4);
+    let mut l = Lexer::new(&src[..]);
+    for _ in 0..4 {
+        assert_eq!(l.next_token().expect("large string").map(|t| t.tok), Some(Tok::Str(samples.clone())));
+        let peak = l.buf.capacity();
+        for _ in 0..between {
+            assert_eq!(l.next_token().expect("number").map(|t| t.tok), Some(Tok::Num(1.0)));
+        }
+        // The storage is kept for the next string.
+        assert!(l.buf.capacity() >= peak / 2, "{} of {peak}", l.buf.capacity());
+    }
+    assert!(l.next_token().expect("end of stream").is_none());
+}
+
+#[test]
+fn an_empty_raw_read_does_not_call_the_reader() {
+    let reader = Pieces { data: b"1", sizes: vec![1], turn: 0 };
+    let mut l = Lexer::new(reader);
+    assert_eq!(l.raw().read(&mut []).expect("empty read"), 0);
+    assert_eq!(l.reader.turn, 0);
+    assert_eq!(l.offset(), 0);
+    assert_eq!(l.next_token().expect("number").map(|t| t.tok), Some(Tok::Num(1.0)));
 }
 
 #[test]
@@ -323,7 +395,7 @@ fn ascii85_data_is_read_between_tokens() {
             assert!(matches!(l.next_token(), Ok(Some(_))));
         }
         let mut out = vec![];
-        crate::ascii85::Decoder::new(l.raw(), decoded.len()).read_to_end(&mut out).unwrap_or_default();
+        crate::ascii85::Decoder::new(l.raw(), decoded.len()).read_to_end(&mut out).expect("the ASCII85 data decodes");
         assert_eq!(out, decoded);
         let rest: Vec<_> = l.map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().unwrap_or_default();
         assert_eq!(rest, [Tok::Word(b";".to_vec()), Tok::Num(1.0), Tok::Word(b"Ln".to_vec())]);
@@ -333,6 +405,221 @@ fn ascii85_data_is_read_between_tokens() {
     for _ in 0..4 {
         assert!(matches!(l.next_token(), Ok(Some(_))));
     }
-    assert_eq!(l.skip_past(b"~>").unwrap_or_default(), b"\r\n%_(abc[%\r\n%x~>");
+    assert_eq!(l.skip_past(b"~>").expect("skip past the end"), b"\r\n%_(abc[%\r\n%x~>");
     assert_eq!(l.next_token().ok().flatten().map(|t| t.tok), Some(Tok::Word(b";".to_vec())));
+}
+
+#[test]
+fn a_stream_ending_at_the_offset_budget_is_complete() {
+    let mut l = Lexer::new(&b"1"[..]);
+    l.base = usize::MAX - HEADROOM - 1;
+    l.pos = l.base;
+    l.mark = l.base;
+    assert_eq!(l.next_token().expect("within the offset budget"), Some(Token { tok: Tok::Num(1.0), hidden: false }));
+    assert!(l.eof);
+    assert!(l.next_token().expect("end of stream").is_none());
+}
+
+#[test]
+fn offsets_that_would_pass_usize_max_are_an_error() {
+    let mut l = Lexer::new(&b"1 2 3"[..]);
+    l.base = usize::MAX - 2;
+    l.pos = l.base;
+    l.mark = l.base;
+    assert!(matches!(l.next_token(), Err(Error::TooLong)));
+    let mut l = Lexer::new(&b"1 2 3"[..]);
+    l.base = usize::MAX - 2;
+    l.pos = l.base;
+    assert!(l.raw().read(&mut [0u8; 4]).is_err());
+}
+
+#[test]
+fn a_last_token_that_fills_the_limit_ends_with_the_stream() {
+    let toks: Vec<_> = Lexer::with_limit(&b"abc"[..], 3).map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().expect("within the limit");
+    assert_eq!(toks, [Tok::Word(b"abc".to_vec())]);
+    // A byte after it is still past the limit.
+    assert!(matches!(Lexer::with_limit(&b"abcd"[..], 3).next_token(), Err(Error::TooLarge { limit: 3 })));
+}
+
+#[test]
+fn a_percent_reads_a_third_byte_only_when_it_decides() {
+    let toks: Vec<_> = Lexer::with_limit(&b"%\n1"[..], 2).map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().expect("within the limit");
+    assert_eq!(toks, [Tok::Comment(vec![]), Tok::Num(1.0)]);
+}
+
+#[test]
+fn the_end_of_samples_is_decided_by_the_bytes_that_decide_it() {
+    let mut src = b"%%BeginData: 4\nXI\nabcd%%EndData\nXH\n".to_vec();
+    let after = ai_lex::find(&src, b"%%EndData").expect("marker") + b"%%EndData".len();
+    src.extend_from_slice(&b"1 ".repeat(100));
+    let want: Vec<_> = from_slice(&src).into_iter().take(3).map(|(t, _)| t.tok).collect();
+    // The limit ends right after `XH`: the marker is decided without reading past it.
+    let toks: Vec<_> = Lexer::with_limit(&src[..], after + 3).take(3).map(|t| t.map(|t| t.tok)).collect::<Result<_, _>>().expect("within the limit");
+    assert_eq!(toks, want);
+    assert_eq!(toks.first(), Some(&Tok::Data(b"abcd".to_vec())));
+}
+
+#[test]
+fn raw_bytes_after_a_skip_limit_keep_the_probed_byte() {
+    let src = b"abcdefgh";
+    for limit in [0, 3] {
+        let read = Rc::new(Cell::new(0));
+        let reader = Counting { inner: &src[..], read: read.clone() };
+        let mut l = Lexer::with_limit(reader, limit);
+        for _ in 0..2 {
+            assert!(matches!(l.skip_past(b"~>"), Err(Error::TooLarge { limit: n }) if n == limit));
+            assert_eq!(l.offset(), 0);
+            assert_eq!(l.filled, limit);
+            assert_eq!(l.buf.len(), limit);
+            assert_eq!(read.get(), limit + 1);
+        }
+        let mut out = vec![];
+        l.raw().read_to_end(&mut out).expect("raw bytes");
+        assert_eq!(out, src);
+        assert_eq!(l.offset(), src.len());
+    }
+}
+
+#[test]
+fn raw_bytes_at_offset_zero_leave_the_first_line_visible() {
+    for chunk in [1, 2, 5] {
+        let mut l = Lexer::new(&b"%_x~>2\n3"[..]);
+        l.chunk = chunk;
+        let mut skipped = [0u8; 5];
+        l.raw().read_exact(&mut skipped).expect("raw bytes");
+        assert_eq!(&skipped, b"%_x~>");
+        assert_eq!(l.offset(), skipped.len());
+        assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden: false }));
+        assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(3.0), hidden: false }));
+    }
+}
+
+#[test]
+fn ascii85_raw_bytes_leave_the_next_token_visible() {
+    for chunk in [1, 2, 5] {
+        let mut l = Lexer::new(&b"%_~>1"[..]);
+        l.chunk = chunk;
+        let mut decoded = vec![];
+        crate::ascii85::Decoder::new(l.raw(), 1).read_to_end(&mut decoded).expect("ASCII85 bytes");
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(l.next_token().expect("visible number"), Some(Token { tok: Tok::Num(1.0), hidden: false }));
+    }
+}
+
+#[test]
+fn skipping_at_offset_zero_hides_the_first_line() {
+    let src = b"%_x~>2\n3";
+    for chunk in [1, 2, 5] {
+        let mut l = Lexer::new(&src[..]);
+        l.chunk = chunk;
+        assert_eq!(l.skip_past(b"~>").expect("skip past the end"), b"%_x~>");
+        assert_eq!(l.offset(), 5);
+        assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+        assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(3.0), hidden: false }));
+    }
+    let mut l = ai_lex::Lexer::new(src);
+    assert_eq!(l.skip_past(b"~>"), b"%_x~>");
+    assert_eq!(l.offset(), 5);
+    assert_eq!(l.next_token().map(Token::from), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+    assert_eq!(l.next_token().map(Token::from), Some(Token { tok: Tok::Num(3.0), hidden: false }));
+}
+
+#[test]
+fn passing_over_no_bytes_preserves_a_hidden_line() {
+    for raw in [false, true] {
+        let mut l = Lexer::new(&b"%_(\n)2"[..]);
+        assert_eq!(l.next_token().expect("hidden string"), Some(Token { tok: Tok::Str(b"\n".to_vec()), hidden: true }));
+        let from = l.offset();
+        if raw {
+            l.raw().consume(0);
+        } else {
+            assert!(l.skip_past(b"").expect("empty skip").is_empty());
+        }
+        assert_eq!(l.offset(), from);
+        assert_eq!(l.next_token().expect("hidden number"), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+    }
+}
+
+#[test]
+fn a_skip_after_a_hidden_multiline_string_keeps_the_line_hidden() {
+    let src = b"%_(\n)~>2";
+    let mut l = Lexer::new(&src[..]);
+    assert!(matches!(l.next_token(), Ok(Some(Token { hidden: true, .. }))));
+    l.skip_past(b"~>").expect("skip");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+    let mut l = ai_lex::Lexer::new(src);
+    assert!(l.next_token().is_some_and(|t| t.hidden));
+    l.skip_past(b"~>");
+    assert_eq!(l.next_token().map(Token::from), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+}
+
+#[test]
+fn a_percent_read_raw_does_not_join_a_skipped_underscore() {
+    let mut l = Lexer::new(&b"%_~>1"[..]);
+    l.raw().read_exact(&mut [0u8; 1]).expect("raw byte");
+    l.skip_past(b"~>").expect("skip");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(1.0), hidden: false }));
+    let mut l = Lexer::new(&b"%_~>1"[..]);
+    l.raw().read_exact(&mut [0u8; 1]).expect("raw byte");
+    l.skip_past(b"_").expect("skip");
+    l.skip_past(b"~>").expect("skip");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(1.0), hidden: false }));
+}
+
+#[test]
+fn a_skip_that_ends_at_a_line_end_leaves_the_next_line_to_the_next_skip() {
+    let src = b"(a\n)\n%_x~>2";
+    let mut l = Lexer::new(&src[..]);
+    assert!(matches!(l.next_token(), Ok(Some(_))));
+    l.skip_past(b"\n").expect("skip");
+    l.skip_past(b"~>").expect("skip");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+    let mut l = ai_lex::Lexer::new(src);
+    assert!(l.next_token().is_some());
+    l.skip_past(b"\n");
+    l.skip_past(b"~>");
+    assert_eq!(l.next_token().map(Token::from), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+}
+
+#[test]
+fn a_percent_underscore_that_two_skips_split_hides_the_line() {
+    let src = b"%_1\n%_2";
+    let mut l = Lexer::new(&src[..]);
+    assert!(matches!(l.next_token(), Ok(Some(_))));
+    l.skip_past(b"\n%").expect("skip");
+    l.skip_past(b"_").expect("skip");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+    let mut l = ai_lex::Lexer::new(src);
+    assert!(l.next_token().is_some());
+    l.skip_past(b"\n%");
+    l.skip_past(b"_");
+    assert_eq!(l.next_token().map(Token::from), Some(Token { tok: Tok::Num(2.0), hidden: true }));
+}
+
+#[test]
+fn a_line_end_skipped_or_read_raw_ends_a_hidden_line() {
+    // Read raw.
+    let mut l = Lexer::new(&b"%_1 AA\nBB"[..]);
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(1.0), hidden: true }));
+    let mut skipped = [0u8; 4];
+    l.raw().read_exact(&mut skipped).expect("raw bytes");
+    assert_eq!(&skipped, b" AA\n");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Word(b"BB".to_vec()), hidden: false }));
+    // A `%_` that two raw reads split leaves the line visible.
+    let mut l = Lexer::new(&b"1\n%_2 3"[..]);
+    assert!(matches!(l.next_token(), Ok(Some(_))));
+    l.raw().read_exact(&mut [0u8; 2]).expect("raw bytes");
+    l.raw().read_exact(&mut [0u8; 1]).expect("raw bytes");
+    assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden: false }));
+    // Skipped, by both lexers; a line that starts with `%_` inside what is skipped stays hidden.
+    for (src, hidden) in [(&b"%_1 AA\nBB~>2"[..], false), (b"%_1 AA\n%_BB~>2", true)] {
+        let mut l = Lexer::new(src);
+        assert!(matches!(l.next_token(), Ok(Some(_))));
+        l.skip_past(b"~>").expect("skip past the end");
+        assert_eq!(l.next_token().ok().flatten(), Some(Token { tok: Tok::Num(2.0), hidden }));
+        let mut s = ai_lex::Lexer::new(src);
+        assert!(s.next_token().is_some());
+        s.skip_past(b"~>");
+        assert_eq!(s.next_token().map(Token::from), Some(Token { tok: Tok::Num(2.0), hidden }));
+    }
 }

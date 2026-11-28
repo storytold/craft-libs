@@ -2,6 +2,9 @@
 //! [`crate::ai_lex::Lexer`] finds in a byte slice, owned, with the data read only as far as each
 //! token needs.
 //!
+//! The lexer asks the reader for up to 64 KiB at a time, so it can hold bytes past the last token.
+//! Read the rest of the stream through the lexer or [`Lexer::raw`], not from the reader directly.
+//!
 //! - The lexer holds the token it is reading, the bytes it looks ahead at to end that token, and
 //!   [`LOOKBEHIND`] bytes before it (an image's `XI` operand line), never the whole stream.
 //! - An image's samples after `%%BeginData:` are read by the byte count the comment gives (DSC 3.0,
@@ -18,7 +21,8 @@ use std::fmt;
 use std::io::{self, BufRead, Read};
 
 use crate::ai_lex::{
-    self, DOCUMENT, NOTES, OPERAND_LINE, PLACE, PREVIEW, RELATIVE, alpha_bytes, find, hex_decode, is_delim, is_eol, is_space, number, previous_line,
+    self, AfterEndData, DOCUMENT, END_DATA, NOTES, OPERAND_LINE, PLACE, PREVIEW, RELATIVE, after_end_data, alpha_bytes, counted, data_count, find,
+    hex_decode, hidden_after, is_delim, is_eol, is_space, number, previous_line, samples_window,
 };
 
 /// The most bytes one token may take by default: 1 GiB, or 256 MiB where `usize` is 32 bits.
@@ -30,6 +34,13 @@ pub const LOOKBEHIND: usize = OPERAND_LINE + 8;
 
 /// Bytes asked of the reader at a time.
 const CHUNK: usize = 64 * 1024;
+
+/// Compactions in a row that leave most of the buffer's storage unused before it is released.
+const SHRINK_AFTER: u32 = 8;
+
+/// Offsets kept free below `usize::MAX` past the end of the bytes held, for the few bytes a token
+/// looks at after them.
+const HEADROOM: usize = 64;
 
 /// A token from a `.ai` editing-data stream: [`crate::ai_lex::Tok`] with its bytes owned.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +94,8 @@ impl From<ai_lex::Token<'_>> for Token {
 pub enum Error {
     /// A token needs more bytes than the limit.
     TooLarge { limit: usize },
+    /// The stream is longer than its byte offsets can count.
+    TooLong,
     /// The reader failed.
     Io(io::Error),
 }
@@ -91,6 +104,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge { limit } => write!(f, "a token of the editing data is larger than {limit} bytes"),
+            Self::TooLong => f.write_str("the editing data is longer than its offsets can count"),
             Self::Io(e) => write!(f, "the editing data could not be read: {e}"),
         }
     }
@@ -99,7 +113,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::TooLarge { .. } => None,
+            Self::TooLarge { .. } | Self::TooLong => None,
             Self::Io(e) => Some(e),
         }
     }
@@ -115,8 +129,11 @@ enum Step {
 /// stream.
 pub struct Lexer<R> {
     reader: R,
-    /// The bytes held, from `base` on.
+    peeked: Option<u8>,
+    /// The bytes held, from `base` on: `buf[..filled]`. The rest of `buf` is storage already
+    /// initialized for the next read.
     buf: Vec<u8>,
+    filled: usize,
     base: usize,
     pos: usize,
     /// Where the token being read starts: the limit counts from here, and bytes more than
@@ -124,12 +141,17 @@ pub struct Lexer<R> {
     mark: usize,
     /// The current line started with `%_`.
     hidden: bool,
+    /// Where the last `skip_past` ended when it left its line's `%_` undecided, and the bytes of
+    /// `%_` the line had.
+    carried: Option<(usize, usize)>,
     /// The reader has no more bytes.
     eof: bool,
     /// A token was refused or the reader failed: no more tokens.
     failed: bool,
     max_token: usize,
     chunk: usize,
+    /// Compactions in a row that left most of `buf`'s storage unused.
+    low_use: u32,
 }
 
 impl<R: Read> Lexer<R> {
@@ -141,7 +163,22 @@ impl<R: Read> Lexer<R> {
     /// A lexer whose tokens take at most `max_token` bytes each, counted from where a token starts
     /// to the last byte looked at to end it.
     pub fn with_limit(reader: R, max_token: usize) -> Self {
-        Self { reader, buf: Vec::new(), base: 0, pos: 0, mark: 0, hidden: false, eof: false, failed: false, max_token, chunk: CHUNK }
+        Self {
+            reader,
+            peeked: None,
+            buf: Vec::new(),
+            filled: 0,
+            base: 0,
+            pos: 0,
+            mark: 0,
+            hidden: false,
+            carried: None,
+            eof: false,
+            failed: false,
+            max_token,
+            chunk: CHUNK,
+            low_use: 0,
+        }
     }
 
     /// Where the next token is looked for, in bytes from the start of the stream.
@@ -166,12 +203,18 @@ impl<R: Read> Lexer<R> {
     pub fn skip_past(&mut self, needle: &[u8]) -> Result<Vec<u8>, Error> {
         self.mark = self.pos;
         let from = self.pos;
+        let at_line_start = self.at_line_start();
         let to = match self.find_from(from, needle)? {
             Some(i) => i.saturating_add(needle.len()),
             None => self.end(),
         };
         self.pos = to;
-        Ok(self.held(from, to).to_vec())
+        let skipped = self.held(from, to).to_vec();
+        let carried = self.carried.take().filter(|(end, _)| *end == from).map(|(_, had)| had);
+        let (hidden, carried) = hidden_after(&skipped, at_line_start, carried, self.hidden);
+        self.hidden = hidden;
+        self.carried = carried.map(|had| (to, had));
+        Ok(skipped)
     }
 
     /// The bytes after the last token, read as they come; tokens go on after the bytes read
@@ -181,7 +224,12 @@ impl<R: Read> Lexer<R> {
     }
 
     fn end(&self) -> usize {
-        self.base + self.buf.len()
+        self.base + self.filled
+    }
+
+    /// The bytes held.
+    fn bytes(&self) -> &[u8] {
+        self.buf.get(..self.filled).unwrap_or_default()
     }
 
     /// The end of the bytes the token being read may look at: those held, up to the limit. Bytes
@@ -199,14 +247,14 @@ impl<R: Read> Lexer<R> {
     fn held(&self, from: usize, to: usize) -> &[u8] {
         let to = to.min(self.end());
         match (from.checked_sub(self.base), to.checked_sub(self.base)) {
-            (Some(f), Some(t)) => self.buf.get(f..t).unwrap_or_default(),
+            (Some(f), Some(t)) => self.bytes().get(f..t).unwrap_or_default(),
             _ => &[],
         }
     }
 
     /// The byte at `at`, when it is held.
     fn at(&self, at: usize) -> Option<u8> {
-        at.checked_sub(self.base).and_then(|i| self.buf.get(i)).copied()
+        at.checked_sub(self.base).and_then(|i| self.bytes().get(i)).copied()
     }
 
     /// The byte at `at`, read when it isn't held yet; `None` past the end of the stream.
@@ -217,7 +265,8 @@ impl<R: Read> Lexer<R> {
 
     /// Read until the bytes up to `to` are held, or the stream has ended. An error when the bytes
     /// up to `to` that the stream has go past the token's limit, whether they are held already or
-    /// not.
+    /// not. When the bytes held reach the limit exactly, one more byte is asked for, to tell the
+    /// end of the stream from a token that goes on.
     fn fill_to(&mut self, to: usize) -> Result<(), Error> {
         let limit = self.mark.saturating_add(self.max_token);
         loop {
@@ -228,35 +277,87 @@ impl<R: Read> Lexer<R> {
                 return Ok(());
             }
             let room = limit.saturating_sub(self.end());
-            if room == 0 {
+            if room > 0 {
+                self.read_more(room)?;
+            } else if self.end() > limit || self.probe()? {
                 return Err(Error::TooLarge { limit: self.max_token });
             }
-            self.read_more(room).map_err(Error::Io)?;
         }
     }
 
-    /// One read of at most `room` bytes, after dropping the bytes no token looks at again.
-    fn read_more(&mut self, room: usize) -> io::Result<()> {
+    /// Whether the stream has a byte after those held, read into a byte of its own so that the
+    /// bytes held do not grow; the end of the stream is noted when it has none.
+    fn probe(&mut self) -> Result<bool, Error> {
+        if self.peeked.is_some() {
+            return Ok(true);
+        }
+        let mut byte = [0u8; 1];
+        loop {
+            match self.reader.read(&mut byte) {
+                Ok(n) => {
+                    self.eof = n == 0;
+                    self.peeked = (n > 0).then_some(byte[0]);
+                    return Ok(n > 0);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(Error::Io(e)),
+            }
+        }
+    }
+
+    /// One read of at most `room` bytes, after dropping the bytes no token looks at again. The read
+    /// asks for no more bytes than keep the offsets [`HEADROOM`] below `usize::MAX`, and is an
+    /// error when no byte more fits.
+    fn read_more(&mut self, room: usize) -> Result<(), Error> {
+        if self.filled >= self.buf.capacity() / 4 {
+            self.low_use = 0;
+        }
         let drop = self.mark.min(self.pos).saturating_sub(LOOKBEHIND).saturating_sub(self.base);
         if drop >= self.chunk {
-            self.buf.drain(..drop.min(self.buf.len()));
+            let drop = drop.min(self.filled);
+            self.buf.drain(..drop);
+            self.filled -= drop;
             self.base += drop;
+            if self.buf.capacity() > 4 * CHUNK && self.filled < self.buf.capacity() / 4 {
+                // The storage is released only after several compactions use little of it with no
+                // read between them that filled it, so a run of large tokens keeps reusing it.
+                self.low_use = self.low_use.saturating_add(1);
+                if self.low_use >= SHRINK_AFTER {
+                    self.low_use = 0;
+                    self.buf.truncate(self.filled);
+                    self.buf.shrink_to(self.filled + self.chunk);
+                }
+            } else {
+                self.low_use = 0;
+            }
         }
-        let old = self.buf.len();
-        self.buf.resize(old + self.chunk.min(room), 0);
+        let budget = (usize::MAX - HEADROOM).saturating_sub(self.end());
+        if budget == 0 {
+            return if self.probe()? { Err(Error::TooLong) } else { Ok(()) };
+        }
+        let want = self.chunk.min(room).min(budget);
+        let old = self.filled;
+        // Storage that earlier reads initialized is read into again.
+        if self.buf.len() < old + want {
+            self.buf.resize(old + want, 0);
+        }
         loop {
-            let Some(dst) = self.buf.get_mut(old..) else { return Ok(()) };
+            let Some(dst) = self.buf.get_mut(old..old + want) else { return Ok(()) };
+            if let Some(first) = dst.first_mut()
+                && let Some(byte) = self.peeked.take()
+            {
+                *first = byte;
+                self.filled = old + 1;
+                return Ok(());
+            }
             match self.reader.read(dst) {
                 Ok(n) => {
-                    self.buf.truncate(old + n);
+                    self.filled = old + n.min(want);
                     self.eof = n == 0;
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    self.buf.truncate(old);
-                    return Err(e);
-                }
+                Err(e) => return Err(Error::Io(e)),
             }
         }
     }
@@ -344,10 +445,10 @@ impl<R: Read> Lexer<R> {
     /// At a `%`: a pseudo-comment, a section, a comment line, or a comment later in a line.
     fn percent(&mut self) -> Result<Step, Error> {
         let start = self.at_line_start();
-        self.fill_to(self.pos.saturating_add(3))?;
-        let rest = self.held(self.pos, self.pos + 3);
+        // The byte after `%`, and only after `%_` away from the line's start the one after that.
+        let pseudo = self.byte(self.pos + 1)? == Some(b'_') && (start || self.byte(self.pos + 2)?.is_some_and(|b| b.is_ascii_alphabetic()));
         // A pseudo-comment: `%_` at the line's start, or after operands.
-        if rest.starts_with(b"%_") && (start || rest.get(2).is_some_and(u8::is_ascii_alphabetic)) {
+        if pseudo {
             self.pos += 2;
             self.hidden = true;
             return Ok(Step::Again);
@@ -396,10 +497,13 @@ impl<R: Read> Lexer<R> {
             b'/' => Tok::Name(self.word()?),
             _ => {
                 self.pos -= 1;
-                let w = self.word()?;
-                match number(&w) {
+                let start = self.pos;
+                self.pos = self.scan_until(start, |b| is_space(b) || is_delim(b))?;
+                // A number is parsed from the bytes held, without copying them.
+                let w = self.held(start, self.pos);
+                match number(w) {
                     Some(v) => Tok::Num(v),
-                    None => Tok::Word(w),
+                    None => Tok::Word(w.to_vec()),
                 }
             }
         };
@@ -483,12 +587,7 @@ impl<R: Read> Lexer<R> {
             let tok = Tok::Document(self.document()?);
             return Ok(Some(Token { tok, hidden: false }));
         }
-        let count = line
-            .strip_prefix(b"%%BeginData:")
-            .and_then(|n| std::str::from_utf8(n).ok())
-            .and_then(|n| n.split_whitespace().next())
-            .and_then(|n| n.parse::<usize>().ok());
-        match count {
+        match data_count(line) {
             Some(n) => self.data(line_start, n),
             None => Ok(None),
         }
@@ -527,13 +626,10 @@ impl<R: Read> Lexer<R> {
                 depth -= 1;
             } else if line.starts_with(DOCUMENT.0) {
                 depth = depth.saturating_add(1);
-            } else if let Some(n) = line.strip_prefix(b"%%BeginData:").or_else(|| line.strip_prefix(b"%%BeginBinary:")) {
-                let mut words = std::str::from_utf8(n).unwrap_or_default().split_whitespace();
-                let count = words.next().and_then(|c| c.parse::<usize>().ok());
-                let lines = words.nth(1).is_some_and(|unit| unit.eq_ignore_ascii_case("lines"));
-                if let Some(count) = count {
-                    self.skip_counted(count, lines)?;
-                }
+            } else if let Some(n) = line.strip_prefix(b"%%BeginData:").or_else(|| line.strip_prefix(b"%%BeginBinary:"))
+                && let Some((count, lines)) = counted(n)
+            {
+                self.skip_counted(count, lines)?;
             }
         }
         Ok(None)
@@ -566,14 +662,23 @@ impl<R: Read> Lexer<R> {
             return Ok(None);
         }
         let mut skip = self.scan_until(from, |b| !is_space(b))? - from;
-        self.fill_to(from + skip + 4)?;
-        let region = self.held(from + skip, from + skip + 4);
+        let at = from + skip;
+        let hidden = loop {
+            let region = self.held(at, self.visible_end().min(at + 4));
+            if region.starts_with(b"XI") {
+                break false;
+            }
+            if region == b"%_XI" {
+                break true;
+            }
+            if (!b"XI".starts_with(region) && !b"%_XI".starts_with(region)) || self.ended_at(at + region.len()) {
+                return Ok(None);
+            }
+            self.fill_to(at + region.len() + 1)?;
+        };
         // A hidden object's section is on `%_` lines up to its samples.
-        let hidden = region.starts_with(b"%_XI");
         if hidden {
             skip += 2;
-        } else if !region.starts_with(b"XI") {
-            return Ok(None);
         }
         let mut data = from + skip + 2;
         self.fill_to(data + 2)?;
@@ -588,9 +693,8 @@ impl<R: Read> Lexer<R> {
         let declared = from.saturating_add(n).min(self.end()).max(data);
         // The alpha channel the line before gives the image follows the counted samples.
         let line_start = if line_start >= 2 && self.held(line_start - 2, line_start) == b"%_" { line_start - 2 } else { line_start };
-        let alpha = line_start.checked_sub(self.base).and_then(|at| previous_line(&self.buf, at)).map_or(0, alpha_bytes);
-        let start = if alpha > 0 { declared.saturating_add(alpha).saturating_sub(2) } else { declared.saturating_sub(4) }.max(data);
-        let stop = declared.saturating_add(n.saturating_mul(2)).saturating_add(64).max(start.saturating_add(64));
+        let alpha = line_start.checked_sub(self.base).and_then(|at| previous_line(self.bytes(), at)).map_or(0, alpha_bytes);
+        let (start, stop) = samples_window(declared, n, alpha, data);
         let end = self.end_of_samples(start, stop)?.unwrap_or(declared);
         self.pos = end;
         let samples = self.held(data, end);
@@ -615,16 +719,16 @@ impl<R: Read> Lexer<R> {
                     at = at.max(have.saturating_sub(END_DATA.len() - 1));
                     break;
                 };
-                let after = i + END_DATA.len();
-                // A line end, `%_` and `XH` after the marker decide.
-                if after + 6 > have && !complete {
-                    at = i;
-                    break;
-                }
-                match ends_samples(self.held(after, have)) {
-                    Some(true) => return Ok(Some(i)),
-                    Some(false) => first = first.or(Some(i)),
-                    None => {}
+                // A line end, `%_` and `XH` after the marker decide; it waits for more bytes only
+                // while those held can still match.
+                match after_end_data(self.held(i + END_DATA.len(), have), complete) {
+                    AfterEndData::Ends => return Ok(Some(i)),
+                    AfterEndData::LineEnd => first = first.or(Some(i)),
+                    AfterEndData::Other => {}
+                    AfterEndData::Undecided => {
+                        at = i;
+                        break;
+                    }
                 }
                 at = i + 1;
             }
@@ -634,22 +738,6 @@ impl<R: Read> Lexer<R> {
             self.fill_to(have.saturating_add(1))?;
         }
     }
-}
-
-/// The marker that ends an image's samples.
-const END_DATA: &[u8] = b"%%EndData";
-
-/// What the bytes after a `%%EndData` (to the window's end) make of it, as the slice lexer judges:
-/// `Some(true)` when `XH` (or `%_XH`) is on the next line, `Some(false)` when only a line end or
-/// the window's end follows, `None` when other text follows on its line.
-fn ends_samples(rest: &[u8]) -> Option<bool> {
-    if !rest.first().is_none_or(|b| is_eol(*b)) {
-        return None;
-    }
-    let next = rest.strip_prefix(b"\r").unwrap_or(rest);
-    let next = next.strip_prefix(b"\n").unwrap_or(next);
-    let next = next.strip_prefix(b"%_").unwrap_or(next);
-    Some(next.starts_with(b"XH"))
 }
 
 impl<R: Read> Iterator for Lexer<R> {
@@ -670,19 +758,29 @@ impl<R: Read> BufRead for Raw<'_, R> {
         let l = &mut *self.lexer;
         l.mark = l.pos;
         if l.pos >= l.end() && !l.eof {
-            l.read_more(l.chunk)?;
+            l.read_more(l.chunk).map_err(|e| match e {
+                Error::Io(e) => e,
+                other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+            })?;
         }
         Ok(l.held(l.pos, l.end()))
     }
 
     fn consume(&mut self, n: usize) {
         let l = &mut *self.lexer;
+        let from = l.pos;
         l.pos = l.pos.saturating_add(n).min(l.end());
+        if l.held(from, l.pos).iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            l.hidden = false;
+        }
     }
 }
 
 impl<R: Read> Read for Raw<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
         let held = self.fill_buf()?;
         let n = held.len().min(out.len());
         if let (Some(dst), Some(src)) = (out.get_mut(..n), held.get(..n)) {

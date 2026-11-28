@@ -324,12 +324,40 @@ fn ascii85_decoder_gives_out_decoded_bytes_before_a_reader_error() {
     let mut buf = [0u8; 64];
     assert_eq!(d.read(&mut buf).unwrap(), 4, "the bytes decoded before the error");
     assert_eq!(&buf[..4], b"Man ");
+    assert_eq!(d.read(&mut buf).map_err(|e| e.kind()), Err(ErrorKind::WouldBlock), "then the reader's error");
     let mut rest = vec![];
     d.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"Man ", "the next read asks the reader again");
+
+    // A read that decoded bytes from the text held returns them without asking the reader for
+    // more, which a producer waiting on those bytes would never send.
+    let reader = BufReader::new(Answers(vec![Ok(b"9jqo^"), Ok(b"9jqo^~>")]));
+    let mut d = ascii85::Decoder::new(reader, 100);
+    assert_eq!(d.read(&mut buf).unwrap(), 4);
+    assert_eq!(d.into_inner().into_inner().0.len(), 1, "the reader was asked once");
+    // The same holds for a byte kept from a group that did not fit the caller's buffer.
+    let reader = BufReader::new(Answers(vec![Ok(b"9jqo^"), Ok(b"9jqo^~>")]));
+    let mut d = ascii85::Decoder::new(reader, 100);
+    assert_eq!(d.read(&mut buf[..3]).unwrap(), 3);
+    assert_eq!(d.read(&mut buf).unwrap(), 1);
+    assert_eq!(buf[0], b' ');
+    assert_eq!(d.into_inner().into_inner().0.len(), 1, "the kept byte needed no new text");
 }
 
 proptest::proptest! {
+    #[test]
+    fn ascii85_decoders_round_trip_encoded_bytes(
+        bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..1024),
+        size in 1usize..9,
+        out in 1usize..9,
+    ) {
+        let text = ascii85::encode(&bytes);
+        let decoded = ascii85::decode(text.as_bytes(), bytes.len());
+        proptest::prop_assert_eq!(decoded.as_deref(), Some(bytes.as_slice()));
+        let (got, _) = ascii85_streamed(text.as_bytes(), bytes.len(), size, out);
+        proptest::prop_assert_eq!(got.unwrap(), bytes);
+    }
+
     #[test]
     fn ascii85_decoder_agrees_with_decode(
         text in proptest::collection::vec(proptest::sample::select(&b"!9u z~>\n\t%vs8W-\"^jqo"[..]), 0..40),
