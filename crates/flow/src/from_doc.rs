@@ -279,6 +279,13 @@ fn media_ext(key: &str, data: &[u8]) -> String {
     }
 }
 
+/// Whether the note's story holds its mark as a NoteRef object (ODF): the object is the mark
+/// there, so the story's leading text is the note's own body, not a literal mark to strip.
+fn story_holds_a_note_ref(blocks: Option<&Blocks>) -> bool {
+    blocks
+        .is_some_and(|blocks| blocks.iter().any(|b| b.as_para().is_some_and(|p| p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { .. })))))
+}
+
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
 /// for them; `None` for other objects. `f` is the formatting of the run `o` is in.
 fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Option<Vec<Inline>> {
@@ -299,12 +306,13 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
                 }
                 // A custom mark is written as literal text at the start of a note's own story (a
                 // DOCX read has no NoteRef object there), so strip that exact prefix here or the
-                // writer would write it again in the body beside the citation label. Notes read
-                // from ODF hold their mark in a NoteRef object, never as leading body text, and
-                // auto-numbered notes have an empty mark, so neither is touched. Leave a run that
-                // doesn't literally start with the mark alone, and drop a run that is only the
-                // mark rather than emptying it.
-                if !custom.is_empty() {
+                // writer would write it again in the body beside the citation label. A story that
+                // holds its mark in a NoteRef object (ODF) keeps its leading text — the object is
+                // the mark there, and the text is the note's own body — and auto-numbered notes
+                // have an empty mark, so neither is touched. Leave a run that doesn't literally
+                // start with the mark alone, and drop a run that is only the mark rather than
+                // emptying it.
+                if !custom.is_empty() && !story_holds_a_note_ref(story) {
                     let drop = match first.inlines.first_mut() {
                         Some(Inline::Text(t, _)) if t.starts_with(custom.as_str()) => {
                             if t.len() == custom.len() {
@@ -323,8 +331,7 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
             }
             let endnote = *kind == craft_wordmodel::para::NoteKind::Endnote;
             vec![Inline::Note { endnote, custom: custom.clone(), blocks, fmt: f.clone() }]
-        }
-        // The comment, then the replies in its thread (replies to replies too, each answering the
+        } // The comment, then the replies in its thread (replies to replies too, each answering the
         // comment that starts the thread), which have no place of their own.
         InlineObject::CommentStart { id } if opts.comments => {
             let Some(c) = doc.comments.get(id) else { return Some(Vec::new()) };
@@ -1337,5 +1344,28 @@ mod stacking_tests {
         assert_eq!(kept.z, u32::MAX);
         assert_eq!(kept.rot, f.rot);
         assert!(super::kept_float(&Float::default()).is_none());
+    }
+
+    /// An ODF-style note holds its mark in a NoteRef object inside its own story: the story's
+    /// leading text is the note's body and keeps a literal `#` even when the mark is one.
+    #[test]
+    fn a_story_with_a_note_ref_object_keeps_its_leading_text() {
+        use super::{FBlock, FlowOpts, Inline, from_doc_with};
+        use craft_wordmodel::para::{InlineObject, NoteKind};
+        use craft_wordmodel::{Block, Part, PartKind};
+        let mut d = craft_wordmodel::Document::new();
+        let mut story = craft_wordmodel::Paragraph::new();
+        story.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "#".into() }, &Default::default());
+        story.push_text("#123", &Default::default());
+        d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
+        let mut body = craft_wordmodel::Paragraph::new();
+        body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "#".into() }, &Default::default());
+        d.body = vec![std::sync::Arc::new(Block::Para(body))];
+        let flow = from_doc_with(&d, FlowOpts { notes: true, ..Default::default() });
+        let FBlock::Para(p) = &flow.blocks[0] else { panic!("{:?}", flow.blocks) };
+        let Some(Inline::Note { blocks: note_blocks, custom, .. }) = p.inlines.first() else { panic!("{:?}", p.inlines) };
+        assert_eq!(custom, "#");
+        let Some(FBlock::Para(first)) = note_blocks.first() else { panic!("{note_blocks:?}") };
+        assert!(matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t == "#123"), "the note body keeps its leading #: {:?}", first.inlines);
     }
 }
