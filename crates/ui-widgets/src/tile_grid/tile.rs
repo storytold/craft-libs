@@ -24,7 +24,9 @@ use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle,
     TextLook, UiTokens,
 };
-use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
+use craft_behavior::{
+    AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense,
+};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Rgba, Srgba, Stateful, States, TypeRole, Variant, over};

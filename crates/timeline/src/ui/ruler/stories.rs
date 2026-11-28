@@ -145,7 +145,11 @@ fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tic
                 if with_markers {
                     MarkerStrip::new("Markers", &markers).show(ui);
                 }
-                let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(RulerLook::Monitor).in_out(*marks).in_out_fixed(fixed).show(ui);
+                let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
+                    .look(RulerLook::Monitor)
+                    .in_out(*marks)
+                    .in_out_fixed(fixed)
+                    .show(ui);
                 if let Some(DragEvent::Commit(InOutDrag { grab, range, .. })) = shown.in_out.as_ref() {
                     let out = range.end() - RATE.frame_duration();
                     match grab {

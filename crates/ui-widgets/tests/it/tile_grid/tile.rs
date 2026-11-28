@@ -62,7 +62,9 @@ fn a_keyed_tiles_offline_sign_is_keyed_and_hovers_with_its_reason() {
         let rect = Rc::new(Cell::new(Rect::NOTHING));
         let seen = rect.clone();
         let mut fixture = Fixture::new(move |ui| {
-            seen.set(Tile::new("Asset").status(status.clone()).status_tip("Permission denied".into()).automation_key("item.7").show(ui).response.rect);
+            seen.set(
+                Tile::new("Asset").status(status.clone()).status_tip("Permission denied".into()).automation_key("item.7").show(ui).response.rect,
+            );
         });
         fixture.settle();
         let nodes = fixture.tree().find_key("item.7.offline");
