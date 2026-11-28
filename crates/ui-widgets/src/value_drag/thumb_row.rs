@@ -266,14 +266,6 @@ impl Thumb {
         self
     }
 
-    /// The thumb draws as usual with a value tooltip, but senses hover only: no drag, keys, reset or focus stop. Its
-    /// access node is a read-only slider.
-    #[must_use]
-    pub const fn locked(mut self, on: bool) -> Self {
-        self.locked = on;
-        self
-    }
-
     /// Alt held on a drag of this thumb is reported in [`ThumbRowOutput::held`] and is not the fine scale: the thumb
     /// moves at full rate (a levels black or white point, where Alt shows the clipped pixels).
     #[must_use]
