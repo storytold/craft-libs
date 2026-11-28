@@ -144,7 +144,7 @@ impl Component for ToggleButton<'_> {
         // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
         // the on plate while on.
         let cx = &if key.icon_only { cx.with_variant(Variant::GHOST) } else { super::placed(cx) };
-        let (off, on) = (cx.variant_look(), face::on_parts(cx));
+        let (off, on) = (face::arranged_look(cx, key.arrangement), face::on_parts(cx));
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
             let face = face::icon_face(cx);
@@ -152,9 +152,7 @@ impl Component for ToggleButton<'_> {
             (face.surface, face.metrics)
         } else {
             icon.color = icon.color.on(on.text.off);
-            let surface = face::on_surface(cx, &off, &on);
-            let surface = if key.arrangement == Arrangement::Stacked { surface.radius(face::stacked_corners(cx)) } else { surface };
-            (surface, face::metrics_of(cx, &off, key.arrangement))
+            (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);

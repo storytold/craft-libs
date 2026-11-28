@@ -529,7 +529,7 @@ fn an_items_painted_tip_shows_after_the_pointer_rests_on_it() {
     let mut fixture = Fixture::new(move |ui| {
         let keys = [0u64];
         let source = keyed(&keys, |key: &u64| *key);
-        TileGrid::new("Documents").show_items(ui, &source, &mut |_, cx| {
+        let _ = TileGrid::new("Documents").show_items(ui, &source, &mut |_, cx| {
             let detail = content.clone();
             let painted_on = painted_on.clone();
             cx.tip(move |ui| {

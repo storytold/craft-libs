@@ -30,6 +30,17 @@ use std::path::PathBuf;
 
 type HeaderControls<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
+/// When a recent row of a list shows its remove button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RecentRemove {
+    /// On a hovered or selected row, or while the button has focus: a quiet list.
+    #[default]
+    Revealed,
+    /// On every row, so the list says at a glance that each file can be taken off it: DeckCraft's File page.
+    Always,
+}
+
 /// The recent files as rows, with the commands of a recent file and its context menu. The files arrive in the order
 /// the app wants them shown; the list does not sort.
 #[must_use = "show the list with `show`"]
@@ -43,6 +54,7 @@ pub struct RecentList<'a> {
     now: Option<i64>,
     thumbnails: Option<ThumbHost<'a>>,
     picture: (u16, u16),
+    remove: RecentRemove,
 }
 
 impl<'a> RecentList<'a> {
@@ -57,7 +69,14 @@ impl<'a> RecentList<'a> {
             now: None,
             thumbnails: None,
             picture: (PICTURE_WIDE, PICTURE_HIGH),
+            remove: RecentRemove::default(),
         }
+    }
+
+    /// When a row shows its remove button (default `RecentRemove::Revealed`).
+    pub fn remove(mut self, remove: RecentRemove) -> Self {
+        self.remove = remove;
+        self
     }
 
     /// The title of the existing section, in place of its localized Recent title.
@@ -107,7 +126,7 @@ impl<'a> RecentList<'a> {
 
     /// Shows the rows in their own section and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> StartOutput {
-        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture } = self;
+        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove } = self;
         let env = Env::of(ui);
         let words = env.words::<ShellWords>();
         let actions = RefCell::new(Vec::new());
@@ -128,6 +147,7 @@ impl<'a> RecentList<'a> {
             new_label: None,
             open_label: None,
             heading_sections: false,
+            remove,
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());
@@ -236,11 +256,12 @@ pub(super) fn recent_body(
                     Some(age) => row.trailing(age),
                     None => row,
                 };
-                let row = row.trailing_part_revealed(
-                    REMOVE,
-                    TrailingFace::Icon(IconSpec::svg(IconId::new("close"))),
-                    words.remove_recent.fill(&[("name", file.name.as_str())]),
-                );
+                let (face, name) =
+                    (TrailingFace::Icon(IconSpec::svg(IconId::new("close"))), words.remove_recent.fill(&[("name", file.name.as_str())]));
+                let row = match page.remove {
+                    RecentRemove::Revealed => row.trailing_part_revealed(REMOVE, face, name),
+                    RecentRemove::Always => row.trailing_part(REMOVE, face, name),
+                };
                 match page.thumbnails {
                     Some((thumbnails, source)) => {
                         let key = ThumbKey::Recent(file.path.clone());

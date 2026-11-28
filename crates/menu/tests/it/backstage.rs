@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::IconId;
-use craft_menu::ribbon::{BackstageCommands, BackstageEntry, BackstageEvent, BackstageView};
+use craft_menu::ribbon::{BackLook, BackstageCommands, BackstageEntry, BackstageEvent, BackstageView};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::runtime::commands::CommandSet as _;
@@ -28,6 +28,7 @@ struct Seen {
     focus: Cell<bool>,
     rerun: Cell<bool>,
     passes: Cell<usize>,
+    back_look: Cell<BackLook>,
     events: RefCell<Vec<(usize, BackstageEvent<u32>)>>,
 }
 
@@ -47,8 +48,12 @@ fn fixture(keyboard: bool) -> (Fixture, Rc<Seen>) {
                     BackstageEntry::page(DISABLED, "Unavailable", IconId::new("file")).enabled(false),
                 ];
                 let bottom = [BackstageEntry::page(ABOUT, "About", IconId::new("info"))];
-                let view: BackstageView<'_, u32> =
-                    BackstageView::new(out.shown.get()).group(&first).group(&second).bottom(&bottom).focus_shown(focus);
+                let view: BackstageView<'_, u32> = BackstageView::new(out.shown.get())
+                    .back_look(out.back_look.get())
+                    .group(&first)
+                    .group(&second)
+                    .bottom(&bottom)
+                    .focus_shown(focus);
                 let shown = view.show(ui, cx, |ui, _| {
                     TextField::new("Search", Bind::bound(&mut text)).show(ui);
                     Button::new("Home").show(ui);
@@ -143,6 +148,22 @@ fn backstage_escape_and_back_report_back() {
     let disabled = menu(&fixture, "Unavailable");
     fixture.click(&disabled);
     assert!(take(&seen).is_empty(), "a disabled page cannot report Show");
+}
+
+/// `BackLook::Glyph` draws Back as the glyph alone: a control narrower than the entries' rows, still named Back,
+/// that reports Back when clicked.
+#[trial]
+fn a_glyph_back_is_narrower_than_the_entries_and_still_goes_back() {
+    let (mut fixture, seen) = fixture(false);
+    fixture.room(egui::vec2(900.0, 650.0)).settle();
+    let labelled = menu(&fixture, "Back").rect.width();
+    seen.back_look.set(BackLook::Glyph);
+    fixture.idle(2);
+    let back = menu(&fixture, "Back");
+    assert!(back.rect.width() < labelled, "the glyph Back is narrower than the labelled one");
+    assert!(back.rect.width() < menu(&fixture, "Home").rect.width(), "the glyph Back is narrower than an entry's row");
+    fixture.click(&back);
+    assert_eq!(take(&seen), vec![BackstageEvent::Back]);
 }
 
 #[trial]

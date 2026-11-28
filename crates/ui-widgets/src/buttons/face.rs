@@ -352,6 +352,26 @@ pub(super) fn stacked_metrics(cx: &StyleCx<'_>, parts: &VariantParts) -> Metrics
     metrics
 }
 
+/// The corners of a face that is a tile rather than a capsule (an icon face, a stacked face): an explicitly
+/// full-radius variant keeps its resolved maximal corners; the other variants use the control corners.
+fn tile_corners(cx: &StyleCx<'_>, parts: &VariantParts) -> egui::CornerRadius {
+    if cx.variant.resolve(cx.tokens).radius == craft_theme::RadiusStep::Full {
+        parts.radius
+    } else {
+        UiTokens::corner(cx.tokens.shape.radius.control)
+    }
+}
+
+/// The variant's parts for a face of `arrangement`. A stacked face takes the tile corners: a capsule's round ends would
+/// cut into the icon and the label lines stacked between them.
+pub(super) fn arranged_look(cx: &StyleCx<'_>, arrangement: Arrangement) -> VariantParts {
+    let mut parts = cx.variant_look();
+    if arrangement == Arrangement::Stacked {
+        parts.radius = tile_corners(cx, &parts);
+    }
+    parts
+}
+
 /// `metrics` or `stacked_metrics`, by `arrangement`.
 pub(super) fn metrics_of(cx: &StyleCx<'_>, parts: &VariantParts, arrangement: Arrangement) -> Metrics {
     match arrangement {
@@ -392,12 +412,6 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
     look
 }
 
-/// The corners of a stacked face's surface: the control corners. A capsule is the shape of a one-line control; over a
-/// face as tall as an icon over two label lines it would stretch into an oval.
-pub(super) fn stacked_corners(cx: &StyleCx<'_>) -> egui::CornerRadius {
-    UiTokens::corner(cx.tokens.shape.radius.control)
-}
-
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
 pub(crate) struct IconFace {
     pub surface: SurfaceLook,
@@ -429,12 +443,7 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     if let Some(rest) = rest {
         ink.off.rest = cx.color(rest);
     }
-    // PLAN: assumed RadiusStep::Full (canvas-w5)
-    let radius = if cx.variant.resolve(cx.tokens).radius == craft_theme::RadiusStep::Full {
-        off.radius
-    } else {
-        UiTokens::corner(cx.tokens.shape.radius.control)
-    };
+    let radius = tile_corners(cx, &off);
     IconFace {
         surface: on_surface(cx, &off, &on).radius(radius),
         metrics: Metrics::new().min_size(Vec2::splat(super::row_height(cx, cx.control().height))),
