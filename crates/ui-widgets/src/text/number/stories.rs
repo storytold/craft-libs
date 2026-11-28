@@ -305,26 +305,22 @@ fn number_field_measured(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.flatten().map(StoryOutput::from).unwrap_or_default()
 }
 
-/// Fields at the hundredths precision ([`NumberPrecision::Hundredths`]) with the inch mark ([`InchSpelling::Mark`]): a
-/// slide editor's format fields, "0.75 pt", "2.78″", "100%".
-#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Hundredths precision, inch mark")]
-fn number_field_hundredths(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+/// Lengths in inches under the inch mark ([`InchSpelling::Mark`]), in the inline look: a slide editor's size fields,
+/// "2.5″".
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Inch mark")]
+fn number_field_inch_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let out = with_env(
         ui,
         |overrides| {
-            overrides.values.set(NumberPrecision::Hundredths).set(InchSpelling::Mark);
+            overrides.values.set(InchSpelling::Mark).set(NumberLook::Inline);
         },
         |ui| {
-            FieldGroup::new("Hundredths precision")
+            FieldGroup::new("Inch mark")
                 .show(ui, |ui, _| {
-                    let first = row("Width")
-                        .show(ui, |ui, _| NumberField::new("Width", data.bind("width", Some(0.75))).unit_kind(UnitKind::Points).show(ui).edit);
-                    row("Height").show(ui, |ui, _| {
-                        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
-                        NumberField::length("Height", data.bind("height", Some(200.0)), lengths).show(ui);
-                    });
-                    row("Scale").show(ui, |ui, _| {
-                        NumberField::new("Scale", data.bind("scale", Some(100.0))).range(RANGE).unit_kind(UnitKind::Percent).show(ui);
+                    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+                    let first = row("Height").show(ui, |ui, _| NumberField::length("Height", data.bind("height", Some(180.0)), lengths).show(ui).edit);
+                    row("Width").show(ui, |ui, _| {
+                        NumberField::length("Width", data.bind("width", Some(300.0)), lengths).show(ui);
                     });
                     first.inner
                 })
