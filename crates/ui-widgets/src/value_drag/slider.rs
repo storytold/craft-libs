@@ -492,6 +492,12 @@ impl Component for Slider<'_> {
         } else {
             access.numeric(numeric.step(scale.small()));
         }
+        // A keyed slider names its track `<key>.track`, where a script presses to set the value.
+        if cx.resolved.automation_key.is_some() {
+            let node = access.node(TRACK, Role::GRAPHICS_OBJECT);
+            node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
+            node.automation_key("track");
+        }
     }
 
     /// The app's words for the shown value when it gives them, else the value as the slider words it.
