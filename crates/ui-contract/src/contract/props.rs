@@ -39,8 +39,7 @@ pub struct Common {
     pub(crate) ltr_axis: bool,
     /// A leaf's `Props::sizing`; a container or collection keeps it in its `ContainerProps`.
     pub(crate) sizing: Option<Sizing>,
-    /// `Props::fill_weight`.
-    #[allow(dead_code)] // P3(views-w2): vw.F1
+    /// `Props::fill_weight`; read through `layout::weight_of`, which applies the default.
     pub(crate) fill_weight: Option<f32>,
 }
 
@@ -136,9 +135,9 @@ pub trait Props: Meta + Sized {
 
     /// A child filling the main axis of a `Stack` or `Row` takes `weight` shares of the room left; the default is 1, and
     /// a non-finite or non-positive weight counts as 1.
-    fn fill_weight(self, weight: f32) -> Self {
-        let _ = weight;
-        todo!("vw.F1")
+    fn fill_weight(mut self, weight: f32) -> Self {
+        self.common_mut(Internal::new()).fill_weight = Some(weight);
+        self
     }
 
     /// The variant; one the component does not accept gives its default.
