@@ -62,6 +62,8 @@ struct Sequence {
     edits: Vec<TimelineEdit>,
     /// Every clip, named "Clip": its id, its track and its place.
     clips: Vec<(ClipId, TrackId, TimeRange)>,
+    /// The whole media under a clip, on the timeline; none for the clips not named.
+    media: Vec<(ClipId, TimeRange)>,
     /// The locked tracks.
     locked: Vec<TrackId>,
     /// Every track's height; the kind's default with `None`.
@@ -136,7 +138,10 @@ impl TimelineModel for Sequence {
         self.clips
             .iter()
             .filter(|(_, on, _)| *on == track)
-            .map(|&(id, track, range)| ClipInfo { id, track, range, name: "Clip", label: None, enabled: !self.disabled.contains(&id), source: None })
+            .map(|&(id, track, range)| {
+                let source = self.media.iter().find(|(clip, _)| *clip == id).map(|(_, media)| *media);
+                ClipInfo { id, track, range, name: "Clip", label: None, enabled: !self.disabled.contains(&id), source }
+            })
             .collect()
     }
 
@@ -244,6 +249,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         disabled: Vec::new(),
         edits: Vec::new(),
         clips: vec![(ClipId(1), V1, span(CLIP_START_SECONDS, 6.0)), (ClipId(2), A1, span(CLIP_START_SECONDS, 6.0))],
+        media: Vec::new(),
         locked: Vec::new(),
         height: None,
         source_patch: None,
@@ -426,6 +432,14 @@ impl Panel {
                 clips.sort();
                 Some(clips)
             }
+            _ => None,
+        })
+    }
+
+    /// The delta of the last committed slip.
+    fn committed_slip(&self) -> Option<Tick> {
+        self.clip_events().into_iter().rev().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Slip { delta, .. }, .. } => Some(delta),
             _ => None,
         })
     }
@@ -867,6 +881,26 @@ fn a_secondary_click_in_a_narrow_gap_targets_the_gap() {
         };
         assert_eq!(got, Some(want), "{tool:?} (no-modifier trims {no_modifier_trims}) with {mods:?}: {target:?}");
     }
+}
+
+/// A slip moves the clip's source In against the drag and stops where the media ends: a drag far to the right stops
+/// with the In at the media's start, one far to the left with the Out at the media's end.
+#[trial]
+fn a_slip_far_past_the_media_stops_at_its_ends() {
+    let mut panel = panel();
+    let (clip, media) = (span(4.0, 6.0), span(3.0, 9.0));
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(1), V1, clip)];
+        sequence.media = vec![(ClipId(1), media)];
+        sequence.tool = TimelineTool::Slip;
+    });
+    let body = panel.at(V1, 5.0);
+    let far = Vec2::new((PANEL_POINTS_PER_SECOND * 20.0) as f32, 0.0);
+    panel.fixture.drag_at(body, far);
+    assert_eq!(panel.committed_slip(), Some(media.start - clip.start), "a slip to the right stops with the In at the media's start");
+    panel.clear();
+    panel.fixture.drag_at(body, -far);
+    assert_eq!(panel.committed_slip(), Some(media.end() - clip.end()), "a slip to the left stops with the Out at the media's end");
 }
 
 /// Track Select Forward picks, at the press, the clips from the press on across the tracks, skipping locked tracks,

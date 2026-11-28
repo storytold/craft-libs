@@ -4,7 +4,7 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, MeasureCx, Outcome, PaintUi, Props as _, Role, SideLabel,
+    Access, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, MeasureCx, Outcome, PaintUi, Props as _, Role, SideLabel,
     Sizing, Validity, WordSetCx as _,
 };
 use crate::runtime::env::{Label, UnitKind};
@@ -377,6 +377,14 @@ impl Component for SliderField<'_> {
         Sense::empty()
     }
 
+    /// The field's key names its slider, the node with the value (`<key>`, its track `<key>.track`); the number field
+    /// is `<key>.field`.
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if cx.resolved.automation_key.is_some() {
+            access.key_moved();
+        }
+    }
+
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = shown_of(cx.value());
         let name = cx.label();
@@ -423,6 +431,10 @@ impl Component for SliderField<'_> {
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
         let slider = look.slider(&name, shown, Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+        let (slider, field_view) = match cx.resolved.automation_key {
+            Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),
+            None => (slider, field_view),
+        };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
             SliderFieldLayout::Stacked => {

@@ -1667,8 +1667,9 @@ impl Lane<'_> {
                 TimelineTool::Slip => {
                     let info = held(clip)?;
                     let mut delta = -self.rate_snap(moved);
+                    // The delta moves the source In: it stops where the In reaches the media's start or the Out its end.
                     if let Some(source) = info.source {
-                        delta = delta.clamp(info.range.end() - source.end(), info.range.start - source.start);
+                        delta = delta.max(source.start - info.range.start).min(source.end() - info.range.end());
                     }
                     Some((ClipEdit::Slip { clip, delta }, None))
                 }
