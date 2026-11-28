@@ -1026,6 +1026,29 @@ fn exact_float_focus_and_typed_edits_do_not_snap_or_round_components() {
     }
     fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text(&"9".repeat(100)).key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(*value.borrow(), Some(-0.25), "an overflowing draft never replaces a finite component");
+
+    // Picas stored and Points shown have an exact scale of 12, but shortest-f32 display text still loses a bit
+    // when parsed and divided. Neither focus/blur nor committing that unchanged text is a stored-value edit.
+    let stored = f64::from(1.5000002_f32);
+    let value = std::rc::Rc::new(RefCell::new(Some(stored)));
+    let host = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = host.borrow_mut();
+        let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Picas, UnitKind::Points, 72.0);
+        NumberField::length("Exact length", Bind::bound(&mut *held), lengths).round_trip_f32(true).show(ui);
+        let mut other = Some(0.0);
+        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    let target = fixture.by_label("Exact length").expect("the scaled exact field");
+    fixture.click(&target).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(stored), "focus and blur preserve the original stored f32 across a length scale");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("18.000004").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(stored), "unchanged shortest shown text maps to the original stored f32");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("21").key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(1.75), "a changed shown value still edits the stored value");
+    fixture.click(&target).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), None, "empty text still clears an optional exact length");
 }
 
 #[trial]
@@ -1052,8 +1075,8 @@ fn exact_float_steps_wheel_scrub_and_accessibility_keep_the_fractional_origin() 
     let (mut fractional, fractional_value, _) = exact_number(origin);
     let a = zero.by_label("Exact").expect("the zero field").rect.center();
     let b = fractional.by_label("Exact").expect("the fractional field").rect.center();
-    zero.drag_at(a, Vec2::new(3.0, 0.0)).settle();
-    fractional.drag_at(b, Vec2::new(3.0, 0.0)).settle();
+    zero.drag_at(a, Vec2::new(30.0, 0.0)).settle();
+    fractional.drag_at(b, Vec2::new(30.0, 0.0)).settle();
     let delta = fractional_value.borrow().expect("fractional number") - zero_value.borrow().expect("zero number");
     assert!((delta - f64::from(origin)).abs() < 2e-6, "scrubbing is relative to the unrounded component");
     assert_ne!(*zero_value.borrow(), Some(0.0), "the drag actually scrubs");
@@ -1095,7 +1118,7 @@ fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
                 fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("0.1").key(Key::Tab, Modifiers::NONE).settle();
             }
             _ => {
-                fixture.drag_at(target.rect.center(), Vec2::new(3.0, 0.0)).settle();
+                fixture.drag_at(target.rect.center(), Vec2::new(30.0, 0.0)).settle();
             }
         }
         let actual = value.borrow().expect("a finite component");

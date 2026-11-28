@@ -22,7 +22,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
 use egui::{Response, Ui};
 
-use super::channels::finite_values;
+use super::channels::{WEB_LEVELS, finite_values};
 use super::picker::{ChannelRow, ChannelRule, ChannelUnit, channel_name};
 use super::{
     AreaMode, ColorArea, ColorPickerDialogWords, ColorRamp, ColorReadout, ColorStrip, ColorWarning, ColorWarningArrangement, ColorWarningChip,
@@ -1184,6 +1184,10 @@ impl Body<'_> {
             let mut rule = ChannelRule::in_model(model, ch);
             if web {
                 rule.step = WEB_STEP;
+                if rule.round_trip_f32 {
+                    rule.range = 0.0..=1.0;
+                    rule.step = 1.0 / (WEB_LEVELS - 1) as f64;
+                }
             }
             // The R, G and B rows count percents of the channel's range; an edit goes back through `scale`.
             // PLAN: a double click on the units cell flips `rgb_percent` while the rows are enabled; `ChannelRow`
@@ -1208,7 +1212,20 @@ impl Body<'_> {
             let shown = if rule.round_trip_f32 { value } else { (value * places).round() / places };
             let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track).show(ui);
             for event in row.into_iter().flat_map(|row| row.events) {
-                self.channel_event(model, current, i, event.map(|x| x / scale));
+                self.channel_event(
+                    model,
+                    current,
+                    i,
+                    event.map(|x| {
+                        let value = x / scale;
+                        if web && model.channel_precision() == ChannelPrecision::Float32 {
+                            let steps = (WEB_LEVELS - 1) as f64;
+                            (value.clamp(0.0, 1.0) * steps).round() / steps
+                        } else {
+                            value
+                        }
+                    }),
+                );
             }
         }
     }
@@ -1355,17 +1372,21 @@ pub(crate) mod tests {
     }
 
     fn float_rgb_panel(percent: bool, opening: Srgba) -> (Fixture, Rc<Cell<Srgba>>) {
+        float_rgb_panel_in_mode(percent, opening, ColorPanelMode::RgbSliders, false)
+    }
+
+    fn float_rgb_panel_in_mode(percent: bool, opening: Srgba, mode: ColorPanelMode, bounded: bool) -> (Fixture, Rc<Cell<Srgba>>) {
         let host = Rc::new(Cell::new(opening));
         let color = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| {
             let current = color.get();
-            let model = FloatRgbModel::raw();
-            let mut state = ColorPanelState { mode: ColorPanelMode::RgbSliders, rgb_percent: percent, ..Default::default() };
+            let model = if bounded { FloatRgbModel::bounded() } else { FloatRgbModel::raw() };
+            let mut state = ColorPanelState { mode, rgb_percent: percent, ..Default::default() };
             let out = ColorPanel::new(Bind::bound(&mut state), [current; 2])
                 .working_rgb(&model)
                 .edited(Some(PickedColor::rgb(current)))
                 .layout(ColorPanelLayout::FillStroke)
-                .shown(ColorPanelShown::Mode(ColorPanelMode::RgbSliders))
+                .shown(ColorPanelShown::Mode(mode))
                 .show(ui);
             for (_, event) in out.edits {
                 if let Some(picked) = event.landed() {
@@ -1416,6 +1437,15 @@ pub(crate) mod tests {
             fixture.click_at(tracks[0].rect.center()).settle();
             assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
             assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
+        }
+        for bounded in [false, true] {
+            let opening = Srgba::new(0.2, 0.4, 0.6, 0.37);
+            let (mut fixture, host) = float_rgb_panel_in_mode(false, opening, ColorPanelMode::WebColorSliders, bounded);
+            for (text, expected) in [("2", 1.0_f32), ("0.3", 0.4)] {
+                type_rgb_channel(&mut fixture, 0, text);
+                assert_eq!(host.get().r, expected, "Web rows choose SDR Web levels in native units");
+                assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
+            }
         }
     }
 }

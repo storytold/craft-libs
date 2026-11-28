@@ -631,7 +631,13 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
         let id = dialog_id(("color-picker", "float"));
         assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "model", serde_json::json!("rgb")), Ok(()));
         fixture.idle(4);
-        let red = fixture.by_label("Red").expect("the float red numeric field");
+        // The Full layout's area-mode radio is also named Red; address the number field by role and name.
+        let red = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Red"))
+            .expect("the float red numeric field");
+        assert_eq!(fixture.tree().numeric_of(red.node).and_then(|numeric| numeric.value), Some(f64::from(opening.r)));
         fixture.click(&red).key(Key::Tab, Modifiers::NONE).settle();
         assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.current()).expect("current color").color, opening);
         fixture.click(&red).key(Key::A, Modifiers::COMMAND).type_text("0.1234567").key(Key::Tab, Modifiers::NONE).settle();
