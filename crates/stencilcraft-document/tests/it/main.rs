@@ -3,6 +3,5 @@
 mod canvas;
 mod derived;
 mod hostile;
-mod migrate;
 mod operations;
 mod round_trip;

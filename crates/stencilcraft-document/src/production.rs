@@ -340,8 +340,7 @@ fn bounds_map(old: &BezPath, new: &BezPath) -> Affine {
     Affine::translate((b.x0, b.y0)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-a.x0, -a.y0))
 }
 
-/// Production metadata of one shape. Every field is optional. The v1 `operation`
-/// field is gone from v2 (legacy read-only, deserialized by `wire_v1` only).
+/// Metadata of one shape. Every field is optional; operation membership lives on the document.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShapeProduction {
     /// Canonical `#rrggbb` line colour: the cut-by-line-colour key.
