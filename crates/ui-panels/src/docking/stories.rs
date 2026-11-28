@@ -83,13 +83,14 @@ fn a_pair_sized_in_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let least = Env::of(ui).tokens.size.control.md;
     let limits = move |_: &usize| SizeLimits::at_least(Vec2::splat(least));
     // The rules read only `least`: it is their revision.
-    let area = SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits())).show(ui, |ui, body| {
-        for (anchor, rect) in body.group_frames::<usize>() {
-            let panels = titles(&[anchor]);
-            let active = panels[0].key;
-            DockGroup::new(anchor, Titles::from_content(panels), active).show_at(ui, rect, |_, _| ());
-        }
-    });
+    let area =
+        SplitArea::pair("Pair", Axis::X, (LAYERS, CHANNELS), size, FrameRules::new(&limits), u128::from(least.to_bits())).show(ui, |ui, body| {
+            for (anchor, rect) in body.group_frames::<usize>() {
+                let panels = titles(&[anchor]);
+                let active = panels[0].key;
+                DockGroup::new(anchor, Titles::from_content(panels), active).show_at(ui, rect, |_, _| ());
+            }
+        });
     for event in area.output.pair_size() {
         if let Some(next) = event.value() {
             *data.value("size", PAIR_DEFAULT) = *next;

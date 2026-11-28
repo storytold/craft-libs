@@ -325,18 +325,8 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     /// and of everything the rules read: it moves whenever either changes. A mixed layout shows no handles.
     pub fn new(label: impl Into<Label>, layout: Bind<'a, Layout<P>>, rules: FrameRules<'a, P>, revision: u128) -> Self {
         let props = ContainerProps::new().arena(true).sizing(Sizing::Fill).pad(Pad::None);
-        SplitArea {
-            common: Common::new(),
-            props,
-            layout,
-            rules,
-            revision,
-            divider_label: None,
-            declared: Vec::new(),
-            reset: None,
-            frames: None,
-        }
-        .label(label)
+        SplitArea { common: Common::new(), props, layout, rules, revision, divider_label: None, declared: Vec::new(), reset: None, frames: None }
+            .label(label)
     }
 
     /// A two-body area: `bodies.0` first along `axis` and `bodies.1` after it, with one divider between them. The first
