@@ -225,6 +225,7 @@ fn vcard(r: &Reader, p: ObjId) -> String {
     } else {
         for (i, kind) in ADDRESS_TYPES.iter().enumerate() {
             if has(i) {
+                // The shape's own code writes the type after a colon, not as a `;` parameter.
                 line(&format!("ADR:TYPE={kind}:"), &address(i));
             }
         }
@@ -260,17 +261,21 @@ fn backslash(v: &str, special: &[u8]) -> String {
 }
 
 /// A query parameter value: bytes other than letters, digits and `!$&'()*+,-./:;=?@_~` become
-/// `%XX`.
+/// `%XX`. A `&` stays as it is, as in the shape's own code.
 fn encode_query(v: &str) -> String {
     percent(v.as_bytes(), |b| b.is_ascii_alphanumeric() || b"!$&'()*+,-./:;=?@_~".contains(&b))
 }
 
 /// A URL as the code carries it: a backslash becomes `/`; letters, digits, `!#$&'()*+,-./:;=?@[]_~`
-/// and a `%` that starts a two-digit hex escape stay; every other byte becomes `%XX`.
+/// and a `%` that starts a two-digit hex escape stay; every other byte becomes `%XX`. Escaping
+/// stops once the output holds [`MAX_TEXT_BYTES`] bytes, so the cut text is the same.
 fn escape_url(v: &str) -> String {
     let b = v.as_bytes();
-    let mut out = String::with_capacity(b.len());
+    let mut out = String::with_capacity(b.len().min(MAX_TEXT_BYTES + 2));
     for (i, &c) in b.iter().enumerate() {
+        if out.len() >= MAX_TEXT_BYTES {
+            break;
+        }
         let escape_start = c == b'%' && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
         if c == b'\\' {
             out.push('/');
@@ -283,9 +288,14 @@ fn escape_url(v: &str) -> String {
     out
 }
 
+/// `b` with each byte that `keep` rejects written as `%XX`, up to [`MAX_TEXT_BYTES`] bytes of
+/// output.
 fn percent(b: &[u8], keep: impl Fn(u8) -> bool) -> String {
-    let mut out = String::with_capacity(b.len());
+    let mut out = String::with_capacity(b.len().min(MAX_TEXT_BYTES + 2));
     for &c in b {
+        if out.len() >= MAX_TEXT_BYTES {
+            break;
+        }
         if keep(c) {
             out.push(char::from(c));
         } else {

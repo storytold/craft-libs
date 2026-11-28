@@ -113,6 +113,11 @@ fn text_past_the_largest_code_is_cut_at_a_character() {
     carries(&read(Some(b"QRTX"), vec![(b"text", s(&"7".repeat(4000)))]), &"7".repeat(2953));
     // 1476 two-byte characters fit in 2953 bytes; the 1477th would end past it.
     carries(&read(Some(b"QRTX"), vec![(b"text", s(&"\u{e9}".repeat(1500)))]), &"\u{e9}".repeat(1476));
+    // Escaped text is cut the same way: 2941 bytes of %20 escapes follow the 12-byte start.
+    let escaped = |prefix: &str| format!("{prefix}{}", "%20".repeat(981)).chars().take(2953).collect::<String>();
+    carries(&read(Some(b"QRUR"), vec![(b"url ", s(&format!("https://e.x/{}x", " ".repeat(4000))))]), &escaped("https://e.x/"));
+    let mail = read(Some(b"QREM"), vec![(b"addr", s("a")), (b"subj", s(&" ".repeat(4000))), (b"body", s("b"))]);
+    carries(&mail, &escaped("mailto:a?subject="));
 }
 
 #[test]
