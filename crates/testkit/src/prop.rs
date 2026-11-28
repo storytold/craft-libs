@@ -18,7 +18,7 @@
 use std::ffi::OsStr;
 use std::str::FromStr;
 
-use proptest::test_runner::{Config, RngSeed};
+use proptest::test_runner::{Config, RngAlgorithm, RngSeed};
 
 /// The seed [`config`] uses when `PROPTEST_RNG_SEED` is not set.
 pub const SEED: u64 = 0x5eed_9a7f;
@@ -30,8 +30,8 @@ pub const SEED: u64 = 0x5eed_9a7f;
 ///
 /// # Panics
 ///
-/// Panics when `PROPTEST_CASES` is set to a value that is not a `u32`, or `PROPTEST_RNG_SEED` to a
-/// value that is not a `u64`.
+/// Panics when `PROPTEST_CASES` is set to a value that is not a `u32`, `PROPTEST_RNG_SEED` to a
+/// value that is not a `u64`, or `PROPTEST_RNG_ALGORITHM` to `pt`.
 pub fn config(cases: u32) -> Config {
     let mut c = Config { failure_persistence: None, ..Config::default() };
     c.cases = match std::env::var_os("PROPTEST_CASES") {
@@ -42,7 +42,17 @@ pub fn config(cases: u32) -> Config {
         None => RngSeed::Fixed(SEED),
         Some(value) => RngSeed::Fixed(parse_var("PROPTEST_RNG_SEED", &value, "a u64")),
     };
+    if c.rng_algorithm == RngAlgorithm::PassThrough {
+        reject_pass_through();
+    }
     c
+}
+
+// The pass-through generator needs bytes from the caller, so a runner built from it panics later
+// with a message that does not name the variable.
+#[allow(clippy::panic)]
+fn reject_pass_through() {
+    panic!("PROPTEST_RNG_ALGORITHM=\"pt\" is not supported: the pass-through generator reads caller-supplied bytes, not a u64 seed");
 }
 
 // Failing the calling test is what this function is for.

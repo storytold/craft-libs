@@ -420,7 +420,8 @@ A suite under `prop::config` repeats the same cases on every run. To run it with
 or written, so a minimal failure found with other seeds or counts is kept as a named regression test
 in the suite.
 
-`config` keeps the generator that `Config::default()` reads from `PROPTEST_RNG_ALGORITHM`. To
+`config` keeps the generator that `Config::default()` reads from `PROPTEST_RNG_ALGORITHM`, except
+that `pt` (the pass-through generator, which reads caller-supplied bytes instead of a `u64` seed) makes `config` panic. To
 repeat a failing run, set the same `PROPTEST_RNG_ALGORITHM` value as well as the same seed and count,
 and keep every other `PROPTEST_*` variable the run had, such as `PROPTEST_MAX_DEFAULT_SIZE_RANGE`.
 

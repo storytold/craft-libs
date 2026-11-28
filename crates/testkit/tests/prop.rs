@@ -18,7 +18,7 @@ const CHILD: &str = "CRAFT_TESTKIT_PROP_CHILD";
 const CASES: u32 = 7;
 
 /// Variables removed from every child's environment before a test sets its own.
-const PROPTEST_VARS: [&str; 3] = ["PROPTEST_CASES", "PROPTEST_RNG_SEED", "PROPTEST_DISABLE_FAILURE_PERSISTENCE"];
+const PROPTEST_VARS: [&str; 4] = ["PROPTEST_CASES", "PROPTEST_RNG_SEED", "PROPTEST_RNG_ALGORITHM", "PROPTEST_DISABLE_FAILURE_PERSISTENCE"];
 
 #[test]
 fn child_reports_config() {
@@ -138,4 +138,19 @@ fn an_unparsable_seed_is_rejected() {
         let stderr = rejected_child(&[("PROPTEST_RNG_SEED", value)]);
         assert!(stderr.contains(&format!("PROPTEST_RNG_SEED={value:?} is not a u64")), "PROPTEST_RNG_SEED={value:?}\nstderr:\n{stderr}");
     }
+}
+
+#[test]
+fn the_pass_through_generator_is_rejected() {
+    let stderr = rejected_child(&[("PROPTEST_RNG_ALGORITHM", "pt")]);
+    assert!(stderr.contains("PROPTEST_RNG_ALGORITHM=\"pt\" is not supported"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn the_xorshift_generator_is_kept() {
+    let default = run_child(&[]);
+    let r = run_child(&[("PROPTEST_RNG_ALGORITHM", "xs")]);
+    assert_eq!(r.seed, SEED.to_string());
+    assert_ne!(r.draws, default.draws);
+    assert_eq!(run_child(&[("PROPTEST_RNG_ALGORITHM", "xs")]).draws, r.draws);
 }
