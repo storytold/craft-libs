@@ -8,11 +8,11 @@ use craft_behavior::{EditEvent, Mixed, Selection};
 use craft_color_ui::palette::{SwatchColor, SwatchGroup};
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
-    PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel, SwatchesState,
-    SwatchesWords, swatch_rows,
+    PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
+    SwatchesState, SwatchesWords, swatch_rows,
 };
 use craft_host::target::Os;
-use craft_theme::{ColorModel as _, HsbModel, Srgba};
+use craft_theme::{ColorModel as _, HsbModel, ModelValues, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
@@ -197,6 +197,98 @@ fn a_channel_step_keeps_the_other_channels_unrounded() {
     }
 }
 
+/// A Color panel whose host supplies authoritative native CMYK components.
+fn native_cmyk_panel(picked: PickedColor) -> (Fixture, Rc<RefCell<PickedColor>>, Edits) {
+    let host = Rc::new(RefCell::new(picked));
+    let edits: Edits = Default::default();
+    let (color, output) = (host.clone(), edits.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let picked = *color.borrow();
+        let mut state = ColorPanelState { mode: ColorPanelMode::CmykSliders, ..Default::default() };
+        let shown = ColorPanel::new(Bind::bound(&mut state), [picked.color; 2])
+            .layout(ColorPanelLayout::FillStroke)
+            .edited(Some(picked))
+            .shown(ColorPanelShown::Mode(ColorPanelMode::CmykSliders))
+            .show(ui);
+        for (_, event) in &shown.edits {
+            if let Some(picked) = event.landed() {
+                *color.borrow_mut() = *picked;
+            }
+        }
+        output.borrow_mut().extend(shown.edits);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    (fixture, host, edits)
+}
+
+fn step_cyan(fixture: &mut Fixture) {
+    let cyan = fixture.by_role(Role::SLIDER).into_iter().next().expect("the Cyan slider");
+    fixture.access(AccessActionKind::Focus, &cyan).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+}
+
+fn last_native_pick(edits: &Edits) -> PickedColor {
+    edits.borrow().iter().rev().find_map(|(_, event)| event.value().copied()).expect("the channel edit")
+}
+
+/// A host may render its native CMYK through a different working-space transform. Editing one ink still keeps
+/// the other explicit components, rather than deriving them from the rendered RGB.
+#[trial]
+fn a_channel_edit_keeps_native_host_components_with_a_different_transform() {
+    let native = craft_theme::ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::rgb(0.2, 0.4, 0.6), native);
+    let (mut fixture, _, edits) = native_cmyk_panel(picked);
+    step_cyan(&mut fixture);
+    let after = last_native_pick(&edits).model.expect("native component values");
+    assert!(after.values[0] > native.values[0], "Cyan changed");
+    assert_eq!(&after.values[1..4], &native.values[1..4], "the other native inks stay exact");
+}
+
+/// Fresh host components win over remembered components even when both still give the same display pixel.
+#[trial]
+fn fresh_host_components_replace_the_panels_remembered_components() {
+    let model = craft_color_ui::CmykModel::new(craft_cms::convert::CmykConverter::coated().clone());
+    let native = craft_theme::ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(model.to_srgb(&native.values), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    step_cyan(&mut fixture);
+    let kept = last_native_pick(&edits);
+    let mut fresh = kept.model.expect("remembered native values");
+    fresh.values[1] += 0.001;
+    assert!(model.to_srgb(&fresh.values).same_rgb8(kept.color), "the host update keeps the display pixel");
+    *host.borrow_mut() = PickedColor::in_model(kept.color, fresh);
+    fixture.settle();
+    step_cyan(&mut fixture);
+    let after = last_native_pick(&edits).model.expect("the next channel edit");
+    assert!(after.values[0] > fresh.values[0], "Cyan changed again");
+    assert_eq!(&after.values[1..4], &fresh.values[1..4], "fresh host inks replace the older cache");
+}
+
+/// Cancel restores both the native inks and the host's display colour, even after the host applies live updates.
+#[trial]
+fn a_canceled_native_channel_drag_restores_the_hosts_original_color() {
+    let native = craft_theme::ModelValues::new("cmyk", &[12.345, 45.678, 78.912, 23.456]);
+    let picked = PickedColor::in_model(Srgba::new(0.2, 0.4, 0.6, 0.7), native);
+    let (mut fixture, host, edits) = native_cmyk_panel(picked);
+    let cyan = fixture.by_role(Role::SLIDER).into_iter().next().expect("the Cyan slider");
+    fixture.drag_hold_at(cyan.center(), Vec2::new(25.0, 0.0)).settle();
+    assert_ne!(*host.borrow(), picked, "the host applies the live channel preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let canceled = edits
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            EditEvent::Cancel { before: Some(Mixed::Same(before)), .. } => Some(*before),
+            _ => None,
+        })
+        .expect("the channel drag cancels");
+    assert_eq!(canceled, picked, "Cancel carries the host's exact opening colour and model");
+    assert_eq!(*host.borrow(), picked, "the host restores the complete opening colour");
+    fixture.release_at(cyan.center() + Vec2::new(25.0, 0.0)).settle();
+    assert_eq!(*host.borrow(), picked, "release after Cancel cannot reapply the preview");
+}
+
 /// The rect of the FillStroke spectrum in Web Color for a foreground of `color`.
 fn spectrum_rect(color: Srgba) -> egui::Rect {
     let mut fixture = Fixture::new(move |ui| {
@@ -273,6 +365,88 @@ fn the_fill_stroke_spectrums_tooltip_names_the_shown_mode_and_shift_click_cycles
     fixture.hold(Modifiers::NONE).settle();
     assert_eq!(state.borrow().mode, ColorPanelMode::HsbSliders.fill_stroke_next(), "the next mode of the shown one");
     assert!(edits.borrow().is_empty(), "a Shift click picks nothing: {:?}", edits.borrow());
+}
+
+/// A Recent Colors pick in the FillStroke layout reports the chip's model values with its color, also when the chip
+/// shows the edited color's sRGB in another model or without one; a chip whose values the edited color already has
+/// sets nothing.
+#[trial]
+fn a_fill_stroke_recent_pick_keeps_the_chips_model() {
+    let chip = RECENT[0];
+    let cmyk = ModelValues::new("cmyk", &[60.0, 90.0, 0.0, 0.0]);
+    let pick = |edited: PickedColor| {
+        let edits: Edits = Default::default();
+        let seen = Rc::clone(&edits);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut state = ColorPanelState::default();
+            let out = ColorPanel::new(Bind::bound(&mut state), [edited.color, BLUE])
+                .layout(ColorPanelLayout::FillStroke)
+                .edited(Some(edited))
+                .recent(&RECENT)
+                .recent_models(&[Some(cmyk)])
+                .show(ui);
+            seen.borrow_mut().extend(out.edits);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let recent = fixture.by_label(&chip.to_hex()).expect("the recent chip is named by its hex");
+        fixture.click(&recent).settle();
+        edits.take()
+    };
+    let rgb_of = |color: Srgba| ModelValues::new("rgb", &[color.r * 255.0, color.g * 255.0, color.b * 255.0]);
+    for edited in [PickedColor::in_model(RED, rgb_of(RED)), PickedColor::in_model(chip, rgb_of(chip)), PickedColor::rgb(chip)] {
+        let edits = pick(edited);
+        assert!(
+            matches!(edits.as_slice(), [(PanelTarget::Foreground, EditEvent::Set { after, .. })]
+                if after.model == Some(cmyk) && after.color.to_rgba() == chip.to_rgba()),
+            "one Set to the chip in CMYK from {edited:?}: {edits:?}"
+        );
+    }
+    let edits = pick(PickedColor::in_model(chip, cmyk));
+    assert!(edits.is_empty(), "the chip's own values set nothing: {edits:?}");
+}
+
+/// A Recent Colors pick drops the HSB values the rows kept for a grey: after a host that keeps only sRGB applies a grey
+/// chip with HSB values, the Hue row reads the grey afresh instead of the hue of the earlier row edits.
+#[trial]
+fn a_fill_stroke_recent_pick_drops_the_rows_kept_hue() {
+    let grey = Srgba::rgb(0.5, 0.5, 0.5);
+    let chip = [grey];
+    let chip_hsb = ModelValues::new("hsb", &[0.0, 0.0, 50.0]);
+    let host = Rc::new(RefCell::new(grey));
+    let color = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let current = *color.borrow();
+        let mut state = ColorPanelState { mode: ColorPanelMode::HsbSliders, ..Default::default() };
+        let shown = ColorPanel::new(Bind::bound(&mut state), [current, BLUE])
+            .layout(ColorPanelLayout::FillStroke)
+            .edited(Some(PickedColor::rgb(current)))
+            .shown(ColorPanelShown::Mode(ColorPanelMode::HsbSliders))
+            .recent(&chip)
+            .recent_models(&[Some(chip_hsb)])
+            .show(ui);
+        for (_, event) in &shown.edits {
+            if let Some(picked) = event.landed() {
+                *color.borrow_mut() = picked.color;
+            }
+        }
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let hue = fixture.by_role(Role::SLIDER).into_iter().next().expect("the hue slider");
+    fixture.access(AccessActionKind::Focus, &hue).settle();
+    for _ in 0..20 {
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    }
+    let hue_value = |fixture: &mut Fixture| {
+        let hue = fixture.by_role(Role::SLIDER).into_iter().next().expect("the hue slider");
+        fixture.access(AccessActionKind::Focus, &hue).settle();
+        let id = fixture.focused().expect("the hue slider takes the focus");
+        fixture.tree().value(id).expect("the hue slider reports its value").to_owned()
+    };
+    let stepped = hue_value(&mut fixture);
+    assert_ne!(stepped, "0", "the steps moved the kept hue of the grey");
+    let recent = fixture.by_label(&grey.to_hex()).expect("the recent chip is named by its hex");
+    fixture.click(&recent).settle();
+    assert_eq!(hue_value(&mut fixture), "0", "the pick drops the kept hue {stepped}");
 }
 
 /// In a host sized by its content (a floating Color panel) the FillStroke spectrum is as tall as its end boxes stacked,
@@ -379,6 +553,7 @@ struct PaletteReports {
     edits: Vec<EditEvent<Srgba>>,
     requests: Vec<ColorRequest>,
     picked: Vec<Srgba>,
+    cells: Vec<PaletteCell>,
     swatches: Vec<usize>,
 }
 
@@ -390,6 +565,7 @@ fn collect(reports: &Reports, shown: craft_color_ui::ui::SwatchPaletteOutput) {
     reports.edits.extend(shown.edit);
     reports.requests.extend(shown.pick_color);
     reports.picked.extend(shown.picked);
+    reports.cells.extend(shown.cell);
     reports.swatches.extend(shown.picked_swatch);
 }
 
@@ -447,11 +623,13 @@ fn the_other_cell_files_a_request_at_the_colour_and_a_recent_pick_sets_it() {
         taken.edits[0]
     );
     assert_eq!(bound.get().to_rgba(), RECENT[0].to_rgba(), "the recent pick is written");
+    assert_eq!(taken.cells, [PaletteCell::Recent(0)], "the pick names its cell in the recent row");
 
     let violet = fixture.by_label("Violet").expect("violet");
     fixture.click(&violet).settle();
-    let _ = std::mem::take(&mut *reports.borrow_mut());
+    let taken = std::mem::take(&mut *reports.borrow_mut());
     assert_eq!(bound.get().to_rgba(), swatch("Violet").to_rgba());
+    assert_eq!(taken.cells, [PaletteCell::Swatch(5)], "the pick names its swatch");
     // Past the double-click time, so the repeat is a single click of its own.
     fixture.advance(1.0);
     let violet = fixture.by_label("Violet").expect("violet");
