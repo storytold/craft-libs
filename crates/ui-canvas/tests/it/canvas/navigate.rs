@@ -129,15 +129,8 @@ fn swipe(fixture: &mut Fixture, per_frame: f32, pause: f64) {
 #[trial]
 fn a_touchpad_glide_stops_in_the_pass_the_edge_clamp_leaves_the_view_where_it_was() {
     let (mut fixture, view) = glide_rig(true);
-    let start = view.get();
     swipe(&mut fixture, 30.0, 0.0);
     let lifted = view.get().center.x;
-    eprintln!(
-        "DIAG a_touchpad_glide_stops_in_the_pass_the_edge_clamp_leaves_the_view_where_it_was: start x {} width {} zoom {}, lifted x {lifted}",
-        start.center.x,
-        start.rect.width(),
-        start.zoom
-    );
     fixture.frame(vec![]);
     let mut last = view.get().center.x;
     assert!(last > lifted, "a fast lift glides on over later passes: {lifted} -> {last}");

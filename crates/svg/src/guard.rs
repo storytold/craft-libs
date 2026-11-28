@@ -503,7 +503,6 @@ mod tests {
         let ampersands = format!("<!DOCTYPE svg [<!ENTITY a \"x\">]><svg id=\"{}\"/>", "&".repeat(1 << 20));
         let start = std::time::Instant::now();
         assert!(!expansion_too_large(&ampersands));
-        eprintln!("DIAG svg ampersand run read in {:?}", start.elapsed());
         // A quadratic read would take hours; the bound is loose for a loaded machine.
         assert!(start.elapsed() < std::time::Duration::from_secs(120), "{:?}", start.elapsed());
     }
