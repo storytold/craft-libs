@@ -480,6 +480,12 @@ pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> 
     opens_over(ctx, opener)
 }
 
+/// Whether the viewport mount `id` opening as `spec` shows in an OS window of its own whose frame, title bar included,
+/// the OS draws. A mount without a spec takes its frame by rank and is not counted.
+pub(crate) fn os_title_bar(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
+    spec.is_some_and(|spec| spec::frame_of_spec(ctx, spec).0 == WindowChrome::Native) && mount_window(ctx, id, spec)
+}
+
 /// Whether a viewport mount opened from `opener`'s window shows in an OS window of its own: the rule of
 /// [`mount_window`].
 fn opens_over(ctx: &Context, opener: ViewportId) -> bool {

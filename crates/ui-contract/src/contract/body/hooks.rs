@@ -154,6 +154,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
 
     fn read(&mut self, comp: &mut C, stage: &mut MemoryStage, id: Id, env: &Env) {
         let ctx = stage.ctx().clone();
+        // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
+        // region reads the props without it.
+        if let Mount::Viewport { spec, .. } = &self.props.mount
+            && self.props.header.is_some_and(|header| header.os_title)
+            && windows::os_title_bar(&ctx, id, spec.as_ref())
+        {
+            Arc::make_mut(&mut self.props).header = None;
+        }
         let props = Arc::clone(&self.props);
         let props = &*props;
         let scroll = scroll_of(props);
