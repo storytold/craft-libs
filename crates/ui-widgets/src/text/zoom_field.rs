@@ -120,9 +120,10 @@ impl ZoomField {
         self
     }
 
-    /// Uses the status bar's space and field appearance.
+    /// Uses the status bar's space and field appearance: the whole percentage in an unframed recessed well. An app that
+    /// shows its own zoom field in a status bar sets it.
     #[must_use]
-    pub(crate) fn status_bar(mut self) -> Self {
+    pub fn status_bar(mut self) -> Self {
         self.status_bar = true;
         self
     }
