@@ -97,6 +97,47 @@ fn a_natural_height_picker_shows_whole_in_a_scrolling_body() {
     assert!(shows(&fixture, "Move") && shows(&fixture, "Eraser"), "every group's cells show in the scrolling body");
 }
 
+/// Escape with a query typed in the search field of a picker in a popover: the default field clears the query and the
+/// popover stays; a field that keeps its query hands the same Escape on, and the popover closes.
+#[trial]
+fn a_picker_that_keeps_its_query_closes_its_popover_on_one_escape() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::pickers::IconPickerSearch;
+    use craft_ui::popover::Popover;
+    use craft_ui::testing::contract::clicked;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let open_after_escape = |search: IconPickerSearch| {
+        let open = Rc::new(Cell::new(false));
+        let shown = open.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let groups = groups();
+            let opener = Button::new("Choose an icon").show(ui);
+            let mut is_open = shown.get();
+            if clicked(&opener) {
+                is_open = !is_open;
+            }
+            Popover::new("Icons", Bind::bound(&mut is_open)).opened_by(&opener).show(ui, |ui, _| {
+                IconPicker::new("Tool", Bind::given(None), &groups).search(search).max_rows(4).show(ui);
+            });
+            shown.set(is_open);
+        });
+        fixture.settle();
+        let button = fixture.by_label("Choose an icon").expect("the opener");
+        fixture.click(&button).idle(4);
+        let field = fixture.by_label("Search icons").expect("the search field");
+        fixture.click(&field).type_text("bru").idle(2);
+        assert!(open.get() && shows(&fixture, "Brush") && !shows(&fixture, "Move"), "the query filters the open popover");
+        fixture.key(Key::Escape, Modifiers::NONE);
+        fixture.idle(6);
+        open.get()
+    };
+    assert!(open_after_escape(IconPickerSearch::Field), "the default field takes the Escape to clear its query");
+    assert!(!open_after_escape(IconPickerSearch::KeepsQuery), "one Escape closes the popover over a kept query");
+}
+
 /// A long picker with its rows capped keeps its own scroll in a body that scrolls (16.3): it is as tall as its first
 /// rows, so the search field above stays in view and the cells past the cap wait in the grid's scroll.
 #[trial]

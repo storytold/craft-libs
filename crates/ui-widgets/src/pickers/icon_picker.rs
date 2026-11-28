@@ -139,9 +139,12 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IconPickerSearch {
-    /// Draw the search field.
+    /// Draw the search field. Escape clears its text first, and goes on to the host once it is empty.
     #[default]
     Field,
+    /// Draw the search field as a live filter that keeps its query on Escape and hands the same Escape on: for a
+    /// picker in a popover, which one Escape closes whatever is typed.
+    KeepsQuery,
     /// Draw no search field.
     None,
 }
@@ -223,8 +226,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         let words = env.words::<PickerWords>();
         let grid_id = ui.scope_id().with("icons");
         let (query, search_changed) = match search {
-            IconPickerSearch::Field => {
-                let field = TextField::search(words.icon_search.clone(), Bind::kept()).drives(grid_id).show(ui);
+            IconPickerSearch::Field | IconPickerSearch::KeepsQuery => {
+                let field = TextField::search(words.icon_search.clone(), Bind::kept()).drives(grid_id);
+                let field = if search == IconPickerSearch::KeepsQuery { field.keeps_on_escape() } else { field };
+                let field = field.show(ui);
                 let query = match &field.shown {
                     Some(Mixed::Same(shown)) => shown.trim().to_owned(),
                     _ => String::new(),
