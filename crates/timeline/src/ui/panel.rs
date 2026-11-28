@@ -26,13 +26,13 @@ use crate::time::{Tick, TimeRange};
 use crate::timecode::TimeFormat;
 use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, PartKey,
-    PressPhase, Proposal, ScrollPos, SelectionChange, Sense,
+    PressPhase, PressState, Proposal, ScrollPos, SelectionChange, Sense,
 };
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx, EditResponse, Gap,
     NoValue, Outcome, PartsCx, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, SizeLimits, Sizing,
-    SweepApply, SweepStep,
+    SweepApply, SweepStep, ToggleEdit,
 };
 use craft_ui::display::Text;
 use craft_ui::docking::SplitArea;
@@ -347,7 +347,10 @@ pub struct Timeline<'a, M: TimelineModel> {
 
 /// Lead members the host puts in the toolbar before Snap.
 #[derive(Clone)]
-pub struct ToolbarLead<'a>(Rc<dyn Fn(&mut egui::Ui) -> Vec<egui::Response> + 'a>);
+pub struct ToolbarLead<'a>(LeadMembers<'a>);
+
+/// Draws the lead members, returning each member's response.
+type LeadMembers<'a> = Rc<dyn Fn(&mut egui::Ui) -> Vec<egui::Response> + 'a>;
 
 impl<'a> ToolbarLead<'a> {
     /// The members `members` draws, returning each member's response.
@@ -839,59 +842,7 @@ impl Mapping<'_> {
         let mut with_clip: Vec<TrackId> = Vec::new();
         for event in &out.events {
             match event {
-                CollectionEvent::Toggle(edit) => {
-                    let column = match edit {
-                        EditEvent::Set { after: cell, .. } | EditEvent::Update { value: cell, .. } => Some(&cell.column),
-                        EditEvent::Begin { before: Mixed::Same(cell), .. } | EditEvent::Cancel { before: Some(Mixed::Same(cell)), .. } => {
-                            Some(&cell.column)
-                        }
-                        _ => None,
-                    };
-                    let step = match column {
-                        Some(column) => {
-                            let at = memory.sweeps.iter().position(|(key, _)| key == column).unwrap_or_else(|| {
-                                let sweep = if *column == MUTE || *column == SOLO { SweepApply::show_only() } else { SweepApply::new() };
-                                memory.sweeps.push((column.clone(), sweep));
-                                memory.sweeps.len() - 1
-                            });
-                            memory.sweeps[at].1.feed(edit)
-                        }
-                        None => {
-                            // A release ends the sweep of whichever column ran.
-                            memory.sweeps.iter_mut().for_each(|(_, sweep)| _ = sweep.feed(edit));
-                            None
-                        }
-                    };
-                    let Some(step) = step else { continue };
-                    let (toggled, exclusive) = match step {
-                        SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false),
-                        SweepStep::ShowOnly(cell) => (cell, true),
-                        SweepStep::UndoShowOnly(cell) => {
-                            // Every track the Alt sweep changed goes back, not only the one it started on.
-                            let switch = if cell.column == SOLO { TrackSwitch::Solo } else { TrackSwitch::Muted };
-                            for (track, value) in std::mem::take(&mut memory.before_show_only) {
-                                edits.push(TimelineEdit::Switch { track, switch, value, exclusive: false });
-                            }
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    let switch = match &toggled.column {
-                        column if *column == LOCK => TrackSwitch::Locked,
-                        column if *column == TARGET => TrackSwitch::Targeted,
-                        column if *column == SYNC_LOCK => TrackSwitch::SyncLock,
-                        column if *column == OUTPUT => TrackSwitch::Enabled,
-                        column if *column == MUTE => TrackSwitch::Muted,
-                        column if *column == SOLO => TrackSwitch::Solo,
-                        _ => continue,
-                    };
-                    if exclusive {
-                        let state = |track: &TrackInfo<'_>| if switch == TrackSwitch::Solo { track.solo } else { track.muted };
-                        memory.before_show_only = self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect();
-                    }
-                    let exclusive = exclusive && matches!(switch, TrackSwitch::Muted | TrackSwitch::Solo);
-                    edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive });
-                }
+                CollectionEvent::Toggle(edit) => self.toggle(edit, edits, memory),
                 CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) if *key == NAME => {
                     edits.push(TimelineEdit::HeaderWidth(set_event(
                         ColumnWidth::Fixed(self.header.extent()),
@@ -961,6 +912,60 @@ impl Mapping<'_> {
                 edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: Some(request.at) });
             }
         }
+    }
+
+    /// A switch cell's toggle: its column's sweep reads it, and each step the sweep gives is a switch edit. An Alt sweep
+    /// of Mute or Solo shows only one track, and its undo puts back every track it changed.
+    fn toggle(&self, edit: &EditEvent<ToggleEdit<TrackId>>, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
+        let column = match edit {
+            EditEvent::Set { after: cell, .. } | EditEvent::Update { value: cell, .. } => Some(&cell.column),
+            EditEvent::Begin { before: Mixed::Same(cell), .. } | EditEvent::Cancel { before: Some(Mixed::Same(cell)), .. } => Some(&cell.column),
+            _ => None,
+        };
+        let step = match column {
+            Some(column) => {
+                let at = memory.sweeps.iter().position(|(key, _)| key == column).unwrap_or_else(|| {
+                    let sweep = if *column == MUTE || *column == SOLO { SweepApply::show_only() } else { SweepApply::new() };
+                    memory.sweeps.push((column.clone(), sweep));
+                    memory.sweeps.len() - 1
+                });
+                memory.sweeps[at].1.feed(edit)
+            }
+            None => {
+                // A release ends the sweep of whichever column ran.
+                memory.sweeps.iter_mut().for_each(|(_, sweep)| _ = sweep.feed(edit));
+                None
+            }
+        };
+        let Some(step) = step else { return };
+        let (toggled, exclusive) = match step {
+            SweepStep::Flip(cell) | SweepStep::Restore(cell) => (cell, false),
+            SweepStep::ShowOnly(cell) => (cell, true),
+            SweepStep::UndoShowOnly(cell) => {
+                // Every track the Alt sweep changed goes back, not only the one it started on.
+                let switch = if cell.column == SOLO { TrackSwitch::Solo } else { TrackSwitch::Muted };
+                for (track, value) in std::mem::take(&mut memory.before_show_only) {
+                    edits.push(TimelineEdit::Switch { track, switch, value, exclusive: false });
+                }
+                return;
+            }
+            _ => return,
+        };
+        let switch = match &toggled.column {
+            column if *column == LOCK => TrackSwitch::Locked,
+            column if *column == TARGET => TrackSwitch::Targeted,
+            column if *column == SYNC_LOCK => TrackSwitch::SyncLock,
+            column if *column == OUTPUT => TrackSwitch::Enabled,
+            column if *column == MUTE => TrackSwitch::Muted,
+            column if *column == SOLO => TrackSwitch::Solo,
+            _ => return,
+        };
+        if exclusive {
+            let state = |track: &TrackInfo<'_>| if switch == TrackSwitch::Solo { track.solo } else { track.muted };
+            memory.before_show_only = self.pane.iter().filter_map(|track| Some((track.id, state(track)?))).collect();
+        }
+        let exclusive = exclusive && matches!(switch, TrackSwitch::Muted | TrackSwitch::Solo);
+        edits.push(TimelineEdit::Switch { track: toggled.key, switch, value: toggled.on, exclusive });
     }
 
     /// A click on a header button: a secondary click on a button with entries opens them, anchored at the click's
@@ -1293,27 +1298,14 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let lane_left = reports.shown.iter().find_map(lane_left_of);
                 // Track Select picks at the press's `Down` and holds the picks until the release, so its drag moves them.
                 if let Some((track, at, backward)) = reports.track_select {
-                    let only_track = pointer_state::mods(ui.ctx()).shift;
-                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
-                    let picked: Vec<ClipId> = tracks
-                        .iter()
-                        .filter(|info| info.locked != Some(true) && (!only_track || info.id == track))
-                        .flat_map(|info| model.clips(info.id, everything))
-                        .filter(|clip| if backward { clip.range.start < at } else { clip.range.end() > at })
-                        .map(|clip| clip.id)
-                        .collect();
+                    let only_track = pointer_state::mods(ui.ctx()).shift.then_some(track);
+                    let picked = track_select_picks(model, &tracks, only_track, at, backward);
                     let change = if picked.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(picked.clone()) };
                     edits.push(TimelineEdit::Select { change, unlinked: false });
                     held.track_select = Some(picked);
                 }
                 if let Some(picked) = &held.track_select {
-                    for edit in &mut edits {
-                        if let TimelineEdit::Clip(event) = edit
-                            && let Some(ClipEdit::Move { clips, .. }) = carried_edit(event)
-                        {
-                            clips.clone_from(picked);
-                        }
-                    }
+                    carry_picks(&mut edits, picked);
                 }
                 // The row supplies the original move calculation at drag start. The view takes its press before a
                 // preview can move the clip out of that row, and carries the same gesture through its release.
@@ -1327,12 +1319,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         _ => None,
                     })
                 {
-                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
-                    let own = |row: &PlacedRow| tracks[row.track].id == *track;
-                    let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| clips.contains(&clip.id));
-                    let sources =
-                        placed.iter().filter(|row| own(row)).chain(placed.iter().filter(|row| !own(row) && holds(row))).map(|row| row.geom).collect();
-                    let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
+                    let sources = move_sources(model, &placed, &tracks, *track, clips);
+                    let row =Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
                     held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
                     cx.take_part_drag(MOVE_CAPTURE, start.origin);
@@ -1343,178 +1331,61 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 {
                     capture.await_selection = false;
                     capture.start.set_moving(&selection);
-                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
-                    let own = |row: &PlacedRow| tracks[row.track].id == capture.track;
-                    let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| selection.contains(&clip.id));
-                    capture.sources =
-                        placed.iter().filter(|row| own(row)).chain(placed.iter().filter(|row| !own(row) && holds(row))).map(|row| row.geom).collect();
+                    capture.sources = move_sources(model, &placed, &tracks, capture.track, &selection);
                 }
                 if let (Some(capture), Some((id, _)), Some(axis)) = (&held.move_capture, &memory.moving, axis) {
                     let press = cx.part_press(MOVE_CAPTURE);
                     if press.phase.is_drag() {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
-                    let pos = match press.phase {
-                        PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => Some(pos),
-                        _ => None,
-                    };
-                    if let Some(pos) = pos {
-                        let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                        if let Some((mut value, snapped)) = capture.start.edit(&axis, capture.row, &look, targets.as_ref(), pos.x, press.mods) {
-                            if let (Some(picked), ClipEdit::Move { clips, .. }) = (&held.track_select, &mut value) {
-                                clips.clone_from(picked);
-                            }
+                    let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
+                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
+                        if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
-                            reports.drag = Some((capture.track, MovePointer { y: pos.y, row: capture.row }));
-                            let event = if matches!(press.phase, PressPhase::Release { .. }) {
-                                EditEvent::commit(*id, capture.before.clone(), value)
-                            } else {
-                                EditEvent::update(*id, value)
-                            };
-                            edits.push(TimelineEdit::Clip(event));
+                            reports.drag = Some((capture.track, pointer));
                         }
-                    } else if let PressPhase::Cancel { reason, .. } = press.phase {
-                        let reason = match reason {
-                            craft_behavior::PressCancel::Escape => craft_behavior::CancelReason::Escape,
-                            craft_behavior::PressCancel::Removed => craft_behavior::CancelReason::Removed,
-                            _ => craft_behavior::CancelReason::Blur,
-                        };
-                        edits.push(TimelineEdit::Clip(EditEvent::cancel(*id, reason, Some(capture.before.clone()))));
+                        edits.push(TimelineEdit::Clip(event));
                     }
                 }
                 // The pointer is over a row the move may not reach: the move's updates and drop are refused.
                 let mut move_refused = false;
-                if let Some((dragged, pointer)) = reports.drag {
+                if let Some((dragged, pointer)) = reports.drag
+                    && let Some(moved) = moved_clips(&edits, memory.moving.as_ref())
+                {
                     let bounds = pane_rects
                         .iter()
                         .fold((f32::INFINITY, f32::NEG_INFINITY), |(top, bottom), (_, rect)| (top.min(rect.top()), bottom.max(rect.bottom())));
-                    let moved = edits
-                        .iter()
-                        .find_map(|edit| match edit {
-                            TimelineEdit::Clip(event) => match event.value() {
-                                Some(ClipEdit::Move { clips, .. }) => Some(clips.clone()),
-                                _ => None,
-                            },
-                            _ => None,
-                        })
-                        .or_else(|| match &memory.moving {
-                            Some((_, ClipEdit::Move { clips, .. })) => Some(clips.clone()),
-                            _ => None,
-                        });
-                    if let Some(moved) = moved {
-                        let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
-                        let own = |row: &PlacedRow| tracks[row.track].id == dragged;
-                        let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| moved.contains(&clip.id));
-                        let sources: Vec<RowGeom> = held.move_capture.as_ref().map(|capture| capture.sources.clone()).unwrap_or_else(|| {
-                            placed
-                                .iter()
-                                .filter(|row| own(row))
-                                .chain(placed.iter().filter(|row| !own(row) && holds(row)))
-                                .map(|row| row.geom)
-                                .collect()
-                        });
-                        let rows: Vec<RowGeom> = placed.iter().map(|row| row.geom).collect();
-                        let target = resolve_move(&rows, &sources, pointer.y, bounds);
-                        for edit in &mut edits {
-                            if let TimelineEdit::Clip(event) = edit {
-                                retarget(event, target);
-                            }
-                        }
-                        // The lane reports a move only when its time shift changes, so a drag that only crosses rows
-                        // reaches here with no event: the panel reports the new track fields itself.
-                        let reported = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_)));
-                        if !reported && let Some((id, last)) = &memory.moving {
-                            let mut event = EditEvent::update(*id, last.clone());
-                            retarget(&mut event, target);
-                            if event.value() != Some(last) || target.refused {
-                                edits.push(TimelineEdit::Clip(event));
-                            }
-                        }
-                        if target.refused {
-                            move_refused = true;
-                            cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
-                        }
+                    let sources: Vec<RowGeom> = match &held.move_capture {
+                        Some(capture) => capture.sources.clone(),
+                        None => move_sources(model, &placed, &tracks, dragged, &moved),
+                    };
+                    let rows: Vec<RowGeom> = placed.iter().map(|row| row.geom).collect();
+                    move_refused = retarget_move(&mut edits, memory.moving.as_ref(), resolve_move(&rows, &sources, pointer.y, bounds));
+                    if move_refused {
+                        cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
                     }
                 }
                 // An update the model does not allow is never reported: the drag shows not-allowed instead.
                 // A refusal after an earlier allowed update (the drag crossed into a locked row) or at the drop takes the
                 // preview back with a `Cancel`, so a prohibited move never stays shown nor lands.
-                let mut refused_now = false;
-                let mut kept = Vec::with_capacity(edits.len());
-                for edit in std::mem::take(&mut edits) {
-                    let refused = match &edit {
-                        TimelineEdit::Clip(EditEvent::Update { value, .. }) => {
-                            !model.allows(value) || (move_refused && matches!(value, ClipEdit::Move { .. }))
-                        }
-                        TimelineEdit::Clip(EditEvent::Commit { after, .. }) => {
-                            !model.allows(after) || (move_refused && matches!(after, ClipEdit::Move { .. }))
-                        }
-                        _ => false,
-                    };
-                    if !refused {
-                        kept.push(edit);
-                        continue;
-                    }
-                    refused_now = true;
-                    let commit_id = match &edit {
-                        TimelineEdit::Clip(EditEvent::Commit { id, .. }) => Some(*id),
-                        _ => None,
-                    };
-                    if let Some(id) = memory.moving.take().map(|(id, _)| id).or(commit_id) {
-                        kept.push(TimelineEdit::Clip(EditEvent::cancel(id, craft_behavior::CancelReason::Refused, None)));
-                    }
-                }
-                edits = kept;
+                let refused_now = refuse_disallowed(model, &mut edits, move_refused, &mut memory.moving);
                 let allowed = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
                 let ended = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Commit { .. } | EditEvent::Cancel { .. })));
-                if refused_now {
-                    held.refused = true;
-                } else if allowed || ended || !pressed {
-                    held.refused = false;
-                }
+                held.refused = still_refused(held.refused, refused_now, allowed || ended || !pressed);
                 if held.refused || reports.refused {
                     cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
                 }
-                for edit in &edits {
-                    match edit {
-                        TimelineEdit::Clip(EditEvent::Update { id, value, .. }) => memory.moving = Some((*id, value.clone())),
-                        TimelineEdit::Clip(_) => memory.moving = None,
-                        _ => {}
-                    }
-                }
+                memory.moving = moving_after(&edits, memory.moving.take());
                 if ended || refused_now {
                     held.move_capture = None;
                 }
                 let mut marquee_rect = None;
                 match (&reports.marquee, &axis, lane_left) {
                     (Some(report), Some(axis), Some(lane_left)) => {
-                        let mut marquee = report.marquee.clone();
-                        // The marquee's fixed corner stays on the content it began over while the pane scrolls or the
-                        // view zooms: its anchor is kept in content terms from the first pass that sees it.
-                        if held.marquee.is_none() {
-                            held.marquee = report.origin.map(|origin| MarqueeAnchor::new(origin, axis, lane_left, &placed, &tracks));
-                        }
-                        let pane = pane_rects.iter().find(|(side, _)| *side == report.side).map(|(_, rect)| *rect);
-                        if let (Some(anchor), Some(pane)) = (held.marquee.as_mut(), pane) {
-                            marquee.re_anchor(anchor.origin(axis, lane_left, &placed, &tracks, pane));
-                        }
-                        let items =
-                            placed.iter().filter_map(|row| Some((row, row.shown.as_ref()?, row.lane_left()?))).flat_map(|(row, shown, lane_left)| {
-                                let (top, bottom) = (shown.rect.top(), shown.rect.bottom());
-                                clips[row.track].iter().map(move |clip| {
-                                    let (x0, x1) = (axis.x_of(clip.range.start, lane_left), axis.x_of(clip.range.end(), lane_left));
-                                    (clip.id, Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x1, bottom)))
-                                })
-                            });
-                        let keys = marquee.selection(items);
-                        if keys != selection {
-                            let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
-                            edits.push(TimelineEdit::Select { change, unlinked: report.unlinked });
-                        }
-                        marquee_rect = (!report.ended).then(|| marquee.rect());
-                        if report.ended {
-                            held.marquee = None;
-                        }
+                        let laid = Laid { placed: &placed, tracks: &tracks, clips: &clips };
+                        let (select, shown) = laid.marquee(report, axis, lane_left, &mut held.marquee, &pane_rects, &selection);
+                        edits.extend(select);
+                        marquee_rect = shown;
                     }
                     // The lane reports its marquee in every pass it runs, so a pass without one has none running.
                     _ => held.marquee = None,
@@ -1524,12 +1395,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     held.track_select = None;
                 }
                 if let (Some(last), Some(axis)) = (selection.last(), &axis) {
-                    selected_clip = placed.iter().find_map(|row| {
-                        let (shown, lane_left) = (row.shown.as_ref()?, row.lane_left()?);
-                        let clip = clips[row.track].iter().find(|clip| clip.id == *last)?;
-                        let (x0, x1) = (axis.x_of(clip.range.start, lane_left), axis.x_of(clip.range.end(), lane_left));
-                        Some((tracks[row.track].id, Rect::from_min_max(Pos2::new(x0, shown.rect.top()), Pos2::new(x1, shown.rect.bottom()))))
-                    });
+                    selected_clip = clip_rect(&placed, &clips, &tracks, axis, *last);
                 }
                 overlay.snapped(reports.snapped);
                 overlay.marquee(marquee_rect);
@@ -1559,19 +1425,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 shown_axis = axis;
                 zoom = reports.zoom;
                 pan = reports.pan;
-                // The video pane's scroll is its distance from its end (V1 at the divider), which a drag down adds to;
-                // the other panes' is their offset from the start, which it takes from. The pane keeps it within its
-                // own scroll range.
-                for (side, step) in &reports.scroll {
-                    if let Some(scroll) = scrolls[pane_index(*side)].as_mut() {
-                        scroll.y += if *side == Side::Upper { f64::from(*step) } else { -f64::from(*step) };
-                    }
-                }
-                for ((kept, scroll), model_keeps) in memory.pane_scrolls.iter_mut().zip(&scrolls).zip(model_keeps) {
-                    if let (Some(scroll), false) = (scroll, model_keeps) {
-                        *kept = *scroll;
-                    }
-                }
+                scroll_panes(&mut scrolls, &reports.scroll, &mut memory.pane_scrolls, model_keeps);
                 if let Some(volume) = &master {
                     edits.extend(mix_row(ui, &words, volume, key.as_deref()).into_iter().map(TimelineEdit::MasterVolume));
                 }
@@ -1681,6 +1535,242 @@ impl PlacedRow {
 
 /// The edit a clip event carries: an update's proposal, a commit's or a set's new value. The panel fills the fields
 /// the lane cannot know (the track change, a Track Select's picks) into it.
+/// The clips Track Select picks from a press at `at`: every clip after it (before it with `backward`) on the unlocked
+/// tracks, or on `only_track` alone.
+fn track_select_picks<M: TimelineModel>(model: &M, tracks: &[TrackInfo<'_>], only_track: Option<TrackId>, at: Tick, backward: bool) -> Vec<ClipId> {
+    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+    tracks
+        .iter()
+        .filter(|info| info.locked != Some(true) && only_track.is_none_or(|track| info.id == track))
+        .flat_map(|info| model.clips(info.id, everything))
+        .filter(|clip| if backward { clip.range.start < at } else { clip.range.end() > at })
+        .map(|clip| clip.id)
+        .collect()
+}
+
+/// The rows a move of `moved` carries clips from: the row of the dragged `track` first, then every other row holding
+/// one of them.
+fn move_sources<M: TimelineModel>(model: &M, placed: &[PlacedRow], tracks: &[TrackInfo<'_>], track: TrackId, moved: &[ClipId]) -> Vec<RowGeom> {
+    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+    let own = |row: &PlacedRow| tracks[row.track].id == track;
+    let holds = |row: &PlacedRow| model.clips(tracks[row.track].id, everything).iter().any(|clip| moved.contains(&clip.id));
+    placed.iter().filter(|row| own(row)).chain(placed.iter().filter(|row| !own(row) && holds(row))).map(|row| row.geom).collect()
+}
+
+/// The clips the running move carries: as this pass's clip edit reports them, else as its last update did.
+fn moved_clips(edits: &[TimelineEdit], moving: Option<&(GestureId, ClipEdit)>) -> Option<Vec<ClipId>> {
+    edits
+        .iter()
+        .find_map(|edit| match edit {
+            TimelineEdit::Clip(event) => match event.value() {
+                Some(ClipEdit::Move { clips, .. }) => Some(clips.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .or_else(|| match moving {
+            Some((_, ClipEdit::Move { clips, .. })) => Some(clips.clone()),
+            _ => None,
+        })
+}
+
+/// Puts this pass's clip edits on the tracks of `target`. The lane reports a move only when its time shift changes, so
+/// a drag that only crosses rows reaches here with no event: the last update goes again with the new track fields.
+/// Whether the row under the pointer refuses the move.
+fn retarget_move(edits: &mut Vec<TimelineEdit>, moving: Option<&(GestureId, ClipEdit)>, target: MoveTarget) -> bool {
+    for edit in edits.iter_mut() {
+        if let TimelineEdit::Clip(event) = edit {
+            retarget(event, target);
+        }
+    }
+    let reported = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_)));
+    if !reported && let Some((id, last)) = moving {
+        let mut event = EditEvent::update(*id, last.clone());
+        retarget(&mut event, target);
+        if event.value() != Some(last) || target.refused {
+            edits.push(TimelineEdit::Clip(event));
+        }
+    }
+    target.refused
+}
+
+/// The running clip gesture after `edits`: their last update, or none once one of them ends it.
+fn moving_after(edits: &[TimelineEdit], mut moving: Option<(GestureId, ClipEdit)>) -> Option<(GestureId, ClipEdit)> {
+    for edit in edits {
+        match edit {
+            TimelineEdit::Clip(EditEvent::Update { id, value, .. }) => moving = Some((*id, value.clone())),
+            TimelineEdit::Clip(_) => moving = None,
+            _ => {}
+        }
+    }
+    moving
+}
+
+/// A held move's clip edit, with the time it snapped to and the pointer over its row while it moves.
+type CaptureEdit = (EditEvent<ClipEdit>, Option<(Option<Tick>, MovePointer)>);
+
+impl MoveCapture {
+    /// The clip edit of gesture `id` the held `press` makes this pass: an update while it drags, the commit at its
+    /// release and a cancel when it is cancelled, with the time it snapped to and the pointer over the row while it
+    /// moves; none while it is only down. A Track Select's `picked` clips are what it moves.
+    fn edit(
+        &self,
+        id: GestureId,
+        press: &PressState,
+        axis: &TimeAxis,
+        look: &ClipLook,
+        targets: Option<&SnapTargets>,
+        picked: Option<&Vec<ClipId>>,
+    ) -> Option<CaptureEdit> {
+        let pos = match press.phase {
+            PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos,
+            PressPhase::Cancel { reason, .. } => return Some((EditEvent::cancel(id, cancel_reason(reason), Some(self.before.clone())), None)),
+            _ => return None,
+        };
+        let (mut value, snapped) = self.start.edit(axis, self.row, look, targets, pos.x, press.mods)?;
+        if let (Some(picked), ClipEdit::Move { clips, .. }) = (picked, &mut value) {
+            clips.clone_from(picked);
+        }
+        let event = if matches!(press.phase, PressPhase::Release { .. }) {
+            EditEvent::commit(id, self.before.clone(), value)
+        } else {
+            EditEvent::update(id, value)
+        };
+        Some((event, Some((snapped, MovePointer { y: pos.y, row: self.row }))))
+    }
+}
+
+/// Adds this pass's row drags (`steps`, a side and its distance) to the panes' scrolls, and keeps each scroll the model
+/// does not keep (`model_keeps`) in the panel's own `kept`. The video pane's scroll is its distance from its end (V1 at
+/// the divider), which a drag down adds to; the other panes' is their offset from the start, which it takes from. The
+/// pane keeps it within its own scroll range.
+fn scroll_panes(scrolls: &mut [Option<ScrollPos>; 3], steps: &[(Side, f32)], kept: &mut [ScrollPos; 3], model_keeps: [bool; 3]) {
+    for (side, step) in steps {
+        if let Some(scroll) = scrolls[pane_index(*side)].as_mut() {
+            scroll.y += if *side == Side::Upper { f64::from(*step) } else { -f64::from(*step) };
+        }
+    }
+    for ((kept, scroll), model_keeps) in kept.iter_mut().zip(scrolls.iter()).zip(model_keeps) {
+        if let (Some(scroll), false) = (scroll, model_keeps) {
+            *kept = *scroll;
+        }
+    }
+}
+
+/// The time area's rows as this pass laid them out, with the model's tracks and their clips by place.
+struct Laid<'r, 'a> {
+    placed: &'r [PlacedRow],
+    tracks: &'r [TrackInfo<'a>],
+    clips: &'r [Vec<ClipInfo<'a>>],
+}
+
+impl Laid<'_, '_> {
+    /// The running marquee `report` over these rows: the selection it sweeps, when that differs from `selection`, and
+    /// the rect it shows until its release. Its fixed corner stays on the content it began over while the pane scrolls
+    /// or the view zooms: `anchor` keeps it in content terms from the first pass that sees it, until the release.
+    fn marquee(
+        &self,
+        report: &MarqueeReport,
+        axis: &TimeAxis,
+        lane_left: f32,
+        anchor: &mut Option<MarqueeAnchor>,
+        pane_rects: &[(Side, Rect)],
+        selection: &[ClipId],
+    ) -> (Option<TimelineEdit>, Option<Rect>) {
+        let mut marquee = report.marquee.clone();
+        if anchor.is_none() {
+            *anchor = report.origin.map(|origin| MarqueeAnchor::new(origin, axis, lane_left, self.placed, self.tracks));
+        }
+        let pane = pane_rects.iter().find(|(side, _)| *side == report.side).map(|(_, rect)| *rect);
+        if let (Some(held), Some(pane)) = (anchor.as_mut(), pane) {
+            marquee.re_anchor(held.origin(axis, lane_left, self.placed, self.tracks, pane));
+        }
+        let items = self.placed.iter().filter_map(|row| Some((row, row.shown.as_ref()?, row.lane_left()?))).flat_map(|(row, shown, lane_left)| {
+            let (top, bottom) = (shown.rect.top(), shown.rect.bottom());
+            self.clips[row.track].iter().map(move |clip| {
+                let (x0, x1) = (axis.x_of(clip.range.start, lane_left), axis.x_of(clip.range.end(), lane_left));
+                (clip.id, Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x1, bottom)))
+            })
+        });
+        let keys = marquee.selection(items);
+        let select = (keys != selection).then(|| {
+            let change = if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) };
+            TimelineEdit::Select { change, unlinked: report.unlinked }
+        });
+        if report.ended {
+            *anchor = None;
+        }
+        (select, (!report.ended).then(|| marquee.rect()))
+    }
+}
+
+/// Whether a clip gesture shows not-allowed after this pass: from a refusal in it until an allowed update, the
+/// gesture's end or the release (`cleared`).
+fn still_refused(was: bool, refused_now: bool, cleared: bool) -> bool {
+    refused_now || (was && !cleared)
+}
+
+/// Makes every clip move in `edits` move the clips Track Select `picked`.
+fn carry_picks(edits: &mut [TimelineEdit], picked: &[ClipId]) {
+    for edit in edits {
+        if let TimelineEdit::Clip(event) = edit
+            && let Some(ClipEdit::Move { clips, .. }) = carried_edit(event)
+        {
+            clips.clear();
+            clips.extend_from_slice(picked);
+        }
+    }
+}
+
+/// How a cancelled press ends the clip gesture it carried.
+fn cancel_reason(reason: craft_behavior::PressCancel) -> craft_behavior::CancelReason {
+    match reason {
+        craft_behavior::PressCancel::Escape => craft_behavior::CancelReason::Escape,
+        craft_behavior::PressCancel::Removed => craft_behavior::CancelReason::Removed,
+        _ => craft_behavior::CancelReason::Blur,
+    }
+}
+
+/// Drops each clip update and commit the model does not allow (and with `move_refused` each move), putting a refused
+/// `Cancel` of the running gesture in its place; whether any was refused. A refused gesture is no longer `moving`.
+fn refuse_disallowed<M: TimelineModel>(
+    model: &M,
+    edits: &mut Vec<TimelineEdit>,
+    move_refused: bool,
+    moving: &mut Option<(GestureId, ClipEdit)>,
+) -> bool {
+    let refuses = |edit: &ClipEdit| !model.allows(edit) || (move_refused && matches!(edit, ClipEdit::Move { .. }));
+    let mut refused_any = false;
+    let mut kept = Vec::with_capacity(edits.len());
+    for edit in std::mem::take(edits) {
+        let (refused, commit_id) = match &edit {
+            TimelineEdit::Clip(EditEvent::Update { value, .. }) => (refuses(value), None),
+            TimelineEdit::Clip(EditEvent::Commit { id, after, .. }) => (refuses(after), Some(*id)),
+            _ => (false, None),
+        };
+        if !refused {
+            kept.push(edit);
+            continue;
+        }
+        refused_any = true;
+        if let Some(id) = moving.take().map(|(id, _)| id).or(commit_id) {
+            kept.push(TimelineEdit::Clip(EditEvent::cancel(id, craft_behavior::CancelReason::Refused, None)));
+        }
+    }
+    *edits = kept;
+    refused_any
+}
+
+/// Where the clip `id` is drawn in the time area, with its track; none when its row is not shown.
+fn clip_rect(placed: &[PlacedRow], clips: &[Vec<ClipInfo<'_>>], tracks: &[TrackInfo<'_>], axis: &TimeAxis, id: ClipId) -> Option<(TrackId, Rect)> {
+    placed.iter().find_map(|row| {
+        let (shown, lane_left) = (row.shown.as_ref()?, row.lane_left()?);
+        let clip = clips[row.track].iter().find(|clip| clip.id == id)?;
+        let (x0, x1) = (axis.x_of(clip.range.start, lane_left), axis.x_of(clip.range.end(), lane_left));
+        Some((tracks[row.track].id, Rect::from_min_max(Pos2::new(x0, shown.rect.top()), Pos2::new(x1, shown.rect.bottom()))))
+    })
+}
+
 fn carried_edit(event: &mut EditEvent<ClipEdit>) -> Option<&mut ClipEdit> {
     match event {
         EditEvent::Update { value, .. } => Some(value),

@@ -257,9 +257,12 @@ pub struct Overlay {
     /// The tip of the running gesture and where it stands.
     tip: RefCell<Option<(String, Pos2)>>,
     /// The hovering drop's shapes and its keyed parts.
-    drop: RefCell<(Vec<DropShape>, Vec<DropPart>)>,
+    drop: RefCell<DropDrawn>,
     key: Option<Arc<str>>,
 }
+
+/// A hovering drop's shapes and its keyed parts.
+type DropDrawn = (Vec<DropShape>, Vec<DropPart>);
 
 impl Overlay {
     pub(crate) fn keyed(key: Option<Arc<str>>) -> Self {

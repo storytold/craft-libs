@@ -538,7 +538,7 @@ impl Places {
             _ => {}
         }
         if rtl {
-            for area in [
+            for rect in [
                 &mut places.twirl,
                 &mut places.gate,
                 &mut places.icon,
@@ -551,13 +551,14 @@ impl Places {
                 &mut places.previous,
                 &mut places.add,
                 &mut places.next,
-            ] {
-                if let Some(rect) = area {
-                    *rect = Rect::from_min_max(
-                        pos2(list.left() + list.right() - rect.right(), rect.top()),
-                        pos2(list.left() + list.right() - rect.left(), rect.bottom()),
-                    );
-                }
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *rect = Rect::from_min_max(
+                    pos2(list.left() + list.right() - rect.right(), rect.top()),
+                    pos2(list.left() + list.right() - rect.left(), rect.bottom()),
+                );
             }
         }
         places

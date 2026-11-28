@@ -52,12 +52,12 @@ fn lane(ui: &mut Ui, data: &mut StoryData, ends: TransitionEnds, short: bool) ->
         })
         .inner
         .flatten();
-    if let Some(output) = &output {
-        if let Some(EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. }) = &output.edit {
-            match value {
-                TransitionEdit::Span { span: next, .. } => *span = *next,
-                TransitionEdit::Roll { delta, .. } => *cut = seconds(5.0) + *delta,
-            }
+    if let Some(output) = &output
+        && let Some(EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. }) = &output.edit
+    {
+        match value {
+            TransitionEdit::Span { span: next, .. } => *span = *next,
+            TransitionEdit::Roll { delta, .. } => *cut = seconds(5.0) + *delta,
         }
     }
     output.map(StoryOutput::from).unwrap_or_default()

@@ -216,18 +216,24 @@ pub fn format_eta(env: &Env, time: Duration) -> String {
     }
 }
 
-/// Builds a row and reports its button actions to `events`.
-fn queue_row<'r>(
-    env: &Env,
-    words: &RenderQueueWords,
-    item: &RenderQueueItem,
-    index: usize,
+/// What every row of one list shares.
+#[derive(Clone, Copy)]
+struct QueueRows<'a, 'r> {
+    env: &'a Env,
+    words: &'a RenderQueueWords,
+    /// How many rows the list shows.
     len: usize,
-    list_key: Option<&Arc<str>>,
+    list_key: Option<&'a Arc<str>>,
     style: RenderQueueStyle,
-    label: &str,
+    /// The list's name, which a reorder's undo step is named by.
+    label: &'a str,
+    /// Where the rows' button actions go.
     events: &'r RefCell<Vec<RenderQueueEvent>>,
-) -> ListRow<'r> {
+}
+
+/// Builds the row of `item`, the `index`th shown, and reports its button actions to the list's events.
+fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) -> ListRow<'r> {
+    let QueueRows { env, words, len, list_key, style, label, events } = rows;
     let format = env.format();
     let status = match &item.status {
         RenderStatus::Ready => words.ready.as_str().to_owned(),
@@ -357,18 +363,18 @@ impl<'a> RenderQueueList<'a> {
 
         let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut show_all = true;
-            if style == RenderQueueStyle::Jobs {
-                if let Some(held_finished) = &mut held_finished {
-                    let before = held_finished.read(cx).unwrap_or(false);
-                    show_all = before;
-                    let mut checkbox = Checkbox::new(Bind::bound(&mut show_all)).label(words.show_finished.clone());
-                    if let Some(key) = &key {
-                        checkbox = checkbox.automation_key(format!("{key}.showFinished"));
-                    }
-                    checkbox.show(ui);
-                    if show_all != before {
-                        held_finished.write(cx, &before, show_all, &name);
-                    }
+            if style == RenderQueueStyle::Jobs
+                && let Some(held_finished) = &mut held_finished
+            {
+                let before = held_finished.read(cx).unwrap_or(false);
+                show_all = before;
+                let mut checkbox = Checkbox::new(Bind::bound(&mut show_all)).label(words.show_finished.clone());
+                if let Some(key) = &key {
+                    checkbox = checkbox.automation_key(format!("{key}.showFinished"));
+                }
+                checkbox.show(ui);
+                if show_all != before {
+                    held_finished.write(cx, &before, show_all, &name);
                 }
             }
             let visible: Vec<_> = items
@@ -399,7 +405,8 @@ impl<'a> RenderQueueList<'a> {
                 let out = list.show_items(ui, &source, &mut |item_key, _| {
                     let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
                     let item = &visible[index];
-                    queue_row(&env, &words, item, index, visible.len(), key.as_ref(), style, &name, &events)
+                    let rows = QueueRows { env: &env, words: &words, len: visible.len(), list_key: key.as_ref(), style, label: &name, events: &events };
+                    queue_row(rows, item, index)
                 });
                 let mut out_events = events.borrow_mut();
                 for event in out.events {

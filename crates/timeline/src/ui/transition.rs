@@ -585,7 +585,7 @@ impl Component for TransitionLane<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let rows = Self::rows(rect, &cx.style);
+        let rows = Self::rows(rect, cx.style);
         for (clip, row, key) in [(self.a, rows[0], A), (self.b, rows[2], B)] {
             if let Some(clip) = clip {
                 let area = Rect::from_min_max(
@@ -631,13 +631,13 @@ impl Component for TransitionLane<'_> {
         self.event = TransitionSpans::new(std::slice::from_ref(&info))
             .lane(self.a.is_some() && self.b.is_some())
             .snap(self.snap)
-            .update(Self::rows(cx.rect, &cx.style)[1], &axis, &look, cx)
+            .update(Self::rows(cx.rect, cx.style)[1], &axis, &look, cx)
             .edit;
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let rows = Self::rows(cx.rect, &cx.style);
+        let rows = Self::rows(cx.rect, cx.style);
         let preview = cx.recall::<Option<Drag>>();
         let roll = preview
             .and_then(|drag| match drag.now {
@@ -665,13 +665,21 @@ impl Component for TransitionLane<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        for (part, key) in [(A, "a"), (B, "b"), (LANE_IN, "span.in"), (LANE_OUT, "span.out"), (LANE_CUT, "cut"), (CUT_A, "cut.a"), (CUT_B, "cut.b")] {
+        for (part, key) in [(LANE_IN, "span.in"), (LANE_OUT, "span.out"), (LANE_CUT, "cut"), (CUT_A, "cut.a"), (CUT_B, "cut.b")] {
             access.node(part, Role::BUTTON).automation_key(key);
+        }
+        // The outgoing and incoming clips are named as the clips are.
+        for (part, key, clip) in [(A, "a", self.a), (B, "b", self.b)] {
+            let node = access.node(part, Role::BUTTON);
+            node.automation_key(key);
+            if let Some(clip) = clip {
+                node.name = Name::Text(clip.name.to_owned());
+            }
         }
         let node = access.node(LANE_SPAN, Role::BUTTON);
         node.automation_key("span");
         node.name = Name::Text(self.transition.name.as_str().to_owned());
-        node.bounds(span_rect(self.transition, Self::rows(cx.rect, &cx.style)[1], &axis).intersect(cx.rect));
+        node.bounds(span_rect(self.transition, Self::rows(cx.rect, cx.style)[1], &axis).intersect(cx.rect));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TransitionLaneOutput {

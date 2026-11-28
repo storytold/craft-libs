@@ -495,12 +495,15 @@ pub struct TransportBar<'a> {
     #[prop(into)]
     button_keys: Option<std::sync::Arc<str>>,
     /// A group filling the bar's start region.
-    #[prop(boxed)]
-    leading: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
+    #[prop(boxed = "FnMut(&mut Ui, &mut BodyCx<'_>) + 'a")]
+    leading: Option<BarGroup<'a>>,
     /// A group filling the bar's end region, before the button editor.
-    #[prop(boxed)]
-    trailing: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
+    #[prop(boxed = "FnMut(&mut Ui, &mut BodyCx<'_>) + 'a")]
+    trailing: Option<BarGroup<'a>>,
 }
+
+/// A group the host draws in a region of the bar.
+type BarGroup<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
 impl<'a> TransportBar<'a> {
     /// A row named `label` of `buttons`, in order.

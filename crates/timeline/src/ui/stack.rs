@@ -431,7 +431,7 @@ impl<'a> TrackStack<'a> {
             let name = switch_name(words, key);
             let width = ColumnWidth::Fixed(header.switch_width(key));
             let toggle = match header.switch_parts.iter().find(|(column, _)| column == key) {
-                Some((_, part)) => ToggleColumn::sweepable().automation_part(*part),
+                Some((_, part)) => ToggleColumn::sweepable().automation_part(part),
                 None => ToggleColumn::sweepable(),
             };
             columns.push(ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(toggle)));
