@@ -162,8 +162,12 @@ pub enum PadEdges {
     Inline,
 }
 
-/// The padding of every popup surface around its content.
+/// The padding of a menu's or a list's popup surface around its rows, which carry their own inset.
 pub const POPUP_PAD: Pad = Pad::Control;
+
+/// The padding of a popover's surface around its content: `space.pad.regular`, as a panel's, so controls stand clear of
+/// its edge.
+pub const POPOVER_PAD: Pad = Pad::Regular;
 
 /// How a container's size follows its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
