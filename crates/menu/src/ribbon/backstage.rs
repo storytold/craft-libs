@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use craft_behavior::{Metrics, NavShape, Roving};
-use craft_ui::buttons::{Button, ControlPlace};
+use craft_ui::buttons::{Button, ControlPlace, IconButton};
 use craft_ui::contract::{
     BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, LeastWidth, NoValue, Outcome, Pad, Props as _, Role, Scroll,
     Show as _, ShowContainer as _, Sizing,
@@ -41,17 +41,35 @@ pub struct BackstageView<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'stati
     bottom: &'a [BackstageEntry<'a, K>],
     heading: Option<Label>,
     focus_shown: bool,
+    back_look: BackLook,
+}
+
+/// How the side menu shows its Back control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BackLook {
+    /// The back glyph and the word Back, a row as wide as the entries under it.
+    #[default]
+    Labelled,
+    /// The back glyph alone, named and tooltipped Back: DeckCraft's File view.
+    Glyph,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'static> BackstageView<'a, K> {
     /// A File view with the given page shown.
     pub fn new(shown: K) -> Self {
-        Self { shown, back: true, groups: Vec::new(), bottom: &[], heading: None, focus_shown: false }
+        Self { shown, back: true, groups: Vec::new(), bottom: &[], heading: None, focus_shown: false, back_look: BackLook::default() }
     }
 
     /// Whether the view offers the Back command.
     pub fn back(mut self, on: bool) -> Self {
         self.back = on;
+        self
+    }
+
+    /// How the Back control shows (default `BackLook::Labelled`).
+    pub fn back_look(mut self, look: BackLook) -> Self {
+        self.back_look = look;
         self
     }
 
@@ -120,13 +138,20 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + Debug + 'static> BackstageView<'a,
                         .gap(Gap::None)
                         .show_at(ui, rail, |ui, _| {
                             if self.back {
-                                let back = Button::new(words.back.clone())
-                                    .icon(craft_behavior::IconId::new("chevron_left"))
-                                    .variant(Variant::GHOST)
-                                    .sizing(Sizing::FillWidth)
-                                    .align(HAlign::Start)
-                                    .show(ui);
-                                if craft_ui::contract::clicked(&back.response) {
+                                let glyph = craft_behavior::IconId::new("chevron_left");
+                                let back = match self.back_look {
+                                    BackLook::Labelled => {
+                                        Button::new(words.back.clone())
+                                            .icon(glyph)
+                                            .variant(Variant::GHOST)
+                                            .sizing(Sizing::FillWidth)
+                                            .align(HAlign::Start)
+                                            .show(ui)
+                                            .response
+                                    }
+                                    BackLook::Glyph => IconButton::new(glyph).label(words.back.clone()).tooltip(words.back.clone()).show(ui).response,
+                                };
+                                if craft_ui::contract::clicked(&back) {
                                     event = Some(BackstageEvent::Back);
                                 }
                             }

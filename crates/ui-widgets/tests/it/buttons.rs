@@ -417,6 +417,29 @@ fn seen(type_name: &str, name: &str, show: impl Fn(&mut Ui) + 'static) -> (Optio
     (style.looks.surface.clone(), fixture.by_label(name).expect("the control").rect.width())
 }
 
+/// A stacked push or split button is a tile: where a one-line button of the same variant is a capsule, the stacked
+/// face's corners stay tighter, so its round ends never cut into the icon and label lines between them.
+#[trial]
+fn a_stacked_buttons_corners_stay_tighter_than_a_capsules() {
+    let corner = |look: Option<craft_ui::style::SurfaceLook>| f32::from(look.expect("the button has a surface").radius.nw);
+    let button = std::any::type_name::<Button<'static>>();
+    let (inline, _) = seen(button, "Create Handouts", |ui| {
+        let _ = Button::new("Create Handouts").icon(IconId::new("copy")).show(ui);
+    });
+    let (tile, _) = seen(button, "Create Handouts", |ui| {
+        let _ = Button::new("Create Handouts").icon(IconId::new("copy")).arrangement(Arrangement::Stacked).show(ui);
+    });
+    assert!(corner(tile) < corner(inline), "a stacked button's corners are tighter than the capsule's");
+    let split = std::any::type_name::<SplitButton<'static, usize>>();
+    let (inline, _) = seen(split, "Paste", |ui| {
+        let _ = SplitButton::new("Paste", &[Entry::new(1_usize, "Keep text only")]).show(ui);
+    });
+    let (tile, _) = seen(split, "Paste", |ui| {
+        let _ = SplitButton::new("Paste", &[Entry::new(1_usize, "Keep text only")]).arrangement(Arrangement::Stacked).show(ui);
+    });
+    assert!(corner(tile) < corner(inline), "a stacked split button's corners are tighter than the capsule's");
+}
+
 /// Shows `show` where a ribbon group shows its content.
 fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     with_env(

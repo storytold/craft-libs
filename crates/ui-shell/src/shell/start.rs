@@ -5,7 +5,7 @@
 pub(crate) mod stories;
 
 use super::recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_recent};
-use super::recent_list::{RecentList, recent_body};
+use super::recent_list::{RecentList, RecentRemove, recent_body};
 use super::words::ShellWords;
 use crate::buttons::button::ButtonStyleKey;
 use crate::buttons::{Button, ControlPlace, Link};
@@ -582,6 +582,8 @@ pub(super) struct Page<'p> {
     pub(super) open_label: Option<&'p Label>,
     /// PdfCraft's section look (`StartScreen::heading_sections`).
     pub(super) heading_sections: bool,
+    /// When a recent row shows its remove button.
+    pub(super) remove: RecentRemove,
 }
 
 impl<'p> Page<'p> {
@@ -760,6 +762,7 @@ impl StartScreen<'_> {
             new_label: new_label.as_ref(),
             open_label: open_label.as_ref(),
             heading_sections,
+            remove: RecentRemove::Revealed,
             actions: &actions,
         };
         let view = RefCell::new(view);

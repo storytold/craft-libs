@@ -221,7 +221,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
 
     fn style(cx: &StyleCx<'_>, key: SplitButtonStyleKey<T>) -> SplitButtonStyle {
         let cx = &super::placed(cx);
-        let parts = cx.variant_look();
+        let parts = face::arranged_look(cx, key.arrangement);
         let metrics = face::metrics_of(cx, &parts, key.arrangement);
         let mut surface = face::surface(cx, &parts);
         let (fill, clear) = (parts.fill.off, cx.color(craft_theme::Rgba::TRANSPARENT));
