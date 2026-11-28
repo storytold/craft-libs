@@ -75,6 +75,18 @@ fn tile_lays_floating_windows_out_in_the_grid_and_keeps_them_floating() {
     }
 }
 
+/// Tiling floating windows ends an arrangement left from before, as floating a document does: the document area no
+/// longer shows that split.
+#[trial]
+fn tiling_floating_windows_ends_an_earlier_arrangement() {
+    let mut windows = floating_six();
+    windows.arrangement = Some(Arrangement::FourUp);
+    let space = ArrangeSpace::new(AREA, Vec2::new(400.0, 300.0), 24.0, Some(1));
+    assert_eq!(arrange(&mut windows, ArrangeCommands::Tile, &space), Arranged::Windows);
+    assert_eq!(windows.floating.len(), 6, "the windows stay floating");
+    assert_eq!(windows.arrangement, None, "the 4-up split is gone");
+}
+
 /// With a document docked, a single floating window or a floating window with tabs, Tile docks the documents as before.
 #[trial]
 fn tile_docks_a_mix_of_docked_and_floating_documents_as_before() {
