@@ -12,7 +12,7 @@ use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_text::quotes::QuoteStyle;
 use craft_text::ui::editor::{
-    CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TextEditor, TextEditorHost, TextSelection,
+    CaretLine, CaretStop, EditKind, EditorEnd, EditorMode, HostCx, HostLine, StyleKey, TabKeys, TextEditor, TextEditorHost, TextSelection,
 };
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass};
@@ -207,12 +207,8 @@ impl TextEditorHost for Host {
         self.formats
     }
 
-    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection> {
-        let start = selection.caret == 0 || self.text.chars().nth(selection.caret - 1) == Some('\n');
-        (self.own_keys && start).then(|| {
-            self.tabs.push(back);
-            selection
-        })
+    fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
+        if self.own_keys { Some(self) } else { None }
     }
 
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
@@ -240,6 +236,16 @@ impl TextEditorHost for Host {
     fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
         let range = selection.range();
         self.own_keys.then(|| format!("<b>{}</b>", self.text.chars().skip(range.start).take(range.len()).collect::<String>()))
+    }
+}
+
+impl TabKeys for Host {
+    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection> {
+        let start = selection.caret == 0 || self.text.chars().nth(selection.caret - 1) == Some('\n');
+        start.then(|| {
+            self.tabs.push(back);
+            selection
+        })
     }
 }
 
@@ -652,6 +658,20 @@ fn field_modes_end_on_enter_tab_and_shift_tab_but_not_while_composing() {
     canvas.fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(canvas.text(), "abc\t", "the canvas editor types Tab");
     assert!(canvas.ends.borrow().is_empty(), "Tab does not end a canvas session");
+}
+
+/// The canvas editor keeps Shift+Tab only for a host with its own Tab: on any other host Shift+Tab moves the focus out
+/// of the editor and types nothing.
+#[trial]
+fn shift_tab_leaves_a_canvas_editor_whose_host_has_no_tab_keys() {
+    use craft_ui::testing::access::{focused_key, name};
+    let mut editor = session_on(Host { text: "abc".to_owned(), ..Host::default() }, None, false, EditorMode::Canvas, false);
+    editor.focus();
+    let focused = |editor: &Session| name(editor.fixture.tree(), focused_key(editor.fixture.tree())).map(str::to_owned);
+    assert_eq!(focused(&editor).as_deref(), Some("Text"), "the editor has the focus");
+    editor.fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_ne!(focused(&editor).as_deref(), Some("Text"), "Shift+Tab moved the focus out of the editor");
+    assert_eq!(editor.text(), "abc", "Shift+Tab typed nothing");
 }
 
 /// A host may give the editing keys its own meaning: Tab and Shift+Tab at a paragraph start are the host's and type
