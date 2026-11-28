@@ -499,6 +499,88 @@ fn is_relative_len(v: &str) -> bool {
     v.ends_with("em") || v.ends_with("rem") || v.ends_with('%')
 }
 
+/// The `background` shorthand ([CSS Backgrounds 3]): every layer must satisfy the grammar, only
+/// the final layer may carry a colour, and the CSS-wide keywords stand alone. `inherit` takes
+/// the parent's colour; a valid shorthand without a colour resets the background to transparent.
+fn apply_background(v: &str, background: &mut Option<Rgb>, parent_bg: Option<Rgb>) {
+    let Some(layers) = parse_bg_layers(v) else {
+        return;
+    };
+
+    // CSS-wide keywords (inherit, initial, unset) must be the sole value of the declaration.
+    if layers.len() == 1 && layers[0].tokens.len() == 1 {
+        let first = layers[0].tokens[0].to_ascii_lowercase();
+        match first.as_str() {
+            "inherit" => {
+                *background = parent_bg;
+                return;
+            }
+            "initial" | "unset" | "none" | "transparent" => {
+                *background = None;
+                return;
+            }
+            _ => {}
+        }
+    } else if layers.iter().any(|l| l.tokens.iter().any(|t| matches!(t.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset"))) {
+        // Invalid CSS: CSS-wide keywords cannot be combined with other values.
+        return;
+    }
+
+    // In CSS background shorthand:
+    // 1. Each layer may have at most one slash separating position and size.
+    // 2. All layers must satisfy the grammar (e.g. `cover` requires position and slash).
+    // 3. Only the final layer may specify a background color.
+    if !layers.iter().all(is_valid_bg_layer) {
+        return;
+    }
+
+    // Only the final layer can specify background-color. If any earlier layer has a color,
+    // the entire declaration is invalid CSS.
+    let earlier_has_color =
+        layers[..layers.len().saturating_sub(1)].iter().any(|l| l.tokens.iter().any(|t| is_zero_alpha_color(t) || parse_color(t).is_some()));
+    if earlier_has_color {
+        return;
+    }
+
+    // Extract background color from the final layer.
+    let final_layer = &layers[layers.len().saturating_sub(1)];
+    let color_tokens: Vec<_> = final_layer.tokens.iter().copied().filter(|t| is_zero_alpha_color(t) || parse_color(t).is_some()).collect();
+    if color_tokens.len() > 1 {
+        // Invalid CSS: multiple background colors in a single layer.
+        return;
+    }
+    if let Some(&tok) = color_tokens.first() {
+        if is_zero_alpha_color(tok) {
+            *background = None;
+        } else if let Some(c) = parse_color(tok) {
+            *background = Some(c);
+        }
+    } else {
+        // A valid background shorthand without a color (such as background: url(...) or none repeat)
+        // resets background-color to transparent.
+        *background = None;
+    }
+}
+
+/// The element's first `font-family`: a monospaced face selects the code look, a face the
+/// document keeps is stored by name, and a generic family replaces a face the text has.
+fn apply_font_family(v: &str, f: &mut Fmt) {
+    let fam = css_unescape(v.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']));
+    if model::is_mono(&fam) || fam.eq_ignore_ascii_case("monospace") {
+        f.code = true;
+    } else if !fam.is_empty() && !matches!(fam.to_ascii_lowercase().as_str(), "serif" | "sans-serif" | "inherit" | "initial") {
+        f.font = model::kept_font(&fam).or(f.font.take());
+    } else if f.font.is_some() {
+        // A generic family replaces a face the text has (a page's Times New Roman);
+        // text without one keeps the document's font.
+        match fam.to_ascii_lowercase().as_str() {
+            "serif" => f.font = Some(PAGE_FONT.into()),
+            "sans-serif" => f.font = Some("Arial".into()),
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn apply_style(
     css: &str,
     f: &mut Fmt,
@@ -548,67 +630,7 @@ pub(super) fn apply_style(
                     f.background = Some(c);
                 }
             }
-            "background" => {
-                let Some(layers) = parse_bg_layers(v) else {
-                    continue;
-                };
-
-                // CSS-wide keywords (inherit, initial, unset) must be the sole value of the declaration.
-                if layers.len() == 1 && layers[0].tokens.len() == 1 {
-                    let first = layers[0].tokens[0].to_ascii_lowercase();
-                    match first.as_str() {
-                        "inherit" => {
-                            f.background = parent_bg;
-                            continue;
-                        }
-                        "initial" | "unset" | "none" | "transparent" => {
-                            f.background = None;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                } else if layers.iter().any(|l| l.tokens.iter().any(|t| matches!(t.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset"))) {
-                    // Invalid CSS: CSS-wide keywords cannot be combined with other values.
-                    continue;
-                }
-
-                // In CSS background shorthand:
-                // 1. Each layer may have at most one slash separating position and size.
-                // 2. All layers must satisfy the grammar (e.g. `cover` requires position and slash).
-                // 3. Only the final layer may specify a background color.
-                if !layers.iter().all(is_valid_bg_layer) {
-                    continue;
-                }
-
-                // Only the final layer can specify background-color. If any earlier layer has a color,
-                // the entire declaration is invalid CSS.
-                let earlier_has_color = layers[..layers.len().saturating_sub(1)]
-                    .iter()
-                    .any(|l| l.tokens.iter().any(|t| is_zero_alpha_color(t) || parse_color(t).is_some()));
-                if earlier_has_color {
-                    continue;
-                }
-
-                // Extract background color from the final layer.
-                let final_layer = &layers[layers.len().saturating_sub(1)];
-                let color_tokens: Vec<_> =
-                    final_layer.tokens.iter().copied().filter(|t| is_zero_alpha_color(t) || parse_color(t).is_some()).collect();
-                if color_tokens.len() > 1 {
-                    // Invalid CSS: multiple background colors in a single layer.
-                    continue;
-                }
-                if let Some(&tok) = color_tokens.first() {
-                    if is_zero_alpha_color(tok) {
-                        f.background = None;
-                    } else if let Some(c) = parse_color(tok) {
-                        f.background = Some(c);
-                    }
-                } else {
-                    // A valid background shorthand without a color (such as background: url(...) or none repeat)
-                    // resets background-color to transparent.
-                    f.background = None;
-                }
-            }
+            "background" => apply_background(v, &mut f.background, parent_bg),
             "font-size" => {
                 if let Some(p) = css_len_pt(v).filter(|p| *p >= 1.0 && *p <= 1638.0) {
                     f.size = Some(p);
@@ -632,22 +654,7 @@ pub(super) fn apply_style(
                 // selects it ([CSS Fonts 3]).
                 f.extra.get_or_insert_with(Default::default).small_caps = Some(lv.split_whitespace().any(|t| t == "small-caps"));
             }
-            "font-family" => {
-                let fam = css_unescape(v.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']));
-                if model::is_mono(&fam) || fam.eq_ignore_ascii_case("monospace") {
-                    f.code = true;
-                } else if !fam.is_empty() && !matches!(fam.to_ascii_lowercase().as_str(), "serif" | "sans-serif" | "inherit" | "initial") {
-                    f.font = model::kept_font(&fam).or(f.font.take());
-                } else if f.font.is_some() {
-                    // A generic family replaces a face the text has (a page's Times New Roman);
-                    // text without one keeps the document's font.
-                    match fam.to_ascii_lowercase().as_str() {
-                        "serif" => f.font = Some(PAGE_FONT.into()),
-                        "sans-serif" => f.font = Some("Arial".into()),
-                        _ => {}
-                    }
-                }
-            }
+            "font-family" => apply_font_family(v, f),
             "vertical-align" => {
                 f.sup = lv == "super";
                 f.sub = lv == "sub";
