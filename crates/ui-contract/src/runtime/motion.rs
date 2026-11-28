@@ -271,9 +271,15 @@ pub(crate) fn end_pass(ctx: &Context) {
     }
 }
 
+/// The slot of `base`'s `anim` name in the running viewport: a component shown in two windows under one id (a tab
+/// strip in each document window) moves in each on its own instead of chasing the other window's target.
+fn anim_slot(ctx: &Context, base: Id, name: &'static str) -> Id {
+    memory::sub(base, ("anim", name, pass::current_viewport(ctx)))
+}
+
 /// Whether the open tween of the layer `base` still shows it: it opens, shows, or fades out. Reads without driving.
 pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
-    store::peek_clone::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")))
+    store::peek_clone::<Tween<f32>>(ctx, anim_slot(ctx, base, "open"))
         .is_some_and(|tween| !tween.is_settled() || tween.target() > 0.0 || tween.shown() > 0.0)
 }
 
@@ -358,7 +364,7 @@ pub(crate) struct Driver<'a> {
 impl Driver<'_> {
     /// The slot of a component's own `anim` name.
     fn slot(&self, name: &'static str) -> Id {
-        memory::sub(self.base, ("anim", name))
+        anim_slot(self.stage.ctx(), self.base, name)
     }
 
     pub(crate) fn anim<T: Interpolate>(&self, name: &'static str, target: T, spec: MotionSpec) -> T {
