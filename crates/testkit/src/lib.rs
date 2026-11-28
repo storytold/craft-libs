@@ -42,7 +42,8 @@
 //!
 //! On targets other than `wasm32`, `temp::TempDir` is a new test folder, private to the user on
 //! Unix, that is removed with its contents when dropped, also when the test panics. Removal on drop
-//! is best effort; `temp::TempDir::close` returns the error.
+//! is best effort; `temp::TempDir::close` returns the error. The Unix privacy check reads the mode
+//! bits only; it does not read POSIX or NFSv4 access control lists.
 //!
 //! `skip` decides what a test does when something it needs is missing (a program, a corpus,
 //! the craft-fonts faces): it prints one `SKIPPED:` line and returns, or fails the test when the
