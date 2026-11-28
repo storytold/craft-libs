@@ -147,6 +147,14 @@ fn the_pass_through_generator_is_rejected() {
 }
 
 #[test]
+fn an_unknown_generator_is_rejected() {
+    for value in ["xx", "", "CC", " cc"] {
+        let stderr = rejected_child(&[("PROPTEST_RNG_ALGORITHM", value)]);
+        assert!(stderr.contains(&format!("PROPTEST_RNG_ALGORITHM={value:?} is not a supported RNG algorithm")), "stderr:\n{stderr}");
+    }
+}
+
+#[test]
 fn the_xorshift_generator_is_kept() {
     let default = run_child(&[]);
     let r = run_child(&[("PROPTEST_RNG_ALGORITHM", "xs")]);
