@@ -21,6 +21,7 @@ use craft_behavior::{
     Axis, ColumnKey, ColumnWidth, CursorIcon, CursorPriority, EditEvent, EditEvents, GestureId, IconId, MarqueeSelect, Metrics, Mixed, Proposal,
     SelectionChange,
 };
+use craft_behavior::dock::SplitSize;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx, EditResponse, Gap,
@@ -602,14 +603,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     show_pane(ui, *side, indices);
                 }
                 if both {
-                    // P3(panels-w1): pn.C5
-                    let split = SplitArea::pair(
-                        words.tracks.clone(),
-                        Axis::Y,
-                        (Side::Upper, Side::Lower),
-                        craft_behavior::dock::SplitSize::Ratio(share),
-                        rules,
-                    )
+                    let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules)
                     .divider_label(words.divider.clone())
                     .show(ui, |ui, body| {
                         for (side, rect) in body.group_frames::<Side>() {
@@ -617,7 +611,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                             Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
                         }
                     });
-                    edits.extend(split.output.share().into_iter().map(TimelineEdit::Divider));
+                    let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
+                    edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
                 }
                 let placed = placed_rows(&panes, &tracks, &reports.shown);
                 if let Some((dragged, pointer)) = reports.drag {
