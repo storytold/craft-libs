@@ -107,8 +107,13 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let label = words.search.clone();
     let mut query = state.query.clone();
+    let key = env.part_key("search");
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search").show(ui);
+        let field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        match key.clone() {
+            Some(key) => field.automation_key(key).show(ui),
+            None => field.show(ui),
+        };
     });
     if query != state.query {
         state.set_query(query);

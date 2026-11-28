@@ -39,7 +39,8 @@ struct Model {
 }
 
 fn graph(layout: GraphLayout) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
-    let first = GraphKey::new(KeyframeId::new(1), secs(2.0), 30.0, KeyframeInterpolation::Bezier).handles((secs(1.0), 30.0), (secs(3.0), 30.0));
+    let first =
+        GraphKey::new(KeyframeId::new(1), secs(2.0), 30.0, KeyframeInterpolation::Bezier).handles((secs(1.0), 30.0), (secs(3.0), 30.0)).key("48.x");
     let second = GraphKey::new(KeyframeId::new(2), secs(6.0), 70.0, KeyframeInterpolation::Linear);
     let model = Rc::new(RefCell::new(Model {
         range: GraphRange::default(),
@@ -99,7 +100,8 @@ fn an_inline_key_drag_keeps_its_time_and_a_handle_drag_keeps_its_value() {
         model.borrow_mut().twice = true;
         fixture.hold(modifiers);
         let key = target(&fixture, "");
-        assert_eq!(fixture.tree().find_key("graph.key.1.1"), vec![key.node]);
+        // The key is keyed by the tail its host names.
+        assert_eq!(fixture.tree().find_key("graph.keyframe.48.x"), vec![key.node]);
         fixture.drag(&key, vec2(80.0, -20.0));
         let value = *seen.borrow().keys.last().expect("key drag");
         assert_eq!(value.curve, model.borrow().curves[0].id);

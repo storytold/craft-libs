@@ -281,6 +281,17 @@ fn a_double_click_on_a_label_is_reported_and_a_single_click_is_not() {
     assert!(seen.events.iter().any(|(_, event)| *event == RowEvent::LabelDoubleClicked), "the second click is a double click: {:?}", seen.events);
 }
 
+/// An AccessKit click on a row's node, which its collection owns, presses the row as a pointer click on its name does:
+/// the collection hands that click to the row as the row's own activation.
+#[trial]
+fn an_access_click_on_a_rows_node_presses_the_row() {
+    let (mut fixture, seen) = rows_in(vec![spec(1, "Position", &[])], &[], 0.0);
+    let row = fixture.by_role(Role::ROW).into_iter().next().expect("the row's node");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &row).settle();
+    let seen = seen.borrow();
+    assert!(seen.events.iter().any(|(_, event)| *event == RowEvent::Pressed), "an access click presses the row: {:?}", seen.events);
+}
+
 /// A row that is off leaves its keys out of the marquee and the snap, and its lane takes no drag.
 #[trial]
 fn a_disabled_row_refuses_its_cells_and_lane_and_leaves_the_group() {

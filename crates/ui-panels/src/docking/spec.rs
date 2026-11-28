@@ -4,7 +4,7 @@ use super::DockSizes;
 use crate::contract::SizeLimits;
 use crate::primitives::IconSpec;
 use crate::rails::RailDensity;
-use crate::runtime::commands::CommandRef;
+use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
 use craft_host::target::WindowKind;
 use craft_theme::Srgba;
@@ -256,6 +256,9 @@ pub struct PanelSpec {
     /// the group's spacing, which framework components expect. An app moves onto the framework panel by panel by
     /// clearing it on each panel it ports.
     pub host_body: bool,
+    /// The command scope the panel's body is an instance of: the scope's bindings match while focus is inside the
+    /// body, as they do inside any container of the scope. `None` leaves the body in its group's scope.
+    pub command_scope: Option<CommandScope>,
 }
 
 impl PanelSpec {
@@ -279,7 +282,15 @@ impl PanelSpec {
             swatch: None,
             documents: Vec::new(),
             host_body: false,
+            command_scope: None,
         }
+    }
+
+    /// The command scope the panel's body is an instance of.
+    #[must_use]
+    pub fn command_scope(mut self, scope: Option<CommandScope>) -> Self {
+        self.command_scope = scope;
+        self
     }
 
     /// Shows `n` after the panel's name on its tab.

@@ -309,6 +309,8 @@ pub(crate) struct RowEnv<'r> {
     /// The recording cell has not been shown yet: it takes key focus in the pass it first is.
     start: bool,
     words: &'r crate::shortcuts::words::ShortcutWords,
+    /// `<dialog key>.row`, which each command's row is keyed under by its command's key; `None` without a dialog key.
+    rows_key: Option<std::sync::Arc<str>>,
 }
 
 /// One row of the table: a command with its chips, or a read-only fixed row.
@@ -354,7 +356,10 @@ impl<'r> CommandRow<'r> {
             Line::Header { name, .. } => name.clone(),
         };
         let conflict = matches!(line, Line::Row(row) if row.conflict);
-        let row = CommandRow { common: Common::new(), line, env, cells: cells.to_vec(), widths: std::collections::BTreeMap::new(), act: None };
+        let mut row = CommandRow { common: Common::new(), line, env, cells: cells.to_vec(), widths: std::collections::BTreeMap::new(), act: None };
+        if let (Line::Row(line), Some(rows)) = (line, env.rows_key.as_deref()) {
+            row = row.automation_key(craft_ui::runtime::access::part_key(rows, &line.key));
+        }
         if conflict { row.description(words.shares_a_shortcut.as_str().to_owned()).label(name) } else { row.label(name) }
     }
 
@@ -641,7 +646,14 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let shown = recording_text(env, state);
     let start = state.recording.as_ref().is_some_and(|recording| !recording.started);
     let holds = env.holds.as_deref().is_some_and(|setting| setting.on);
-    let row_env = RowEnv { editable, holds, recording: state.recording.as_ref().map(|recording| (&recording.target, shown.clone())), start, words };
+    let row_env = RowEnv {
+        editable,
+        holds,
+        recording: state.recording.as_ref().map(|recording| (&recording.target, shown.clone())),
+        start,
+        words,
+        rows_key: env.part_key("row"),
+    };
     let mut columns = vec![
         ColumnSpec::new(COMMAND, words.command.clone(), ColumnWidth::fill(1.0)),
         ColumnSpec::new(SHORTCUT, words.shortcut.clone(), ColumnWidth::Content).at_most(SHORTCUT_MOST),

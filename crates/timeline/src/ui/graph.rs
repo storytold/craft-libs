@@ -22,6 +22,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, Flags, FocusLook, Resolve as _, State, StateMix, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
+use std::sync::Arc;
 
 use super::DragEvent;
 use super::clips::context_menu;
@@ -95,7 +96,7 @@ pub enum GraphMode {
 }
 
 /// A key on a curve, with its Bezier handles in graph units (time, value) when it has them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GraphKey {
     /// The keyframe's identity.
@@ -110,12 +111,22 @@ pub struct GraphKey {
     pub in_handle: Option<(Tick, f64)>,
     /// The outgoing Bezier handle as an absolute (time, value) point; `None` without one.
     pub out_handle: Option<(Tick, f64)>,
+    /// The tail of the key's automation key after `keyframe.`, which the host names (FilmCraft: the key's media ticks
+    /// and its curve's dimension); without one, the curve's id and the key's id.
+    pub key: Option<Arc<str>>,
 }
 
 impl GraphKey {
     /// A key `id` at `time` with `value`, with no handles.
     pub fn new(id: KeyframeId, time: Tick, value: f64, interpolation: KeyframeInterpolation) -> Self {
-        Self { id, time, value, interpolation, in_handle: None, out_handle: None }
+        Self { id, time, value, interpolation, in_handle: None, out_handle: None, key: None }
+    }
+
+    /// Keys the key's part `<graph key>.keyframe.<tail>`.
+    #[must_use]
+    pub fn key(mut self, tail: impl Into<Arc<str>>) -> Self {
+        self.key = Some(tail.into());
+        self
     }
 
     /// The key with its incoming and outgoing handles.
@@ -1136,7 +1147,8 @@ impl Component for GraphEditor<'_> {
             if cx.part_if_declared(KEY.at(n as u64)).is_some() {
                 let node = access.node(KEY.at(n as u64), Role::GRAPHICS_OBJECT);
                 node.name = Name::Text(name.clone());
-                node.automation_key(&format!("key.{}.{}", curve.id, key.id.get()));
+                let tail = key.key.as_deref().map_or_else(|| format!("{}.{}", curve.id, key.id.get()), str::to_owned);
+                node.automation_key(&format!("keyframe.{tail}"));
             }
             for (side, handle_word) in [(0, &words.handle_in), (1, &words.handle_out)] {
                 if cx.part_if_declared(HANDLE.at(handle_index(n, side))).is_some() {

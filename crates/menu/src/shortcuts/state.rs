@@ -27,9 +27,16 @@ pub(crate) struct Env<'e> {
     pub text: &'e Say,
     /// The app's Hold Shortcuts setting; `None`: the dialog has no hold parts.
     pub holds: Option<&'e mut HoldSetting>,
+    /// The dialog's automation key, which its parts are keyed under (`<key>.search`, `<key>.import`).
+    pub key: Option<std::sync::Arc<str>>,
 }
 
 impl Env<'_> {
+    /// The automation key of the dialog's part `part`, when the dialog has a key.
+    pub(crate) fn part_key(&self, part: &str) -> Option<std::sync::Arc<str>> {
+        self.key.as_deref().map(|key| craft_ui::runtime::access::part_key(key, part))
+    }
+
     pub(crate) fn has_app_tab(&self, id: Option<&str>) -> bool {
         id.is_some_and(|id| self.tabs.as_ref().is_some_and(|tabs| (0..tabs.len()).any(|i| tabs.describe(i).is_some_and(|(tab, _)| tab == id))))
     }

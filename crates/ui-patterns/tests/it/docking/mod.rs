@@ -33,6 +33,7 @@ pub(crate) mod group_view;
 pub(crate) mod host_body;
 pub(crate) mod host_keys;
 pub(crate) mod host_runs;
+pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
 pub(crate) mod workspace_dialogs;
 
