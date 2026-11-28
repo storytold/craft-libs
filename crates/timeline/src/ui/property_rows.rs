@@ -364,11 +364,11 @@ impl<'a> PropertyRows<'a> {
             let list = resized.map(|width| set_event(list_width, width, label.as_str()));
             shown = Some((response, gathered.keys, gathered.context_opener, list));
         };
-        area.show(ui, body);
+        let area = area.show(ui, body);
         let (items, keys, context_opener, list_width) = match shown {
             Some(done) => done,
-            // The view did not run its body (nothing to show in it): the rows alone, with no lanes.
-            None => (show_rows(ui, rows, &label, list_width, &heights, sizes), KeyEvents::default(), None, None),
+            // The view ran no body (a measuring run of the body it fills only counts it): nor do the rows.
+            None => (CollectionResponse::unshown(area.output.response().clone()), KeyEvents::default(), None, None),
         };
         PropertyRowsOutput { items, keys, context_opener, list_width }
     }

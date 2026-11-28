@@ -75,6 +75,12 @@ impl<K, E> CollectionResponse<K, E> {
         }
     }
 
+    /// The output of a collection that did not run this pass, because the container around it ran no body (a
+    /// measuring run that only counts it): no rows and no events, under the container's `response`.
+    pub fn unshown(response: Response) -> Self {
+        Self::new(response, ItemsOut::default(), 0..0, Gestures::default())
+    }
+
     /// Maps this collection's item events to another event type, dropping those `f` answers `None` for; every other
     /// field is kept.
     pub fn map_events<F>(self, f: impl FnMut(CollectionEvent<K, E>) -> Option<CollectionEvent<K, F>>) -> CollectionResponse<K, F> {
