@@ -184,12 +184,7 @@ fn custom_note_mark_is_written_once() {
     story.runs = vec![Run { len: 1, props: CharProps::default() }, Run { len: 11, props: CharProps::default() }];
     let note = d.add_part(PartKind::Footnote, vec![std::sync::Arc::new(Block::Para(story))]);
     let mut p = Paragraph::with_text("ref", CharProps::default());
-    p.insert_object(
-        p.text.len(),
-        InlineObject::NoteRef { kind: NoteKind::Footnote, id: note, custom: "#".into() },
-        &CharProps::default(),
-    )
-    .unwrap();
+    p.insert_object(p.text.len(), InlineObject::NoteRef { kind: NoteKind::Footnote, id: note, custom: "#".into() }, &CharProps::default()).unwrap();
     d.body = vec![std::sync::Arc::new(Block::Para(p))];
 
     let saved = export(&d).unwrap();
