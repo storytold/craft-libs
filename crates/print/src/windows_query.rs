@@ -101,10 +101,11 @@ pub fn worker() -> Option<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    #[test]
+    #[trial]
     fn invalid_preference_names_are_rejected_without_starting_a_window() {
         for printer in ["", "bad\"name", "bad\0name"] {
             assert_eq!(preferences_command(printer).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);

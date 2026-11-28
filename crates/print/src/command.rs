@@ -62,8 +62,9 @@ pub(crate) fn output(command: &mut Command, cancelled: &AtomicBool, limit: Durat
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
     fn script(windows: &str, unix: &str) -> Command {
         #[cfg(windows)]
@@ -82,7 +83,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[trial]
     fn output_status_and_both_streams_are_preserved() {
         let answer = output(
             &mut script("[Console]::Out.Write('true'); [Console]::Error.Write('problem'); exit 7", "printf true; printf problem >&2; exit 7"),
@@ -103,7 +104,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[trial]
     fn cancellation_and_deadlines_kill_and_reap_the_command() {
         let started = Instant::now();
         let timed_out =
@@ -121,7 +122,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
-    #[test]
+    #[trial]
     fn oversized_output_is_refused() {
         let error = output(
             &mut script("[Console]::Out.Write(('x' * 1048577))", "exec head -c 1048577 /dev/zero"),

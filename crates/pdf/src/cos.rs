@@ -13,7 +13,6 @@
 
 mod budget;
 mod bytes;
-/// Content streams: operators with source spans, inline images, the serializer, matrices.
 #[cfg(feature = "content")]
 pub mod content;
 mod document;
@@ -23,8 +22,10 @@ mod parser;
 mod security;
 mod writer;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod testkit;
+#[cfg(test)]
+pub(crate) use security::{ALL_FOLLOWED, ALL_FOLLOWED_LIMIT, MAX_FOLLOWED};
 
 pub use crate::crypt::{
     Algorithm, Auth, Method as CryptMethod, NewEncryption, Permissions, SecurityHandler, effective_password, pdfdoc_byte, pdfdoc_char,

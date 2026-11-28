@@ -207,8 +207,10 @@ fn camera_raw_mode(b: &[u8], legacy: bool) -> bool {
                 }
                 TAG_SUB_IFDS if count == 1 => queue.extend(value(e)),
                 TAG_SUB_IFDS => {
-                    // More than one offset: they are stored at the entry's offset.
-                    let at = u32_at(e.saturating_add(8)).unwrap_or(0) as usize;
+                    // More than one offset: they are stored at the entry's offset. A cut-off
+                    // offset field means no array, not one at the start of the file.
+                    let Some(at) = u32_at(e.saturating_add(8)) else { continue };
+                    let at = at as usize;
                     for k in 0..count.min(8) as usize {
                         queue.extend(u32_at(at.saturating_add(4 * k)));
                     }
@@ -254,6 +256,11 @@ macro_rules! custom_colortype {
 }
 
 use PhotometricInterpretation as PI;
+
+/// Encode plain classic RGBA16 TIFF for callers that need the legacy file layout.
+pub fn encode_plain_rgba16(width: u32, height: u32, samples: &[u16]) -> Result<Vec<u8>, CodecError> {
+    craft_tiff::plain::encode_rgba16(width, height, samples).map_err(|error| CodecError::encode(F, error))
+}
 
 mod bands;
 mod decode;

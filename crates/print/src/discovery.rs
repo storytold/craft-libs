@@ -42,6 +42,7 @@ pub struct DuplexSession {
 }
 
 impl DuplexSession {
+    /// Forget all answers and cancel the active read when opening a new dialog.
     pub fn refresh(&mut self) {
         self.active = None;
         self.selected = None;
@@ -62,6 +63,8 @@ impl DuplexSession {
         self.answers.get(printer)
     }
 
+    /// Select a printer, cancelling the old read and reusing successful session answers.
+    /// The callback requests a frame after the result is available.
     pub fn select(&mut self, printer: Option<&str>, source: &DuplexSource, wake: Arc<dyn Fn() + Send + Sync>) {
         if self.selected.as_deref() != printer {
             self.active = None;
@@ -93,6 +96,7 @@ impl DuplexSession {
         }
     }
 
+    /// Record a completed reply for the current selection without blocking.
     pub fn poll(&mut self) {
         let Some(read) = &self.active else { return };
         let answer = match read.answer.try_recv() {
@@ -108,8 +112,9 @@ impl DuplexSession {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
@@ -122,7 +127,7 @@ mod tests {
         assert!(session.answer(printer).is_some());
     }
 
-    #[test]
+    #[trial]
     fn successes_cache_failures_retry_and_refresh_rereads() {
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
@@ -155,7 +160,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 4, "invalidating the current selection starts a fresh read on select");
     }
 
-    #[test]
+    #[trial]
     fn invalidation_preserves_another_printers_pending_read_and_cached_answer() {
         let reads = Arc::new(AtomicUsize::new(0));
         let count = reads.clone();
@@ -190,7 +195,7 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
-    #[test]
+    #[trial]
     fn switching_selection_cancels_the_old_read_and_discards_its_late_answer() {
         let (started, ready) = mpsc::channel();
         let (stopped, cancelled) = mpsc::channel();
@@ -231,7 +236,7 @@ mod tests {
         assert_eq!(session.answer("Slow"), None);
     }
 
-    #[test]
+    #[trial]
     fn dropping_a_session_cancels_its_reader_and_panic_becomes_unknown() {
         let (started, ready) = mpsc::channel();
         let (stopped, cancelled) = mpsc::channel();
