@@ -932,7 +932,10 @@ pub fn parse_space(ip: &mut Interp, o: &Obj, depth: usize) -> R<Space> {
             };
             let alt = parse_space(ip, params.get(1).ok_or(PsErr::Ps("rangecheck"))?, depth + 1)?;
             let tint = params.get(2).cloned().ok_or(PsErr::Ps("rangecheck"))?;
-            Space::Tint { names, alt: Box::new(alt), tint, written: Rc::default() }
+            // A program can't make 2^64 spaces within its step limit, so ids don't wrap.
+            let id = ip.next_space_id;
+            ip.next_space_id = id.wrapping_add(1);
+            Space::Tint { names, alt: Box::new(alt), tint, written: Rc::default(), id }
         }
         b"Indexed" | b"I" => {
             let base = parse_space(ip, params.first().ok_or(PsErr::Ps("rangecheck"))?, depth + 1)?;

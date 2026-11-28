@@ -203,6 +203,34 @@ fn an_uncoloured_pattern_paints_in_each_spot_base_it_is_used_with() {
 }
 
 #[test]
+fn an_uncoloured_pattern_keeps_spot_bases_apart_after_the_earlier_one_is_released() {
+    // Each spot space is released (by a device space) before the next is made, so the next
+    // can reuse the earlier one's memory, which allocators hand back at different rates: many
+    // fills, each in a 10 by 10 square of the EPS, the inks taking turns. Each cell is its own.
+    let inks = ["Gold", "Teal", "Plum"];
+    let squares = (0..50).map(|i| (10.0 + 10.0 * (i % 10) as f64, 20.0 + 10.0 * (i / 10) as f64, inks[i % inks.len()]));
+    let fills: String = squares
+        .clone()
+        .map(|(x, y, ink)| {
+            format!(
+                "[/Pattern [/Separation /{ink} /DeviceCMYK {{ dup dup dup }}]] setcolorspace 1 S setcolor
+                 {} {} 8 8 rectfill /DeviceGray setcolorspace\n",
+                x + 1.0,
+                y + 1.0
+            )
+        })
+        .collect();
+    let (p, at) = separate(&format!("{SOLID_PATTERN}\n{fills}"));
+    for (i, (x, y, ink)) in squares.enumerate() {
+        let (x, y) = (x + 5.0, y + 5.0);
+        assert!(at(&p, ink, x, y) > 250, "fill {i} is {ink}");
+        for other in inks.iter().filter(|o| **o != ink) {
+            assert!(at(&p, other, x, y) < 5, "fill {i} is {ink}, not another fill's {other} cell");
+        }
+    }
+}
+
+#[test]
 fn a_pattern_cell_reused_under_another_overprint_state_follows_it() {
     // A cyan page; the same Gold pattern overprinting on the left and knocking out on the right.
     let (p, at) = separate(&format!(
