@@ -262,7 +262,7 @@ fn skip_child(ui: &mut Ui, env: &Env, child: SkipChild) -> bool {
         if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
             let took = if let Some(shrink) = env.shrink {
                 let rect = at(size);
-                let took = place_view(ui, rect);
+                let took = place_view(ui, env, rect);
                 if let Shrink::Count(row) = shrink {
                     crate::layout::report_shrink(&ctx, row, id, size.x, size.x, Some((size.x, size.x)), (false, None));
                 }

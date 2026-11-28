@@ -1733,31 +1733,32 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The split dividers carry the host's keys, which the area asks for each divider it reports.
         let host = self.panels;
         let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
-        let area = SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, at.frames).source_key(&source_key).show(ui, |ui, split| {
-            DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
-            // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
-            let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
-            for (anchor, rect) in split.group_frames::<P>() {
-                let Some(place) = scene.layout.place(&anchor) else { continue };
-                let Some(node) = scene.layout.node_of(&place) else { continue };
-                if let PanelPlace::Node(path) = &place {
+        let area =
+            SplitArea::new(at.label.clone(), Bind::given(scene.layout.clone()), rules, at.frames).source_key(&source_key).show(ui, |ui, split| {
+                DockTargets::<P>::register_room(&ctx, scene.dock, split.rect);
+                // The leaves of this run only: a measuring run of the area lays them out too, and registers nothing.
+                let mut leaves: Vec<(Vec<bool>, Rect)> = Vec::new();
+                for (anchor, rect) in split.group_frames::<P>() {
+                    let Some(place) = scene.layout.place(&anchor) else { continue };
+                    let Some(node) = scene.layout.node_of(&place) else { continue };
+                    if let PanelPlace::Node(path) = &place {
+                        leaves.push((path.clone(), rect));
+                    }
+                    self.leaf(ui, split, node, rect);
+                }
+                let flow = Flow::new(split.rect, scene.rtl);
+                for (edge, rect) in split.dock_frames() {
+                    let Some(path) = scene.layout.dock_path(edge) else { continue };
+                    let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
                     leaves.push((path.clone(), rect));
+                    if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
+                        shell.reveal_rect(&ctx, if edge == DockEdge::Start { RevealEdge::Start } else { RevealEdge::End }, rect);
+                    }
+                    let (natural, cards) = at.geometry.dock(edge);
+                    self.dock(ui, split, DockPlan { edge, columns, rect, flow, open: at.open.clone(), natural, cards });
                 }
-                self.leaf(ui, split, node, rect);
-            }
-            let flow = Flow::new(split.rect, scene.rtl);
-            for (edge, rect) in split.dock_frames() {
-                let Some(path) = scene.layout.dock_path(edge) else { continue };
-                let Some(Node::Dock { columns, .. }) = scene.layout.root.as_ref().and_then(|root| node_at(root, &path)) else { continue };
-                leaves.push((path.clone(), rect));
-                if let Some(shell) = at.shell.as_ref().filter(|shell| shell.revealed()) {
-                    shell.reveal_rect(&ctx, if edge == DockEdge::Start { RevealEdge::Start } else { RevealEdge::End }, rect);
-                }
-                let (natural, cards) = at.geometry.dock(edge);
-                self.dock(ui, split, DockPlan { edge, columns, rect, flow, open: at.open.clone(), natural, cards });
-            }
-            register_bands(scene, &ctx, at.room, &leaves);
-        });
+                register_bands(scene, &ctx, at.room, &leaves);
+            });
         let splits = area
             .output
             .dividers
@@ -1835,7 +1836,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         P: 'p,
     {
         for panel in panels {
-            self.panels.content(panel)?.key(key);
+            self.panels.borrow().content(panel)?.key(key);
         }
         Some(())
     }

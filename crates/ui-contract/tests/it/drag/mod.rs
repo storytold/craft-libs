@@ -899,7 +899,7 @@ fn a_zone_targets_shown_mark_is_a_keyed_read_only_node_at_the_mark() {
     let mut show = |ui: &mut Ui| {
         Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
         let zone = craft_ui::contract::DropZone::new(ui.layer_id(), SLOT);
-        let _ = drag::zone_target(ui, egui::Id::new("named zone"), zone, &NamedMark);
+        let _ = drag::zone_target(ui, egui::Id::unique("named zone"), zone, &NamedMark);
     };
     let mut frames = Frames::new();
     let (from, open) = (CHIP.center(), Pos2::new(120.0, 200.0));

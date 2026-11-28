@@ -12,13 +12,13 @@ use std::sync::Arc;
 pub(crate) mod stories;
 
 use craft_behavior::{
-    Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
-    PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
+    Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey, PartRef,
+    PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Styled as _,
+    Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
+    Role, Styled as _,
 };
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
@@ -1244,7 +1244,7 @@ impl<'a> ClipLane<'a> {
                 if !result.hovered || result.press.phase.button_down() {
                     continue;
                 }
-                let Some(pos) = result.hover_pos else { continue };
+                let Some(pos) = cx.hover_pos(key.at(clip.id.0)) else { continue };
                 if let Grab::Edge { clip, edge, kind, .. } = geometry.grab(pos.x, result.press.mods) {
                     draw.faded(Opacity::DISABLED, |draw| geometry.brackets(draw, clip, edge, kind, look));
                     return;

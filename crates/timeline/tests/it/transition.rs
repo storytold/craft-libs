@@ -172,7 +172,8 @@ fn a_tight_pair_shows_its_first_body_alone_by_the_lanes_measured_height() {
         let limits = move |body: &usize| if *body == 1 { SizeLimits::at_least(vec2(0.0, ruler + lane)) } else { SizeLimits::default() };
         let rules = FrameRules::new(&limits);
         let area = egui::Rect::from_min_size(ui.max_rect().min, vec2(600.0, pass_height.get()));
-        let pair = SplitArea::pair("Effect controls", craft_behavior::Axis::X, (0usize, 1usize), 0.5, rules);
+        // The rules read only the lane's fixed least size: their revision is fixed.
+        let pair = SplitArea::pair("Effect controls", craft_behavior::Axis::X, (0usize, 1usize), 0.5, rules, 0);
         let pair = if pass_alone.get() { pair.first_alone_when_tight() } else { pair };
         let _ = pair.show_at(ui, area, |_, body| *pass_shown.borrow_mut() = (area, body.group_frames::<usize>()));
     });

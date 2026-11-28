@@ -14,7 +14,7 @@ const OUTLINE: [Point; 4] = [Point::new(200.0, 100.0), Point::new(300.0, 200.0),
 const HANDLE: PartKey = PartKey::new("offset handle");
 
 fn control_id() -> Id {
-    Id::new("offset trial")
+    Id::unique("offset trial")
 }
 
 struct Host {

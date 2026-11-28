@@ -1210,7 +1210,12 @@ impl TransformBox<'_> {
             self.paint_handle(draw, cx, part, self.handle_on_screen(space, end), false);
         }
         for (end, at) in line.free_ends() {
-            self.paint_handle_shape(draw, cx, self.handle_shape(self.handle_on_screen(space, at), self.side_of_handles(style)), Some(LINE_END.at(end.index())));
+            self.paint_handle_shape(
+                draw,
+                cx,
+                self.handle_shape(self.handle_on_screen(space, at), self.side_of_handles(style)),
+                Some(LINE_END.at(end.index())),
+            );
         }
         paint_widget(draw, view.to_screen(line.from.midpoint(line.to)), &style.widget, None);
     }
