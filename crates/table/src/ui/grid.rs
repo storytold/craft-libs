@@ -176,6 +176,7 @@ pub struct CellGrid<'a> {
     common: Common,
     #[container]
     props: ContainerProps,
+    #[collection(natural_height)]
     items: CollectionProps,
     /// Whether the row and column headings show.
     #[style_key]
