@@ -5,8 +5,10 @@
 
 use craft_behavior::{CanvasTransform, EditEvent, Selection, keyed};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
 use craft_ui::graph::{Node, NodeEvent, NodeFooter, NodeGraph, NodeId, NodeKind, NodeShape, PortDirection, PortLabels, PortRef, Wire, WireEvent};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::RefCell;
@@ -94,6 +96,8 @@ struct Setup {
     sizes: Vec<Vec2>,
     wires: Vec<Wire>,
     zoom: f32,
+    /// How far the zoom moves the nodes, in points.
+    pan: Vec2,
     labels: PortLabels,
     /// A wire pulled in a pass inserts this node at the pull and selects it, in that pass.
     on_pull: Option<Kind>,
@@ -102,7 +106,7 @@ struct Setup {
 impl Setup {
     fn cards(kinds: Vec<Kind>, places: Vec<Pos2>) -> Self {
         let sizes = vec![CARD; places.len()];
-        Setup { kinds, places, sizes, wires: Vec::new(), zoom: 1.0, labels: PortLabels::Hidden, on_pull: None }
+        Setup { kinds, places, sizes, wires: Vec::new(), zoom: 1.0, pan: Vec2::ZERO, labels: PortLabels::Hidden, on_pull: None }
     }
 }
 
@@ -112,7 +116,7 @@ fn rig(setup: Setup) -> Rig {
     let nodes = Rc::new(RefCell::new(Selection::default()));
     let wired = Rc::new(RefCell::new(Selection::default()));
     let (events_in, wires_in, nodes_in, wired_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, labels, on_pull } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, on_pull } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         let pulled = {
@@ -125,7 +129,7 @@ fn rig(setup: Setup) -> Rig {
                 .selection(Bind::bound(&mut *nodes))
                 .wire_selection(Bind::bound(&mut *wired))
                 .port_labels(labels)
-                .zoom(CanvasTransform::new(zoom, Vec2::ZERO));
+                .zoom(CanvasTransform::new(zoom, pan));
             let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]));
             events_in.borrow_mut().extend(out.collection.events);
             let pulled = out.wires.iter().find_map(|event| match event {
@@ -339,6 +343,49 @@ fn a_dot_moves_from_its_body_and_wires_from_just_outside_at_any_zoom() {
     }
 }
 
+/// q151 for a part that moves its item: a drag from the body of a Dot outside the selection picks the Dot and moves
+/// it, not the node selected before.
+#[trial]
+fn a_drag_from_an_unselected_dots_body_picks_it_and_moves_it() {
+    let dot = Kind { shape: NodeShape::Dot, ..Kind::new("Dot", ["Dot in", "Dot out"]) };
+    let mut setup = Setup::cards(vec![Kind::new("A", ["A in", "A out"]), dot], vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 60.0)]);
+    setup.sizes = vec![CARD, Vec2::splat(14.0)];
+    let mut rig = rig(setup);
+    rig.click(rig.at("A"), Modifiers::NONE);
+    assert_eq!(rig.nodes.borrow().items, [NodeId::new(0)], "the card is picked first");
+
+    let centre = rig.at("Dot");
+    rig.drag(centre, centre + Vec2::new(40.0, 0.0));
+    assert_eq!(rig.nodes.borrow().items, [NodeId::new(1)], "the drag from the Dot's body picks the Dot alone");
+    assert_eq!(rig.moves()[2], 1, "and moves it: {:?}", rig.events.borrow());
+}
+
+/// A node panned into view from above the graph's top left (a negative document y) takes presses like any other: a
+/// Shift-click adds it to the selection, and a drag of a Dot there picks and moves it.
+#[trial]
+fn nodes_panned_in_from_above_the_origin_take_clicks_and_drags() {
+    let dot = Kind { shape: NodeShape::Dot, ..Kind::new("Dot", ["Dot in", "Dot out"]) };
+    let places = vec![Pos2::new(40.0, -60.0), Pos2::new(240.0, -40.0), Pos2::new(40.0, 120.0)];
+    let mut setup =
+        Setup { pan: Vec2::new(0.0, 100.0), ..Setup::cards(vec![Kind::new("A", ["A in", "A out"]), dot, Kind::new("C", ["C in", "C out"])], places) };
+    setup.sizes = vec![CARD, Vec2::splat(14.0), CARD];
+    let mut rig = rig(setup);
+    let nodes = |rig: &Rig| {
+        let mut items = rig.nodes.borrow().items.clone();
+        items.sort_unstable_by_key(|id| id.0);
+        items
+    };
+
+    rig.click(rig.at("C"), Modifiers::NONE);
+    rig.click(rig.at("A") + Vec2::new(-30.0, -20.0), Modifiers::SHIFT);
+    assert_eq!(nodes(&rig), [NodeId::new(0), NodeId::new(2)], "Shift adds the node above the origin");
+
+    let centre = rig.at("Dot");
+    rig.drag(centre, centre + Vec2::new(40.0, 0.0));
+    assert_eq!(nodes(&rig), [NodeId::new(1)], "a drag of the Dot above the origin picks it");
+    assert_eq!(rig.moves()[2], 1, "and moves it: {:?}", rig.events.borrow());
+}
+
 /// A primary drag of a node moves it; Escape cancels the move once and the release then commits nothing; the release
 /// of another button during the move changes nothing, and the primary release commits it.
 #[trial]
@@ -454,6 +501,47 @@ fn a_press_on_a_wire_past_the_slop_reports_pulled_and_the_selection_follows_the_
     assert_eq!(rig.nodes.borrow().items, [NodeId::new(2)], "the inserted node is the selection");
     let [_, updates, commits, cancels] = rig.moves();
     assert!(updates > 0 && commits == 1 && cancels == 0, "the inserted node follows the pointer in one move: {:?}", rig.moves());
+}
+
+/// The scope of a node editor's canvas, whose search opens on Space and on Tab.
+const CANVAS_SCOPE: CommandScope = CommandScope::new("graphTrial.canvas");
+const ON_SPACE: &str = "graphTrial.space";
+const ON_TAB: &str = "graphTrial.tab";
+
+/// What Space and then Tab fire with the focus on a graph that is an instance of `CANVAS_SCOPE`, with Space left to
+/// the app and Tab kept when `leaves`; and whether the graph still has the focus after them.
+fn space_and_tab(leaves: bool) -> (Vec<String>, bool) {
+    let scope = CANVAS_SCOPE.scope().expect("the trial's scope name is valid");
+    let def =
+        |id: &'static str, chord: &str| CommandDef::new(id, id, scope.clone()).with_default(Binding::parse(chord).expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def(ON_SPACE, "Space"), def(ON_TAB, "Tab")], 1).expect("the trial's catalog is taken");
+    let kinds = vec![Kind::new("A", ["A in", "A out"])];
+    let rects = vec![Rect::from_min_size(Pos2::new(40.0, 40.0), CARD)];
+    let mut fixture = Fixture::new(move |ui| {
+        let shown: Vec<&dyn NodeKind> = kinds.iter().map(|kind| kind as &dyn NodeKind).collect();
+        let ids = [NodeId::new(0)];
+        let source = keyed(&ids, |id: &NodeId| *id);
+        let graph = NodeGraph::new(&rects, &shown, &[]).label("Graph").command_scope(CANVAS_SCOPE);
+        let graph = if leaves { graph.space(SpaceAction::None).keeps_tab(true) } else { graph };
+        let _ = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]));
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).commands(CommandInput::new().catalog(catalog)).settle();
+    let empty = fixture.by_label("Graph").expect("the graph shows").rect.left_bottom() + Vec2::new(20.0, -20.0);
+    fixture.click_at(empty).settle();
+    let graph = fixture.focused();
+    take_output(fixture.ctx());
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let fired = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    (fired, graph.is_some() && fixture.focused() == graph)
+}
+
+/// A graph whose Space is the app's (`SpaceAction::None`) and that keeps Tab leaves both keys to the commands of the
+/// scope around it, and keeps the focus; by default neither key reaches them.
+#[trial]
+fn a_graph_leaves_space_and_a_kept_tab_to_the_commands_around_it() {
+    assert_eq!(space_and_tab(false).0, Vec::<String>::new(), "by default Space is the graph's and Tab moves the focus");
+    assert_eq!(space_and_tab(true), (vec![ON_SPACE.to_owned(), ON_TAB.to_owned()], true), "both keys run the scope's commands");
 }
 
 /// A kind's tooltip shows on a rest over its node and a kind without one shows none; a kind's footer is its node's

@@ -416,7 +416,8 @@ fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: 
     let open = owner != KeyOwner::Blocked;
     let widget = open && matches!(keys.owner, OwnerClass::Widget | OwnerClass::Popup | OwnerClass::PassivePopup);
     let kept = match keys.keep {
-        focus::KeepKeys::Tab => press.key == Key::Tab,
+        // A plain Tab routing left untaken is a scoped command's (`press_route`).
+        focus::KeepKeys::Tab => press.key == Key::Tab && (taken || !press.mods.is_none()),
         focus::KeepKeys::InlineArrows => matches!(press.key, Key::Left | Key::Right),
         focus::KeepKeys::BlockArrows => matches!(press.key, Key::Left | Key::Right | Key::Up | Key::Down),
         _ => false,
@@ -753,7 +754,15 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         None if press.key == Key::Enter && stop.keys.activate.enter() && (plain || !commands::binds_scoped(ctx, &chord)) => PressRoute::Activate,
         None if press.key == Key::Enter && !press.mods.cmd && !press.mods.ctrl => PressRoute::Intent(Intent::Submit),
         None if press.key == Key::Space && plain && stop.keys.activate.space() => PressRoute::Activate,
-        None if press.key == Key::Tab && plain && stop.keys.keep == focus::KeepKeys::Tab => PressRoute::Intent(Intent::Tab),
+        // A control that keeps Tab from the focus order (a node graph) leaves it to a scoped command around it that binds
+        // it; a text stop's Tab is its typing.
+        None if press.key == Key::Tab && plain && stop.keys.keep == focus::KeepKeys::Tab => {
+            if stop.keys.owner != OwnerClass::Text && commands::binds_scoped(ctx, &chord) {
+                PressRoute::Free
+            } else {
+                PressRoute::Intent(Intent::Tab)
+            }
+        }
         // A document canvas's editor reads Shift+Tab itself (a word processor's outdent, the previous slot of an
         // equation). No other stop that keeps Tab gets it as an intent.
         None if press.key == Key::Tab && press.mods == Mods::SHIFT && stop.keys.keep == focus::KeepKeys::Tab && stop.keys.is_document_editor() => {

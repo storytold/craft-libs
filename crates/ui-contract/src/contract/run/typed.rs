@@ -286,7 +286,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn keys(&self) -> focus::KeyUse {
-        self.comp.keys()
+        self.hooks.keys(self.comp, self.comp.keys())
     }
 
     fn sense(&self) -> Sense {

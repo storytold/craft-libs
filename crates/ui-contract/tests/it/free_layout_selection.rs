@@ -295,7 +295,9 @@ fn a_drop_in_a_free_layout_reports_its_spot_and_the_empty_space_its_screen_point
     frames.idle(3, &mut show);
     // The board's own space starts at its first item; the transform scales about it and moves by `offset`.
     let origin = board_at.rect(0).min;
+    // `screen` takes a point of the board's untransformed layer; `own` gives it in the items' own space.
     let screen = |own: Pos2| origin + (own - origin) * scale + offset;
+    let own = |layer: Pos2| layer - origin.to_vec2();
     let drop_at = |frames: &mut Frames, from: Pos2, own: Pos2, show: &mut dyn FnMut(&mut Ui)| {
         let to = screen(own);
         frames.frame(vec![moved(from)], &mut *show);
@@ -321,7 +323,7 @@ fn a_drop_in_a_free_layout_reports_its_spot_and_the_empty_space_its_screen_point
     drop_at(&mut frames, photos.rect(0).center(), on_item, &mut show);
     let got = drops(&events);
     assert!(
-        matches!(got.as_slice(), [DropAt::Spot { over: Some(1), at, .. }] if (*at - on_item).length() < SAME),
+        matches!(got.as_slice(), [DropAt::Spot { over: Some(1), at, .. }] if (*at - own(on_item)).length() < SAME),
         "the drop over an item is at its point in the items' own space, over the item: {got:?}"
     );
     assert!((screen(on_item) - on_item).length() > 10.0, "the transform moves the point, so a forgotten mapping shows");
@@ -330,7 +332,7 @@ fn a_drop_in_a_free_layout_reports_its_spot_and_the_empty_space_its_screen_point
     drop_at(&mut frames, photos.rect(1).center(), empty, &mut show);
     let got = drops(&events);
     assert!(
-        matches!(got.as_slice(), [DropAt::Spot { over: None, at, .. }] if (*at - empty).length() < SAME),
+        matches!(got.as_slice(), [DropAt::Spot { over: None, at, .. }] if (*at - own(empty)).length() < SAME),
         "the drop on the empty space is at its point, over no item: {got:?}"
     );
 
