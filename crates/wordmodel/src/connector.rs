@@ -201,6 +201,8 @@ pub struct ShapeExtra {
     pub end_style: ArrowStyle,
     /// A rounded rectangle's corner radius (`roundRect`'s `adj`, ECMA-376 §20.1.10.56): in
     /// 100000ths of the shorter side, at most [`MAX_CORNER`]; `None` draws [`DEFAULT_CORNER`].
+    /// A [`ShapeKind::Frame`]'s border width (`frame`'s `adj1`), in the same units; `None`
+    /// draws [`DEFAULT_FRAME`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner: Option<u32>,
     /// The outline dash pattern; absent in older saved documents means solid.
@@ -272,6 +274,16 @@ pub const MAX_CORNER: u32 = 50_000;
 
 /// A rounded rectangle's corner radius without its own: 16% of the shorter side.
 pub const DEFAULT_CORNER: f32 = 0.16;
+
+/// A frame's border width without its own: `frame`'s default `adj1`, 12.5% of the shorter side.
+pub const DEFAULT_FRAME: f32 = 0.125;
+
+/// The border width, in points, of a `w` × `h` [`ShapeKind::Frame`] with `corner` (see
+/// [`ShapeExtra::corner`]): at most half the shorter side, which leaves no hole.
+pub fn frame_width(corner: Option<u32>, w: f32, h: f32) -> f32 {
+    let side = crate::geom::finite(w).min(crate::geom::finite(h)).max(0.0);
+    side * corner.map_or(DEFAULT_FRAME, |c| c.min(MAX_CORNER) as f32 / 100_000.0)
+}
 
 /// The corner radius, in points, of a `w` × `h` rounded rectangle with `corner` (see
 /// [`ShapeExtra::corner`]).
@@ -548,8 +560,8 @@ mod tests {
         let (sin, cos) = rot.to_radians().sin_cos();
         let expected = (30.0 + dx * cos - dy * sin, 40.0 + dx * sin + dy * cos);
         let kids = vec![
-            GroupChild { x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
-            GroupChild { x: 10.0, y: 30.0, obj },
+            GroupChild { link: None, x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
+            GroupChild { link: None, x: 10.0, y: 30.0, obj },
         ];
         let mut group = group(kids);
         assert!(reroute_group(&mut group));
@@ -589,8 +601,8 @@ mod tests {
         let InlineObject::Shape { float, .. } = &mut obj else { panic!() };
         float.rot = 90.0;
         let kids = vec![
-            GroupChild { x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
-            GroupChild { x: 10.0, y: 30.0, obj },
+            GroupChild { link: None, x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
+            GroupChild { link: None, x: 10.0, y: 30.0, obj },
         ];
         let mut group = group(kids);
         assert!(reroute_group(&mut group));
@@ -611,8 +623,8 @@ mod tests {
         let InlineObject::Shape { float, .. } = &mut obj else { panic!() };
         float.rot = 90.0;
         let mut group = group(vec![
-            GroupChild { x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
-            GroupChild { x: 10.0, y: 30.0, obj },
+            GroupChild { link: None, x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
+            GroupChild { link: None, x: 10.0, y: 30.0, obj },
         ]);
         let InlineObject::Group { w, h, .. } = &mut group else { panic!() };
         (*w, *h) = (400.0, 150.0);
@@ -636,8 +648,8 @@ mod tests {
             let InlineObject::Shape { float, .. } = &mut obj else { panic!() };
             float.flip_h = free_start;
             let mut group = group(vec![
-                GroupChild { x: 0.0, y: 0.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
-                GroupChild { x: 3000.0, y: 10.0, obj },
+                GroupChild { link: None, x: 0.0, y: 0.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
+                GroupChild { link: None, x: 3000.0, y: 10.0, obj },
             ]);
             let InlineObject::Group { w, .. } = &mut group else { panic!() };
             *w = 400.0;
@@ -681,8 +693,13 @@ mod tests {
             let InlineObject::Shape { float, .. } = &mut obj else { panic!() };
             float.rot = 90.0;
             let mut group = group(vec![
-                GroupChild { x: 100.0, y: 200.0, obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }) },
-                GroupChild { x: 10.0, y: 30.0, obj },
+                GroupChild {
+                    link: None,
+                    x: 100.0,
+                    y: 200.0,
+                    obj: shape(ShapeKind::Rectangle, 40.0, 20.0, ShapeExtra { id: 7, ..Default::default() }),
+                },
+                GroupChild { link: None, x: 10.0, y: 30.0, obj },
             ]);
             let InlineObject::Group { w, h, ch_w, ch_h, .. } = &mut group else { panic!() };
             (*w, *h, *ch_w, *ch_h) = (dims[0], dims[1], dims[2], dims[3]);
@@ -705,9 +722,9 @@ mod tests {
         let b = ShapeExtra { id: 9, ..Default::default() };
         let link = ShapeExtra { start: Some(ConnEnd { id: 7, site: 3 }), end: Some(ConnEnd { id: 9, site: 2 }), ..Default::default() };
         let mut kids = vec![
-            GroupChild { x: 0.0, y: 0.0, obj: shape(ShapeKind::Rectangle, 20.0, 10.0, a) },
-            GroupChild { x: 100.0, y: 50.0, obj: shape(ShapeKind::Ellipse, 20.0, 10.0, b) },
-            GroupChild { x: 0.0, y: 0.0, obj: shape(ShapeKind::ElbowConnector, 1.0, 1.0, link) },
+            GroupChild { link: None, x: 0.0, y: 0.0, obj: shape(ShapeKind::Rectangle, 20.0, 10.0, a) },
+            GroupChild { link: None, x: 100.0, y: 50.0, obj: shape(ShapeKind::Ellipse, 20.0, 10.0, b) },
+            GroupChild { link: None, x: 0.0, y: 0.0, obj: shape(ShapeKind::ElbowConnector, 1.0, 1.0, link) },
         ];
         // Fully resolved endpoints must still come from their sites, regardless of the
         // connector's old rotation and flips.

@@ -310,6 +310,27 @@ fn json_round_trip() {
 }
 
 #[test]
+fn settings_compat_mode_serde_round_trip() {
+    let mut s = Settings::default();
+    assert_eq!(s.compat_mode, Some(COMPAT_MODE_CURRENT));
+    s.compat_mode = None;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("compatMode"), "expected compatMode omitted: {json}");
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.compat_mode, None);
+    assert_eq!(back.effective_compat_mode(), LEGACY_COMPAT_MODE);
+
+    let from_empty: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(from_empty.compat_mode, None);
+
+    s.compat_mode = Some(14);
+    let json14 = serde_json::to_string(&s).unwrap();
+    assert!(json14.contains(r#""compatMode":14"#), "{json14}");
+    let back14: Settings = serde_json::from_str(&json14).unwrap();
+    assert_eq!(back14.compat_mode, Some(14));
+}
+
+#[test]
 fn ensure_nonempty_repairs() {
     let mut d = Document::new();
     d.body.clear();
@@ -642,6 +663,57 @@ fn para_of_objects(objs: Vec<InlineObject>) -> Paragraph {
     p.runs = vec![Run { len: p.text.len(), props: CharProps::default() }];
     p.objects = objs;
     p
+}
+
+/// push_text and push_object build the same paragraph as inserting at the end.
+#[test]
+fn pushing_matches_inserting_at_the_end() {
+    let bold = CharProps { bold: Some(true), ..Default::default() };
+    let plain = CharProps::default();
+    let (mut pushed, mut inserted) = (Paragraph::new(), Paragraph::new());
+    let steps: [(&str, &CharProps, bool); 7] = [
+        ("Hello ", &plain, false),
+        ("world", &bold, false),
+        ("", &bold, true),
+        (", again", &bold, false),
+        ("", &bold, false),
+        ("x\u{FFFC}y", &plain, false),
+        ("", &plain, true),
+    ];
+    for (i, (text, props, object)) in steps.into_iter().enumerate() {
+        if object {
+            let obj = InlineObject::BookmarkStart { name: format!("b{i}") };
+            pushed.push_object(obj.clone(), props);
+            inserted.insert_object(inserted.len(), obj, props).unwrap();
+        } else {
+            let n = pushed.push_text(text, props);
+            assert_eq!(n, inserted.insert_text(inserted.len(), text, props).unwrap());
+        }
+        assert_eq!(pushed, inserted, "after step {i}");
+    }
+    assert_eq!(pushed.text, "Hello world\u{FFFC}, againxy\u{FFFC}");
+    assert_eq!(pushed.runs.len(), 3, "equal neighbours merge: {:?}", pushed.runs);
+    assert_eq!(pushed.objects.len(), 2);
+}
+
+#[test]
+fn pushing_a_long_paragraph_is_linear() {
+    // Appending through insert_text/insert_object walked every run (and counted every object) on
+    // each call: 64k alternating runs took minutes. Pushing takes milliseconds.
+    let n = 64_000;
+    let bold = CharProps { bold: Some(true), ..Default::default() };
+    let plain = CharProps::default();
+    let t = std::time::Instant::now();
+    let mut p = Paragraph::new();
+    for i in 0..n {
+        p.push_text("word ", if i % 2 == 0 { &bold } else { &plain });
+        if i % 8 == 0 {
+            p.push_object(InlineObject::BookmarkStart { name: format!("b{i}") }, &plain);
+        }
+    }
+    assert_eq!(p.runs.iter().map(|r| r.len).sum::<usize>(), p.text.len());
+    assert_eq!(p.objects.len(), n / 8);
+    assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
 }
 
 #[test]
