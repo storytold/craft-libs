@@ -2786,13 +2786,14 @@ fn full_screen_shows_no_scroll_bars() {
 /// With the app's momentary tools reporting taps of the Hand's key (`Momentary::taps`), a tap of Space moves a
 /// continuous view about a screen on, as Page Down does, and Shift+Space as far back. Space held over a drag pans with
 /// the Hand and its release moves no screen; nor does the release of a hold that began with the key's repeats, whose
-/// press went to something else.
+/// press went to something else, one held over a middle-button pan, or a tap while the host is disabled.
 #[trial]
 fn a_tap_of_space_moves_a_screen_and_shift_space_a_screen_back() {
     let state = Rc::new(RefCell::new(state_with(|s| s.continuous = true)));
     let momentary = Rc::new(RefCell::new(Momentary::new(NavigationOptions::default()).taps(true)));
     let screen = Rc::new(Cell::new(0.0_f32));
-    let (kept, held, seen) = (Rc::clone(&state), Rc::clone(&momentary), Rc::clone(&screen));
+    let enabled = Rc::new(Cell::new(true));
+    let (kept, held, seen, on_host) = (Rc::clone(&state), Rc::clone(&momentary), Rc::clone(&screen), Rc::clone(&enabled));
     let source = DemoPages::new(8);
     let mut hand = HandTool::new(NavigationOptions::default());
     // The app's tool host runs in the page body, and the view it moves (the Hand's pan) goes back to the page view.
@@ -2802,7 +2803,9 @@ fn a_tap_of_space_moves_a_screen_and_shift_space_a_screen_back() {
             ui,
             &mut (),
             |ui, body, _| {
-                body.pass.map(|pass| ToolHost::new().momentary(&mut held.borrow_mut()).run(ui, pass, &mut hand)).and_then(|reply| reply.view)
+                body.pass
+                    .map(|pass| ToolHost::new().enabled(on_host.get()).momentary(&mut held.borrow_mut()).run(ui, pass, &mut hand))
+                    .and_then(|reply| reply.view)
             },
             |_, _, _| (),
         );
@@ -2848,4 +2851,28 @@ fn a_tap_of_space_moves_a_screen_and_shift_space_a_screen_back() {
     fixture.settle();
     let panned = offset(&state);
     assert!(panned > back && panned - back < screen * 0.5, "the drag pans and its release moves no screen: {back} -> {panned}");
+
+    // Space held over a middle-button pan, which the canvas runs and no tool sees: the release moves no screen.
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]);
+    fixture.frame(vec![pointer::moved(at), pointer::middle(at, true)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at - vec2(0.0, 10.0 * step as f32))]);
+    }
+    fixture.frame(vec![pointer::middle(at - vec2(0.0, 40.0), false)]);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]);
+    fixture.settle();
+    let middled = offset(&state);
+    assert!((middled - panned).abs() < screen * 0.5, "a middle pan's release moves no screen: {panned} -> {middled}");
+
+    // A disabled host delivers nothing, a tap neither.
+    enabled.set(false);
+    fixture.settle();
+    let disabled = offset(&state);
+    tap(&mut fixture, Modifiers::NONE);
+    assert!((offset(&state) - disabled).abs() < screen * 0.5, "a disabled host reports no tap: {disabled} -> {}", offset(&state));
+    enabled.set(true);
+    fixture.settle();
+    let again = offset(&state);
+    tap(&mut fixture, Modifiers::NONE);
+    assert!(offset(&state) - again > screen * 0.5, "the host enabled again reports a tap: {again} -> {}", offset(&state));
 }

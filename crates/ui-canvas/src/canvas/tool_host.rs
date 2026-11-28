@@ -656,7 +656,8 @@ impl<'m> ToolHost<'m> {
         }
         let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, .. } = run;
         keep_gesture_box(&mut state, &mut requests, answered);
-        response.hand_tap = momentary.as_deref_mut().and_then(|momentary| hand_tap::settle(&ctx, pass, momentary, response.gesture.is_some()));
+        response.hand_tap =
+            momentary.as_deref_mut().and_then(|momentary| hand_tap::settle(&ctx, pass, &input, momentary, response.gesture.is_some() || disabled));
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
             let step = frame_step(input.time - state.time.unwrap_or(input.time));
@@ -1550,13 +1551,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
 /// The tap of the Hand's key a canvas's host reported this pass ([`ToolHostResponse::hand_tap`]), kept under the canvas's
 /// id until its body takes it ([`CanvasSpace::take_hand_tap`]).
 pub(crate) mod hand_tap {
-    use super::{HandTap, Momentary, ToolPass, with_session};
+    use super::{HandTap, Momentary, PointerFrame, ToolPass, with_session};
 
     /// The tap of the Hand's key that ended in this pass of `pass`'s canvas, kept for the canvas's body. A press on
-    /// the canvas or a gesture (`gesture`) while the key is down makes the hold a pan, and a release that a lost window
-    /// focus sends is not the user's: neither is a tap.
-    pub(super) fn settle(ctx: &egui::Context, pass: &ToolPass, momentary: &mut Momentary, gesture: bool) -> Option<HandTap> {
-        if pass.press.phase.is_press() || gesture || !ctx.input(|i| i.focused) {
+    /// the canvas or a gesture (`gesture`, also a disabled host, which delivers nothing) while the key is down makes
+    /// the hold a pan, and a release that a lost window focus sends is not the user's: neither is a tap. Nor is a
+    /// hold that any pointer button joins (`input`), pressed or held: the canvas's background press leaves out a
+    /// middle-button pan and a press a canvas control claims.
+    pub(super) fn settle(ctx: &egui::Context, pass: &ToolPass, input: &PointerFrame, momentary: &mut Momentary, gesture: bool) -> Option<HandTap> {
+        let pointer = input.press.is_some() || !input.buttons.is_empty();
+        if pass.press.phase.is_press() || pointer || gesture || !ctx.input(|i| i.focused) {
             momentary.cancel_tap();
         }
         let tap = momentary.take_tap()?;

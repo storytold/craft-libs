@@ -107,6 +107,9 @@ enum Tap {
     Pressed,
     /// The key is down and still a tap.
     Armed(HandTap),
+    /// The key of an armed tap came up this pass; the pass's modifiers decide whether it was a tap (Cmd that comes
+    /// down in the release's own pass makes it none).
+    Ending(HandTap),
     /// The key went down and came up within one pass; the pass's modifiers decide whether it was a tap.
     Released,
 }
@@ -166,10 +169,14 @@ impl Momentary {
     /// Whether a tap of the Hand's key is a [`HandTap`], which a document view moves a screen for. Off by default: an
     /// editor that only pans with the held key leaves it off. Only a press of the key starts a tap: a hold that begins
     /// with the key's repeats (its press went to something else) is none, nor is one that a pointer press, a drag, the
-    /// host's navigation or Cmd, Ctrl or Alt joins, nor Shift when it turns the Hand into Rotate View.
+    /// host's navigation or Cmd, Ctrl or Alt joins, nor Shift when it turns the Hand into Rotate View. Turning taps off
+    /// ends the tap in progress and drops one not yet taken.
     #[must_use]
     pub fn taps(mut self, taps: bool) -> Self {
         self.taps = taps;
+        if !taps {
+            self.cancel_tap();
+        }
         self
     }
 
@@ -227,11 +234,9 @@ impl Momentary {
             FirePhase::Repeat => self.held = Some(command),
             FirePhase::Release => {
                 self.held = None;
+                // The pass settles the release ([`settle_tap`](Self::settle_tap)): its modifiers can still end the tap.
                 self.tap = match self.tap {
-                    Tap::Armed(tap) if hand => {
-                        self.tapped = Some(tap);
-                        Tap::Idle
-                    }
+                    Tap::Armed(tap) if hand => Tap::Ending(tap),
                     Tap::Pressed if hand => Tap::Released,
                     _ => Tap::Idle,
                 };
@@ -283,6 +288,10 @@ impl Momentary {
         self.tap = match self.tap {
             Tap::Pressed if still => Tap::Armed(tap),
             Tap::Armed(armed) if still => Tap::Armed(armed),
+            Tap::Ending(armed) if still => {
+                self.tapped = Some(armed);
+                Tap::Idle
+            }
             Tap::Released if still => {
                 self.tapped = Some(tap);
                 Tap::Idle

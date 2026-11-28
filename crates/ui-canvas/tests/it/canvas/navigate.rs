@@ -161,6 +161,15 @@ fn a_tap_of_the_hands_key_is_reported_only_when_nothing_joins_it() {
     assert_eq!(tap(&mut taps(), &held), Some(HandTap::Forward), "repeats after the press keep the tap");
     let cmd = [(Some(FirePhase::Press), none, false), (None, Mods::CMD, false), (Some(FirePhase::Release), none, false)];
     assert_eq!(tap(&mut taps(), &cmd), None, "Cmd joined: a zoom");
+    let cmd_at_release = [(Some(FirePhase::Press), none, false), (None, none, false), (Some(FirePhase::Release), Mods::CMD, false)];
+    assert_eq!(tap(&mut taps(), &cmd_at_release), None, "Cmd that comes down in the release's pass");
+    let mut off = taps();
+    off.fired(MomentaryCommands::Hand, FirePhase::Press);
+    off.tool(none, false);
+    let mut off = off.taps(false);
+    off.fired(MomentaryCommands::Hand, FirePhase::Release);
+    off.tool(none, false);
+    assert_eq!(off.take_tap(), None, "taps turned off while the key is down");
     let drag = [(Some(FirePhase::Press), none, false), (None, none, true), (Some(FirePhase::Release), none, false)];
     assert_eq!(tap(&mut taps(), &drag), None, "a drag joined: a pan");
     let mut rotating = Momentary::new(NavigationOptions::default()).shift(MomentaryShift::RotateView).taps(true);
