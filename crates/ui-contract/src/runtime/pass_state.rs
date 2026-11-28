@@ -420,7 +420,8 @@ fn park(held: Held) {
 pub(crate) mod binding_tests {
     use super::{Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, release, running, with_component_tree, with_state};
     use crate::runtime::egui::memory::Service;
-    use crate::runtime::frame::{PassFacts, PerViewport, Stored};
+    use crate::runtime::frame::PassFacts;
+    use crate::runtime::windows::WindowHost;
     use crate::testing::trial;
     use egui::{Context, ViewportId};
 
@@ -455,20 +456,17 @@ pub(crate) mod binding_tests {
         assert!(running(&outer).is_none());
     }
 
-    /// The first use of a per-viewport record from a thread that runs no pass of the context (the control server's
-    /// wake, as an app starts) leaves the context's state with the pass that holds it.
+    /// A timed wake from a thread that runs no pass of the context (the control server's `WindowHost::repaint_in`, as
+    /// an app starts) leaves the context's state with the pass that holds it: the runtime's records live in the pass
+    /// state, so only the pass's thread may touch them.
     #[trial]
     fn a_record_first_used_off_the_pass_thread_leaves_the_state_with_the_pass() {
-        #[derive(Default)]
-        struct FirstUsedOffThread;
-        impl Stored for FirstUsedOffThread {}
-
         let ctx = Context::default();
         hold(&ctx);
         let held = address(&ctx);
         let other = ctx.clone();
-        let used = std::thread::spawn(move || PerViewport::<FirstUsedOffThread>::with(&other, ViewportId::ROOT, |_| ())).join();
-        assert!(used.is_ok(), "the other thread used its record");
+        let woke = std::thread::spawn(move || WindowHost::of(&other).repaint_in(ViewportId::ROOT, 0.5)).join();
+        assert!(woke.is_ok(), "the other thread's wake returns");
         assert!(Service::<Parked>::run(&ctx, |parked| parked.0.is_none()), "nothing went back to the context meanwhile");
         assert_eq!(address(&ctx), held, "the pass's thread still holds its state");
         release(&ctx);
