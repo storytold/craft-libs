@@ -135,8 +135,8 @@ fn ruler_at_minute_zoom(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 /// A monitor's ruler over the whole sequence (or `zoom` points a second from `start`) with `marks`, the marker strip
 /// above it when `with_markers`; an In/Out drag that ends with a range moves the marks it reports (the ruler draws the
-/// band as dragged until then, and Esc leaves them where they were).
-fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tick>, Option<Tick>), with_markers: bool) -> StoryOutput {
+/// band as dragged until then, and Esc leaves them where they were). `fixed` marks are drawn but not dragged.
+fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tick>, Option<Tick>), with_markers: bool, fixed: bool) -> StoryOutput {
     let ((view, marks), playhead) = data.value("monitor", ((view, marks), secs(20.0)));
     let markers = markers();
     in_view(ui, view, |ui| {
@@ -145,7 +145,7 @@ fn monitor(ui: &mut Ui, data: &mut StoryData, view: TimeView, marks: (Option<Tic
                 if with_markers {
                     MarkerStrip::new("Markers", &markers).show(ui);
                 }
-                let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(RulerLook::Monitor).in_out(*marks).show(ui);
+                let shown = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).look(RulerLook::Monitor).in_out(*marks).in_out_fixed(fixed).show(ui);
                 if let Some(DragEvent::Commit(InOutDrag { grab, range, .. })) = shown.in_out.as_ref() {
                     let out = range.end() - RATE.frame_duration();
                     match grab {
@@ -167,23 +167,29 @@ fn whole_sequence() -> TimeView {
 
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, no marks")]
 fn monitor_without_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    monitor(ui, data, whole_sequence(), (None, None), false)
+    monitor(ui, data, whole_sequence(), (None, None), false, false)
 }
 
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, In only")]
 fn monitor_with_in_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), None), false)
+    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), None), false, false)
+}
+
+/// A subclip's range: drawn, but a press on it scrubs.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, fixed In and Out")]
+fn monitor_with_fixed_in_out(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), Some(secs(40.0))), false, true)
 }
 
 /// The In/Out band fills the middle of this ruler, so the playhead is driven by its head.
 #[story(TimelineRuler<'static>, covers = [], drive = Drive::Drag(Grip::new(super::HEAD)), group = "Ruler", title = "Monitor, In and Out with markers")]
 fn monitor_with_in_out_and_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), Some(secs(40.0))), true)
+    monitor(ui, data, whole_sequence(), (Some(secs(12.0)), Some(secs(40.0))), true, false)
 }
 
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, zoomed")]
 fn monitor_zoomed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    monitor(ui, data, TimeView::new(secs(10.0), FRAME_ZOOM), (Some(secs(11.0)), Some(secs(12.0))), false)
+    monitor(ui, data, TimeView::new(secs(10.0), FRAME_ZOOM), (Some(secs(11.0)), Some(secs(12.0))), false, false)
 }
 
 #[story(TimelineRuler<'static>, covers = [Mixed])]
