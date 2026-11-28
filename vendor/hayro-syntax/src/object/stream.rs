@@ -280,7 +280,16 @@ impl<'a> Stream<'a> {
             }
             // PdfCraft patch: see `filter::decode_limit`.
             let limits = self.dict.ctx().decode_limits();
-            let limit = crate::filter::decode_limit(image_params, i + 1 == count, limits).min(max);
+            // JPEG XL gives 8-bit samples whatever `/BitsPerComponent` says, so the allowance is worked out
+            // from 8 bits (still under the document's image cap).
+            let widened;
+            let limit_params = if matches!(filter, Filter::JxlDecode) && image_params.bpc.is_some_and(|b| b < 8) {
+                widened = ImageDecodeParams { bpc: Some(8), ..image_params.clone() };
+                &widened
+            } else {
+                image_params
+            };
+            let limit = crate::filter::decode_limit(limit_params, i + 1 == count, limits).min(max);
             // PdfCraft patch: the last filter of an image produces its rows.
             let rows = (i + 1 == count && image_params.height > 0)
                 .then(|| usize::try_from(image_params.height).ok())

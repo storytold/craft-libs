@@ -188,7 +188,13 @@
       "path": "src/filter/jxl.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "032641b82a645360f0f8b4814eda05073537038654e2325b9e6475028b2ac7a8"
+      "sha256": "d3d5597d584e63497d8b0667427b2f3b755f6d76881ef36252d615125158602c"
+    },
+    {
+      "path": "src/filter/jxl_grey.jxl",
+      "source_sha256": null,
+      "source_git_blob": null,
+      "sha256": "ecc1f792c22131d91420c40ce4daa39e2964aea0f5d9babeb6ce58aa46d90180"
     },
     {
       "path": "src/filter/jxl_lossless.jxl",
@@ -308,7 +314,7 @@
       "path": "src/object/stream.rs",
       "source_sha256": "f5229eb2f52c9918830027c93112e042a9e97d34b5fec72f97dcc7de8c5410ac",
       "source_git_blob": "a80f0730cba317ed3771cee61d6a7ab18de296d7",
-      "sha256": "c30871333f31c9e8fa2a0233e2c5c6b05e76f0752f183dffc7128b7d2a1c558f"
+      "sha256": "ceee5e9ca6a09c03c91416e0271df361935f000a732e021a143db24c8873f44b"
     },
     {
       "path": "src/object/string.rs",

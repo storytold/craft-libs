@@ -73,7 +73,15 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
         return None;
     }
     let mut buf = vec![0u8; bytes];
-    if associated && has_alpha {
+    let indexed = image_params.is_indexed;
+    // jxl-oxide scales every sample to the full range of its type (a 4-bit sample 1 reads as 17 in
+    // 8 bits), which would turn a palette index into another one. An indexed image therefore reads
+    // the samples as floats and gives each colour sample back as the integer it was written as.
+    let depth = image.image_header().metadata.bit_depth.bits_per_sample();
+    if indexed && depth > 8 {
+        return None;
+    }
+    if (associated && has_alpha) || indexed {
         // Premultiplied colour is divided by alpha while it is still a float, then quantised: the
         // interpreter composites straight colour with the alpha it is given, so leaving it
         // premultiplied would attenuate it twice.
@@ -82,9 +90,12 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
             return None;
         }
         for (px, out) in floats.chunks_exact_mut(channels).zip(buf.chunks_exact_mut(channels)) {
-            unpremultiply(px);
-            for (v, o) in px.iter().zip(out.iter_mut()) {
-                *o = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            if associated && has_alpha {
+                unpremultiply(px);
+            }
+            for (i, (v, o)) in px.iter().zip(out.iter_mut()).enumerate() {
+                let is_alpha = has_alpha && i + 1 == channels;
+                *o = if indexed && !is_alpha { sample_to_index(*v, depth) } else { quantise(*v) };
             }
         }
     } else if stream.write_to_buffer::<u8>(&mut buf) != buf.len() {
@@ -107,6 +118,17 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
         data: Cow::Owned(data),
         image_data: Some(ImageData { alpha, color_space: Some(color_space), bits_per_component: 8, width, height }),
     })
+}
+
+/// A float sample in 0..=1 as 8 bits.
+fn quantise(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// The integer a `depth`-bit sample (at most 8) was written as, from the float jxl-oxide scales it to.
+fn sample_to_index(v: f32, depth: u32) -> u8 {
+    let max = ((1u32 << depth) - 1) as f32;
+    (v.clamp(0.0, 1.0) * max + 0.5) as u8
 }
 
 /// Turns one premultiplied pixel (colour samples, then alpha last) into straight colour. A zero
@@ -174,6 +196,12 @@ mod tests {
     const LOSSLESS: &[u8] = include_bytes!("jxl_lossless.jxl");
     const W: usize = 256;
     const H: usize = 128;
+    /// A 64 x 32 grey ramp written losslessly by libjxl through Pillow; sample (x, y) is (4x + 7y) mod 256.
+    const GREY: &[u8] = include_bytes!("jxl_grey.jxl");
+
+    fn grey_expected() -> Vec<u8> {
+        (0..32usize).flat_map(|y| (0..64usize).map(move |x| ((4 * x + 7 * y) % 256) as u8)).collect()
+    }
 
     fn pixel(x: usize, y: usize) -> [u8; 3] {
         let (mut r, mut g, mut b) = (x as u8, (y * 2) as u8, (255 - x) as u8);
@@ -234,6 +262,68 @@ mod tests {
         let mut opaque = [0.2, 0.4, 0.6, 1.0];
         unpremultiply(&mut opaque);
         assert_eq!(opaque, [0.2, 0.4, 0.6, 1.0]);
+    }
+
+    #[test]
+    fn a_scaled_sample_gives_back_the_integer_it_was_written_as() {
+        for depth in 1..=8u32 {
+            let max = (1u32 << depth) - 1;
+            for index in 0..=max {
+                assert_eq!(u32::from(sample_to_index(index as f32 / max as f32, depth)), index, "{depth}-bit index {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_indexed_grey_image_keeps_its_samples_as_indices_and_declares_8_bits() {
+        let indexed = ImageDecodeParams { is_indexed: true, ..params(64, 32) };
+        let result = decode(GREY, &indexed, usize::MAX, 1 << 28).unwrap();
+        assert_eq!(result.data.as_ref(), grey_expected().as_slice());
+        assert_eq!(result.image_data.unwrap().bits_per_component, 8);
+        // A refused combination: a bit depth over 8 cannot be an index into a palette.
+    }
+
+    #[test]
+    fn a_grey_image_decodes_through_the_stream_caller_whatever_bits_per_component_the_dictionary_says() {
+        use crate::DecodeLimits;
+        use crate::Pdf;
+        use crate::object::{ObjectIdentifier, Stream};
+        use alloc::collections::BTreeMap;
+        use alloc::format;
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = BTreeMap::new();
+        let mut add = |out: &mut Vec<u8>, n: u32, body: &[u8]| {
+            offsets.insert(n, out.len());
+            out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        };
+        add(&mut out, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+        add(&mut out, 2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        add(&mut out, 3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
+        let mut image = format!("<< /Length {} /Filter /JXLDecode >>\nstream\n", GREY.len()).into_bytes();
+        image.extend_from_slice(GREY);
+        image.extend_from_slice(b"\nendstream");
+        add(&mut out, 4, &image);
+        let start = out.len();
+        out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for n in 1..5 {
+            out.extend_from_slice(format!("{:010} 00000 n \n", offsets[&n]).as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{start}\n%%EOF\n").as_bytes());
+        let decoded = |bpc: u8, limits: DecodeLimits| {
+            let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+            let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(4, 0)).unwrap();
+            let params = ImageDecodeParams { width: 64, height: 32, bpc: Some(bpc), num_components: Some(1), ..ImageDecodeParams::default() };
+            stream.decoded_image(&params).map(|r| r.data.len()).ok()
+        };
+        // 64 x 32 grey is 2048 bytes in 8 bits, which a 1-bit dictionary's own allowance (2 x 256) is short of.
+        for bpc in [1u8, 2, 4, 8] {
+            assert_eq!(decoded(bpc, DecodeLimits::default()), Some(2048), "/BitsPerComponent {bpc}");
+        }
+        // The document's cap still holds.
+        assert_eq!(decoded(1, DecodeLimits::default().with_max_decoded_image(2047)), None);
+        assert_eq!(decoded(1, DecodeLimits::default().with_max_decoded_image(2048)), Some(2048));
     }
 
     #[test]
