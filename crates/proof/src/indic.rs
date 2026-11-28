@@ -14,9 +14,18 @@
 //! The rules come from the scripts' Unicode encoding alone; no pattern file or word list is
 //! read (and none is borrowed). The Brahmic blocks share one layout (the ISCII order), so a
 //! script is its block's start and a few script-specific code points (`Script::kind`).
-//! Gujarati ([`ProofLang::Gu`]), Hindi ([`ProofLang::Hi`]) and Marathi (the pack language `mr`)
-//! use them, Hindi and Marathi with [`Script::Devanagari`];
-//! another language written in one of these scripts is one more line in [`Script::of`].
+//! Gujarati ([`ProofLang::Gu`]) and Hindi ([`ProofLang::Hi`]) use them, and so do these pack
+//! languages: Marathi (`mr`), Bengali (`bn`) and Assamese (`as`), Punjabi in Gurmukhi (`pa`),
+//! Odia (`or`), Tamil (`ta`), Telugu (`te`), Kannada (`kn`) and Malayalam (`ml`). Another
+//! language written in one of these scripts is one more line in [`Script::of`].
+//!
+//! A dead consonant written as a letter of its own — Bengali's khanda ta (`ৎ`), Malayalam's chillus
+//! (`ൻ`, `ർ`), Telugu's and Kannada's nakaara pollu — ends the syllable before, as a mark does:
+//! `উৎ-সব`, `കർ-മ്മം`. Gurmukhi's addak (`ੱ`) and tippi (`ੰ`) are marks too: `ਪੱ-ਕਾ`.
+//!
+//! **Tamil** joins no conjuncts: a consonant with a visible virama (pulli) closes the syllable
+//! before it, so the break goes after the pulli, not before the consonant (`பக்-கம்`, `தமிழ்-நா-டு`).
+//! The one conjunct, KSSA (`க்ஷ`), stays whole.
 //!
 //! A single akshara left at the end or start of a line is ruled out by the paragraph's
 //! [`Limits`](crate::hyphen::Limits), which count letters (vowel signs and anusvara count,
@@ -30,8 +39,22 @@ use crate::ProofLang;
 pub enum Script {
     /// Devanagari (U+0900..=U+097F): Hindi, Marathi, Nepali…
     Devanagari,
+    /// Bengali (U+0980..=U+09FF): Bengali, Assamese.
+    Bengali,
+    /// Gurmukhi (U+0A00..=U+0A7F): Punjabi.
+    Gurmukhi,
     /// Gujarati (U+0A80..=U+0AFF).
     Gujarati,
+    /// Odia (U+0B00..=U+0B7F).
+    Odia,
+    /// Tamil (U+0B80..=U+0BFF).
+    Tamil,
+    /// Telugu (U+0C00..=U+0C7F).
+    Telugu,
+    /// Kannada (U+0C80..=U+0CFF).
+    Kannada,
+    /// Malayalam (U+0D00..=U+0D7F).
+    Malayalam,
 }
 
 /// What a code point is in an akshara.
@@ -62,9 +85,20 @@ impl Script {
         match lang {
             ProofLang::Gu => Some(Script::Gujarati),
             ProofLang::Hi => Some(Script::Devanagari),
-            // Marathi has no proofing language of its own: `mr`, `mr-IN` and `mar` are pack
-            // languages, spelled from their pack or Hunspell dictionary.
-            ProofLang::Pack(l) if matches!(l.primary(), "mr" | "mar") => Some(Script::Devanagari),
+            // The others have no proofing language of their own: their tags (`mr`, `mr-IN`,
+            // `mar`…) are pack languages, spelled from their pack or Hunspell dictionary.
+            ProofLang::Pack(l) => match l.primary() {
+                "mr" | "mar" => Some(Script::Devanagari),
+                "bn" | "ben" | "as" | "asm" => Some(Script::Bengali),
+                // Punjabi in Gurmukhi, its default script; Shahmukhi (`pa-Arab`) is not Brahmic.
+                "pa" | "pan" if crate::lang::effective_script(l.as_str()).is_none_or(|s| s == "guru") => Some(Script::Gurmukhi),
+                "or" | "ori" | "ory" => Some(Script::Odia),
+                "ta" | "tam" => Some(Script::Tamil),
+                "te" | "tel" => Some(Script::Telugu),
+                "kn" | "kan" => Some(Script::Kannada),
+                "ml" | "mal" => Some(Script::Malayalam),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -73,7 +107,14 @@ impl Script {
     fn base(self) -> u32 {
         match self {
             Script::Devanagari => 0x0900,
+            Script::Bengali => 0x0980,
+            Script::Gurmukhi => 0x0A00,
             Script::Gujarati => 0x0A80,
+            Script::Odia => 0x0B00,
+            Script::Tamil => 0x0B80,
+            Script::Telugu => 0x0C00,
+            Script::Kannada => 0x0C80,
+            Script::Malayalam => 0x0D00,
         }
     }
 
@@ -84,29 +125,57 @@ impl Script {
             return Some(Kind::Joiner);
         }
         let o = u32::from(c).checked_sub(self.base()).filter(|&o| o < 0x80)?;
-        let dev = self == Script::Devanagari;
-        Some(match o {
-            // Candrabindu, anusvara, visarga (and Devanagari's inverted candrabindu).
-            0x00..=0x03 => Kind::Mark,
-            0x04..=0x14 => Kind::Vowel,
-            0x15..=0x39 => Kind::Consonant,
-            // Devanagari's vowel signs OE and OOE, the nukta, the avagraha, the vowel signs.
-            0x3A..=0x4C => Kind::Mark,
-            0x4D => Kind::Virama,
-            // Devanagari's vowel signs PRISHTHAMATRA E and AW, stress signs and vowel signs.
-            0x4E..=0x4F | 0x51..=0x57 if dev => Kind::Mark,
-            // Devanagari's consonants with nukta (`क़`, `ज़`, `फ़`…).
-            0x58..=0x5F if dev => Kind::Consonant,
-            // Vocalic RR and LL.
-            0x60..=0x61 => Kind::Vowel,
-            0x62..=0x63 => Kind::Mark,
-            // Devanagari's vowels for Marathi, Kashmiri and Bihari languages, and consonants for
-            // Sindhi, Marwari and others.
-            0x72..=0x77 if dev => Kind::Vowel,
-            0x78..=0x7F if dev => Kind::Consonant,
-            // Gujarati ZHA, and the nuktas and signs for transliterating Arabic.
-            0x79 => Kind::Consonant,
-            0x7A..=0x7F => Kind::Mark,
+        self.own_kind(o).or(match o {
+            // Candrabindu, anusvara, visarga; the nukta, the avagraha and the vowel signs; vocalic
+            // L and LL vowel signs.
+            0x00..=0x03 | 0x3A..=0x4C | 0x62..=0x63 => Some(Kind::Mark),
+            // The independent vowels, vocalic RR and LL among them.
+            0x05..=0x14 | 0x60..=0x61 => Some(Kind::Vowel),
+            0x15..=0x39 => Some(Kind::Consonant),
+            0x4D => Some(Kind::Virama),
+            _ => None,
+        })
+    }
+
+    /// What the code point at offset `o` in the block is in this script where the scripts differ
+    /// from their shared layout; `None` where they don't.
+    fn own_kind(self, o: u32) -> Option<Kind> {
+        use Script::{Bengali, Devanagari, Gujarati, Gurmukhi, Kannada, Malayalam, Odia, Tamil, Telugu};
+        Some(match (self, o) {
+            // Short A, the vowels for Marathi, Kashmiri and Bihari languages; consonants with
+            // nukta (`क़`, `ज़`) and for Sindhi, Marwari and others; vowel signs PRISHTHAMATRA E
+            // and AW, stress signs and more vowel signs.
+            (Devanagari, 0x04 | 0x72..=0x77) => Kind::Vowel,
+            (Devanagari, 0x58..=0x5F | 0x78..=0x7F) => Kind::Consonant,
+            (Devanagari, 0x4E..=0x4F | 0x51..=0x57) => Kind::Mark,
+            // Khanda ta (a dead consonant), the AU length mark, the Vedic anusvara, the sandhi
+            // mark; RRA, RHA, YYA, and Assamese RA and WA (`ৰ`, `ৱ`).
+            (Bengali, 0x4E | 0x57 | 0x7C | 0x7E) => Kind::Mark,
+            (Bengali, 0x5C..=0x5D | 0x5F | 0x70..=0x71) => Kind::Consonant,
+            // Udaat, tippi, addak, yakash; consonants with nukta; the vowel bearers IRI and URA.
+            (Gurmukhi, 0x51 | 0x70..=0x71 | 0x75) => Kind::Mark,
+            (Gurmukhi, 0x59..=0x5E) => Kind::Consonant,
+            (Gurmukhi, 0x72..=0x73) => Kind::Vowel,
+            // ZHA, and the nuktas and signs for transliterating Arabic.
+            (Gujarati, 0x79) => Kind::Consonant,
+            (Gujarati, 0x7A..=0x7F) => Kind::Mark,
+            // Length marks; RRA, RHA, YYA, WA.
+            (Odia, 0x55..=0x57) => Kind::Mark,
+            (Odia, 0x5C..=0x5D | 0x5F | 0x71) => Kind::Consonant,
+            (Tamil, 0x57) => Kind::Mark,
+            // Combining anusvara above, length marks, nakaara pollu (a dead consonant); the
+            // archaic consonants.
+            (Telugu, 0x04 | 0x55..=0x56 | 0x5D) => Kind::Mark,
+            (Telugu, 0x58..=0x5A) => Kind::Consonant,
+            // Length marks, nakaara pollu, jihvamuliya, upadhmaniya, the anusvara above right; FA.
+            (Kannada, 0x55..=0x56 | 0x5D | 0x71..=0x73) => Kind::Mark,
+            (Kannada, 0x5E) => Kind::Consonant,
+            // The Vedic anusvara, the chillus (dead consonants), the AU length mark; TTTA; the
+            // vertical-bar and circular viramas and the dot reph, which join like a virama; II.
+            (Malayalam, 0x04 | 0x54..=0x57 | 0x7A..=0x7F) => Kind::Mark,
+            (Malayalam, 0x3A) => Kind::Consonant,
+            (Malayalam, 0x3B..=0x3C | 0x4E) => Kind::Virama,
+            (Malayalam, 0x5F) => Kind::Vowel,
             _ => return None,
         })
     }
@@ -119,8 +188,8 @@ impl Script {
 }
 
 /// Break points of one `word` in `script` (char indices; a hyphen goes before that char): before
-/// each akshara but the first, except a dead consonant. Empty for anything that is not entirely
-/// the script's letters and marks.
+/// each akshara but the first, except a dead consonant (in Tamil, after each pulli instead).
+/// Empty for anything that is not entirely the script's letters and marks.
 pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     let Some(kinds) = word.iter().map(|&c| script.kind(c)).collect::<Option<Vec<Kind>>>() else {
         return Vec::new();
@@ -150,9 +219,21 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
             }
         }
     };
-    (1..word.len())
-        .filter(|&i| matches!(at(i), Some(Kind::Vowel | Kind::Consonant)) && !matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner)) && live(i))
-        .collect()
+    let starts = |i: usize| match script {
+        Script::Tamil => tamil_starts(word, &kinds, i),
+        _ => at(i - 1) != Some(Kind::Virama) && live(i),
+    };
+    (1..word.len()).filter(|&i| matches!(at(i), Some(Kind::Vowel | Kind::Consonant)) && at(i - 1) != Some(Kind::Joiner) && starts(i)).collect()
+}
+
+/// Does a syllable start at `i`, a consonant or vowel, in a Tamil word? Not at a consonant with a
+/// pulli, which closes the syllable before (`பக்-கம்`), nor inside KSSA (`க்ஷ`), one akshara.
+fn tamil_starts(word: &[char], kinds: &[Kind], i: usize) -> bool {
+    const KA: char = '\u{0B95}';
+    const SSA: char = '\u{0BB7}';
+    let kssa = |k: usize| word.get(k) == Some(&KA) && kinds.get(k + 1) == Some(&Kind::Virama) && word.get(k + 2) == Some(&SSA);
+    let closes = kinds.get(i + 1) == Some(&Kind::Virama) && !kssa(i);
+    !closes && !(i >= 2 && kssa(i - 2))
 }
 
 #[cfg(test)]
@@ -247,15 +328,82 @@ mod tests {
         assert_eq!(hi("क्\u{200D}षमा"), "क्\u{200D}ष-मा");
     }
 
-    /// Gujarati, Hindi and Marathi (a pack language, by any of its tags) are mapped to their
-    /// scripts, other languages (another pack language among them) to none.
+    /// Bengali and Assamese: conjuncts stay whole; khanda ta ends the syllable before; Assamese RA.
+    #[test]
+    fn bengali_script_breaks_between_aksharas() {
+        let bn = |w: &str| split(Script::Bengali, w);
+        assert_eq!(bn("বাংলা"), "বাং-লা");
+        assert_eq!(bn("বিদ্যাল\u{09AF}\u{09BC}"), "বি-দ্যা-ল-\u{09AF}\u{09BC}", "YA with nukta");
+        assert_eq!(bn("বিদ্যাল\u{09DF}"), "বি-দ্যা-ল-\u{09DF}", "precomposed YYA");
+        assert_eq!(bn("উৎসব"), "উৎ-স-ব");
+        assert_eq!(bn("ৰাজ্য"), "ৰা-জ্য");
+    }
+
+    /// Gurmukhi: tippi and addak stay with the akshara before them.
+    #[test]
+    fn gurmukhi_breaks_between_aksharas() {
+        let pa = |w: &str| split(Script::Gurmukhi, w);
+        assert_eq!(pa("ਪੰਜਾਬੀ"), "ਪੰ-ਜਾ-ਬੀ");
+        assert_eq!(pa("ਪੱਕਾ"), "ਪੱ-ਕਾ");
+        assert_eq!(pa("ਗੁਰਮੁਖੀ"), "ਗੁ-ਰ-ਮੁ-ਖੀ");
+    }
+
+    /// Odia, Telugu and Kannada: the shared rules, conjuncts whole, nukta and anusvara attached.
+    #[test]
+    fn odia_telugu_and_kannada_break_between_aksharas() {
+        let or = |w: &str| split(Script::Odia, w);
+        assert_eq!(or("\u{0B13}\u{0B21}\u{0B3C}\u{0B3F}\u{0B06}"), "\u{0B13}-\u{0B21}\u{0B3C}\u{0B3F}-\u{0B06}");
+        assert_eq!(or("ବିଦ୍ୟାଳୟ"), "ବି-ଦ୍ୟା-ଳ-ୟ");
+        let te = |w: &str| split(Script::Telugu, w);
+        assert_eq!(te("తెలుగు"), "తె-లు-గు");
+        assert_eq!(te("విద్యార్థి"), "వి-ద్యా-ర్థి");
+        let kn = |w: &str| split(Script::Kannada, w);
+        assert_eq!(kn("ಕನ್ನಡ"), "ಕ-ನ್ನ-ಡ");
+        assert_eq!(kn("ಸಂಸ್ಕೃತ"), "ಸಂ-ಸ್ಕೃ-ತ");
+    }
+
+    /// Malayalam: conjuncts whole; a chillu ends the syllable before.
+    #[test]
+    fn malayalam_breaks_between_aksharas() {
+        let ml = |w: &str| split(Script::Malayalam, w);
+        assert_eq!(ml("മലയാളം"), "മ-ല-യാ-ളം");
+        assert_eq!(ml("അവൻ"), "അ-വൻ");
+        assert_eq!(ml("കർമ്മം"), "കർ-മ്മം");
+    }
+
+    /// Tamil: the break goes after a pulli, never before a consonant that carries one; KSSA is
+    /// one akshara.
+    #[test]
+    fn tamil_breaks_after_the_pulli() {
+        let ta = |w: &str| split(Script::Tamil, w);
+        assert_eq!(ta("தமிழ்"), "த-மிழ்");
+        assert_eq!(ta("பக்கம்"), "பக்-கம்");
+        assert_eq!(ta("தமிழ்நாடு"), "த-மிழ்-நா-டு");
+        assert_eq!(ta("அக்ஷரம்"), "அ-க்ஷ-ரம்");
+    }
+
+    /// Gujarati, Hindi and the pack languages written in these scripts (by any of their tags) are
+    /// mapped to their scripts, other languages (another pack language among them) to none.
     #[test]
     fn languages_map_to_their_script() {
         assert_eq!(Script::of(ProofLang::Gu), Some(Script::Gujarati));
         assert_eq!(Script::of(ProofLang::Hi), Some(Script::Devanagari));
-        for tag in ["mr", "mr-IN", "mar"] {
-            assert_eq!(Script::of(ProofLang::from_tag(Some(tag))), Some(Script::Devanagari), "{tag}");
+        let packs = [
+            (Script::Devanagari, &["mr", "mr-IN", "mar"][..]),
+            (Script::Bengali, &["bn", "bn-BD", "ben", "as", "as-IN", "asm"]),
+            (Script::Gurmukhi, &["pa", "pa-IN", "pa-Guru", "pan"]),
+            (Script::Odia, &["or", "or-IN", "ori", "ory"]),
+            (Script::Tamil, &["ta", "ta-LK", "tam"]),
+            (Script::Telugu, &["te", "tel"]),
+            (Script::Kannada, &["kn", "kan"]),
+            (Script::Malayalam, &["ml", "mal"]),
+        ];
+        for (script, tags) in packs {
+            for tag in tags {
+                assert_eq!(Script::of(ProofLang::from_tag(Some(tag))), Some(script), "{tag}");
+            }
         }
+        assert_eq!(Script::of(ProofLang::from_tag(Some("pa-Arab"))), None, "Shahmukhi");
         assert_eq!(Script::of(ProofLang::from_tag(Some("ne"))), None);
         assert_eq!(Script::of(ProofLang::En), None);
         assert_eq!(Script::of(ProofLang::Bg), None);
