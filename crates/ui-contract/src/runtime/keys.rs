@@ -256,6 +256,8 @@ struct Routed {
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
+    /// The node an AccessKit Click named this pass: the component's own (`None`) or a part's.
+    access_click: Option<Option<PartRef>>,
     /// A `Reset` the label step routed: it resets the whole binding, whatever part holds focus.
     whole_reset: bool,
 }
