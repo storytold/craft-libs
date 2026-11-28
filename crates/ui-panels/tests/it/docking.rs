@@ -58,9 +58,7 @@ fn a_divider_drag_in_a_first_body_shown_alone_keeps_the_second_body() {
         let limits = |body: &usize| if *body == 2 { SizeLimits::at_least(vec2(10_000.0, 0.0)) } else { SizeLimits::default() };
         let mut layout = bound.borrow_mut();
         let before = layout.clone();
-        SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get())
-            .first_alone_when_tight()
-            .show(ui, |_, _| ());
+        SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get()).first_alone_when_tight().show(ui, |_, _| ());
         if *layout != before {
             revision.set(revision.get() + 1);
         }
