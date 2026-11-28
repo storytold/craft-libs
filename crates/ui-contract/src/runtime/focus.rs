@@ -1265,10 +1265,8 @@ pub(crate) fn end(ctx: &Context) {
     let on_app_widget = focused.is_some_and(app_widget);
     let frame = crate::runtime::egui::pass::frame_nr(ctx, viewport);
     let acts = with(ctx, |state| nav::end(state, focused, on_app_widget, frame));
-    eprintln!("DIAG close_with_focused_graph_text: end focused {focused:?} app_widget {on_app_widget} acts {acts:?}");
     apply(ctx, acts);
     settle_given(ctx, app_widget);
-    eprintln!("DIAG close_with_focused_graph_text: end settled {:?}", egui_focus::focused(ctx));
     // Escape over a captured framework press or drag cancels it (`frame::begin_pass`), whatever egui has focused.
     let captured = crate::runtime::pointer::press_captured(ctx) || crate::runtime::drag::running(ctx);
     let host_focus = !captured && with(ctx, |state| state.focus_now).is_some_and(app_widget);
