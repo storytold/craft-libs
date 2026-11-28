@@ -229,16 +229,17 @@ fn viewport(e: &BytesStart<'_>) -> [f64; 6] {
     let (x, y, h) = vb.map_or((0., 0., 0.), |(x, y, _, h)| (x, y, h));
     [unit, 0., 0., -unit, -x * unit, (y + h) * unit]
 }
-/// The root viewport's size in user units: the `viewBox`, else a `width` and `height` that are
-/// bare or in `px`, `em` or `ex`.
-fn viewport_size(e: &BytesStart<'_>) -> Option<(f64, f64)> {
+/// The root viewport's width and height in user units: the `viewBox`'s, else each of `width`
+/// and `height` that is bare or in `px`, `em` or `ex`. Each is kept on its own, since a
+/// percentage `rx` needs only the width and a percentage `ry` only the height.
+fn viewport_size(e: &BytesStart<'_>) -> (Option<f64>, Option<f64>) {
     let positive = |v: f64| v.is_finite() && v > 0.;
     if let Some(raw) = attr(e, b"viewBox")
         && let [_, _, w, h] = numbers(&raw).take(5).collect::<Vec<_>>()[..]
         && positive(w)
         && positive(h)
     {
-        return Some((w, h));
+        return (Some(w), Some(h));
     }
     // `length` reads these units in px; the others are absolute sizes, not user units.
     let px = |name: &[u8]| {
@@ -249,13 +250,13 @@ fn viewport_size(e: &BytesStart<'_>) -> Option<(f64, f64)> {
         }
         length(&raw).filter(|v| positive(*v))
     };
-    Some((px(b"width")?, px(b"height")?))
+    (px(b"width"), px(b"height"))
 }
 /// A `rect`'s corner radii, and whether a percentage radius could not be resolved for want of
 /// a viewport, in which case the corners stay square. A percentage is of the root viewport's
 /// width (`rx`) or height (`ry`), also inside a nested `svg`. A zero radius, `0%` included,
 /// makes the corners square whatever the other radius is, so nothing is left unresolved.
-fn corner_radii(e: &BytesStart<'_>, w: f64, h: f64, viewport: Option<(f64, f64)>) -> (f64, f64, bool) {
+fn corner_radii(e: &BytesStart<'_>, w: f64, h: f64, viewport: (Option<f64>, Option<f64>)) -> (f64, f64, bool) {
     let mut unresolved = false;
     let mut radius = |name: &[u8], of: Option<f64>| {
         let raw = attr(e, name)?;
@@ -278,7 +279,7 @@ fn corner_radii(e: &BytesStart<'_>, w: f64, h: f64, viewport: Option<(f64, f64)>
         };
         (r >= 0.).then_some(r)
     };
-    let (rx, ry) = (radius(b"rx", viewport.map(|v| v.0)), radius(b"ry", viewport.map(|v| v.1)));
+    let (rx, ry) = (radius(b"rx", viewport.0), radius(b"ry", viewport.1));
     if rx == Some(0.) || ry == Some(0.) {
         return (0., 0., false);
     }
@@ -310,7 +311,7 @@ struct Walker<'a> {
     doc: Document,
     stack: Vec<[f64; 6]>,
     /// The root viewport's width and height in user units, which percentage radii refer to.
-    viewport_size: Option<(f64, f64)>,
+    viewport_size: (Option<f64>, Option<f64>),
     layer: String,
     skip: usize,
     points: usize,
@@ -457,7 +458,7 @@ impl Walker<'_> {
 /// The sink receives each layer before its first shape and each shape in input order.
 pub fn visit(text: &str, sink: &mut dyn FnMut(Event) -> Result<(), Error>) -> Result<Document, Error> {
     let mut walker =
-        Walker { doc: Document::default(), stack: vec![ID], viewport_size: None, layer: "0".into(), skip: 0, points: 0, shapes: 0, sink };
+        Walker { doc: Document::default(), stack: vec![ID], viewport_size: (None, None), layer: "0".into(), skip: 0, points: 0, shapes: 0, sink };
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(true);
     loop {
@@ -584,6 +585,23 @@ mod tests {
         let d = import(r#"<svg width="20em" height="10em"><rect width="40" height="20" rx="5%"/></svg>"#).unwrap();
         assert!(matches!(d.shapes[0].primitive, Primitive::Rect { rx: 16., ry: 10., .. }));
         assert_eq!(d.skipped.get(&Skipped::RoundedCorners), None);
+    }
+    #[test]
+    fn a_percentage_radius_needs_only_its_own_viewport_side() {
+        let radii = |svg: &str, rect: &str| {
+            let d = import(&format!(r#"<svg {svg}><rect width="40" height="20" {rect}/></svg>"#)).unwrap();
+            match d.shapes[0].primitive {
+                Primitive::Rect { rx, ry, .. } => (rx, ry, d.skipped.get(&Skipped::RoundedCorners).copied()),
+                _ => panic!("{rect}"),
+            }
+        };
+        // Below the half-side cap, so the scale itself is checked.
+        assert_eq!(radii(r#"width="400""#, r#"rx="2%" ry="2""#), (8., 2., None));
+        assert_eq!(radii(r#"height="200""#, r#"rx="3" ry="2%""#), (3., 4., None));
+        // No ry: it takes rx's resolved value.
+        assert_eq!(radii(r#"width="400""#, r#"rx="2%""#), (8., 8., None));
+        // The side a percentage needs is missing: square corners, counted.
+        assert_eq!(radii(r#"width="400""#, r#"rx="3" ry="5%""#), (0., 0., Some(1)));
     }
     #[test]
     fn a_zero_radius_is_square_corners_without_a_viewport() {
