@@ -1998,7 +1998,8 @@ pub(crate) fn run_body_measured<R>(
     };
     // Each layout runs in its own function, so a body nested in bodies keeps only its own layout's frame on the stack.
     let line = RowIn { id, gap, shared, sizing, rtl };
-    let fits = matches!(layout, BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween }).then(|| one_line_spread(ui, sizing, id)).flatten();
+    let fits =
+        matches!(layout, BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween }).then(|| one_line_spread(ui, env, sizing, id)).flatten();
     match layout {
         BodyLayout::Stack => (run_stack(ui, env, &line, body), None),
         BodyLayout::Row { wrap: false, align: RowAlign::SpaceBetween } => run_spread_row(ui, env, &line, None, body),
@@ -2041,22 +2042,34 @@ fn run_stack<R>(ui: &mut Ui, env: &Env, at: &RowIn, body: impl FnMut(&mut Ui) ->
     inner
 }
 
+/// The rect a wrapping `Start` or `SpaceBetween` row lays its lines in, when its container sets a line length for
+/// paragraphs (`Scoped::measure`, a dialog's) narrower than the room `ui` offers: the row wraps at that length, as the
+/// paragraphs beside it do, so a dialog sized from its content stays as wide as its text and a row of radios that
+/// would not fit there takes a second line instead of widening the dialog. A room unbounded at its end edge (a
+/// measuring run's) is cut from its start edge. `None` where the row takes the room `ui` offers.
+fn wrap_rect(ui: &Ui, env: &Env, rtl: bool) -> Option<Rect> {
+    let room = ui.available_rect_before_wrap();
+    env.measure.filter(|measure| *measure < room.width() && (!rtl || room.right().is_finite())).map(|measure| Flow::new(room, rtl).span(0.0, measure))
+}
+
 /// The natural width and count of the children of the wrapping `SpaceBetween` row `id` in a real run, when this pass's
-/// measuring run set two or more of them on its first line and they fit the room `ui` offers: the row then spreads
-/// them over its room as an unwrapped row does. `None` in a measuring run, and for a row that wraps.
-fn one_line_spread(ui: &Ui, sizing: bool, id: Id) -> Option<Vec2> {
+/// measuring run set two or more of them on its first line and they fit the rect the row wraps in (`wrap_rect`): the
+/// row then spreads them over that rect as an unwrapped row does over its room. `None` in a measuring run, and for a
+/// row that wraps.
+fn one_line_spread(ui: &Ui, env: &Env, sizing: bool, id: Id) -> Option<Vec2> {
     let fits = this_pass(ui.ctx(), sizing, sub(id, "one_line"))?;
-    let room = ui.available_rect_before_wrap().width();
+    let room = wrap_rect(ui, env, env.direction.is_rtl()).unwrap_or_else(|| ui.available_rect_before_wrap()).width();
     // Half a point: less than a pixel shows at any scale the box runs.
     (fits.y >= 2.0 && room.is_finite() && fits.x <= room + 0.5).then_some(fits)
 }
 
 /// An unwrapped `Row` that spreads its children over its room, or a wrapping one whose children `fits` one line
-/// (`one_line_spread`).
+/// (`one_line_spread`), spread over the rect it wraps in (`wrap_rect`).
 fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut body: impl FnMut(&mut Ui) -> R) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let RowIn { id, gap, shared, sizing, rtl } = *at;
-    let (inner, _) = child::block(ui, None, child::row_layout(rtl, false), |ui| {
+    let rect = fits.and_then(|_| wrap_rect(ui, env, rtl));
+    let (inner, _) = child::block(ui, rect, child::row_layout(rtl, false), |ui| {
         let line = on_line(id, row_line(&ctx, sizing, id, shared), shared);
         let row = env.derive_local(|scoped| {
             scoped.grid = Some(id);
@@ -2102,14 +2115,7 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
     let rect = match align {
-        // A wrapping row wraps at the line length its container sets for paragraphs (a dialog's), as the paragraphs
-        // beside it do: a dialog sized from its content stays as wide as its text, and a row of radios that would not
-        // fit there takes a second line instead of widening the dialog. A room unbounded at its end edge (a measuring
-        // run's) is cut from its start edge.
-        RowAlign::Start | RowAlign::SpaceBetween if wrap => env
-            .measure
-            .filter(|measure| *measure < room.width() && (!rtl || room.right().is_finite()))
-            .map(|measure| Flow::new(room, rtl).span(0.0, measure)),
+        RowAlign::Start | RowAlign::SpaceBetween if wrap => wrap_rect(ui, env, rtl),
         RowAlign::Start | RowAlign::SpaceBetween => None,
         RowAlign::Center | RowAlign::End => {
             let last = this_pass(&ctx, sizing, id);
