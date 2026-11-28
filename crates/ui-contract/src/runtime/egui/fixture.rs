@@ -228,8 +228,9 @@ impl ImeResets {
 }
 
 /// Runs one pass of `viewport` at `time` seconds with `events` and `files`, on a window of `native_pixels_per_point`
-/// (egui's default when `None`). A viewport other than the root is a child window of the root, which stays live; the
-/// child stays open in every later frame, the root's included, until it is closed.
+/// (egui's default when `None`); `numpad_keys` are the keys of `events` pressed on the numeric keypad. A viewport other
+/// than the root is a child window of the root, which stays live; the child stays open in every later frame, the root's
+/// included, until it is closed.
 #[expect(clippy::too_many_arguments, reason = "the arguments are the facts of one frame, and every caller passes them all")]
 pub(crate) fn run_frame(
     ctx: &Context,
@@ -238,6 +239,7 @@ pub(crate) fn run_frame(
     native_pixels_per_point: Option<f32>,
     viewport: egui::ViewportId,
     mut events: Vec<Event>,
+    numpad_keys: Vec<egui::Key>,
     files: OsFiles,
     ui: impl FnMut(&mut Ui),
 ) -> FrameResult {
@@ -269,6 +271,7 @@ pub(crate) fn run_frame(
         viewport_id: viewport,
         focused,
         events,
+        numpad_keys,
         hovered_files,
         dropped_files,
         viewports,
