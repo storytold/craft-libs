@@ -253,7 +253,15 @@ impl UnsavedChangesDialog {
         let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| reply).collect();
         let title = self.title.clone().unwrap_or_else(|| words.unsaved_title.clone());
         let message = self.message.clone().unwrap_or_else(|| Label::from(message));
-        let mut prompt = Prompt::new(title, message).alert().answers(buttons(&env, replies));
+        // Each button is keyed under the prompt's key by its answer (`<key>.save`, `.dontSave`, `.cancel`).
+        let footer = buttons(&env, replies).into_iter().zip(&answers).map(|(button, answer)| {
+            button.key(match answer {
+                CloseAnswer::Save => "save",
+                CloseAnswer::DontSave => "dontSave",
+                CloseAnswer::Cancel => "cancel",
+            })
+        });
+        let mut prompt = Prompt::new(title, message).alert().answers(footer);
         if let Some(key) = &self.automation_key {
             prompt = prompt.automation_key(key.clone());
         }
