@@ -121,10 +121,10 @@ fn a_dragged_span_snaps_to_the_nearest_target_it_can_reach() {
     assert_eq!(events.borrow().len(), 1, "a second pass cannot repeat a release");
 }
 
-/// An access click on a transition's node picks the transition, as a pointer click on it does.
-#[trial]
-fn an_access_click_on_a_transitions_node_picks_it() {
-    use craft_behavior::SelectionChange;
+/// A clip lane with two clips and a transition over their cut, with a context menu hung on the lane, and the picks it
+/// reported.
+fn lane_with_a_transition() -> (Fixture, Rc<RefCell<Vec<craft_behavior::SelectionChange<u64>>>>) {
+    use craft_ui::menu::{Menu, MenuItem};
     let seen = Rc::new(RefCell::new(Vec::new()));
     let captured = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -143,9 +143,20 @@ fn an_access_click_on_a_transitions_node_picks_it() {
         TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0)).strip().show(ui, |ui, _| {
             let out = craft_timeline::ui::ClipLane::new(&clips).transitions(&transitions).show(ui);
             captured.borrow_mut().extend(out.events.transitions.select);
+            Menu::context("Transition menu", &out.response).show(ui, |ui, _| {
+                MenuItem::new("Replace").show(ui);
+            });
         });
     });
     fixture.room(vec2(900.0, 160.0)).settle();
+    (fixture, seen)
+}
+
+/// An access click on a transition's node picks the transition, as a pointer click on it does.
+#[trial]
+fn an_access_click_on_a_transitions_node_picks_it() {
+    use craft_behavior::SelectionChange;
+    let (mut fixture, seen) = lane_with_a_transition();
     let span = fixture.by_label("Dissolve").expect("the transition's node");
     fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &span).settle();
     assert!(
@@ -153,6 +164,17 @@ fn an_access_click_on_a_transitions_node_picks_it() {
         "an access click picks the transition: {:?}",
         seen.borrow()
     );
+}
+
+/// AccessKit's context-menu action on a transition's node is the lane's context request, as a secondary click on the
+/// transition is: the menu hung on the lane opens.
+#[trial]
+fn the_context_menu_action_on_a_transitions_node_opens_the_lanes_menu() {
+    let (mut fixture, _) = lane_with_a_transition();
+    assert!(fixture.by_label("Replace").is_none(), "the menu starts closed");
+    let span = fixture.by_label("Dissolve").expect("the transition's node");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::ShowContextMenu, &span).settle();
+    assert!(fixture.by_label("Replace").is_some(), "the lane's menu opens");
 }
 
 /// A lane shown on its own picks its clip on a click with a tool, and with no tool shows the clip and takes nothing.

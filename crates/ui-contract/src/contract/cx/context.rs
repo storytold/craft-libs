@@ -305,8 +305,9 @@ impl<C: Component> Cx<'_, C> {
 
     /// Where `part` was asked for its own context menu in this pass, for a component that opens one per part: a
     /// secondary click released on it (at the pointer, `true`), or the Menu key or Shift+F10 while it is the active
-    /// part, or AccessKit's `ShowContextMenu` on its node (at its bottom start corner, `false`). The request is taken,
-    /// so the component's own context request is not recorded. A part that is not declared is never asked.
+    /// part, or AccessKit's `ShowContextMenu` on its node (at its bottom start corner, `false`). The request is taken, so
+    /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
+    /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
     pub fn part_context_menu(&mut self, part: impl Into<PartRef>) -> Option<(egui::Pos2, bool)> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
@@ -317,7 +318,11 @@ impl<C: Component> Cx<'_, C> {
             return Some((pos, true));
         }
         let by_key = self.core.active_now() == Some(part) && self.core.intents.take(crate::runtime::keys::Intent::ContextMenu);
-        (by_key || self.core.intents.take_access_context(part)).then(|| (rect.left_bottom(), false))
+        if !(by_key || self.core.intents.take_access_context(part)) {
+            return None;
+        }
+        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part));
+        Some((rect.left_bottom(), false))
     }
 
     /// Whether the component was asked for its context menu in this pass: a secondary click on it, the Menu key or
