@@ -937,10 +937,9 @@ impl Component for RowItem<'_> {
         let double = matches!(name, Some(PressPhase::Release { start, click: true, .. }) if start.clicks == 2);
         let named = matches!(name, Some(PressPhase::Release { click: true, .. }))
             || matches!(cx.part_activated(NAME), Some(craft_ui::runtime::commands::FireSource::Access));
-        let row = matches!(cx.press().phase, PressPhase::Release { click: true, .. });
         self.event = if double {
             Some(RowEvent::LabelDoubleClicked)
-        } else if named || row {
+        } else if named || cx.activation().is_some() {
             Some(RowEvent::Pressed)
         } else {
             None

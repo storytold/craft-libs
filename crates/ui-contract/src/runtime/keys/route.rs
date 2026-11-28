@@ -899,9 +899,12 @@ fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, rou
             }
         }
         // A focusable row of a collection reaches the collection as a request for that row too: its click picks the row it
-        // names, not the collection's lead.
+        // names, not the collection's lead. Its click is also the item's own activation, as a pointer click on the row is.
         ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
-            push(routed, owner, Intent::Access(request.request(node.part)), false)
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
+                push(routed, Some(item), Intent::Activate, false);
+            }
         }
         ActionKind::Click if node.part.is_some() && !node.focusable => push(routed, owner, Intent::Access(request.request(node.part)), false),
         // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).
