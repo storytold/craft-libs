@@ -554,7 +554,8 @@ impl Component for Guides<'_> {
         }
     }
 
-    /// One node per unlocked guide, named by its axis and valued by its position in the ruler's units.
+    /// One node per unlocked guide, named by its axis, valued by its position in the ruler's units and keyed
+    /// `<layer key>.guide.<guide key>`.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (Some(space), Some(guides)) = (canvas_space(&cx.env), cx.value()) else { return };
         let words = cx.words::<CanvasControlWords>();
@@ -571,6 +572,7 @@ impl Component for Guides<'_> {
             let node = access.node(guide.key.part(GUIDE), Role::SLIDER);
             node.name = Name::Text((if guide.along == Axis::Y { &words.vertical } else { &words.horizontal }).as_str().to_owned());
             node.numeric = Some(numeric);
+            node.automation_key(&format!("guide.{}", guide.key.get()));
         }
     }
 

@@ -326,8 +326,8 @@ impl HostedListManager {
         self.selected = Some(id);
     }
 
-    /// Keys the dialog `key`, as [`ListManager`]'s `automation_key`: rows `<key>.row.<index>` (from 0), actions
-    /// `<key>.<action id>` and the Cancel (or Close) button `<key>.close`.
+    /// Keys the dialog `key`, as [`ListManager`]'s `automation_key`: rows `<key>.row.<index>` (from 0), the name box
+    /// `<key>.name`, actions `<key>.<action id>` and the Cancel (or Close) button `<key>.close`.
     #[must_use]
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
@@ -587,8 +587,8 @@ pub struct ListManager<'a> {
     /// Draws `content` under the list.
     #[prop(boxed = "FnMut(&mut Ui) + 'a", name = "under_list")]
     under: Option<UnderList<'a>>,
-    /// Keys the dialog `key`, its rows `<key>.row.<index>` (from 0), its actions `<key>.<action id>` and the Cancel
-    /// (or Close) button `<key>.close`.
+    /// Keys the dialog `key`, its rows `<key>.row.<index>` (from 0), its name box `<key>.name`, its actions
+    /// `<key>.<action id>` and the Cancel (or Close) button `<key>.close`.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
     /// The list's selection is its own, not the name box's: a click or the arrow keys set it, typing does not.
@@ -725,7 +725,12 @@ impl<'a> ListManager<'a> {
                 .header(|ui, _| {
                     let mut text = text.borrow_mut();
                     Field::new(name_label.clone()).show(ui, |ui, _| {
-                        TextField::new(name_label.clone(), Bind::bound(&mut *text)).select_on_focus().drives(list_id).show(ui);
+                        let field = TextField::new(name_label.clone(), Bind::bound(&mut *text)).select_on_focus().drives(list_id);
+                        let field = match &automation_key {
+                            Some(key) => field.automation_key(crate::runtime::access::part_key(key, "name")),
+                            None => field,
+                        };
+                        field.show(ui);
                     });
                 })
                 .footer(|ui, _| {

@@ -1184,6 +1184,11 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 .edit_points(&points)
                 .wheel_scroll(wheel_scroll)
                 .overlay(&overlay);
+            // `<key>.tracks` names the time area, the lanes right of the headers.
+            let area = match shared.key {
+                Some(key) => area.track_key(part_key(key, "tracks")),
+                None => area,
+            };
             let area = if fit { area.fitted(Bind::bound(&mut fit_on)) } else { area };
             let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
                 TopStrip::new(header.extent()).show(ui, |ui, _| {
@@ -1272,7 +1277,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 if both {
                     let split =
                         SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), share, rules).divider_label(words.divider.clone());
-                    let split = keyed(split, shared.key, "tracks").show(ui, |ui, body| {
+                    let split = split.show(ui, |ui, body| {
                         for (side, rect) in body.group_frames::<Side>() {
                             let Some((_, indices)) = panes.iter().find(|(pane, _)| *pane == side) else { continue };
                             Stack::new().show_at(ui, rect, |ui, _| show_pane(ui, side, indices));
@@ -1692,10 +1697,12 @@ struct Head<'h, 'a> {
     key: Option<&'h str>,
 }
 
-/// The automation key of `track`'s row, `<key>.track.<name>` under the panel's key; none when the panel has none. The
-/// row's header buttons and their menu entries are keyed under it.
+/// The automation key of `track`'s row, `<key>.track.<name>` under the panel's key (`<key>.captionTrack.<name>` for a
+/// caption track, as caption clips take their own word); none when the panel has none. The row's header buttons and
+/// their menu entries are keyed under it.
 fn track_key(key: Option<&str>, track: &TrackInfo<'_>) -> Option<Arc<str>> {
-    key.map(|key| part_key(key, &part_key("track", track.name)))
+    let word = if track.kind == TrackKind::Caption { "captionTrack" } else { "track" };
+    key.map(|key| part_key(key, &part_key(word, track.name)))
 }
 
 /// `component` keyed `<key>.<child>` under the panel's key; unkeyed when the panel has none.

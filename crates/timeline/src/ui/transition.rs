@@ -71,6 +71,9 @@ pub struct TransitionInfo {
     pub roll: TimeRange,
     /// Which sides of the cut take part.
     pub ends: TransitionEnds,
+    /// The ghost of the copy a copying clip drag will make of this transition: drawn outlined where the copy lands,
+    /// keyed `<timeline key>.transition.<id>.copy`, and taking no input; the transition itself stays at home.
+    pub copy: bool,
 }
 
 impl TransitionInfo {
@@ -87,7 +90,14 @@ impl TransitionInfo {
             reach: span,
             roll: span,
             ends: TransitionEnds::Both,
+            copy: false,
         }
+    }
+
+    /// Whether this is the ghost of a copy a copying clip drag will make.
+    pub fn copy(mut self, copy: bool) -> Self {
+        self.copy = copy;
+        self
     }
 
     /// Whether the transition is selected.
@@ -183,6 +193,7 @@ const SPAN: PartKey = PartKey::new("transition");
 const IN: PartKey = PartKey::new("transition.in");
 const OUT: PartKey = PartKey::new("transition.out");
 const CUT: PartKey = PartKey::new("transition.cut");
+const COPY: PartKey = PartKey::new("transition.copy");
 const CUT_A: PartKey = PartKey::new("cut.a");
 const CUT_B: PartKey = PartKey::new("cut.b");
 
@@ -278,7 +289,7 @@ impl<'a> TransitionSpans<'a> {
 
     /// Registers the spans' parts in `row`.
     pub fn parts<C: Component>(&self, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
-        for info in self.transitions {
+        for info in self.transitions.iter().filter(|info| !info.copy) {
             let rect = span_rect(info, row, axis);
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
             let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
@@ -317,6 +328,19 @@ impl<'a> TransitionSpans<'a> {
     pub(super) fn access(&self, access: &mut Access, row: Rect, axis: &TimeAxis, look: &ClipLook, panel_key: Option<&str>) {
         for info in self.transitions {
             let rect = span_rect(info, row, axis);
+            if info.copy {
+                // A ghost has no parts: its node takes its bounds from the drawn span.
+                let shown = rect.intersect(row);
+                if shown.is_positive() {
+                    let node = access.node(COPY.at(info.id), Role::GRAPHICS_OBJECT);
+                    node.name = Name::Text(info.name.as_str().to_owned());
+                    node.bounds(shown);
+                    if let Some(key) = panel_key {
+                        node.full_key(format!("{key}.transition.{}.copy", info.id));
+                    }
+                }
+                continue;
+            }
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
             let cut_x = axis.x_of(info.cut, row.left());
             let cut = Rect::from_min_max(pos2(cut_x - look.zones.roll, row.top()), pos2(cut_x + look.zones.roll, row.bottom()))
@@ -343,7 +367,8 @@ impl<'a> TransitionSpans<'a> {
     /// Turns the pass's presses on the spans into the drag and the picks.
     pub fn update<C: Component>(&mut self, _row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
         let mut out = TransitionSpanEvents::default();
-        for info in self.transitions {
+        // A ghost shares its transition's id, so it must not read the transition's parts a second time.
+        for info in self.transitions.iter().filter(|info| !info.copy) {
             for (key, grab) in [(SPAN, Grab::Slide), (IN, Grab::In), (OUT, Grab::Out), (CUT, Grab::Cut), (CUT_A, Grab::Cut), (CUT_B, Grab::Cut)] {
                 let part = self.part(key, info.id);
                 let Some(result) = cx.part_if_declared(part) else { continue };
@@ -432,7 +457,7 @@ impl<'a> TransitionSpans<'a> {
         let draw = ui.draw();
         for info in self.transitions {
             let mut shown = info.clone();
-            if let Some(drag) = preview.as_ref().filter(|drag| drag.transition == info.id) {
+            if let Some(drag) = preview.as_ref().filter(|drag| drag.transition == info.id && !info.copy) {
                 match &drag.now {
                     Some(TransitionEdit::Span { span, .. }) => shown.span = *span,
                     Some(TransitionEdit::Roll { delta, .. }) => shown.span = TimeRange::new(info.span.start + *delta, info.span.duration),
@@ -450,7 +475,7 @@ impl<'a> TransitionSpans<'a> {
             if info.kind == TransitionKind::Video {
                 draw.stroke(&PaintShape::Path(vec![rect.left_top(), rect.right_bottom()]), StrokeWidth::Hairline, ink);
             }
-            if info.selected {
+            if info.selected || info.copy {
                 draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
             }
             draw.text(rect, &TextRun::new(info.name.as_str()).elide());
