@@ -650,6 +650,15 @@ fn the_replies_form_acts_from_every_card() {
     fixture.click(&delete).settle();
     let field = in_second(&fixture, Role::TEXT_INPUT, words.reply.as_str()).expect("the unselected card's reply box");
     fixture.click(&field).type_text("Agreed").key(Key::Enter, Modifiers::NONE).settle();
+    // Its page heading is a title alone: a click or Enter on it hides no card.
+    let page = words.page.fill(&[("label", "1")]);
+    let title = fixture
+        .by_role(Role::TREE_ITEM)
+        .into_iter()
+        .find(|row| fixture.tree().name_of(row.node).is_some_and(|name| name.starts_with(&page)))
+        .expect("the page heading");
+    fixture.click(&title).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(card(&fixture, "Second note").is_some(), "the replies form's heading does not fold its cards");
     let edits = edits.borrow();
     assert!(edits.iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread: ThreadId(2), resolved: true, .. })), "Resolve acts on its card");
     assert!(edits.iter().any(|edit| matches!(edit, CommentEdit::Delete { thread: ThreadId(2), index: 0, .. })), "Delete acts on its card");

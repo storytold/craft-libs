@@ -355,7 +355,7 @@ pub enum CommentsForm {
     /// an add box or inline editing. A card is a filled surface: the author's face on the accent, the date and time
     /// (with "Resolved" on a resolved thread), the comment, and each reply as a "↳ author: text" line.
     /// An empty panel shows its whole empty message alone; read-only hides editing controls.
-    /// Slide anchors use a translated slide heading with the caller's page label.
+    /// Slide anchors use a translated slide heading with the caller's page label; headings neither fold nor count.
     Replies,
 }
 
@@ -732,9 +732,12 @@ impl<H: Value> CommentsPanel<'_, H> {
                 return Notice::new(craft_theme::variant::Tone::Neutral, words.no_match.clone()).layout(NoticeLayout::Centred).show(ui).response;
             }
             let by_page = state.sort == CommentSort::Page;
+            // The replies form's page headings are titles alone, as production's were: they neither fold nor count.
+            let folds = by_page && form == CommentsForm::Full;
             let grouped = state.sort != CommentSort::Date;
             let heading_of = |thread: &CommentThread| group_of(&words, &kinds, &*page_label, thread, state.sort, form);
-            let source = Rows { entries: row_entries(threads, &shown, state.sort, &state.collapsed_pages, &heading_of, &digits) };
+            let collapsed: &[usize] = if folds { &state.collapsed_pages } else { &[] };
+            let source = Rows { entries: row_entries(threads, &shown, state.sort, collapsed, &heading_of, &digits) };
             let lead = state.selected.lead;
             let chosen = state.selected.items.clone();
             let mut selection = card_selection(&state.selected);
@@ -751,7 +754,7 @@ impl<H: Value> CommentsPanel<'_, H> {
                 None => list,
             };
             let out = list.show_items(ui, &source, &mut |_, item| match &source.entries[item.at].1 {
-                RowEntry::Group { title, count, open, page } => CommentRow::heading(title.clone(), count.clone(), *open, !by_page || page.is_none()),
+                RowEntry::Group { title, count, open, page } => CommentRow::heading(title.clone(), count.clone(), *open, !folds || page.is_none()),
                 RowEntry::Card { thread, .. } => {
                     let name = thread
                         .messages
@@ -785,8 +788,9 @@ impl<H: Value> CommentsPanel<'_, H> {
                 }
             }
             buttons.reverse();
+            // The page a heading folds, if it folds one.
             let group_page = |at: usize| match source.entries.iter().find(|(key, _)| *key == CardKey::Group(at)) {
-                Some((_, RowEntry::Group { page, .. })) => *page,
+                Some((_, RowEntry::Group { page, .. })) if folds => *page,
                 _ => None,
             };
             let picked = thread_selection(&selection);
