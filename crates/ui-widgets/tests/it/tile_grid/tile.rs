@@ -156,27 +156,92 @@ fn a_selected_band_tile_is_outlined() {
 #[trial]
 fn a_framed_picture_has_an_edge_at_rest_and_a_rounded_selection_ring() {
     use craft_ui::tile_grid::PictureEdge;
-    let filled = |edge: PictureEdge, selected: bool| {
-        let mut frames = Frames::new();
-        let mut shapes = Vec::new();
-        for _ in 0..3 {
-            shapes = frames.frame_shapes(|ui| {
-                Tile::new("1").picture_edge(edge).selected(selected).show(ui);
-            });
-        }
-        let mut rects: Vec<_> = shapes
+    let painted = |edge: PictureEdge, selected: bool| {
+        let mut rects: Vec<_> = tile_shapes(|| Tile::new("1").picture_edge(edge).selected(selected))
             .into_iter()
             .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
-            .filter(|rect| rect.fill.a() > 0)
+            .filter(|rect| rect.fill.a() > 0 || (rect.stroke.width > 0.0 && rect.stroke.color.a() > 0))
             .collect();
-        rects.sort_by(|a, b| (b.rect.area()).total_cmp(&a.rect.area()));
+        rects.sort_by(|a, b| b.visual_bounding_rect().area().total_cmp(&a.visual_bounding_rect().area()));
         rects
     };
-    let (open, framed) = (filled(PictureEdge::Open, false), filled(PictureEdge::Framed, false));
-    assert!(framed[0].rect.contains_rect(open[0].rect) && framed[0].rect != open[0].rect, "the frame lies round the picture at rest");
-    let (open, framed) = (filled(PictureEdge::Open, true), filled(PictureEdge::Framed, true));
+    let (open, framed) = (painted(PictureEdge::Open, false), painted(PictureEdge::Framed, false));
+    let (open_bounds, framed_bounds) = (open[0].visual_bounding_rect(), framed[0].visual_bounding_rect());
+    assert!(framed_bounds.contains_rect(open_bounds) && framed_bounds != open_bounds, "the frame lies round the picture at rest");
+    let (open, framed) = (painted(PictureEdge::Open, true), painted(PictureEdge::Framed, true));
     assert!(open[0].corner_radius == egui::CornerRadius::ZERO, "an open picture's ring is square");
     assert!(framed[0].corner_radius != egui::CornerRadius::ZERO, "a framed picture's ring is rounded");
+}
+
+/// The shapes a lone tile paints once it has settled.
+fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
+    let mut frames = Frames::new();
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = frames.frame_shapes(|ui| {
+            tile().show(ui);
+        });
+    }
+    shapes
+}
+
+/// The picture of a lone tile (the placeholder that fills it) and the rings stroked round it, innermost first.
+fn picture_and_rings(tile: impl Fn() -> Tile<'static>) -> (Rect, Vec<egui::epaint::RectShape>) {
+    let rects: Vec<_> = tile_shapes(tile).into_iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let picture =
+        rects.iter().filter(|rect| rect.fill.a() > 0).map(|rect| rect.rect).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the picture");
+    let mut rings: Vec<_> = rects.into_iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).collect();
+    rings.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
+    (picture, rings)
+}
+
+/// A framed picture's selection ring stands off the picture, so the pane shows between them, and needs no halo; an
+/// open picture's ring lies against the picture, with a halo so it reads on any picture.
+#[trial]
+fn a_framed_selection_ring_stands_off_the_picture_without_a_halo() {
+    use craft_ui::tile_grid::PictureEdge;
+    let (picture, open) = picture_and_rings(|| Tile::new("1").picture_edge(PictureEdge::Open).selected(true));
+    assert_eq!(open.first().map(|ring| ring.rect), Some(picture), "an open ring lies against its picture");
+    let (picture, framed) = picture_and_rings(|| Tile::new("1").picture_edge(PictureEdge::Framed).selected(true));
+    let ring = framed.first().expect("a framed picture's ring").rect;
+    assert!(ring.contains_rect(picture) && ring.left() < picture.left() && ring.top() < picture.top(), "the ring {ring:?} stands off {picture:?}");
+    assert!(framed.len() < open.len(), "a framed ring has no halo: {} rings against an open picture's {}", framed.len(), open.len());
+}
+
+/// A hidden framed picture fades into the surface under it, lighter than the scrim that veils an open one.
+#[trial]
+fn a_hidden_framed_picture_fades_instead_of_going_under_the_scrim() {
+    use craft_ui::tile_grid::PictureEdge;
+    let veil = |edge: PictureEdge| {
+        let shapes = tile_shapes(|| Tile::new("1").picture_edge(edge).hidden());
+        let fills: Vec<_> = shapes.into_iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+        let picture = fills.iter().filter(|rect| rect.fill.a() > 0).map(|rect| rect.rect).max_by(|a, b| a.area().total_cmp(&b.area()));
+        let last = fills.iter().rev().find(|rect| Some(rect.rect) == picture && rect.fill.a() > 0).expect("the veil").fill;
+        let [r, g, b, _] = last.to_srgba_unmultiplied();
+        u32::from(r) + u32::from(g) + u32::from(b)
+    };
+    assert!(veil(PictureEdge::Framed) > veil(PictureEdge::Open), "the framed veil is lighter than the scrim");
+}
+
+/// A selected framed tile keeps its mark in the faint ink it has at rest; an open tile's mark takes the normal ink.
+#[trial]
+fn a_selected_framed_tiles_mark_keeps_its_faint_ink() {
+    use craft_behavior::IconId;
+    use craft_ui::tile_grid::{CaptionPlace, PictureEdge, TileMark};
+    let mark = |edge: PictureEdge, selected: bool| {
+        tile_shapes(|| {
+            let mark = TileMark::new(IconId::new("star_filled"), "Has animation");
+            Tile::new("1").caption(CaptionPlace::Start).picture_edge(edge).mark(mark).selected(selected)
+        })
+        .into_iter()
+        .find_map(|shape| match shape {
+            Shape::Mesh(mesh) => mesh.vertices.iter().map(|vertex| vertex.color).find(|color| color.a() > 0),
+            _ => None,
+        })
+        .expect("the mark is painted")
+    };
+    assert_ne!(mark(PictureEdge::Open, true), mark(PictureEdge::Open, false), "an open tile's mark changes ink when selected");
+    assert_eq!(mark(PictureEdge::Framed, true), mark(PictureEdge::Framed, false), "a framed tile's mark keeps its ink");
 }
 
 /// A card of a preset centres its name; a card of a file sets it at the reading start.
