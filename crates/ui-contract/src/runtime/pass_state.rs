@@ -204,6 +204,12 @@ fn bound(ctx: &Context) -> bool {
     RUNNING.is_set() && RUNNING.with(|entry| entry.ctx == *ctx)
 }
 
+/// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
+/// server or agent link thread never may.
+pub(crate) fn in_pass_here(ctx: &Context) -> bool {
+    bound(ctx) || frame::running(ctx).is_some()
+}
+
 pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
     let entry = HELD.with(|held| held.try_borrow_mut().ok()?.take(ctx));
     let Some(entry) = entry else { return run() };
