@@ -246,11 +246,11 @@ impl Edits<'_> {
         Some(html.into_iter().map(|html| ClipItem::Html(html.into())).chain([ClipItem::Text(text.into())]).collect())
     }
 
-    /// Lets the host take Tab or Shift+Tab ([`TextEditorHost::tab`]); `false` when it doesn't.
+    /// Lets the host take Tab or Shift+Tab ([`TextEditorHost::tab_keys`]); `false` when it doesn't.
     pub fn host_tab(&mut self, back: bool) -> bool {
         self.clamp_selection();
         let selection = self.selection;
-        let Some(changed) = self.host_edit(|host| host.tab(selection, back)) else { return false };
+        let Some(changed) = self.host_edit(|host| host.tab_keys()?.tab(selection, back)) else { return false };
         self.done.changed |= changed;
         true
     }

@@ -378,10 +378,9 @@ pub trait TextEditorHost {
         false
     }
 
-    /// Take Tab (`back`: Shift+Tab) in the canvas editor, at a paragraph's start or wherever the app gives it a meaning
-    /// (a list level, the next table cell), and return the selection after it. `None` (the default): Tab types a tab
-    /// character and Shift+Tab does nothing.
-    fn tab(&mut self, _selection: TextSelection, _back: bool) -> Option<TextSelection> {
+    /// The host's own Tab and Shift+Tab in the canvas editor. With them the editor keeps Shift+Tab for the host; `None`
+    /// (the default): Tab types a tab character and Shift+Tab moves the focus out of the editor.
+    fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
         None
     }
 
@@ -404,6 +403,14 @@ pub trait TextEditorHost {
     fn copy_html(&mut self, _selection: TextSelection) -> Option<String> {
         None
     }
+}
+
+/// A host's own Tab and Shift+Tab in the canvas editor ([`TextEditorHost::tab_keys`]).
+pub trait TabKeys {
+    /// Take Tab (`back`: Shift+Tab) at a paragraph's start or wherever the app gives it a meaning (a list level, the
+    /// next table cell), and return the selection after it. `None`: Tab types a tab character and Shift+Tab does
+    /// nothing.
+    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection>;
 }
 
 /// A unit a caret move goes by ([`TextEditorHost::caret_stop`]).
@@ -552,7 +559,7 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
@@ -925,9 +932,9 @@ impl Component for TextEditor<'_> {
                 }
             }
         }
-        // The canvas editor keeps Shift+Tab beside the Tab it types, for the host to take (an outdent); it never moves
-        // the focus out of the session.
-        if mode.takes_tab() {
+        // The canvas editor of a host with its own Tab keeps Shift+Tab beside the Tab it types, for the host to take (an
+        // outdent); it never moves the focus out of the session.
+        if mode.takes_tab() && edits.host.tab_keys().is_some() {
             cx.claim(SHIFT_TAB);
             if cx.take_claimed(SHIFT_TAB) && edits.session.preedit.is_none() {
                 edits.host_tab(true);
