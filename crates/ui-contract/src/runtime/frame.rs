@@ -193,8 +193,6 @@ pub(crate) struct FrameState {
     passes_open: u32,
     /// How many root-viewport passes the begin hook has run for: egui counts a pass when it ends.
     root_passes_hooked: u64,
-    /// What drops the records of closed viewports as a frame begins.
-    prunes: HashMap<TypeId, fn(&Context, &[ViewportId])>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
@@ -378,11 +376,16 @@ impl<T: Stored> PerViewport<Stamped<T>> {
     }
 }
 
+/// What drops the records of closed viewports as a frame begins. Context data, not pass state: a record's first use
+/// registers its prune, and that use may come from a thread that runs no pass (the control server's wake).
+#[derive(Default)]
+struct Prunes(HashMap<TypeId, fn(&Context, &[ViewportId])>);
+
 /// Registers the prune of a service's per-viewport records to the open viewports ([`prune_closed`]), once per service
 /// type.
 pub(crate) fn register_prune(ctx: &Context, key: TypeId, prune: fn(&Context, &[ViewportId])) {
-    pass_state::with::<FrameState, _>(ctx, |state| {
-        state.prunes.entry(key).or_insert(prune);
+    store::with::<Prunes, _>(ctx, |prunes| {
+        prunes.0.entry(key).or_insert(prune);
     });
 }
 
@@ -391,7 +394,7 @@ pub(crate) fn register_prune(ctx: &Context, key: TypeId, prune: fn(&Context, &[V
 /// frame it lacks the ones the frame opened.
 fn prune_closed(ctx: &Context) {
     let live = pass::live_viewports(ctx);
-    let prunes: Vec<fn(&Context, &[ViewportId])> = pass_state::with::<FrameState, _>(ctx, |state| state.prunes.values().copied().collect());
+    let prunes: Vec<fn(&Context, &[ViewportId])> = store::with::<Prunes, _>(ctx, |prunes| prunes.0.values().copied().collect());
     for prune in prunes {
         prune(ctx, &live);
     }

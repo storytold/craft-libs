@@ -333,9 +333,11 @@ fn park(held: Held) {
 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod binding_tests {
-    use super::{PassState, bound, hold, in_component_tree, visit, with_component_tree};
+    use super::{Parked, PassState, bound, hold, in_component_tree, release, visit, with_component_tree};
+    use crate::runtime::egui::memory::Service;
+    use crate::runtime::frame::{PerViewport, Stored};
     use crate::testing::trial;
-    use egui::Context;
+    use egui::{Context, ViewportId};
 
     fn address(ctx: &Context) -> *const PassState {
         let mut address = std::ptr::null();
@@ -361,5 +363,24 @@ pub(crate) mod binding_tests {
         assert!(unwound.is_err_and(|reason| reason.downcast_ref::<&str>() == Some(&"component unwound")));
         assert!(!in_component_tree());
         assert_eq!(address(&outer), original);
+    }
+
+    /// The first use of a per-viewport record from a thread that runs no pass of the context (the control server's
+    /// wake, as an app starts) leaves the context's state with the pass that holds it.
+    #[trial]
+    fn a_record_first_used_off_the_pass_thread_leaves_the_state_with_the_pass() {
+        #[derive(Default)]
+        struct FirstUsedOffThread;
+        impl Stored for FirstUsedOffThread {}
+
+        let ctx = Context::default();
+        hold(&ctx);
+        let held = address(&ctx);
+        let other = ctx.clone();
+        let used = std::thread::spawn(move || PerViewport::<FirstUsedOffThread>::with(&other, ViewportId::ROOT, |_| ())).join();
+        assert!(used.is_ok(), "the other thread used its record");
+        assert!(Service::<Parked>::run(&ctx, |parked| parked.0.is_none()), "nothing went back to the context meanwhile");
+        assert_eq!(address(&ctx), held, "the pass's thread still holds its state");
+        release(&ctx);
     }
 }
