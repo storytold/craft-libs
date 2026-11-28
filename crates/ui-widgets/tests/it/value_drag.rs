@@ -498,6 +498,36 @@ fn a_slider_drag_on_a_given_value_runs_one_pass_a_frame() {
     assert!(passes.iter().all(|&n| n == 1), "slider drag frames ran {passes:?} passes");
 }
 
+/// An end's and the bar's access Increment and Decrement each step their own end once, across repeated passes.
+fn assert_access_steps(fixture: &mut Fixture, end_name: &str, step: f64, ends: &dyn Fn() -> (f64, f64)) {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let before_access = ends();
+    let end = fixture.by_label(end_name).expect("the end handle");
+    let bar = fixture.by_label("Timing").expect("the bar");
+    for target in [&bar, &end] {
+        assert!(fixture.tree().numeric_of(target.node).is_some_and(|numeric| numeric.step.is_some()), "each feasible end advertises steps");
+    }
+    fixture.access(AccessActionKind::Increment, &end).settle();
+    let incremented = ends();
+    assert_eq!(incremented.0, before_access.0, "an end increment leaves the start");
+    assert_eq!(incremented.1 - before_access.1, step, "an end increment steps once across repeated passes");
+    fixture.access(AccessActionKind::Decrement, &end).settle();
+    assert_eq!(ends(), before_access, "an end decrement restores only the end");
+    fixture.access(AccessActionKind::Increment, &bar).settle();
+    let incremented = ends();
+    assert_eq!(incremented.0 - before_access.0, step, "a bar increment steps the start once");
+    assert_eq!(incremented.1, before_access.1, "a bar increment leaves the end");
+    fixture.access(AccessActionKind::Decrement, &bar).settle();
+    assert_eq!(ends(), before_access, "a bar decrement restores only the start");
+}
+
+/// One begin and one commit in a drag's edit events.
+fn assert_one_drag<T>(events: &[EditEvent<T>]) {
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count(), 1, "one begin per drag");
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit per drag");
+}
+
 /// A timing bar translates as one edit, preserves its length, and rejects infeasible edits without repairing its
 /// supplied model. Repeating the pass inside a frame must not repeat a press, release, key, wheel or access action.
 #[trial]
@@ -548,19 +578,14 @@ fn a_span_bar_moves_whole_snaps_and_keeps_its_least_span() {
     assert!(moved.0 > initial.0 && moved.1 > initial.1, "the body moves both ends");
     assert!(((moved.1 - moved.0) - (initial.1 - initial.0)).abs() < 1e-6, "translation keeps the length");
     assert!((moved.0 / step - (moved.0 / step).round()).abs() < 1e-6, "the start lands on a step");
-    let one_drag = || {
-        let events = events.borrow();
-        assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count(), 1, "one begin per drag");
-        assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit per drag");
-    };
-    one_drag();
+    assert_one_drag(&events.borrow());
     events.borrow_mut().clear();
     let end = fixture.by_label(&end_name).expect("the moved end");
     fixture.drag(&end, Vec2::new(-FIELD.width() * 2.0, 0.0)).settle();
     let shortened = ends();
     assert_eq!(shortened.0, moved.0, "an end drag leaves the start");
     assert!((shortened.1 - shortened.0 - minimum.get()).abs() < 1e-6, "the end stops at the requested minimum");
-    one_drag();
+    assert_one_drag(&events.borrow());
 
     let bar = fixture.by_label("Timing").expect("the bar");
     fixture.click(&bar).key(Key::ArrowLeft, Modifiers::NONE).settle();
@@ -570,24 +595,7 @@ fn a_span_bar_moves_whole_snaps_and_keeps_its_least_span() {
     fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
     assert_eq!(ends().1 - keyed.1, step, "Shift moves the end by one step");
 
-    let before_access = ends();
-    let end = fixture.by_label(&end_name).expect("the end handle");
-    let bar = fixture.by_label("Timing").expect("the bar");
-    for target in [&bar, &end] {
-        assert!(fixture.tree().numeric_of(target.node).is_some_and(|numeric| numeric.step.is_some()), "each feasible end advertises steps");
-    }
-    fixture.access(AccessActionKind::Increment, &end).settle();
-    let incremented = ends();
-    assert_eq!(incremented.0, before_access.0, "an end increment leaves the start");
-    assert_eq!(incremented.1 - before_access.1, step, "an end increment steps once across repeated passes");
-    fixture.access(AccessActionKind::Decrement, &end).settle();
-    assert_eq!(ends(), before_access, "an end decrement restores only the end");
-    fixture.access(AccessActionKind::Increment, &bar).settle();
-    let incremented = ends();
-    assert_eq!(incremented.0 - before_access.0, step, "a bar increment steps the start once");
-    assert_eq!(incremented.1, before_access.1, "a bar increment leaves the end");
-    fixture.access(AccessActionKind::Decrement, &bar).settle();
-    assert_eq!(ends(), before_access, "a bar decrement restores only the start");
+    assert_access_steps(&mut fixture, &end_name, step, &ends);
 
     // For (9, 10) and minimum 2 the upper interval [11, 10] is empty; the lower interval [0, 8] can repair it.
     let invalid = (Mixed::Same(9.0), Mixed::Same(10.0));

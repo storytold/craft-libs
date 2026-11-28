@@ -168,8 +168,7 @@ fn command_palette_many_results(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
     let env = crate::runtime::env::Env::of(ui);
     let view = env.view();
     let index = SearchIndex::new(&view, &MANY, &Synonyms::of(&view.words::<SearchWords>()));
-    let mut initial = PaletteState::default();
-    initial.query = "a".into();
+    let initial = PaletteState { query: "a".into(), ..PaletteState::default() };
     let out = CommandPalette::new("Command palette", &MANY, &index, Bind::bound(&mut open)).state(data.bind("search", initial)).show(ui);
     *data.value("open", false) = open;
     StoryOutput::from(out)

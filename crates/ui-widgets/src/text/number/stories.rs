@@ -330,7 +330,8 @@ fn number_field_inch_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             FieldGroup::new("Inch mark")
                 .show(ui, |ui, _| {
                     let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
-                    let first = row("Height").show(ui, |ui, _| NumberField::length("Height", data.bind("height", Some(180.0)), lengths).show(ui).edit);
+                    let first =
+                        row("Height").show(ui, |ui, _| NumberField::length("Height", data.bind("height", Some(180.0)), lengths).show(ui).edit);
                     row("Width").show(ui, |ui, _| {
                         NumberField::length("Width", data.bind("width", Some(300.0)), lengths).show(ui);
                     });
