@@ -14,6 +14,7 @@ use craft_ui::buttons::{Arrangement, Button, SplitButton};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
+use craft_ui::text::NumberField;
 use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::access::Declared;
@@ -145,6 +146,51 @@ fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
     let last = fixture.by_label("Alpha12").expect("the wide group keeps its last button");
     assert!(last.rect.right() - first.rect.left() > 420.0, "the open group is wider than the room, so the row scrolls");
     assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
+}
+
+/// A row wider than its room stands as high as the same row in a room it fits: its overflow shows as the edge
+/// chevrons, and no scroll bar takes height under the groups, so what follows the ribbon stays put on every tab.
+#[trial]
+fn an_overflowing_row_keeps_the_height_of_one_that_fits() {
+    let below = Rc::new(Cell::new(f32::NAN));
+    let seen = below.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            group(row, "wide", "Group", &WIDE);
+        });
+        seen.set(ui.cursor().top());
+    });
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the wide room fits the row");
+    let fits = below.get();
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the narrow room overflows the row");
+    assert_eq!(below.get(), fits, "what follows the overflowing ribbon starts where it did when the row fit");
+}
+
+/// Under a look that sets the row height, a field in the ribbon stands as high as a one-line button, so a group of
+/// fields stacked three high fills the same body as three buttons and keeps the ribbon one height.
+#[trial]
+fn a_ribbon_field_takes_the_looks_row_height() {
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().row(22).fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            row.group(RibbonGroup::new("timing", "Timing", IconId::new("list").into()), |ui| {
+                Button::new("Start").show(ui);
+                NumberField::new("Duration", Bind::given(Some(0.5))).show(ui);
+            });
+        });
+    });
+    fixture.room(vec2(800.0, 300.0));
+    fixture.settle();
+    let button = fixture.by_label("Start").expect("the button shows").rect;
+    let field = fixture.by_label("Duration").expect("the field shows").rect;
+    assert_eq!(field.height(), button.height(), "the field takes the ribbon's row height, as the button does");
 }
 
 /// A collapsed group opens a popover; a menu opened from a split button inside it and a pick from that menu leave
