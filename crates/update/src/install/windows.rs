@@ -117,7 +117,7 @@ pub(crate) fn uninstall_msi_reason(app: &App, stop: &Stop, phase: &mut dyn FnMut
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
     use std::os::windows::process::ExitStatusExt;
