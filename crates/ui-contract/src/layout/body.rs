@@ -77,8 +77,9 @@ pub enum RowAlign {
     /// At the end edge.
     End,
     /// Spread over the row: the first child at the start edge, the last at the end edge, and the room left shared
-    /// equally between the children (a footer's leading slot and its buttons). One child sits at the start edge, and so
-    /// do the children of a row that wraps.
+    /// equally between the children (a footer's leading slot and its buttons). One child sits at the start edge. A row
+    /// that wraps spreads its children the same way while they fit one line; once they take more lines, each line
+    /// starts at the start edge.
     SpaceBetween,
 }
 
@@ -245,11 +246,12 @@ fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id) {
 }
 
 /// Ends the children of the wrapping `Row` body `id`, `room` wide; a measuring run records each child's line and the
-/// height of its tallest child.
-fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) {
+/// height of its tallest child. A measuring run returns how many children the row placed and the height of its tallest
+/// child when every one of them sits on its first line.
+fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) -> Option<(usize, f32)> {
     let took = pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
     if !sizing {
-        return;
+        return None;
     }
     let mut heights: Vec<f32> = Vec::new();
     for &(line, height) in &took.children {
@@ -262,6 +264,7 @@ fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) {
     for (i, &(line, _)) in took.children.iter().enumerate() {
         found(ctx, true, sub(id, ("wrap", i)), room, Vec2::new(line as f32, heights.get(line).copied().unwrap_or_default()));
     }
+    (heights.len() <= 1).then(|| (took.children.len(), heights.first().copied().unwrap_or_default()))
 }
 
 /// Whether egui puts the next child `width` wide in `ui`, a wrapping row's block, on a new line (`Layout::next_frame`):
@@ -1345,8 +1348,17 @@ impl Spread {
 /// records the natural width and count, and the leasts (none for a row that fits). The real run, including one a kept
 /// transcript serves, builds the same cursor from those records, so each child measures in the same room in both.
 /// Every sweep runs in a child of `ui` with its layout, so the children get the same ids in each.
-/// `env` is the row's env, installed for `ui`.
-fn run_spread<R>(ui: &mut Ui, env: &Env, id: Id, gap: f32, rtl: bool, body: &mut dyn FnMut(&mut Ui) -> R) -> (R, Option<f32>) {
+/// `env` is the row's env, installed for `ui`. `fits` is the natural width and count of the children of a wrapping row
+/// that fit its first line in this pass's measuring run (`one_line_spread`): the real run spreads them from it, with no
+/// leasts.
+fn run_spread<R>(
+    ui: &mut Ui,
+    env: &Env,
+    (id, fits): (Id, Option<Vec2>),
+    gap: f32,
+    rtl: bool,
+    body: &mut dyn FnMut(&mut Ui) -> R,
+) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let layout = child::row_layout(rtl, false);
     let sweep = |ui: &mut Ui, env: &Env, last: Option<Vec2>, leasts: Vec<f32>, probe: bool, body: &mut dyn FnMut(&mut Ui) -> R| {
@@ -1362,6 +1374,10 @@ fn run_spread<R>(ui: &mut Ui, env: &Env, id: Id, gap: f32, rtl: bool, body: &mut
     };
     let natural = |spread: &Option<Spread>| spread.as_ref().map(|spread| spread.measured().x);
     let leasts_id = sub(id, "leasts");
+    if let Some(fits) = fits.filter(|_| !measure::active(&ctx)) {
+        let (inner, spread) = child::block(ui, None, layout, |ui| sweep(ui, env, Some(fits), Vec::new(), false, body)).0;
+        return (inner, natural(&spread));
+    }
     if !measure::active(&ctx) {
         let count = this_pass(&ctx, false, leasts_id).map_or(0, |count| count.x as usize);
         let leasts = (0..count).map(|i| this_pass(&ctx, false, sub(id, ("least", i))).map_or(0.0, |least| least.x)).collect();
@@ -1982,9 +1998,11 @@ pub(crate) fn run_body_measured<R>(
     };
     // Each layout runs in its own function, so a body nested in bodies keeps only its own layout's frame on the stack.
     let line = RowIn { id, gap, shared, sizing, rtl };
+    let fits = matches!(layout, BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween }).then(|| one_line_spread(ui, sizing, id)).flatten();
     match layout {
         BodyLayout::Stack => (run_stack(ui, env, &line, body), None),
-        BodyLayout::Row { wrap: false, align: RowAlign::SpaceBetween } => run_spread_row(ui, env, &line, body),
+        BodyLayout::Row { wrap: false, align: RowAlign::SpaceBetween } => run_spread_row(ui, env, &line, None, body),
+        BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween } if fits.is_some() => run_spread_row(ui, env, &line, fits, body),
         BodyLayout::Row { wrap: false, align: RowAlign::Start } => (run_start_row(ui, env, &line, body), None),
         BodyLayout::Row { wrap, align } => run_row(ui, env, &line, (*wrap, *align), body),
         BodyLayout::Grid { columns, fit, cells } => (run_grid(ui, env, id, (&columns[..], *fit, *cells), gap, body), None),
@@ -2023,8 +2041,19 @@ fn run_stack<R>(ui: &mut Ui, env: &Env, at: &RowIn, body: impl FnMut(&mut Ui) ->
     inner
 }
 
-/// An unwrapped `Row` that spreads its children over its room.
-fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mut Ui) -> R) -> (R, Option<f32>) {
+/// The natural width and count of the children of the wrapping `SpaceBetween` row `id` in a real run, when this pass's
+/// measuring run set two or more of them on its first line and they fit the room `ui` offers: the row then spreads
+/// them over its room as an unwrapped row does. `None` in a measuring run, and for a row that wraps.
+fn one_line_spread(ui: &Ui, sizing: bool, id: Id) -> Option<Vec2> {
+    let fits = this_pass(ui.ctx(), sizing, sub(id, "one_line"))?;
+    let room = ui.available_rect_before_wrap().width();
+    // Half a point: less than a pixel shows at any scale the box runs.
+    (fits.y >= 2.0 && room.is_finite() && fits.x <= room + 0.5).then_some(fits)
+}
+
+/// An unwrapped `Row` that spreads its children over its room, or a wrapping one whose children `fits` one line
+/// (`one_line_spread`).
+fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut body: impl FnMut(&mut Ui) -> R) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let RowIn { id, gap, shared, sizing, rtl } = *at;
     let (inner, _) = child::block(ui, None, child::row_layout(rtl, false), |ui| {
@@ -2037,7 +2066,7 @@ fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&m
             scoped.flow_body = Some(id);
         });
         let installed = Env::install_for(ui, row.clone());
-        let inner = run_spread(ui, &row, id, gap.x, rtl, &mut body);
+        let inner = run_spread(ui, &row, (id, fits), gap.x, rtl, &mut body);
         Env::restore(&ctx, installed);
         record_line(ui, sizing, id, shared, env.first_line);
         inner
@@ -2101,6 +2130,7 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
     // Where its least is asked, a wrapping row is as narrow as its widest child at its least: every child on a
     // line of its own.
     let block_layout = if wrap && env.least { child::column_layout(rtl) } else { child::row_layout(rtl, wrap) };
+    let mut one_line = None;
     let (inner, took) = child::block(ui, rect, block_layout, |ui| {
         let row = env.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
@@ -2118,9 +2148,18 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         if lines {
             open_wraps(&ctx, sizing, id);
         }
-        let inner = if wrap { body(ui) } else { run_shrinking(ui, &row, id, &mut body) };
+        let inner = if wrap && align == RowAlign::SpaceBetween {
+            // In a child, as the spread row runs its children (`run_spread`): they take the same ids whether the real
+            // run spreads them on one line or wraps them, and keep their state when the row starts or stops wrapping.
+            let layout = *ui.layout();
+            child::block(ui, None, layout, |ui| Env::run_in(ui, row.clone(), &mut body)).0
+        } else if wrap {
+            body(ui)
+        } else {
+            run_shrinking(ui, &row, id, &mut body)
+        };
         if lines {
-            close_wraps(&ctx, sizing, id, room.size());
+            one_line = close_wraps(&ctx, sizing, id, room.size());
         }
         Env::restore(&ctx, installed);
         if !wrap {
@@ -2130,6 +2169,19 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
     });
     if align != RowAlign::Start {
         found(&ctx, sizing, id, room.size(), took.size());
+    }
+    if wrap && align == RowAlign::SpaceBetween {
+        // Children that all fit the first line are spread over the row by the real run (`one_line_spread`): their
+        // width at the gap alone and their count, and the line they sit on, at the middle of the tallest one, as
+        // `record_line` records an unwrapped row's. A row that wraps records no count and no line, so it wraps again.
+        let (count, tallest) = one_line.unwrap_or_default();
+        found(&ctx, sizing, sub(id, "one_line"), room.size(), Vec2::new(took.width(), count as f32));
+        let line = on_line(id, (tallest > 0.0).then_some((tallest / 2.0, tallest)), shared);
+        let spread_line = match (line.centre, line.height) {
+            (Some(centre), Some(height)) if one_line.is_some() && height > 0.0 => Vec2::new(centre, height),
+            _ => Vec2::ZERO,
+        };
+        found(&ctx, sizing, sub(id, "line"), Vec2::new(0.0, shared.unwrap_or(0.0)), spread_line);
     }
     (inner, (align != RowAlign::Start).then(|| took.width()))
 }
