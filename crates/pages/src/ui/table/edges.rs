@@ -202,7 +202,7 @@ pub struct EdgePicker<'a> {
     look: EdgeLook,
     /// The extent of the square: a thumbnail, or a sample-sized preview.
     #[prop]
-    size: EdgeSize,
+    preview: EdgeSize,
 }
 
 /// How large the picker's square is.
@@ -262,7 +262,7 @@ struct ClickRun {
 impl<'a> EdgePicker<'a> {
     /// A picker named `label` editing `edges`.
     pub fn new(label: impl Into<Label>, edges: Bind<'a, BorderEdges>) -> Self {
-        EdgePicker { common: Common::new(), edges, paragraph: false, look: EdgeLook::default(), size: EdgeSize::default() }.label(label).ltr_axis()
+        EdgePicker { common: Common::new(), edges, paragraph: false, look: EdgeLook::default(), preview: EdgeSize::default() }.label(label).ltr_axis()
     }
 
     /// The name of `edge`.
@@ -378,7 +378,7 @@ impl Component for EdgePicker<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(match self.size {
+        Vec2::splat(match self.preview {
             EdgeSize::Thumb => cx.style.side,
             EdgeSize::Sample => cx.style.sample_side,
         })

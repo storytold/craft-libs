@@ -37,7 +37,7 @@ fn edge_picker_sample_size_is_larger_than_the_thumbnail() {
     let mut fixture = Fixture::new(move |ui| {
         let thumb = EdgePicker::new("Thumb", Bind::bound(&mut edges)).show(ui).response.rect.width();
         let mut other = BorderEdges::default();
-        let sample = EdgePicker::new("Sample", Bind::bound(&mut other)).size(EdgeSize::Sample).show(ui).response.rect.width();
+        let sample = EdgePicker::new("Sample", Bind::bound(&mut other)).preview(EdgeSize::Sample).show(ui).response.rect.width();
         seen.set((thumb, sample));
     });
     fixture.settle();
