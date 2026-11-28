@@ -8,6 +8,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::commands::{CommandRef, CommandSet as _, EditCommands};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Rect, Shape, TextureId, Vec2};
 use std::cell::{Cell, RefCell};
@@ -107,6 +108,32 @@ fn a_secondary_click_on_an_item_reports_its_command_until_the_menu_closes() {
     assert!(!fixture.by_role(Role::MENU_ITEM).is_empty(), "the keyboard request opens the menu");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(menu.borrow().is_none(), "the keyboard request expires when its menu closes");
+}
+
+/// An item of a strip with a context menu offers that menu on its own node, so automation and assistive technology
+/// reach it on the item; a strip without one offers none on its items.
+#[trial]
+fn an_item_of_a_strip_with_a_context_menu_offers_it_on_its_own_node() {
+    for with_menu in [true, false] {
+        let owner = Rc::new(Cell::new(None::<Id>));
+        let id = owner.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let output = BarItems::new(vec![BarItem::new(EditCommands::Undo), BarItem::new(EditCommands::Redo)]).show(ui);
+            id.set(Some(output.response.id));
+            if with_menu {
+                Menu::context("Item options", &output.response).show(ui, |ui, _| {
+                    MenuItem::new("Remove").show(ui);
+                });
+            }
+        });
+        fixture.settle();
+        let strip = owner.get().expect("the strip is shown");
+        let item = fixture.part(strip, PartKey::new("item").at(1)).expect("the second item is shown");
+        assert_eq!(fixture.tree().declares_key(item.node, Declared::ContextMenu), with_menu, "the item offers the strip's menu: {with_menu}");
+        fixture.idle(3);
+        let item = fixture.part(strip, PartKey::new("item").at(1)).expect("the settled strip still shows the item");
+        assert_eq!(fixture.tree().declares_key(item.node, Declared::ContextMenu), with_menu, "the settled strip keeps the offer");
+    }
 }
 
 /// The textures a control paints let the trial compare its icon before and after an override without pixel constants.
