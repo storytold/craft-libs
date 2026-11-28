@@ -489,8 +489,7 @@ impl egui::plugin::Plugin for Plugin {
                         .find_map(|(i, s)| s.nodes.get(&request.target_node).map(|n| (i, *n)));
                     match found {
                         Some((i, node)) => {
-                            let mut request = request.clone();
-                            request.target_node = node;
+                            // `focusable` holds the merged tree's ids, so it is asked before the id turns pane-local.
                             if request.action == accesskit::Action::Focus
                                 && shared.keyboard != Owner::Pane(i)
                                 && shared.focusable.contains(&request.target_node)
@@ -498,6 +497,8 @@ impl egui::plugin::Plugin for Plugin {
                                 surrender(&shared.ctx(ctx, shared.keyboard));
                                 shared.keyboard = Owner::Pane(i);
                             }
+                            let mut request = request.clone();
+                            request.target_node = node;
                             shared.slots[i].events.push(Event::AccessKitActionRequest(request));
                             continue;
                         }
@@ -732,10 +733,13 @@ mod tests {
                 });
                 // The title's 40 pixels, in window points.
                 ui.add_space(40.0 / ppp + 20.0);
-                if ui.button("Page").clicked() {
-                    clicked.push("Page");
-                }
-                ui.add_enabled(false, egui::Button::new("Off"));
+                // Its own id scope, so no page id equals a pane's own id for its widget.
+                ui.push_id("page", |ui| {
+                    if ui.button("Page").clicked() {
+                        clicked.push("Page");
+                    }
+                    ui.add_enabled(false, egui::Button::new("Off"));
+                });
             });
             // No painter here.
             out.textures_delta.clear();
@@ -907,18 +911,17 @@ mod tests {
             tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id).expect("labelled node")
         };
         let keyboard = |w: &Window| lock(&w.title.shared).keyboard;
-        let title = node(&mut w, "Title");
-        w.frame(vec![focus(title)]);
-        let on_title = keyboard(&w);
-        assert_ne!(on_title, Owner::Window, "a focus on the title's button gives it the keyboard");
-        w.frame(vec![focus(NodeId(u64::MAX))]);
-        assert_eq!(keyboard(&w), on_title, "a focus on an unknown node leaves the keyboard where it is");
-        let off = node(&mut w, "Off");
-        w.frame(vec![focus(off)]);
-        assert_eq!(keyboard(&w), on_title, "a focus on a disabled button leaves the keyboard where it is");
         let page = node(&mut w, "Page");
         w.frame(vec![focus(page)]);
         assert_eq!(keyboard(&w), Owner::Window, "a focus on the page's button gives the window the keyboard");
+        w.frame(vec![focus(NodeId(u64::MAX))]);
+        assert_eq!(keyboard(&w), Owner::Window, "a focus on an unknown node leaves the keyboard where it is");
+        let off = node(&mut w, "Off");
+        w.frame(vec![focus(off)]);
+        assert_eq!(keyboard(&w), Owner::Window, "a focus on a disabled button leaves the keyboard where it is");
+        let title = node(&mut w, "Title");
+        w.frame(vec![focus(title)]);
+        assert_ne!(keyboard(&w), Owner::Window, "a focus on the title's button gives it the keyboard");
     }
 
     #[test]
