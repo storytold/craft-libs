@@ -334,3 +334,81 @@ fn a_detail_row_spans_both_columns_and_rows_below_follow_it() {
     assert!(below.top() >= detail.bottom() - 0.5 && detail.top() >= above.bottom() - 0.5, "the rows stack: {above:?} {detail:?} {below:?}");
     assert!(below.top() - above.top() >= above.height() + CONTENT - 0.5, "the row below moved down by the detail row's height");
 }
+
+/// Under a time strip in a panel whose body is the rows' collection, the rows take the room the strip leaves, so rows
+/// show below the strip.
+#[trial]
+fn rows_under_a_strip_in_a_collection_panel_fill_the_rest_of_the_body() {
+    let shown = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let rows: Vec<PropertyRowInfo<'_>> = (1..=4)
+            .map(|key| PropertyRowInfo::new(RowKey::new(key), RowKind::property(Some(false), None, None, false), format!("Row {key}")))
+            .collect();
+        let selection = Selection::default();
+        let rect = ui.max_rect();
+        craft_ui::sections::Panel::new("Effects")
+            .collection_body()
+            .footer(|ui, _| {
+                ui.label("Footer");
+            })
+            .show_at(ui, rect, |ui, _| {
+                let strip = craft_timeline::ui::TimelineView::new("Strip", Bind::given(view), format(), seconds(10.0))
+                    .strip()
+                    .header_extent(LIST_WIDTH)
+                    .show(ui, |ui, _| {
+                        ui.label("Ruler");
+                    });
+                let out = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::given(view), format(), seconds(10.0))
+                    .list_width(LIST_WIDTH)
+                    .show(ui, |_, _, _| {});
+                *seen.borrow_mut() = (strip.response.rect, out.items.shown.iter().map(|row| row.rect).collect());
+            });
+    });
+    fixture.room(ROOM).settle();
+    let (strip, rows) = shown.borrow().clone();
+    assert!(!rows.is_empty(), "rows show under the strip");
+    assert!(rows.iter().all(|row| row.top() >= strip.bottom() - 0.5 && row.height() > 0.0), "each row is below the strip: {strip:?} {rows:?}");
+}
+
+/// A keyed row reports its own node by its key, and the controls keyed under it (`<row key>.twirl`) sit inside it;
+/// a click on the keyed twirl reaches the host as the group's open event.
+#[trial]
+fn a_keyed_row_names_its_own_node_and_holds_its_keyed_parts() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::group(false, Some(true), None, true), "Motion".to_owned())
+                .automation_key("fx.effect.motion"),
+            PropertyRowInfo::new(RowKey::new(2), RowKind::property(Some(false), None, None, true), "Scale".to_owned())
+                .automation_key("fx.motion.scale"),
+        ];
+        let selection = Selection::default();
+        let out = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .show(ui, |_, _, _| {});
+        for event in &out.items.events {
+            if let CollectionEvent::Item(key, row) = event {
+                seen.borrow_mut().push((*key, row.clone()));
+            }
+        }
+    });
+    fixture.room(ROOM).settle();
+    let one = |fixture: &Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"))
+    };
+    let row = one(&fixture, "fx.effect.motion");
+    let twirl = one(&fixture, "fx.effect.motion.twirl");
+    let reset = one(&fixture, "fx.motion.scale.reset");
+    assert!(row.rect.contains_rect(twirl.rect), "the twirl sits inside its row: {:?} in {:?}", twirl.rect, row.rect);
+    assert!(!row.rect.contains_rect(reset.rect), "another row's part is outside it");
+    fixture.click(&twirl).settle();
+    assert!(events.borrow().contains(&(RowKey::new(1), RowEvent::Open(true))), "the keyed twirl opens its group: {:?}", events.borrow());
+}
