@@ -19,14 +19,15 @@
 //!   commands, window commands and repaint requests are merged in. Each pane's accessibility tree becomes a
 //!   subtree of the window's, in Tab order, with its own node ids and a transform from its points to the window's.
 //!
-//! Apps that make no pane are not affected.
+//! Panes belong to the root viewport; the window's other viewports are left alone. Apps that make no pane are
+//! not affected.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui::accesskit::{self, NodeId};
 use egui::epaint::{ClippedShape, Primitive};
-use egui::{Context, Event, FullOutput, Id, Key, Modifiers, Order, Pos2, RawInput, Rect, Shape, TextureId, Ui, ViewportId};
+use egui::{Context, Event, FullOutput, Id, Key, Modifiers, Order, PointerButton, Pos2, RawInput, Rect, Shape, TextureId, Ui, ViewportId};
 
 /// Where a pane comes in the window's Tab order and accessibility tree: before the window's own content (a title
 /// bar) or after it (a status bar).
@@ -72,6 +73,8 @@ struct Slot {
     nodes: HashMap<NodeId, NodeId>,
     /// What the pane's last run leaves for the window's output.
     out: Option<PaneOutput>,
+    /// The window's texture manager, to free the pane's textures when it is dropped.
+    manager: Arc<egui::mutex::RwLock<egui::epaint::textures::TextureManager>>,
 }
 
 /// The panes of one window, shared by the [`Pane`]s and the plugin on the window's context.
@@ -222,6 +225,7 @@ impl Pane {
                 textures: HashMap::new(),
                 nodes: HashMap::new(),
                 out: None,
+                manager: window.tex_manager(),
             });
             shared.slots.len() - 1
         };
@@ -245,8 +249,8 @@ impl Pane {
     /// Runs the pane's UI for this pass of `window` at `zoom` over the window's native scale, and draws it over
     /// the window when the pass ends. The pane's top left corner is at `origin` (window points) and it reaches the
     /// window's bottom right corner; `strip` (pane points) is where it always takes the pointer.
-    /// Call it in every pass of the window.
-    pub fn show(&self, window: &Context, zoom: f32, origin: Pos2, strip: Rect, add_contents: impl FnOnce(&mut Ui)) {
+    /// Call it in every pass of the window. `add_contents` runs again if the pane's pass is discarded.
+    pub fn show(&self, window: &Context, zoom: f32, origin: Pos2, strip: Rect, mut add_contents: impl FnMut(&mut Ui)) {
         let native = window.native_pixels_per_point().unwrap_or(1.0);
         let window_ppp = window.pixels_per_point();
         let pane_ppp = native * zoom;
@@ -271,15 +275,11 @@ impl Pane {
             slot.origin = origin;
             raw.events = std::mem::take(&mut slot.events);
         }
+        // Set at once: `set_zoom_factor` would rescale last pass's screen rect over the one given here.
         if self.ctx.zoom_factor() != zoom {
-            self.ctx.set_zoom_factor(zoom);
+            self.ctx.options_mut(|o| o.zoom_factor = zoom);
         }
-        let mut add_contents = Some(add_contents);
-        let out = self.ctx.run_ui(raw, |ui| {
-            if let Some(add) = add_contents.take() {
-                add(ui);
-            }
-        });
+        let out = self.ctx.run_ui(raw, |ui| add_contents(ui));
         let tab = self.ctx.memory(|m| tab_ends(m.focus_candidates()));
         let mut shared = lock(&self.shared);
         let slot = &mut shared.slots[self.index];
@@ -317,15 +317,11 @@ impl Pane {
                 }
             }
         }
-        for id in std::mem::take(&mut textures.free) {
-            if let Some(mapped) = slot.textures.remove(&id) {
-                manager.free(mapped);
-            }
-        }
         drop(manager);
         let to_window = |p: Pos2| origin + p.to_vec2() * scale;
         let rect = |r: Rect| Rect::from_min_max(to_window(r.min), to_window(r.max));
-        self.ctx
+        let meshes = self
+            .ctx
             .tessellate(shapes, pane_ppp)
             .into_iter()
             .filter_map(|clipped| {
@@ -341,7 +337,15 @@ impl Pane {
                     transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
                 })
             })
-            .collect()
+            .collect();
+        // After the meshes: a texture freed in this pass may still be drawn in it.
+        let mut manager = slot.manager.write();
+        for id in std::mem::take(&mut textures.free) {
+            if let Some(mapped) = slot.textures.remove(&id) {
+                manager.free(mapped);
+            }
+        }
+        meshes
     }
 }
 
@@ -352,6 +356,16 @@ impl Drop for Pane {
         if let Some(slot) = shared.slots.get_mut(index) {
             slot.alive = false;
             slot.out = None;
+            let mut manager = slot.manager.write();
+            for (_, mapped) in slot.textures.drain() {
+                manager.free(mapped);
+            }
+            drop(manager);
+            // The pane's context holds the window's in its repaint callback; let both go.
+            slot.ctx = Context::default();
+            slot.events = Vec::new();
+            slot.nodes = HashMap::new();
+            slot.tab = None;
         }
         let shared = &mut *shared;
         for owner in [&mut shared.hover, &mut shared.keyboard] {
@@ -389,6 +403,9 @@ impl egui::plugin::Plugin for Plugin {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        if input.viewport_id != ViewportId::ROOT {
+            return;
+        }
         let mut shared = lock(&self.shared);
         let mut window_events = Vec::with_capacity(input.events.len());
         for event in input.events.drain(..) {
@@ -415,6 +432,11 @@ impl egui::plugin::Plugin for Plugin {
                     } else {
                         // shortcut: one button at a time; a chord released in another order ends the capture early.
                         shared.capture = None;
+                        // The wheel goes where the pointer is now.
+                        if here != shared.hover {
+                            let from = std::mem::replace(&mut shared.hover, here);
+                            shared.send(from, Event::PointerGone, &mut window_events);
+                        }
                     }
                     to
                 }
@@ -425,13 +447,17 @@ impl egui::plugin::Plugin for Plugin {
                     shared.send(hover, Event::PointerGone, &mut window_events);
                     continue;
                 }
-                Event::WindowFocused(_) | Event::SystemTheme(_) => {
+                Event::WindowFocused(_) | Event::SystemTheme(_) | Event::ModifiersChanged(_) => {
                     for slot in shared.slots.iter_mut().filter(|s| s.alive) {
                         slot.events.push(event.clone());
                     }
                     Owner::Window
                 }
-                Event::Key { key: Key::Tab, pressed, modifiers, .. } if (modifiers.is_none() || *modifiers == Modifiers::SHIFT) => {
+                Event::Key { key: Key::Tab, pressed, modifiers, .. }
+                    if (modifiers.is_none() || *modifiers == Modifiers::SHIFT)
+                        // A widget that keeps Tab (a code editor) gets it.
+                        && !shared.ctx(ctx, shared.keyboard).memory(|m| m.focus_lock_filter()).is_some_and(|f| f.tab) =>
+                {
                     if *pressed {
                         match shared.tab(ctx, modifiers.shift) {
                             Some(to) => to,
@@ -445,7 +471,12 @@ impl egui::plugin::Plugin for Plugin {
                 Event::Key { modifiers, .. } if modifiers.command => Owner::Window,
                 Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::Ime(_) => shared.keyboard,
                 Event::AccessKitActionRequest(request) => {
-                    let found = shared.slots.iter().enumerate().find_map(|(i, s)| s.nodes.get(&request.target_node).map(|n| (i, *n)));
+                    let found = shared
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.alive)
+                        .find_map(|(i, s)| s.nodes.get(&request.target_node).map(|n| (i, *n)));
                     match found {
                         Some((i, node)) => {
                             let mut request = request.clone();
@@ -457,7 +488,13 @@ impl egui::plugin::Plugin for Plugin {
                             shared.slots[i].events.push(Event::AccessKitActionRequest(request));
                             continue;
                         }
-                        None => Owner::Window,
+                        None => {
+                            if request.action == accesskit::Action::Focus && shared.keyboard != Owner::Window {
+                                surrender(&shared.ctx(ctx, shared.keyboard));
+                                shared.keyboard = Owner::Window;
+                            }
+                            Owner::Window
+                        }
                     }
                 }
                 // shortcut: touches, pinches and drops stay with the window; a pane that scrolls by touch needs them.
@@ -482,6 +519,9 @@ impl egui::plugin::Plugin for Plugin {
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
+        if ctx.viewport_id() != ViewportId::ROOT {
+            return;
+        }
         let mut shared = lock(&self.shared);
         shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
         let (hover, capture, keyboard) = (shared.hover, shared.capture, shared.keyboard);
@@ -495,6 +535,7 @@ impl egui::plugin::Plugin for Plugin {
             let platform = &mut output.platform_output;
             if hover == Owner::Pane(i) || capture == Some(Owner::Pane(i)) {
                 platform.cursor_icon = pane.platform.cursor_icon;
+                platform.cursor_image = pane.platform.cursor_image.clone();
             }
             if keyboard == Owner::Pane(i)
                 && let Some(mut ime) = pane.platform.ime
@@ -511,6 +552,18 @@ impl egui::plugin::Plugin for Plugin {
                 // The system takes the pointer for a window drag and may never report the release.
                 if viewport.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)) {
                     drag = true;
+                    // so end the pane's presses here: egui keeps a button down until it sees it go up.
+                    let (pos, modifiers, down) = slot.ctx.input(|i| {
+                        let down =
+                            [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
+                                .into_iter()
+                                .filter(|&b| i.pointer.button_down(b))
+                                .collect::<Vec<_>>();
+                        (i.pointer.latest_pos().unwrap_or_default(), i.modifiers, down)
+                    });
+                    for button in down {
+                        slot.events.push(Event::PointerButton { pos, button, pressed: false, modifiers });
+                    }
                     slot.events.push(Event::PointerGone);
                 }
                 root.commands.extend(viewport.commands);
@@ -605,6 +658,8 @@ mod tests {
         title: Pane,
         status: Pane,
         clicked: Vec<&'static str>,
+        /// Whether a press on "Title" starts a window drag.
+        drag: bool,
     }
 
     impl Window {
@@ -615,7 +670,7 @@ mod tests {
             let title = Pane::new(&ctx, "title", Place::Before);
             title.set_label("Title bar");
             let status = Pane::new(&ctx, "status", Place::After);
-            Self { ctx, title, status, clicked: Vec::new() }
+            Self { ctx, title, status, clicked: Vec::new(), drag: false }
         }
 
         fn frame(&mut self, events: Vec<Event>) -> FullOutput {
@@ -624,13 +679,17 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let (title, status, clicked) = (&self.title, &self.status, &mut self.clicked);
+            let (title, status, clicked, drag) = (&self.title, &self.status, &mut self.clicked, self.drag);
             let mut out = self.ctx.run_ui(raw, |ui| {
                 let ppp = ui.ctx().pixels_per_point();
                 let top = ui.max_rect().min;
                 title.show(ui.ctx(), 1.0, top, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 40.0)), |ui| {
-                    if ui.button("Title").clicked() {
+                    let button = ui.button("Title");
+                    if button.clicked() {
                         clicked.push("Title");
+                    }
+                    if drag && button.is_pointer_button_down_on() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
                 });
                 let bottom = egui::pos2(top.x, 570.0 / ppp);
@@ -784,5 +843,30 @@ mod tests {
         assert_eq!(node.active_descendant(), Some(NodeId(102)));
         assert_eq!(node.described_by(), [NodeId(103)]);
         assert!(node.children().is_empty() && node.owns().is_empty(), "relations the node didn't have stay empty");
+    }
+
+    #[test]
+    fn a_pane_sees_the_modifiers_held_over_the_window() {
+        let mut w = Window::new(1.0);
+        w.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+        w.frame(Vec::new());
+        assert!(w.title.context().input(|i| i.modifiers.shift), "Shift reaches the title pane");
+        w.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        w.frame(Vec::new());
+        assert!(!w.title.context().input(|i| i.modifiers.shift), "and so does its release");
+    }
+
+    #[test]
+    fn a_window_drag_from_a_pane_ends_the_panes_press() {
+        let mut w = Window::new(1.0);
+        w.drag = true;
+        let at = w.find("Title").center();
+        w.frame(vec![Event::PointerMoved(at)]);
+        w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        // The system keeps the release; the pane must not stay pressed.
+        w.drag = false;
+        w.frame(Vec::new());
+        w.frame(Vec::new());
+        assert!(!w.title.context().input(|i| i.pointer.any_down()), "the title pane's button is up after the drag");
     }
 }
