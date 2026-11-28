@@ -3,14 +3,17 @@
 //! container (in a window of its own, or in a full-screen or Wayland-maximized main window), the size of a
 //! content-sized window, the app id of child windows, a palette's level under a modal and its visibility while the main
 //! window is minimized, injected keys across a focus loss, non-finite injected points, a repeated injected press, the
-//! window that has the keys, a wheel with no known pointer, what a layer in a popup window keeps while it is open, the
-//! placement of a minimized window, the root frame decided again, a held close, `act`, and a hosted window's
-//! Control-click and window-input policy.
+//! window that has the keys, a wheel with no known pointer, what a layer in a popup window keeps while it is open, that
+//! it closes after its timeout, the placement of a minimized window, the root frame decided again, a held close, `act`,
+//! and a hosted window's Control-click and window-input policy.
 
 use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_keymap::{Key, Mods};
-use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _};
+use craft_ui::contract::overlay::Dismiss;
+use craft_ui::contract::{
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _,
+};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::focus::FocusPolicy;
 use craft_ui::runtime::overlay::CloseReason;
@@ -358,7 +361,11 @@ fn an_app_modal_takes_the_keyboard_from_a_window_it_blocks() {
         let windows = on_x11();
         windows.root_info(focus(root));
         windows.child_info(focus(float));
-        let frame = || windows.frame(vec![], vec![], |ui| ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |_, _| {}));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("float", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            })
+        };
         for _ in 0..4 {
             frame();
         }
@@ -450,6 +457,26 @@ fn a_popup_window_of_the_modals_window_keeps_the_keyboard() {
     assert_eq!(outs.iter().map(|out| focus_requests(out, palette)).sum::<usize>(), 0, "the modal's window leaves it there");
 }
 
+/// A popup window opened in a palette's first frames stays open while the palette's window has the focus: the
+/// palette counts among the app's windows from the frame it opened in, before the main window's input lists it, so
+/// the app is not away.
+#[trial]
+fn a_popup_window_opened_with_its_palette_stays_open() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("popup").show(ui, |_, _| {});
+            });
+        })
+    };
+    let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+    let palette = builder_titled(&outs[0], "tool").0;
+    assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
+}
+
 /// A layer in a popup window keeps the scroll that a focus move below its view gave it while it is open, and starts at
 /// the top when it opens again.
 #[trial]
@@ -499,6 +526,84 @@ fn a_layer_in_a_popup_window_keeps_its_scroll_until_it_closes() {
     open.set(true);
     settled();
     assert!((top.get() - start).abs() < 0.5, "opened again, it starts at the top: {} after {scrolled}, {start} unscrolled", top.get());
+}
+
+/// A layer mounted from the trial's `props`, with the caller's open state when it has one, adding how it closed to
+/// `closed`.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Sheet<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    open: Option<Bind<'a, bool>>,
+    closed: &'a RefCell<Vec<CloseReason>>,
+}
+
+impl Component for Sheet<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: SheetStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Sheet<'_> {
+    fn open(&mut self) -> Option<BindMut<'_, bool>> {
+        self.open.as_mut().map(Bind::reborrow)
+    }
+
+    fn closed(&mut self, why: CloseReason) {
+        self.closed.borrow_mut().push(why);
+    }
+}
+
+/// A layer shown in a popup window of a palette window closes after its timeout with no input at all: the timeout
+/// counts from the pass the layer appeared, and its body runs in the popup's pass, which stamps its appearance in that
+/// window's record, while its host decides the window in the palette's pass, where the opener's record never held it.
+#[trial]
+fn a_layer_in_a_popup_window_closes_after_its_timeout() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    windows.child_info(focus(true));
+    // A menu that closes by itself a quarter second after it appears: fifteen frames at the kit's sixty a second.
+    const TIMEOUT: f32 = 0.25;
+    let overlay = Overlay::menu().dismiss(Dismiss::new().timeout(Some(TIMEOUT)));
+    let (open, closed) = (Cell::new(false), RefCell::new(Vec::new()));
+    let frame = || {
+        let mut is_open = open.get();
+        let out = windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                let props = ContainerProps::new().mount(Mount::Layer(overlay.clone()));
+                Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut is_open)), closed: &closed }.id_salt("sheet").show(ui, |_, _| {});
+            });
+        });
+        open.set(is_open);
+        out
+    };
+    let palette = builder_titled(&frame(), "tool").0;
+    open.set(true);
+    let mut out = frame();
+    for _ in 0..2 {
+        out = frame();
+    }
+    assert!(popup_window(&out, palette).is_some(), "the layer opened in the palette shows in a popup window");
+    assert!(open.get(), "the layer is open early in its timeout: {:?}", closed.borrow());
+    assert_eq!(*closed.borrow(), [], "early in its timeout, nothing closed the layer");
+    // Well past a quarter second of frames, with no input at all.
+    for _ in 0..30 {
+        out = frame();
+    }
+    assert!(!open.get(), "the layer closed after its timeout with no input: {:?}", closed.borrow());
+    assert_eq!(*closed.borrow(), [CloseReason::Timeout], "the timeout closed it, and no other rule did");
+    assert_eq!(popup_window(&out, palette), None, "its popup window closed with it");
 }
 
 /// A popup that a press in another window of the app opened stays open, also when its opener runs a second pass of the
@@ -1594,6 +1699,25 @@ fn a_title_with_nul_reaches_the_window_without_it() {
     assert!(send("Report draft.docx").is_empty(), "a title that differs only by NULs is the one already sent");
     assert_eq!(send("Notes.docx"), ["Notes.docx"], "a changed title is sent");
     assert_eq!(send("\0Report\0\0 draft.docx\0"), ["Report draft.docx"], "a title changed back is sent again, every NUL dropped");
+}
+
+/// A double click on the move band of an app-drawn frame follows the desktop's setting (GNOME's
+/// `action-double-click-titlebar` gives an integrated frame minimize or nothing), as a macOS inset frame follows
+/// its own; a native frame leaves it to the OS.
+#[trial]
+fn a_double_click_on_an_app_drawn_frame_follows_the_setting() {
+    use craft_host::target::DoubleClick;
+    use craft_ui::runtime::windows::{WindowAction, double_click_action};
+    use craft_window::policy::{CaptionFamily, Captions};
+    let integrated = Frame::Integrated(Captions { family: CaptionFamily::Adwaita, layout: craft_window::Layout::default() });
+    let inset = Frame::Inset(MacInset::default());
+    for frame in [&integrated, &inset] {
+        assert_eq!(double_click_action(frame, DoubleClick::Zoom, false), Some(WindowAction::SetMaximized(true)), "{frame:?}");
+        assert_eq!(double_click_action(frame, DoubleClick::Zoom, true), Some(WindowAction::SetMaximized(false)), "{frame:?}");
+        assert_eq!(double_click_action(frame, DoubleClick::Minimize, false), Some(WindowAction::Minimize), "{frame:?}");
+        assert_eq!(double_click_action(frame, DoubleClick::Nothing, false), None, "{frame:?}");
+    }
+    assert_eq!(double_click_action(&Frame::Native, DoubleClick::Zoom, false), None, "the OS acts on its own frame");
 }
 
 /// What the hosted child window's passes saw: its last pass's pointer, events and OS files, and the clicks since the
