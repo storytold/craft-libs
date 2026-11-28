@@ -610,6 +610,66 @@ fn the_replies_form_resolves_from_the_lead_card_and_offers_no_add_box() {
     assert!(fixture.by_label(words.add_comment.as_str()).is_some(), "Full keeps its add box");
 }
 
+/// In the replies form a card that is not selected still acts on its own thread: its Resolve and Delete report that
+/// thread, and a reply typed in its box makes it the lead and posts to it, not to the card that was selected.
+#[trial]
+fn the_replies_form_acts_from_every_card() {
+    use crate::ui::comments::{CommentsForm, CommentsWords};
+    use craft_ui::primitives::SubmitKey;
+    use craft_ui::runtime::env::Env;
+
+    let threads = vec![thread(1, 1, "First note"), thread(2, 1, "Second note")];
+    let mut opened = CommentsPanelState::default();
+    opened.selected = Selection::single(ThreadId(1));
+    let state = Rc::new(RefCell::new(opened));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let labels = Rc::new(RefCell::new(None));
+    let (draft, reported, words) = (state.clone(), edits.clone(), labels.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        *words.borrow_mut() = Some(Env::of(ui).words::<CommentsWords>());
+        let out = CommentsPanel::new("Comments", &threads, &mut draft.borrow_mut())
+            .header(CommentsHeader::Hosted)
+            .form(CommentsForm::Replies)
+            .reply_submit(SubmitKey::Enter)
+            .show(ui);
+        reported.borrow_mut().extend(out.edits);
+    });
+    fixture.in_room(Room::Panel).settle();
+    let words = labels.borrow().as_ref().expect("the panel's resolved words").clone();
+    // The control named `name` inside the second card.
+    let in_second = |fixture: &Fixture, role: Role, name: &str| {
+        let second = card(fixture, "Second note").expect("the second card");
+        fixture
+            .by_role(role)
+            .into_iter()
+            .find(|target| second.contains_rect(target.rect) && fixture.tree().name_of(target.node).is_some_and(|label| label.starts_with(name)))
+    };
+    let resolve = in_second(&fixture, Role::BUTTON, words.resolve.as_str()).expect("Resolve on the unselected card");
+    fixture.click(&resolve).settle();
+    let delete = in_second(&fixture, Role::BUTTON, words.delete.as_str()).expect("Delete on the unselected card");
+    fixture.click(&delete).settle();
+    let field = in_second(&fixture, Role::TEXT_INPUT, words.reply.as_str()).expect("the unselected card's reply box");
+    fixture.click(&field).type_text("Agreed").key(Key::Enter, Modifiers::NONE).settle();
+    // Its page heading is a title alone: a click or Enter on it hides no card.
+    let page = words.page.fill(&[("label", "1")]);
+    let title = fixture
+        .by_role(Role::TREE_ITEM)
+        .into_iter()
+        .find(|row| fixture.tree().name_of(row.node).is_some_and(|name| name.starts_with(&page)))
+        .expect("the page heading");
+    fixture.click(&title).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(card(&fixture, "Second note").is_some(), "the replies form's heading does not fold its cards");
+    let edits = edits.borrow();
+    assert!(edits.iter().any(|edit| matches!(edit, CommentEdit::Resolve { thread: ThreadId(2), resolved: true, .. })), "Resolve acts on its card");
+    assert!(edits.iter().any(|edit| matches!(edit, CommentEdit::Delete { thread: ThreadId(2), index: 0, .. })), "Delete acts on its card");
+    assert!(
+        edits.iter().any(|edit| matches!(edit, CommentEdit::Reply { thread: ThreadId(2), text, .. } if text == "Agreed")),
+        "the reply goes to the card it was typed in: {edits:?}"
+    );
+    assert!(!edits.iter().any(|edit| matches!(edit, CommentEdit::Reply { thread: ThreadId(1), .. })), "the selected card gets no reply");
+    assert_eq!(state.borrow().selected.lead, Some(ThreadId(2)), "typing in a card's reply box makes it the lead");
+}
+
 /// The More menu names its sort rows with a "Sort by" heading.
 #[trial]
 fn the_more_menu_heads_its_sort_rows() {
