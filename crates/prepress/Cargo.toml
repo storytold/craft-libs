@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "craft-prepress"
 description = "Prepress for the Craft apps: ink model, per-ink plates rendered from a PDF, coverage, ink limits and composite preview"
 version.workspace = true
@@ -22,6 +23,7 @@ craft-eps = { workspace = true, optional = true }
 subsetter = { version = "0.2.6", optional = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 craft-plate-test = { workspace = true }
 craft-ps = { workspace = true, features = ["read", "write"] }
 ttf-parser = "=0.25.1"
