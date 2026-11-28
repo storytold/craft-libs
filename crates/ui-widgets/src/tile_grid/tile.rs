@@ -17,7 +17,7 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
@@ -71,7 +71,10 @@ pub enum PictureEdge {
     #[default]
     Open,
     /// Every picture framed, as a slide or a page lying on the pane: a thin frame line at rest, a thin muted ring under
-    /// the pointer, and an accent ring with rounded corners while selected or current.
+    /// the pointer, and an accent ring with rounded corners that stands a tight gap off the picture while selected or
+    /// current. The ring lies on the pane, not against the picture, so it needs no halo. A dimmed, rejected or hidden
+    /// picture fades into the surface under the grid instead of going under the scrim, and the marks keep their faint
+    /// ink while the tile is selected.
     Framed,
 }
 
@@ -308,7 +311,10 @@ pub struct TileStyle {
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
+    /// The veil over a dimmed, rejected or hidden picture, and over one on a sunken surface: the scrim, or for a
+    /// framed picture the surface under the grid, which the picture fades into.
     dim: StyleColor,
+    dim_on_sunken: StyleColor,
     /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
     /// line at rest round a framed picture.
     ring: Stateful<StyleColor>,
@@ -317,6 +323,8 @@ pub struct TileStyle {
     ring_width: Stateful<f32>,
     /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
     ring_radius: Stateful<f32>,
+    /// How far the ring stands off the picture: a tight gap while a framed picture is selected or current, else none.
+    ring_gap: Stateful<f32>,
     /// The halo outside a selected ring, so it reads on any background.
     halo: StyleColor,
     /// The halo's width: thin when selected or current, none otherwise.
@@ -927,7 +935,9 @@ impl Component for Tile<'_> {
         };
         let round = if framed { tokens.shape.radius.sm } else { 0.0 };
         let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
-        let halo_width = if key.action_place == TileActionPlace::Band {
+        let gap = if framed { tokens.space.gap.tight } else { 0.0 };
+        let ring_gap = Stateful::new(0.0).on(States::new(gap, gap, gap, gap)).when(Flags::CURRENT, gap);
+        let halo_width = if key.action_place == TileActionPlace::Band || framed {
             Stateful::new(0.0)
         } else {
             Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
@@ -968,7 +978,7 @@ impl Component for Tile<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
-            mark: IconLook::new(sizes.mark, ink(c(text.faint))),
+            mark: IconLook::new(sizes.mark, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
             stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
@@ -976,10 +986,12 @@ impl Component for Tile<'_> {
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
-            dim: c(colors.surface.scrim.faded(DIM_VEIL)),
+            dim: c(if framed { colors.surface.panel } else { colors.surface.scrim }.faded(DIM_VEIL)),
+            dim_on_sunken: c(if framed { colors.surface.sunken } else { colors.surface.scrim }.faded(DIM_VEIL)),
             ring,
             ring_width,
             ring_radius,
+            ring_gap,
             halo: c(colors.overlay.halo),
             halo_width,
             plate,
@@ -1167,15 +1179,19 @@ impl Component for Tile<'_> {
         // A card's picture is the sunken surface, which the placeholder's fill matches.
         let placeholder = if !style.sizes.card && cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
         if !self.flat_thumbnail {
-            // Filled from the outside in, under the picture, so the rings sit outside its edge.
-            let (ring, halo) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width));
+            // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
+            let (ring, halo, gap) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width), cx.resolve(&style.ring_gap));
             let round = UiTokens::corner(cx.resolve(&style.ring_radius));
             let draw = ui.draw();
+            let outside = |inset: f32, width: f32, color: StyleColor| {
+                let edge = PaintShape::Rect(picture.expand(inset), round);
+                draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
+            };
             if halo > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring + halo), round), style.halo);
+                outside(gap + ring, halo, style.halo);
             }
             if ring > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring), round), cx.resolve(&style.ring));
+                outside(gap, ring, cx.resolve(&style.ring));
             }
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
             if self.action_place != TileActionPlace::Band {
@@ -1224,7 +1240,8 @@ impl Component for Tile<'_> {
                 draw.icon(icon, &face.color(color));
             }
             if self.dimmed || self.rejected || self.hidden {
-                draw.fill(&PaintShape::Rect(picture, flat), style.dim);
+                let veil = if cx.env.surface() == SurfaceKind::Sunken { style.dim_on_sunken } else { style.dim };
+                draw.fill(&PaintShape::Rect(picture, flat), veil);
             }
             self.paint_range_and_scrub(&draw, cx, picture);
         }
