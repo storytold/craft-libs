@@ -1666,7 +1666,12 @@ impl<'p> Pass<'p> {
 fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
     let shown = Env::of(ui).view().resolve(text);
     line.show_body(ui, |ui| {
-        SelectableText::new(line.name.clone(), shown.as_str()).multiline().field_inset().show(ui);
+        let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline().field_inset();
+        match &line.automation_key {
+            Some(key) => text.automation_key(key.clone()),
+            None => text,
+        }
+        .show(ui);
     });
 }
 
