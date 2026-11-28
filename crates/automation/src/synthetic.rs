@@ -1,5 +1,5 @@
 //! Synthetic pointer, keyboard, input-method, file-drop and access-tree input: `ui.click`, `ui.focus`, `ui.move`,
-//! `ui.wheel`, `ui.key`, `ui.release`, `ui.type`, `ui.ime`, `ui.drop` and `ui.capsLock`.
+//! `ui.drag`, `ui.wheel`, `ui.key`, `ui.release`, `ui.type`, `ui.ime`, `ui.drop` and `ui.capsLock`.
 //!
 //! This module reads and validates the protocol's parameters; the window host queues the input
 //! ([`WindowHost::inject_move`], [`WindowHost::inject_click`], [`WindowHost::inject_wheel`],
@@ -24,8 +24,9 @@
 //!
 //! A node of the access tree (`id` or `label`, [`NodeTarget`]) is clicked or focused through the node's own action
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
-//! missing, ambiguous, disabled or undeclared node is refused before anything is queued. There is no `ui.drag`: a
-//! drag is `ui.click {hold}`, `ui.move` and `ui.release`.
+//! missing, ambiguous, disabled or undeclared node is refused before anything is queued. `ui.move` to a node goes to the
+//! centre of its rect ([`access::node_rect`]). `ui.drag` is a held press, moves and a release in one request; a drag
+//! with modifiers or a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
 
 use std::path::PathBuf;
 
@@ -169,7 +170,7 @@ fn key(p: &Params<'_>) -> Result<Option<Key>, String> {
     p.choice("key", "key", &[])?.map(|name| Key::parse(name).ok_or_else(|| format!("unknown key `{name}`"))).transpose()
 }
 
-/// Where a `ui.click` goes.
+/// Where a `ui.click` or a `ui.move` goes.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ClickTarget {
@@ -282,8 +283,8 @@ impl Click {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Move {
-    /// Target position.
-    pub at: At,
+    /// Target position: a point, or the centre of a node of the access tree.
+    pub target: ClickTarget,
     /// Modifiers held from the move on.
     pub mods: Mods,
     /// Seconds the pointer rests there before the reply.
@@ -291,21 +292,79 @@ pub struct Move {
 }
 
 impl Move {
-    /// `{x, y, coordinates?, rest?, modifiers…}`, no other fields. `rest` is seconds between 0 and [`MAX_REST`].
+    /// `{x, y, coordinates?, rest?, modifiers…}` for a point, or `{id | label, rest?, modifiers…}` for the centre of a
+    /// node of the access tree ([`NodeTarget::from_params`]); no other fields. `rest` is seconds between 0 and
+    /// [`MAX_REST`].
     pub fn from_params(params: &Value) -> Result<Self, String> {
-        let p = only(params, &["rest"])?;
+        let p = only(params, &["rest", "id", "label"])?;
         let p = Params(&p);
-        Ok(Self {
-            at: At::required(&p)?,
-            mods: p.modifiers(&KEY_MODIFIERS)?,
-            rest: p.number_in("rest", "rest", Some((0.0, MAX_REST)))?.unwrap_or(0.0),
-        })
+        let target = match NodeTarget::from_params(p.0)? {
+            Some(_) if POINT.iter().any(|field| p.0.get(field).is_some()) => {
+                return Err("a move names a node (`id` or `label`) or a point (`x`, `y`), not both".into());
+            }
+            Some(node) => ClickTarget::Node(node),
+            None => ClickTarget::At(At::required(&p)?),
+        };
+        Ok(Self { target, mods: p.modifiers(&KEY_MODIFIERS)?, rest: p.number_in("rest", "rest", Some((0.0, MAX_REST)))?.unwrap_or(0.0) })
     }
 
-    /// Queues the move in `viewport`.
+    /// Queues the move in `viewport`; a node is placed through the kept tree ([`access::node_rect`]).
     pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
-        let at = self.at.place(host, viewport, map)?;
+        let at = match &self.target {
+            ClickTarget::At(at) => at.place(host, viewport, map)?,
+            ClickTarget::Node(node) => access::node_rect(host, viewport, node)?.center(),
+        };
         host.inject_move(viewport, at, self.mods, self.rest);
+        Ok(())
+    }
+}
+
+/// The most moves one `ui.drag` may ask for (`steps`).
+pub const MAX_DRAG_STEPS: u64 = 120;
+
+/// The moves of a `ui.drag` that names no `steps`.
+pub const DRAG_STEPS: u64 = 8;
+
+/// A validated `ui.drag`: a press at one point, moves to another and the release there.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Drag {
+    /// Where the press goes down.
+    pub from: At,
+    /// Where it is let go.
+    pub to: At,
+    /// The button held.
+    pub button: PointerButton,
+    /// Moves from `from` to `to`, evenly spaced, the last one at `to`.
+    pub steps: u64,
+}
+
+impl Drag {
+    /// `{x, y, toX, toY, coordinates?, page?, steps?, button?}`, no other fields: both points in the space
+    /// `coordinates` names, on the same page. `steps` is 1 to [`MAX_DRAG_STEPS`], default [`DRAG_STEPS`]; `button`
+    /// defaults to `left`.
+    pub fn from_params(params: &Value) -> Result<Self, String> {
+        let p = Params(params).only(None, &["x", "y", "toX", "toY", "coordinates", "page", "steps", "button"])?;
+        let p = Params(&p);
+        let range = Some((-MAX_SCREEN_POINT, MAX_SCREEN_POINT));
+        let to_x = p.number_in("toX", "toX", range)?.ok_or_else(|| "missing `toX`".to_owned())? as f32;
+        let to_y = p.number_in("toY", "toY", range)?.ok_or_else(|| "missing `toY`".to_owned())? as f32;
+        let steps = p.uint_field("steps")?.unwrap_or(DRAG_STEPS);
+        if !(1..=MAX_DRAG_STEPS).contains(&steps) {
+            return Err(format!("`steps` must be 1 to {MAX_DRAG_STEPS} (got {steps})"));
+        }
+        Ok(Self { from: At::required(&p)?, to: At::in_space(&p, pos2(to_x, to_y))?, button: button(&p)?.unwrap_or(PointerButton::Primary), steps })
+    }
+
+    /// Queues the press at `from`, the moves and the release at `to` in `viewport`, one step per pass. Both points are
+    /// placed first, so one that cannot be placed queues nothing.
+    pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
+        let (from, to) = (self.from.place(host, viewport, map)?, self.to.place(host, viewport, map)?);
+        host.inject_click(viewport, from, self.button, 1, Mods::default(), true);
+        for step in 1..=self.steps {
+            host.inject_move(viewport, from.lerp(to, step as f32 / self.steps as f32), Mods::default(), 0.0);
+        }
+        host.inject_release(viewport, Some(to), Released::Button(self.button));
         Ok(())
     }
 }
@@ -437,6 +496,7 @@ pub fn input_method(method: &str, params: &Value, host: &WindowHost, viewport: V
         "ui.focus" => Focus::from_params(params).and_then(|focus| focus.inject(host, viewport)),
         "ui.drop" => drop_files(params, host, viewport, map),
         "ui.move" => Move::from_params(params).and_then(|step| step.inject(host, viewport, map)),
+        "ui.drag" => Drag::from_params(params).and_then(|drag| drag.inject(host, viewport, map)),
         "ui.wheel" => Wheel::from_params(params).and_then(|wheel| wheel.inject(host, viewport, map)),
         "ui.key" => KeyPress::from_params(params).map(|key| key.inject(host, viewport)),
         "ui.release" => Release::from_params(params).and_then(|release| release.inject(host, viewport, map)),
