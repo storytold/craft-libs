@@ -1,9 +1,10 @@
 //! The icon picker's filter row: a category shows only its group's tiles, All shows every group, the search narrows
 //! inside the category, and the category outlives a pass.
 
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, ContainerProps, Props as _, Scroll, ShowContainer as _};
 use craft_ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
 use craft_ui::testing::{Fixture, Room, trial};
+use craft_ui_test_kit::body::Slab;
 
 fn groups() -> Vec<IconPickerGroup<u8>> {
     vec![
@@ -79,4 +80,19 @@ fn wide_glyph_cells_fit_the_text_without_growing_into_squares() {
     assert!(cell.contains_rect(text.rect), "the glyph stays inside its cell");
     let next = wide.by_label("Alternative").expect("the adjacent tile is accessible").rect;
     assert!(cell.intersect(next).area() <= 0.0, "neighbouring cells do not overlap");
+}
+
+/// A picker shown in a body that scrolls along its rows takes its natural height, so the body scrolls it whole: a
+/// picker that kept its own scroll there would share the body's (the collection rule 16.3, asserted in debug builds).
+#[trial]
+fn a_natural_height_picker_shows_whole_in_a_scrolling_body() {
+    let mut fixture = Fixture::new(|ui| {
+        let groups = groups();
+        let mut value = None;
+        Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("dialog body").show(ui, |ui, _| {
+            IconPicker::new("Tool", Bind::bound(&mut value), &groups).natural_height(true).show(ui);
+        });
+    });
+    fixture.in_room(Room::Dialog).settle();
+    assert!(shows(&fixture, "Move") && shows(&fixture, "Eraser"), "every group's cells show in the scrolling body");
 }

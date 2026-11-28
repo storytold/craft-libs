@@ -126,6 +126,9 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Whether the picker draws a search field.
     #[prop]
     search: IconPickerSearch,
+    /// The grid takes its full content height and owns no scroll: for a picker shown in a body that scrolls.
+    #[prop]
+    natural_height: bool,
 }
 
 /// Whether the icon picker draws its search field.
@@ -189,13 +192,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             group_display: IconPickerGroups::default(),
             empty: None,
             search: IconPickerSearch::default(),
+            natural_height: false,
         }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty, search } = self;
-        let shown = Stack::new().show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search)));
+        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height } = self;
+        let shown =
+            Stack::new().show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height)));
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
     }
 
@@ -207,7 +212,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search): (IconPickerGroups, Option<&Label>, IconPickerSearch),
+        (group_display, empty, search, natural_height): (IconPickerGroups, Option<&Label>, IconPickerSearch, bool),
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
@@ -289,6 +294,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             .collapsible()
             .selection(Bind::given(selection))
             .rows_stamp(query_stamp(&query, category))
+            .natural_height(natural_height)
             .empty(empty.cloned().unwrap_or_else(|| words.icon_no_match.clone()))
             .show_items(ui, &source, &mut |at, _| {
                 let item = source.items[*at];
