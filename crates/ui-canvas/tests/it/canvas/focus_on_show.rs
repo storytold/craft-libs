@@ -10,7 +10,7 @@ use craft_ui::style::StyleCx;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Id, Response, Vec2};
+use egui::{Id, Key, Modifiers, Response, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -69,8 +69,8 @@ fn a_canvas_takes_the_keyboard_for_what_it_newly_shows_once_no_modal_covers_it()
     let canvas = window.canvas.get().expect("the canvas showed");
     assert!(focus::has(fixture.ctx(), canvas), "the first document shown has the keyboard");
 
-    let button = fixture.by_role(AccessRole::BUTTON).into_iter().next().expect("the button").rect;
-    fixture.click_at(button.center()).settle();
+    // Tab from the canvas, the last stop, wraps to the button
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert!(!focus::has(fixture.ctx(), canvas), "precondition: the button took the keyboard");
 
     window.modal.set(true);
