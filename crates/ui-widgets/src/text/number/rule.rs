@@ -73,12 +73,14 @@ impl Rule {
     /// The value `notches` steps of `scale` times the step from `from` as it is, without going to a multiple first (an
     /// options bar's field: 53 up by ten steps of 1 goes to 63), kept in the range. The sum is rounded to
     /// [`ADDED_DECIMALS`] places, so a step of 0.1 adds no float noise, unless that rounding would change the step
-    /// itself (a step of 1e-13 or 1.5e-12): that sum stays as it is, so the step still moves the value by its size.
+    /// itself (a step of 1e-13 or 1.5e-12): that sum stays as it is, so the step still moves the value by its size. A
+    /// sum too large to round (1e300) stays as it is too.
     pub(super) fn added(&self, from: f64, notches: i32, scale: f64) -> f64 {
         let size = self.step * scale;
         let sum = from + f64::from(notches) * size;
         let held = (round_to(size, ADDED_DECIMALS) - size).abs() <= size * ADDED_TOLERANCE;
-        self.settle(if held { round_to(sum, ADDED_DECIMALS) } else { sum })
+        let rounded = round_to(sum, ADDED_DECIMALS);
+        self.settle(if held && rounded.is_finite() { rounded } else { sum })
     }
 
     /// `value` on the nearest multiple of the step.

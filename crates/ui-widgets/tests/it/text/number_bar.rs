@@ -77,6 +77,8 @@ fn bar_steps_add_to_the_value_as_it_is() {
     assert_eq!(after_key(finer, 0.0, Key::ArrowUp, Modifiers::NONE), Some(1e-13), "a step finer than twelve places still moves");
     let odd = Setup { step: 1.5e-12, range: (0.0, 1.0), ..OPACITY };
     assert_eq!(after_key(odd, 0.0, Key::ArrowUp, Modifiers::NONE), Some(1.5e-12), "a step with digits past twelve places keeps them");
+    let vast = Setup { step: 1.0, range: (0.0, f64::MAX), ..OPACITY };
+    assert_eq!(after_key(vast, 1e300, Key::ArrowUp, Modifiers::NONE), Some(1e300), "a value too large to round stays finite");
 }
 
 /// Ctrl+Up, Ctrl+Down, Page Up and Page Down leave a bar's field as it is.
