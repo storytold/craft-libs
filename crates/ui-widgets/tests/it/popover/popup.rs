@@ -4,7 +4,7 @@ use crate::overlay::kit::{Leaf, Opened, Opener, Seen};
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Overlay, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked,
+    Bind, CollectionEvent, Overlay, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger, clicked,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
@@ -192,6 +192,62 @@ fn a_popup_list_with_short_rows_fits_its_wide_opener() {
     assert!(popup.width() >= opener.width() - 1.0, "the popup is at least as wide as its opener: {popup:?} {opener:?}");
     assert!(popup.width() <= opener.width() + 1.0, "padding does not widen the popup: {popup:?} {opener:?}");
     assert!(row.left() >= popup.left() && row.right() <= popup.right(), "the row stays inside the popup: {row:?} {popup:?}");
+}
+
+/// The first `0` of the trial rows: a search result.
+struct Found(Rc<Cell<usize>>);
+
+impl DisplayOrder<usize> for Found {
+    fn len(&self) -> usize {
+        self.0.get()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Owned(row(at)))
+    }
+}
+
+impl ItemSource<usize> for Found {}
+
+/// A popup list whose result empties stays as wide as its opener, and when rows come back they get that width and
+/// show: neither the empty pass's size nor its measurement carries over.
+#[trial]
+fn a_popup_list_whose_result_empties_and_fills_again_shows_its_rows_across_the_opener() {
+    let mut open = true;
+    let found = Rc::new(Cell::new(3));
+    let shown = Rc::clone(&found);
+    let anchor = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(240.0, 30.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show_at(ui, anchor).response;
+        PopupList::new("Popup", Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
+            let count = shown.get();
+            List::<usize>::options("Choices").empty("No matches").sizing(Sizing::FillWidth).rows_stamp(count as u64).show_items(
+                ui,
+                &Found(Rc::clone(&shown)),
+                &mut |at, _| ListRow::new(row(*at)).option(),
+            );
+        });
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let opener = fixture.by_label("Open").expect("the opener").rect;
+    let before = fixture.by_label(&row(0)).expect("a row before the result empties").rect;
+    found.set(0);
+    fixture.settle();
+    assert!(fixture.by_role(Role::LIST_BOX_OPTION).is_empty(), "an empty result shows no rows");
+    let popup = fixture.by_label("Popup").expect("the popup stays open").rect;
+    assert!(popup.width() >= opener.width() - 1.0, "an empty popup is at least as wide as its opener: {popup:?} {opener:?}");
+    found.set(3);
+    fixture.settle();
+    let popup = fixture.by_label("Popup").expect("the popup").rect;
+    let after = fixture.by_label(&row(0)).expect("the rows show again").rect;
+    assert!(after.width() >= before.width() - 1.0, "the row is as wide as before the result emptied: {after:?} {before:?}");
+    assert!(after.left() >= popup.left() && after.right() <= popup.right(), "the row stays inside the popup: {after:?} {popup:?}");
+    let last = fixture.by_label(&row(2)).expect("the last row shows").rect;
+    assert!(popup.contains_rect(last), "the popup grows back around its rows: {last:?} {popup:?}");
 }
 
 /// A document field's options start at its edge, so the selection fills the field's width.
