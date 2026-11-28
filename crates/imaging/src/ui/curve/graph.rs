@@ -231,6 +231,8 @@ pub struct CurveGraphStyle {
     /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
     least: f32,
     most: f32,
+    /// The greatest height of a graph that fills its width.
+    grown: f32,
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
     bar_gap: f32,
@@ -383,6 +385,10 @@ pub struct CurveGraph<'a> {
     /// Delete and Backspace on an end point, which stays, deselect it.
     #[prop(flag)]
     end_delete_deselects: bool,
+    /// The graph takes the whole width it is given, past its greatest side, and grows as tall as it is wide up to
+    /// `size.plot.grown` (a curve as wide as its panel).
+    #[prop(flag)]
+    fill_width: bool,
     /// The selection after `update`, for the output.
     chosen: Option<usize>,
 }
@@ -408,6 +414,7 @@ impl<'a> CurveGraph<'a> {
             selection: None,
             tab_steps: false,
             end_delete_deselects: false,
+            fill_width: false,
             chosen: None,
         }
         .label(label)
@@ -536,6 +543,7 @@ impl Component for CurveGraph<'_> {
             look: PlotLook::new(cx),
             least,
             most: (tokens.size.plot.width * MOST_IN_PLOTS).max(least),
+            grown: tokens.size.plot.grown.max(least),
             bar: tokens.size.icon.sm,
             bar_gap: tokens.space.gap.inline,
             hit: tokens.size.hit.target * GRAB_TARGETS,
@@ -550,7 +558,12 @@ impl Component for CurveGraph<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.picture_size(cx.style.least, cx.style.most, |width| width)
+        let style = cx.style;
+        if self.fill_width {
+            cx.picture_size(style.least, f32::INFINITY, |width| width.min(style.grown))
+        } else {
+            cx.picture_size(style.least, style.most, |width| width)
+        }
     }
 
     fn sense(&self) -> Sense {

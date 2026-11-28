@@ -302,6 +302,35 @@ fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
     assert_eq!(value.borrow().points().expect("points").len(), 2, "tone endpoints stay");
 }
 
+/// A graph that fills its width takes a wide room past the default graph's greatest side, and stops growing in height
+/// at `size.plot.grown`, so a wide panel's curve is neither a small square nor taller than the panel needs.
+#[trial]
+fn a_graph_that_fills_its_width_takes_a_wide_room_and_caps_its_height() {
+    fn graph(fill: bool, room: Vec2) -> egui::Rect {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = Curve::smooth(vec![[0.0, 0.0], [255.0, 255.0]]);
+            let graph = CurveGraph::new("Curve", Bind::bound(&mut value));
+            let graph = if fill { graph.fill_width() } else { graph };
+            graph.show(ui);
+        });
+        fixture.room(room);
+        fixture.settle();
+        fixture.by_label("Curve").expect("the graph").rect
+    }
+
+    let grown = style::tokens(Mode::Light, Contrast::Standard).size.plot.grown;
+    let wide = Vec2::new(grown * 2.0, grown * 3.0);
+    let (plain, filled) = (graph(false, wide), graph(true, wide));
+    assert!(filled.width() > plain.width(), "the graph that fills its width is wider than the default one: {filled:?}, {plain:?}");
+    assert!(filled.width() <= wide.x, "it stays inside its room: {filled:?} in {wide:?}");
+    assert!(filled.height() < filled.width(), "past its greatest height it is wider than tall: {filled:?}");
+    assert!(filled.height() <= grown, "no taller than its greatest height: {filled:?}");
+
+    let narrow = Vec2::new(plain.width(), grown * 3.0);
+    let small = graph(true, narrow);
+    assert!(small.height() >= small.width() * 0.99, "below its greatest height it is as tall as it is wide: {small:?}");
+}
+
 /// Both hue tracks cover the same closed spectrum at their respective resolutions.
 #[trial]
 fn hue_tracks_share_the_same_closed_spectrum() {

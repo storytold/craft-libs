@@ -97,6 +97,12 @@ fn curve_graph_free(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     CurveGraph::new("Free curve", data.bind("free", Curve::smooth(vec![[32.0, 96.0], [192.0, 160.0]]))).domain(CurveDomain::Free).show(ui).into()
 }
 
+/// A graph as wide as the room it is given, as tall as it is wide up to its greatest height.
+#[story(CurveGraph<'static>, covers = [], drive = Drive::Drag(Grip::new(PLOT)))]
+fn curve_graph_that_fills_its_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    CurveGraph::new("Curve", data.bind("wide", bent())).fill_width().show(ui).into()
+}
+
 #[story(CurveGraph<'static>, covers = [Mixed], drive = Drive::Never)]
 fn curve_graph_that_differs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     CurveGraph::new("Curve", data.bind_mixed("mixed", Mixed::<Curve>::Mixed)).show(ui).into()

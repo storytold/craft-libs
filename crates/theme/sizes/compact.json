@@ -94,6 +94,7 @@
       },
       "panel_header": 28.0,
       "plot": {
+        "grown": 420.0,
         "height": 144.0,
         "width": 240.0
       },

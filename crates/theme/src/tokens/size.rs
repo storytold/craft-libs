@@ -466,6 +466,8 @@ pub struct PlotSizes {
     pub width: f32,
     /// Least height.
     pub height: f32,
+    /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
+    pub grown: f32,
 }
 
 /// Canvas drag handle sizes, in logical pixels.
