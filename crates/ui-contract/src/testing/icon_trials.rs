@@ -241,27 +241,7 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
     let mut frames = Frames::new();
     frames.record_paint();
     let uploads = RefCell::new(Vec::new());
-    let mut paint = |name: &'static str, mode| {
-        let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(ink));
-        let record = RefCell::new(PaintRecord::default());
-        frames.frame(Vec::new(), |ui| {
-            let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::OnPanel, mark: FlagMark::default() };
-            Draw::new(ui.painter(), &record, env).data(mode).icon(Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0)), &spec);
-        });
-        let Some(output) = frames.take_paint() else { return Vec::new() };
-        let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
-        let quads = textured(&shapes);
-        for (texture, _) in &quads {
-            if let Some(deltas) = output.textures_delta.set.get(texture) {
-                for delta in deltas {
-                    let egui::ImageData::Color(image) = &delta.image;
-                    uploads.borrow_mut().push((*texture, std::sync::Arc::clone(image)));
-                }
-            }
-        }
-        output.drop_without_applying_deltas();
-        quads
-    };
+    let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
     let enabled = paint(ORDERED_NAME, DataMode::Full);
     // design: allow[raw-colour/const](a white tint preserves the fixed square's colour)
     assert_eq!(enabled.iter().map(|(_, tint)| *tint).collect::<Vec<_>>(), [ink, Color32::WHITE, ink]);
@@ -306,8 +286,17 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
     }
     assert!(texel(&silhouette, 2, 18).a() == 0, "rotation moves the horizontal rectangle");
     assert!(texel(&silhouette, 10, 16).a() < texel(&silhouette, 13, 19).a(), "rounded rectangles trim the corner");
+}
 
+#[trial]
+fn encoded_app_icons_paint_through_draw_and_invalid_siblings_stay_out_of_the_index() {
     // Encoding conversion must serve both split documents and the stroke-scaled original silhouette.
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let ink = ink_color(&tokens, Ink::OnPanel);
+    let mut frames = Frames::new();
+    frames.record_paint();
+    let uploads = RefCell::new(Vec::new());
+    let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
     const UTF16_NAME: &str = concat!("zz_w1_", "utf16");
     const LATIN1_NAME: &str = concat!("zz_w1_", "latin1");
     const MIXED_NAME: &str = concat!("zz_w1_", "mixed");
@@ -352,6 +341,36 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
         assert!(encoded.layer(24.0, 1.0, Layer::Silhouette).pixels.iter().any(|pixel| pixel.a() > 0));
     }
     assert_eq!(mask(UTF16_NAME), mask(LATIN1_NAME), "encodings preserve the same geometry");
+}
+
+/// The textured quads `name` paints in `mode` under `ink`, first to last; the images they upload go to `uploads`.
+fn icon_quads(
+    frames: &mut Frames,
+    tokens: &UiTokens,
+    ink: Color32,
+    name: &'static str,
+    mode: DataMode,
+    uploads: &RefCell<Vec<(TextureId, std::sync::Arc<ColorImage>)>>,
+) -> Vec<(TextureId, Color32)> {
+    let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(ink));
+    let record = RefCell::new(PaintRecord::default());
+    frames.frame(Vec::new(), |ui| {
+        let env = DrawEnv { tokens, direction: Direction::Ltr, ink: Ink::OnPanel, mark: FlagMark::default() };
+        Draw::new(ui.painter(), &record, env).data(mode).icon(Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0)), &spec);
+    });
+    let Some(output) = frames.take_paint() else { return Vec::new() };
+    let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
+    let quads = textured(&shapes);
+    for (texture, _) in &quads {
+        if let Some(deltas) = output.textures_delta.set.get(texture) {
+            for delta in deltas {
+                let egui::ImageData::Color(image) = &delta.image;
+                uploads.borrow_mut().push((*texture, std::sync::Arc::clone(image)));
+            }
+        }
+    }
+    output.drop_without_applying_deltas();
+    quads
 }
 
 /// The tints of the textured shapes `name` paints under the tint `color`, first to last.
