@@ -1,5 +1,4 @@
-//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next stepping
-//! through the listed pages, OK and Cancel as before.
+//! The classic preferences window: OK and Cancel in a column beside the page, its page steps keyed under the window.
 
 use craft_ui::contract::Bind;
 use craft_ui::patterns::preferences::{
@@ -62,7 +61,12 @@ fn classic(page: &str) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<PreferencesSt
     let (shown, bound) = (model.clone(), state.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut state = bound.borrow_mut();
-        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut *shown.borrow_mut());
+        let _ = PreferencesWindow::new(Bind::bound(&mut *state))
+            .layout(PreferencesLayout::Classic)
+            .page_steps()
+            .automation_key("prefs")
+            .embedded()
+            .show(ui, &mut *shown.borrow_mut());
     });
     fixture.settle();
     (fixture, model, state)
@@ -73,17 +77,20 @@ fn press(fixture: &mut Fixture, label: &str) {
     fixture.click(&button).settle();
 }
 
+/// The page steps of a classic window are keyed under the window's key, and a script steps the pages by them.
 #[trial]
-fn next_and_prev_step_through_the_pages_and_wrap() {
+fn the_page_steps_are_keyed_under_the_window_and_step_the_pages() {
     let (mut fixture, _, state) = classic("general");
-    press(&mut fixture, "Next");
-    assert_eq!(state.borrow().selected, "tools");
-    press(&mut fixture, "Next");
-    press(&mut fixture, "Next");
-    assert_eq!(state.borrow().selected, "general", "Next on the last page shows the first");
-    press(&mut fixture, "Prev");
-    assert_eq!(state.borrow().selected, "type", "Prev on the first page shows the last");
-    assert!(fixture.by_label("Font Previews").is_some(), "the page Prev picked is shown");
+    let step = |fixture: &mut Fixture, key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        let button = fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen"));
+        fixture.click(&button).settle();
+    };
+    step(&mut fixture, "prefs.next");
+    assert_eq!(state.borrow().selected, "tools", "the keyed Next shows the next page");
+    step(&mut fixture, "prefs.prev");
+    assert_eq!(state.borrow().selected, "general", "the keyed Previous shows the page before");
 }
 
 #[trial]
@@ -92,13 +99,9 @@ fn the_buttons_stand_in_a_column_beside_the_page_with_no_apply() {
     assert!(fixture.by_label("Apply").is_none(), "the classic window steps through pages instead of applying in place");
     let ok = fixture.by_label("OK").expect("OK").rect;
     let cancel = fixture.by_label("Cancel").expect("Cancel").rect;
-    let prev = fixture.by_label("Prev").expect("Prev").rect;
-    let next = fixture.by_label("Next").expect("Next").rect;
     let row = fixture.by_label("Show Tips").expect("the row").rect;
-    for (name, button) in [("Cancel", cancel), ("Prev", prev), ("Next", next)] {
-        assert!((button.left() - ok.left()).abs() < 1.0, "{name} stands under OK: {button:?} vs {ok:?}");
-    }
-    assert!(ok.top() < cancel.top() && cancel.top() < prev.top() && prev.top() < next.top(), "OK, Cancel, Prev, Next top to bottom");
+    assert!((cancel.left() - ok.left()).abs() < 1.0, "Cancel stands under OK: {cancel:?} vs {ok:?}");
+    assert!(ok.top() < cancel.top(), "OK, then Cancel, top to bottom");
     assert!(ok.left() > row.right(), "the buttons stand beside the page, not under it");
 }
 

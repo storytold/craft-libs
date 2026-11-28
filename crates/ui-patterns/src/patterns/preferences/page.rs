@@ -40,7 +40,8 @@ pub enum PreferencesLayout {
     Cards,
     /// [`Paged`](Self::Paged) as a desktop preferences dialog draws it: the page list in a frame as tall as the page,
     /// no heading over the page, and each titled group a framed group box with its title on the frame; the window puts
-    /// OK, Cancel, Prev and Next in a column at the end edge: PhotoCraft's preferences.
+    /// OK and Cancel in a column at the end edge, and its page steps
+    /// ([`PreferencesWindow::page_steps`](super::PreferencesWindow::page_steps)) in the footer: PhotoCraft's preferences.
     Classic,
 }
 

@@ -14,6 +14,7 @@ use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _, 
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
 use crate::layout_components::Row;
 use crate::notices::{Notice, NoticeLayout};
+use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::StageAccess;
@@ -43,6 +44,9 @@ const OK_PART: &str = "ok";
 const CANCEL_PART: &str = "cancel";
 const APPLY_PART: &str = "apply";
 const HELP_PART: &str = "help";
+/// The page steps' key parts under the window's key, and their ids in the footer.
+const PREV_PART: &str = "prev";
+const NEXT_PART: &str = "next";
 
 /// When preferences changes are applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,7 +97,8 @@ pub struct PreferencesState {
 ///   applying again. Closing the window does not cancel changes. A failed apply shows its message until another edit.
 /// - **Page steps.** [`page_steps`](PreferencesWindow::page_steps) adds Previous and Next to the footer. They pick the
 ///   page before and after the shown one among the pages the search lists, and each is disabled at its end of the
-///   list. A window of cards, which scrolls from page to page, does not show them.
+///   list. They are keyed `prev` and `next` under the window's key. A window of cards, which scrolls from page to
+///   page, does not show them.
 /// - **Nested dialogs.** While [`PreferencesModel::nested_open`] is true the window takes no input and refuses to
 ///   close; [`PreferencesModel::nested`] draws the nested dialogs with the body's `Ui`, inside the window's own
 ///   viewport.
@@ -136,8 +141,8 @@ pub struct PreferencesWindow<'a> {
     /// Names the window for automation (its dialog takes the key), as the suite's other patterns do (q403).
     #[prop(into)]
     automation_key: Option<std::sync::Arc<str>>,
-    /// Adds Previous and Next to the footer, which pick the listed page before and after the shown one. Only
-    /// [`PreferencesLayout::Paged`] shows them.
+    /// Adds Previous and Next to the footer, which pick the listed page before and after the shown one.
+    /// [`PreferencesLayout::Cards`] does not show them.
     #[prop(flag)]
     page_steps: bool,
 }
@@ -154,31 +159,10 @@ struct Session<'h, 'b, H: ?Sized> {
     page: Option<String>,
     /// The listed pages before and after the shown one, which Previous and Next pick.
     steps: (Option<String>, Option<String>),
-    /// The pages the body listed this pass, in order, for Prev and Next.
-    pages: Vec<String>,
     applied: bool,
 }
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
-    /// Shows the page `step` places from the shown one among the listed pages, wrapping at either end; the first
-    /// listed page when none is shown.
-    fn step_page(&mut self, cx: &mut impl StageAccess, step: isize) {
-        let count = self.pages.len();
-        if count == 0 {
-            return;
-        }
-        let at = self.page.as_ref().and_then(|page| self.pages.iter().position(|id| id == page));
-        let to = match at {
-            Some(at) => (at as isize + step).rem_euclid(count as isize) as usize,
-            None => 0,
-        };
-        if let Some(id) = self.pages.get(to) {
-            self.work.selected = id.clone();
-            self.page = Some(id.clone());
-        }
-        self.commit(cx);
-    }
-
     /// Reads the state at the start of the body. The page clears the search and the error of a window that has just
     /// opened.
     fn begin(&mut self, cx: &mut impl StageAccess) {
@@ -251,7 +235,7 @@ impl<'a> PreferencesWindow<'a> {
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
         let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, help, automation_key, page_steps } =
             self;
-        let page_steps = page_steps && layout == PreferencesLayout::Paged;
+        let page_steps = page_steps && layout != PreferencesLayout::Cards;
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
@@ -274,10 +258,6 @@ impl<'a> PreferencesWindow<'a> {
             }
             buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).key(CANCEL_PART));
         }
-        if classic {
-            buttons.push(FooterButton::new(words.prev.clone(), DialogRole::Other).enabled(!nested).stays_open(true).key("prev"));
-            buttons.push(FooterButton::new(words.next.clone(), DialogRole::Other).enabled(!nested).stays_open(true).key("next"));
-        }
 
         let (size, least) = match layout {
             PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
@@ -296,7 +276,6 @@ impl<'a> PreferencesWindow<'a> {
             work: PreferencesState::default(),
             page: None,
             steps: (None, None),
-            pages: Vec::new(),
             applied: false,
         });
         let mut dialog = Dialog::new(title.clone())
@@ -309,8 +288,6 @@ impl<'a> PreferencesWindow<'a> {
                 Some(APPLY_PART) if !nested => {
                     session.borrow_mut().apply(cx);
                 }
-                Some("prev") if !nested => session.borrow_mut().step_page(cx, -1),
-                Some("next") if !nested => session.borrow_mut().step_page(cx, 1),
                 Some(HELP_PART) => {
                     if let Some(url) = help.as_deref() {
                         cx.open_url(url, true);
@@ -337,8 +314,13 @@ impl<'a> PreferencesWindow<'a> {
                     let (before, after) = session.borrow().steps.clone();
                     let mut picked = None;
                     Row::new().show(ui, |ui, _| {
-                        for (label, key, page) in [(&words.previous, "previous", &before), (&words.next, "next", &after)] {
-                            let button = Button::new(label.clone()).enabled(page.is_some() && !nested).id_salt(key).show(ui);
+                        for (label, part, page) in [(&words.previous, PREV_PART, &before), (&words.next, NEXT_PART, &after)] {
+                            let button = Button::new(label.clone()).enabled(page.is_some() && !nested).id_salt(part);
+                            let button = match &automation_key {
+                                Some(key) => button.automation_key(part_key(key, part)),
+                                None => button,
+                            };
+                            let button = button.show(ui);
                             if clicked(&button) {
                                 picked.clone_from(page);
                             }
@@ -379,7 +361,6 @@ impl<'a> PreferencesWindow<'a> {
                     session.steps = neighbors(&shown.pages, shown.page.as_deref());
                 }
                 session.page = shown.page;
-                session.pages = shown.pages;
                 session.commit(cx);
             });
 
