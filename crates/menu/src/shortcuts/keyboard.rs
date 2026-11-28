@@ -417,7 +417,7 @@ impl Component for KeyCaps {
         // smaller than a control. A pane measured in a column that offers it no room still learns the height it shows
         // at, as `picture_size` has the column sweep again with the width the pane settles on.
         let step = cx.style.step;
-        cx.picture_size(UNITS_W * step, f32::INFINITY, |width| width / UNITS_W * UNITS_H)
+        cx.picture_size(UNITS_W * step, 2.0 * UNITS_W * step, |width| width / UNITS_W * UNITS_H)
     }
 
     fn sense(&self) -> Sense {
