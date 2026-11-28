@@ -480,6 +480,37 @@ fn a_tab_stop_gesture_is_primary_only_cancellable_and_a_drag_off_the_ruler_clear
     assert!(values.borrow().stops.is_empty(), "a release well away from the strip clears the stop");
 }
 
+/// A double click on a stop asks for the Tabs dialog; a second press that goes on to drag the stop moves it and asks
+/// for no dialog.
+#[trial]
+fn a_double_click_on_a_stop_opens_the_tabs_dialog_and_a_double_press_that_drags_does_not() {
+    let ruler = || {
+        let values = Rc::new(RefCell::new(RulerValues { stops: vec![TabStop::new(100.0, TabAlign::Left, TabLeader::None)], ..Default::default() }));
+        let opened = Rc::new(Cell::new(false));
+        let (shown, seen) = (values.clone(), opened.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TextRuler::new("Ruler", Bind::bound(&mut *shown.borrow_mut()), 300.0).scale(1.0).show(ui);
+            seen.set(seen.get() || out.open_tabs_dialog);
+        });
+        fixture.settle();
+        (fixture, values, opened)
+    };
+
+    let (mut fixture, values, opened) = ruler();
+    let stop = stop_centres(&fixture)[0];
+    let first = values.borrow().clone();
+    fixture.click_at(stop).click_at(stop).settle();
+    assert!(opened.get(), "a double click on a stop opens the Tabs dialog");
+    assert_eq!(*values.borrow(), first, "a double click moves no stop");
+
+    let (mut fixture, values, opened) = ruler();
+    let stop = stop_centres(&fixture)[0];
+    let first = values.borrow().clone();
+    fixture.click_at(stop).drag_at(stop, Vec2::new(24.0, 0.0)).settle();
+    assert_ne!(*values.borrow(), first, "the second press dragged the stop");
+    assert!(!opened.get(), "a double press that drags opens no dialog");
+}
+
 /// What one frame of a page-wide ruler painted: its strip, its tick marks and its numbers.
 struct Painted {
     strip: egui::Rect,

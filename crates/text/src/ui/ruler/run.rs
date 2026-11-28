@@ -141,10 +141,13 @@ impl TextRuler<'_> {
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 self.report.picked = Some(item);
-                if matches!(item, RulerItem::Stop(_)) && start.clicks >= 2 {
-                    self.report.open_tabs_dialog = true;
-                }
                 cx.focus_part(part);
+            }
+            // A second press that goes on to drag moves the stop: only a released double click asks for the dialog.
+            PressPhase::Release { start, click: true, .. }
+                if start.button == PointerButton::Primary && start.clicks >= 2 && matches!(item, RulerItem::Stop(_)) =>
+            {
+                self.report.open_tabs_dialog = true;
             }
             PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                 let anchor = cx.value().cloned().unwrap_or_default();
