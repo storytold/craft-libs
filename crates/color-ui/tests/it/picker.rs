@@ -543,6 +543,33 @@ fn dialog_field(dialogs: &Rc<RefCell<DialogHost>>, name: &str) -> Option<serde_j
     dialogs.borrow().get::<ColorPickerDialog>().and_then(|dialog| dialog.json_fields()).and_then(|fields| fields.get(name).cloned())
 }
 
+/// #7984: a dialog with no current colour shows the Colors heading and the compare block, its current half is not a
+/// restore button, and the dialog still opens on the colour it was given.
+#[trial]
+fn the_standard_page_without_a_current_colour_offers_no_restore() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+    let cells = vec![(Label::from("Standard 0"), Srgba::from_hex("#ff0000").expect("a colour"))];
+    dialogs.borrow_mut().open(
+        ColorPickerDialog::new("fill", "Fill", Srgba::from_hex("#000000").expect("a colour"))
+            .layout(ColorPickerDialogLayout::Tabbed)
+            .standard(cells, Vec::new())
+            .no_current()
+            .web_colors_remembered(false),
+    );
+    fixture.idle(6);
+    assert!(fixture.by_label("Colors:").is_some(), "the honeycomb has its heading");
+    assert!(fixture.by_label("New color").is_some(), "the compare block shows without a current colour");
+    assert!(fixture.by_label("Restore current color").is_none(), "there is nothing to restore");
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#000000"), "the dialog opens on the colour it was given");
+    fixture.click(&fixture.by_label("Standard 0").expect("a cell"));
+    fixture.idle(4);
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#ff0000"));
+}
+
 /// The current colour of the open dialog as `#rrggbb`.
 fn dialog_color(dialogs: &Rc<RefCell<DialogHost>>) -> Option<String> {
     dialogs.borrow().get::<ColorPickerDialog>().and_then(|dialog| dialog.current()).map(|picked| picked.color.to_hex())
@@ -577,6 +604,7 @@ fn the_tabbed_colors_dialog_opens_on_its_tab_and_answers_from_either_page() {
     fixture.idle(6);
     assert_eq!(dialog_field(&dialogs, "tab"), Some(serde_json::json!("custom")), "the dialog opens on the tab it was given");
     assert!(fixture.by_label("Hex color").is_some(), "the Custom page shows the compact picker");
+    assert!(fixture.by_label("Colors:").is_some(), "and the Colors heading over it");
     assert!(fixture.by_label("Standard 0").is_none(), "and not the honeycomb");
     assert_eq!(dialog_field(&dialogs, "model"), Some(serde_json::Value::Null), "no model is picked yet");
     assert!(fixture.by_label("Red").is_none(), "the first model (HSB) shows no red channel");
