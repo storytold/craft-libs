@@ -676,6 +676,31 @@ fn a_plain_box_that_opens_on_a_name_click_opens_the_list_and_selects_the_name() 
     assert!(present(&fx, "Hack"), "typing replaces the selected name and filters the list to it");
 }
 
+/// An accessibility Click on the name (what a screen reader or an automation client sends) is a click on it: the box
+/// that opens on a name click opens its list, with the name selected so typing replaces it.
+#[trial]
+fn an_access_click_on_the_name_opens_the_list_as_a_pointer_click_does() {
+    let words = FontPickerWords::default();
+    let all = words.all_fonts.as_str().to_owned();
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let shown = Rc::clone(&family);
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut *shown.borrow_mut()), &catalog)
+            .kind(FontPickerKind::Plain)
+            .name_click(NameClick::OpensList)
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.access(AccessActionKind::Click, &field).settle();
+    assert!(present(&fx, &all), "an access Click on the name opens the list");
+    fx.type_text("Ha");
+    fx.settle();
+    assert!(present(&fx, "Hack"), "typing replaces the selected name and filters the list to it");
+}
+
 #[trial]
 fn clicking_the_focused_plain_box_places_caret_instead_of_selecting_all() {
     let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
