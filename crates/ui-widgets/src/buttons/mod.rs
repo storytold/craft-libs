@@ -134,14 +134,35 @@ pub(crate) fn push_default(env: &crate::runtime::env::Env) -> Option<craft_theme
         .then_some(FILLED)
 }
 
-/// The style context a push, split or labelled toggle button draws in: in a ribbon or over a picture the secondary
-/// variant becomes the ghost one, so the button is flat at rest; any other variant stays as it is.
+/// The style context a push, split or labelled toggle button draws in: in a ribbon the secondary variant becomes the
+/// ghost one, so the button is flat at rest; over a picture it is flat as well (`over_picture`); any other variant
+/// stays as it is.
 pub(crate) fn placed<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleCx<'a> {
-    if cx.variant == craft_theme::Variant::SECONDARY && matches!(cx.env::<ControlPlace>(), ControlPlace::Ribbon | ControlPlace::OverPicture) {
+    if cx.variant == craft_theme::Variant::SECONDARY && cx.env::<ControlPlace>() == ControlPlace::Ribbon {
         cx.with_variant(craft_theme::Variant::GHOST)
     } else {
-        *cx
+        over_picture(cx)
     }
+}
+
+/// The style context a control draws in over a picture (`ControlPlace::OverPicture`): the secondary and ghost
+/// variants become the flat over-picture look, whose label and glyph take the on-strong ink of the picture's scrim
+/// where the ghost's would take the panel's.
+pub(crate) fn over_picture<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleCx<'a> {
+    let neutral = cx.variant == craft_theme::Variant::SECONDARY || cx.variant == craft_theme::Variant::GHOST;
+    if neutral && cx.env::<ControlPlace>() == ControlPlace::OverPicture { cx.with_variant(OVER_PICTURE_FLAT) } else { *cx }
+}
+
+/// The flat look of a control over a picture: the ghost's fills and shape, with the label and glyph in `text.on_strong`.
+const OVER_PICTURE_FLAT: craft_theme::Variant =
+    craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<ControlPlace>("craft_ui.over-picture-flat", over_picture_flat));
+
+fn over_picture_flat(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
+    let mut look = craft_theme::VariantLook::of(craft_theme::variant::Emphasis::Ghost, craft_theme::variant::Tone::Neutral, tokens);
+    let ink = tokens.color.text.on_strong;
+    let text = craft_theme::States::new(ink, ink, ink, look.text.disabled);
+    (look.text, look.muted) = (text, text);
+    look
 }
 
 /// The icon sides of the buttons in a ribbon (`ControlPlace::Ribbon`), in points: `large` for a stacked button's

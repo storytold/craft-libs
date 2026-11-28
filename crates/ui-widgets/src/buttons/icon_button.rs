@@ -188,6 +188,7 @@ impl Component for IconButton<'_> {
 
     fn style(cx: &StyleCx<'_>, _: IconButtonStyleKey) -> IconButtonStyle {
         // PLAN: assumed face::icon_face preserves RadiusStep::Full (widgets-w2)
+        let cx = &super::over_picture(cx);
         let face = face::icon_face(cx);
         let over_picture = cx.variant == OVER_PICTURE;
         // A picture control keeps the scrim and its ink while selected or in a rail with muted icons.

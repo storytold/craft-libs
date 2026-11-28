@@ -323,7 +323,9 @@ impl Component for Bar<'_> {
 
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
-        // PLAN: plan error: missing ControlPlace::OverPicture in widgets-w2's placement mechanism
+        if self.look == BarLook::OverPicture {
+            values.set(crate::buttons::ControlPlace::OverPicture);
+        }
     }
 
     /// The commit and cancel commands that ran this pass, from the buttons or from their chords.
