@@ -86,8 +86,12 @@ fn render_thumbnail_reflects_operation_membership() -> Result<(), Box<dyn std::e
 
 #[test]
 fn shape_locked_honours_locked_layers_and_operations() -> Result<(), Box<dyn std::error::Error>> {
-    let doc = fixture()?;
-    assert!(doc.shape_locked(3), "a shape in a locked layer/operation is locked");
+    let mut doc = fixture()?;
+    doc.operations[3].locked = false;
+    assert!(doc.shape_locked(3), "a locked layer alone locks its shape");
+    doc.operations[3].locked = true;
+    doc.layers[3].locked = false;
+    assert!(doc.shape_locked(3), "a locked operation alone locks its shape");
     assert!(!doc.shape_locked(1), "a shape in unlocked layers is not locked");
     assert!(!doc.shape_locked(999), "an unknown shape is not locked");
     Ok(())

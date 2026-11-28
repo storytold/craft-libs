@@ -76,8 +76,8 @@ fn multi_operation_member_is_assigned_and_appears_in_both_passes() -> Result<(),
 #[test]
 fn guide_membership_counts_as_assigned_but_produces_no_pass() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = fixture()?;
-    doc.operations[2].members.push(2);
-    assert!(doc.unassigned_shapes().all(|s| s.id != 2), "a Guide member is assigned (D-04)");
+    doc.operations[2].members.push(3);
+    assert!(doc.unassigned_shapes().all(|s| s.id != 3), "a Guide member is assigned (D-04)");
     let names: Vec<&str> = doc.production_sequence().map(|(o, _)| o.name.as_str()).collect();
     assert_eq!(names, vec!["cut", "engrave"], "the Guide operation is excluded from production (D-17)");
     Ok(())
@@ -170,5 +170,26 @@ fn validate_rejects_bad_model_state() -> Result<(), Box<dyn std::error::Error>> 
     let mut doc = fixture()?;
     doc.operations.push(doc.operations[0].clone());
     assert!(matches!(doc.validate_model(), Err(DocError::Model(_))), "duplicate operation ids rejected");
+    Ok(())
+}
+
+#[test]
+fn hidden_shape_is_excluded_without_reordering_members() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.operations[0].members = vec![3, 2, 1];
+    doc.get_shape_mut(2).expect("shape 2").hidden = true;
+    let ids: Vec<_> = doc.production_sequence().next().expect("output operation").1.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![3, 1]);
+    Ok(())
+}
+
+#[test]
+fn operation_id_allocation_avoids_a_duplicate_at_the_upper_limit() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.operations.push(op(u64::MAX, "last", OperationKind::Guide, vec![]));
+    let id = doc.next_operation_id();
+    assert!(doc.operations.iter().all(|operation| operation.id != id));
+    doc.operations.push(op(id, "new", OperationKind::Guide, vec![]));
+    doc.validate_model()?;
     Ok(())
 }

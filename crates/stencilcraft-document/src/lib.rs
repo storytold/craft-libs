@@ -7,8 +7,6 @@
 pub mod canvas;
 pub mod geom;
 pub mod metadata;
-pub mod migrate;
-pub mod wire_v1;
 
 use crate::geom::{GeomError, bounds_of_shape, check_finite_mm};
 pub use canvas::{Grid, Group, GroupChild, Guide, GuideAxis, Metadata, Orientation, Page, PagePreset, PageSetup, SnapSettings};
@@ -17,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 pub mod production;
 pub use metadata::{LibraryIndex, LibraryTrashEntry, MAX_RECENT_FILES, RecentFiles};
-pub use migrate::OperationDefaults;
 pub use production::{
     CombineOp, GroupKind, Operation, OperationKind, OperationSettings, Process, SendAssign, ShapeProduction, SourceGroup, Strategy, Tab,
 };
@@ -47,16 +44,6 @@ pub enum DocError {
 
     #[error(transparent)]
     Geom(#[from] GeomError),
-}
-
-/// How a shape is physically produced on a machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CutStyle {
-    /// Trace the closed outline with the cutting tool.
-    Cut,
-    /// Trace without cutting: scoring, engraving outlines, marking.
-    Engrave,
 }
 
 /// Kerf settings held in the document; applying them is `stencilcraft-kerf`'s job.
@@ -116,8 +103,7 @@ impl Layer {
 }
 
 /// A path. kurbo's `BezPath` serialises with the workspace's `serde` feature on —
-/// no wrapper needed. The v1 `style`/`tool` fields are legacy read-only (D-16),
-/// deserialized by `wire_v1` for migration only.
+/// no wrapper needed. Operation membership lives on the document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shape {
     pub id: u64,
@@ -144,41 +130,6 @@ pub enum Tip {
     #[default]
     Fine,
     Wide,
-}
-
-fn one_pass() -> u32 {
-    1
-}
-
-/// A tool-specific operation a machine backend runs instead of a plain cut/engrave pass.
-/// Paths tagged with one live on an engrave layer (they must never be cut through), except
-/// `punch`, whose path is the hole outline for display and fallback cutting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "kebab-case")]
-pub enum ToolOp {
-    /// Crease along the path (scoring stylus/wheel).
-    Score {
-        #[serde(default)]
-        tip: Tip,
-        #[serde(default = "one_pass")]
-        passes: u32,
-    },
-    /// Press the path into the material (emboss, or deboss from the other side).
-    Emboss {
-        #[serde(default)]
-        tip: Tip,
-        #[serde(default = "one_pass")]
-        passes: u32,
-        #[serde(default)]
-        deboss: bool,
-    },
-    /// Rotary/power engraving tool following the path.
-    PowerEngrave,
-    /// Heat pen pressing foil along the path.
-    HeatPen,
-    /// One punch per contour, at the contour's bounds centre: a backend with a punch tool
-    /// plunges there instead of cutting the circle.
-    Punch { diameter_mm: f64 },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -413,22 +364,6 @@ type NativeFileFields = craft_stencilcraft_format::DocumentFields<
     Vec<Shape>,
 >;
 
-/// Typed fields of a version 1 file: v1 layers embedded inline, no top-level shapes.
-type V1FileFields = craft_stencilcraft_format::DocumentFields<
-    Board,
-    KerfSettings,
-    Vec<wire_v1::V1Layer>,
-    Vec<Operation>,
-    RasterImage,
-    PageSetup,
-    Vec<Page>,
-    Vec<Guide>,
-    Grid,
-    SnapSettings,
-    Vec<Group>,
-    Metadata,
->;
-
 impl Default for Document {
     fn default() -> Self {
         Self {
@@ -479,18 +414,35 @@ impl Document {
     }
 
     /// The production passes in document order (D-19): every visible, non-Guide
-    /// operation, paired with its member shapes in membership order. Pass order is
+    /// operation, paired with its visible member shapes in membership order. Pass order is
     /// the `operations` order.
     pub fn production_sequence(&self) -> impl Iterator<Item = (&Operation, Vec<&Shape>)> {
-        self.operations.iter().filter(|o| o.is_output()).map(|op| {
-            let members = op.members.iter().filter_map(|id| self.get_shape(*id)).collect();
+        let shapes: std::collections::HashMap<_, _> = self.shapes.iter().map(|s| (s.id, s)).collect();
+        self.operations.iter().filter(|o| o.is_output()).map(move |op| {
+            let members = op.members.iter().filter_map(|id| shapes.get(id).copied()).filter(|shape| !shape.hidden).collect();
             (op, members)
         })
     }
 
     /// A free operation id.
     pub fn next_operation_id(&self) -> u64 {
-        self.operations.iter().map(|o| o.id).max().map_or(1, |m| m.saturating_add(1))
+        let max = self.operations.iter().map(|o| o.id).max().unwrap_or(0);
+        if let Some(next) = max.checked_add(1) {
+            return next;
+        }
+        // At the upper limit, reuse a free ID instead of returning a duplicate.
+        // A Vec cannot contain all u64 IDs, so this search must find a gap.
+        let ids: std::collections::BTreeSet<_> = self.operations.iter().map(|o| o.id).collect();
+        let mut next = 1;
+        for id in ids {
+            if id > next {
+                break;
+            }
+            if id == next {
+                next += 1;
+            }
+        }
+        next
     }
 
     /// The operation whose members contain shape `id`, first in pass order.
@@ -502,8 +454,9 @@ impl Document {
     pub fn layer_bounds(&self, layer_index: usize) -> Option<kurbo::Rect> {
         let layer = self.layers.get(layer_index)?;
         let mut bounds: Option<kurbo::Rect> = None;
+        let shapes: std::collections::HashMap<_, _> = self.shapes.iter().map(|s| (s.id, s)).collect();
         for id in &layer.members {
-            if let Some(b) = self.get_shape(*id).and_then(Shape::bounds) {
+            if let Some(b) = shapes.get(id).and_then(|shape| shape.bounds()) {
                 bounds = Some(match bounds {
                     Some(acc) => acc.union(b),
                     None => b,
@@ -578,9 +531,9 @@ impl Document {
         self.validate_canvas()
     }
 
-    /// Model-level invariants: a sane board and kerf, sane images, unique shape ids with
+    /// Model-level invariants: a sane board and kerf, sane images, unique object ids with
     /// `next_shape_id` above them all, memberships referencing existing shapes, and valid
-    /// operation settings on every layer.
+    /// operation settings on every operation.
     pub fn validate_model(&self) -> Result<(), DocError> {
         check_finite_mm(self.board.width_mm, "board width")?;
         check_finite_mm(self.board.height_mm, "board height")?;
@@ -601,10 +554,16 @@ impl Document {
                 return Err(DocError::Model(format!("shape {}: duplicate id", shape.id)));
             }
         }
-        if let Some(max) = ids.last()
+        let mut object_ids = ids.clone();
+        for image in &self.images {
+            if !object_ids.insert(image.id) {
+                return Err(DocError::Model(format!("image {}: duplicate object id", image.id)));
+            }
+        }
+        if let Some(max) = object_ids.last()
             && self.next_shape_id <= *max
         {
-            return Err(DocError::Model(format!("next_shape_id {}: not above the highest shape id {max}", self.next_shape_id)));
+            return Err(DocError::Model(format!("next_shape_id {}: not above the highest object id {max}", self.next_shape_id)));
         }
         for (i, layer) in self.layers.iter().enumerate() {
             for id in &layer.members {
@@ -640,38 +599,31 @@ impl Document {
         let mut clean = self.clone();
         clean.prune_members();
         clean.validate()?;
+        let groups = clean.pruned_groups();
         let fields = NativeFileFields {
-            board: clean.board.clone(),
-            kerf: clean.kerf.clone(),
-            layers: clean.layers.clone(),
-            operations: clean.operations.clone(),
-            shapes: clean.shapes.clone(),
+            board: clean.board,
+            kerf: clean.kerf,
+            layers: clean.layers,
+            operations: clean.operations,
+            shapes: clean.shapes,
             next_shape_id: clean.next_shape_id,
-            images: clean.images.clone(),
-            board_setup: clean.board_setup.clone(),
-            pages: clean.pages.clone(),
-            guides: clean.guides.clone(),
-            grid: clean.grid.clone(),
-            snap: clean.snap.clone(),
-            groups: clean.pruned_groups(),
-            meta: clean.meta.clone(),
+            images: clean.images,
+            board_setup: clean.board_setup,
+            pages: clean.pages,
+            guides: clean.guides,
+            grid: clean.grid,
+            snap: clean.snap,
+            groups,
+            meta: clean.meta,
         };
         craft_stencilcraft_format::File::<NativeFileFields>::new(fields)
             .to_json_pretty()
             .map_err(|e| DocError::Structure { path: "output".to_string(), message: e.to_string() })
     }
 
-    /// Parses a document from JSON with calm, positioned error messages, using neutral
-    /// migration defaults for v1 files.
+    /// Parses a document from JSON with calm, positioned error messages.
     pub fn load_json(json: &str) -> Result<Document, DocError> {
-        Document::load_json_with_seed(json, &OperationDefaults::default())
-    }
-
-    /// Like [`Document::load_json`], but v1 files are migrated with `seed` supplying the
-    /// default per-operation settings (D-15). v1 is migrated in memory only; the file is
-    /// rewritten as v2 on the next save (D-13).
-    pub fn load_json_with_seed(json: &str, seed: &OperationDefaults) -> Result<Document, DocError> {
-        load_json_named(json, "input", seed)
+        load_json_named(json, "input")
     }
 }
 
@@ -687,52 +639,23 @@ fn format_err(path: &str, e: craft_stencilcraft_format::Error) -> DocError {
     }
 }
 
-fn load_json_named(json: &str, path: &str, seed: &OperationDefaults) -> Result<Document, DocError> {
-    // Version dispatch: the format crate accepts every supported header version and
-    // reports which one it found; v1 bodies migrate, v2 bodies parse directly.
-    let (version, raw) =
-        craft_stencilcraft_format::File::<craft_stencilcraft_format::DocumentFields>::read_versioned(json).map_err(|e| format_err(path, e))?;
-    let raw_value = serde_json::to_value(raw.document).map_err(|source| DocError::Parse { path: path.to_string(), source })?;
-    let mut doc = match version {
-        1 => {
-            let fields: V1FileFields = serde_json::from_value(raw_value).map_err(|e| structure_err(path, &e))?;
-            let migrated = migrate::migrate_v1_layers(fields.layers, fields.next_shape_id, seed)?;
-            Document {
-                board: fields.board,
-                kerf: fields.kerf,
-                layers: migrated.layers,
-                operations: migrated.operations,
-                shapes: migrated.shapes,
-                next_shape_id: migrated.next_shape_id,
-                images: fields.images,
-                board_setup: fields.board_setup,
-                pages: fields.pages,
-                guides: fields.guides,
-                grid: fields.grid,
-                snap: fields.snap,
-                groups: fields.groups,
-                meta: fields.meta,
-            }
-        }
-        _ => {
-            let fields: NativeFileFields = serde_json::from_value(raw_value).map_err(|e| structure_err(path, &e))?;
-            Document {
-                board: fields.board,
-                kerf: fields.kerf,
-                layers: fields.layers,
-                operations: fields.operations,
-                shapes: fields.shapes,
-                next_shape_id: fields.next_shape_id,
-                images: fields.images,
-                board_setup: fields.board_setup,
-                pages: fields.pages,
-                guides: fields.guides,
-                grid: fields.grid,
-                snap: fields.snap,
-                groups: fields.groups,
-                meta: fields.meta,
-            }
-        }
+fn load_json_named(json: &str, path: &str) -> Result<Document, DocError> {
+    let fields = craft_stencilcraft_format::File::<NativeFileFields>::read_typed(json).map_err(|e| format_err(path, e))?.document;
+    let mut doc = Document {
+        board: fields.board,
+        kerf: fields.kerf,
+        layers: fields.layers,
+        operations: fields.operations,
+        shapes: fields.shapes,
+        next_shape_id: fields.next_shape_id,
+        images: fields.images,
+        board_setup: fields.board_setup,
+        pages: fields.pages,
+        guides: fields.guides,
+        grid: fields.grid,
+        snap: fields.snap,
+        groups: fields.groups,
+        meta: fields.meta,
     };
     // Dangling and duplicate memberships are pruned, never fatal, before validation.
     doc.prune_members();
@@ -753,7 +676,7 @@ pub fn save_to(doc: &Document, path: &str) -> Result<(), DocError> {
 
 pub fn load_from(path: &str) -> Result<Document, DocError> {
     let json = std::fs::read_to_string(path).map_err(|source| DocError::Io { path: path.to_string(), source })?;
-    load_json_named(&json, path, &OperationDefaults::default())
+    load_json_named(&json, path)
 }
 
 #[cfg(test)]
@@ -895,6 +818,18 @@ mod tests {
         let mut bad = doc.clone();
         bad.images[0].width_mm = -1.0;
         assert!(bad.validate().is_err());
+        let mut duplicate = doc.clone();
+        duplicate.images[0].id = duplicate.shapes[0].id;
+        assert!(duplicate.validate().is_err(), "shape and image IDs share a namespace");
+        let mut duplicate = doc.clone();
+        duplicate.images.push(duplicate.images[0].clone());
+        assert!(duplicate.validate().is_err(), "image IDs are unique");
+        let mut stale = doc.clone();
+        stale.next_shape_id = id;
+        assert!(stale.validate().is_err(), "next ID must exceed image IDs too");
+        let mut member = doc.clone();
+        member.layers[0].members.push(id);
+        assert!(member.validate_model().is_err(), "an image cannot satisfy a shape membership");
     }
 
     #[test]
@@ -1025,31 +960,9 @@ mod tests {
     }
 
     #[test]
-    fn version_1_files_migrate_in_memory_and_resave_as_v2() {
-        for json in [
-            include_str!("../tests/fixtures/starter.stencilcraft"),
-            include_str!("../tests/fixtures/poster.stencilcraft"),
-            include_str!("../tests/fixtures/stencil-frame.stencilcraft"),
-        ] {
-            let doc = Document::load_json(json).unwrap();
-            assert!(doc.pages.is_empty() && doc.groups.is_empty() && doc.guides.is_empty());
-            assert_eq!(doc.grid, Grid::default());
-            assert!(doc.layers.iter().all(|l| !l.locked));
-            // Migration hoists geometry once and gives every v1 shape an operation
-            // membership, preserving colour/visibility/lock/order.
-            assert!(doc.shape_count() > 0);
-            assert!(!doc.operations.is_empty());
-            assert!(doc.operations.iter().all(|o| o.visible && !o.locked));
-            let membered: usize = doc.operations.iter().map(|o| o.members.len()).sum();
-            assert!(membered >= doc.shape_count());
-            assert_eq!(doc.unassigned_shapes().count(), 0);
-            // The in-memory migration is not written back until save, which writes v2.
-            let saved = doc.save_json().unwrap();
-            let v: serde_json::Value = serde_json::from_str(&saved).unwrap();
-            assert_eq!(v["stencilcraft"]["version"].as_u64(), Some(FORMAT_VERSION));
-            assert!(v.get("shapes").is_some());
-            assert_eq!(Document::load_json(&saved).unwrap(), doc);
-        }
+    fn obsolete_version_is_rejected_calmly() {
+        let json = r#"{"stencilcraft":{"name":"stencilcraft","version":1}}"#;
+        assert!(matches!(Document::load_json(json), Err(DocError::FormatVersion { found: 1, expected: FORMAT_VERSION, .. })));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //!
 //! ```json
 //! {
-//!   "stencilcraft": { "name": "stencilcraft", "version": 1 },
+//!   "stencilcraft": { "name": "stencilcraft", "version": 2 },
 //!   "board": { "width_mm": 100.0, "height_mm": 150.0 },
 //!   "kerf": { "width_mm": 0.0, "apply_to_exports": false },
 //!   "layers": []
@@ -30,17 +30,15 @@ use std::io::Read;
 pub const EXTENSION: &str = "stencilcraft";
 /// The format name stored in the header.
 pub const FORMAT_NAME: &str = "stencilcraft";
-/// The newest document format version this crate reads and writes.
+/// The document format version this crate reads and writes.
 pub const FORMAT_VERSION: u64 = 2;
-/// Every document format version this crate can read; [`FORMAT_VERSION`] is written.
-pub const SUPPORTED_VERSIONS: &[u64] = &[1, 2];
 /// The top-level member containing the format header.
 pub const HEADER_KEY: &str = "stencilcraft";
 
 /// Wire fields in the flattened native document object.
 ///
 /// The type parameters are the consuming app's typed model values. Field names, required fields,
-/// version-1 defaults, and omission of default canvas values remain owned by this crate.
+/// defaults, and omission of default canvas values remain owned by this crate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(bound(
     serialize = "Board: Serialize, Kerf: Serialize, Layers: Serialize, Operations: Serialize + Default + PartialEq, Image: Serialize, BoardSetup: Serialize + Default + PartialEq, Pages: Serialize + Default + PartialEq, Guides: Serialize + Default + PartialEq, Grid: Serialize + Default + PartialEq, Snap: Serialize + Default + PartialEq, Groups: Serialize + Default + PartialEq, Meta: Serialize + Default + PartialEq, Shapes: Serialize + Default + PartialEq",
@@ -65,15 +63,15 @@ pub struct DocumentFields<
     pub board: Board,
     /// Required kerf settings.
     pub kerf: Kerf,
-    /// Required drawing layers (geometry-only containers in version 2).
+    /// Required drawing layers (geometry-only containers).
     pub layers: Layers,
-    /// Optional production operations, omitted when absent (version 2; absent in version 1).
+    /// Optional production operations, omitted when absent.
     #[serde(default, skip_serializing_if = "is_default")]
     pub operations: Operations,
-    /// Next document object id; absent in early version 1 files, where it defaults to 1.
+    /// Next document object id; defaults to 1 when absent.
     #[serde(rename = "next-shape-id", default = "default_next_shape_id")]
     pub next_shape_id: u64,
-    /// Embedded raster images; absent in early version 1 files, where it defaults to empty.
+    /// Embedded raster images; defaults to empty when absent.
     #[serde(default)]
     pub images: Vec<Image>,
     /// Optional canvas page setup, omitted when absent.
@@ -97,7 +95,7 @@ pub struct DocumentFields<
     /// Optional user metadata, omitted when absent.
     #[serde(default, skip_serializing_if = "is_default")]
     pub meta: Meta,
-    /// Document-level shape store (version 2); absent in version 1 files.
+    /// Document-level shape store; defaults to empty when absent.
     #[serde(default, skip_serializing_if = "is_default")]
     pub shapes: Shapes,
 }
@@ -150,18 +148,6 @@ impl File<DocumentFields> {
         Self::from_wire(wire)
     }
 
-    /// Like [`File::read`], but accepts any version in [`SUPPORTED_VERSIONS`] and returns it.
-    pub fn read_versioned(text: &str) -> Result<(u64, Self), Error> {
-        let wire: RawWire = serde_json::from_str(text).map_err(Error::Json)?;
-        Self::from_wire_versioned(wire)
-    }
-
-    /// Like [`File::read_from`], but accepts any version in [`SUPPORTED_VERSIONS`] and returns it.
-    pub fn read_versioned_from(reader: impl Read) -> Result<(u64, Self), Error> {
-        let wire: RawWire = serde_json::from_reader(reader).map_err(Error::Json)?;
-        Self::from_wire_versioned(wire)
-    }
-
     fn from_wire(wire: RawWire) -> Result<Self, Error> {
         let version = header_version(&wire.fields)?;
         if version != FORMAT_VERSION {
@@ -169,15 +155,6 @@ impl File<DocumentFields> {
         }
         let raw: RawFile<DocumentFields> = serde_json::from_value(Value::Object(wire.fields)).map_err(|source| Error::Document { source })?;
         Ok(Self { document: raw.document })
-    }
-
-    fn from_wire_versioned(wire: RawWire) -> Result<(u64, Self), Error> {
-        let version = header_version(&wire.fields)?;
-        if !SUPPORTED_VERSIONS.contains(&version) {
-            return Err(Error::Version { found: version, supported: FORMAT_VERSION });
-        }
-        let raw: RawFile<DocumentFields> = serde_json::from_value(Value::Object(wire.fields)).map_err(|source| Error::Document { source })?;
-        Ok((version, Self { document: raw.document }))
     }
 }
 
@@ -197,18 +174,6 @@ where
         Self::from_typed_wire(wire)
     }
 
-    /// Like [`File::read_typed`], but accepts any version in [`SUPPORTED_VERSIONS`] and returns it.
-    pub fn read_typed_versioned(text: &str) -> Result<(u64, Self), Error> {
-        let wire: RawWire = serde_json::from_str(text).map_err(Error::Json)?;
-        Self::from_typed_wire_versioned(wire)
-    }
-
-    /// Like [`File::read_typed_from`], but accepts any version in [`SUPPORTED_VERSIONS`] and returns it.
-    pub fn read_typed_versioned_from(reader: impl Read) -> Result<(u64, Self), Error> {
-        let wire: RawWire = serde_json::from_reader(reader).map_err(Error::Json)?;
-        Self::from_typed_wire_versioned(wire)
-    }
-
     fn from_typed_wire(wire: RawWire) -> Result<Self, Error> {
         let version = header_version(&wire.fields)?;
         if version != FORMAT_VERSION {
@@ -216,15 +181,6 @@ where
         }
         let raw: RawFile<T> = serde_json::from_value(Value::Object(wire.fields)).map_err(|source| Error::Document { source })?;
         Ok(Self { document: raw.document })
-    }
-
-    fn from_typed_wire_versioned(wire: RawWire) -> Result<(u64, Self), Error> {
-        let version = header_version(&wire.fields)?;
-        if !SUPPORTED_VERSIONS.contains(&version) {
-            return Err(Error::Version { found: version, supported: FORMAT_VERSION });
-        }
-        let raw: RawFile<T> = serde_json::from_value(Value::Object(wire.fields)).map_err(|source| Error::Document { source })?;
-        Ok((version, Self { document: raw.document }))
     }
 }
 
@@ -421,7 +377,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
 
-    use super::{DocumentFields, Error, FORMAT_VERSION, File, SUPPORTED_VERSIONS};
+    use super::{DocumentFields, Error, FORMAT_VERSION, File};
 
     fn fields() -> DocumentFields {
         DocumentFields {
@@ -469,30 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn versioned_readers_accept_every_supported_version() -> Result<(), Error> {
-        for version in SUPPORTED_VERSIONS {
-            let text = format!(
-                r#"{{"stencilcraft":{{"name":"stencilcraft","version":{version}}},"board":{{}},"kerf":{{}},"layers":[],"future-field":true}}"#
-            );
-            let (found, file) = File::read_versioned(&text)?;
-            assert_eq!(found, *version);
-            assert_eq!(file.document.next_shape_id, 1);
-            assert!(file.document.images.is_empty());
-            assert!(file.document.shapes.is_none());
-            let (found_from, _) = File::read_versioned_from(Cursor::new(text.as_bytes()))?;
-            assert_eq!(found_from, *version);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn versioned_readers_reject_versions_past_the_newest() {
-        let text = r#"{"stencilcraft":{"name":"stencilcraft","version":3},"board":{},"kerf":{},"layers":[]}"#;
-        assert!(matches!(File::read_versioned(text), Err(Error::Version { found: 3, supported: FORMAT_VERSION })));
-        assert!(matches!(File::read_versioned_from(Cursor::new(text.as_bytes())), Err(Error::Version { found: 3, supported: FORMAT_VERSION })));
-    }
-
-    #[test]
     fn refuses_missing_or_mismatched_headers() {
         for text in [
             r#"{"board":{},"kerf":{},"layers":[]}"#,
@@ -516,6 +448,7 @@ mod tests {
         for version in [1, 3] {
             let text = format!(r#"{{"stencilcraft":{{"name":"stencilcraft","version":{version}}}}}"#);
             assert!(matches!(File::read(&text), Err(Error::Version { found, supported: FORMAT_VERSION }) if found == version));
+            assert!(matches!(File::read_from(Cursor::new(&text)), Err(Error::Version { found, supported: FORMAT_VERSION }) if found == version));
         }
         assert!(File::read(r#"{"stencilcraft":{"name":"stencilcraft","version":2},"board":{},"kerf":{},"layers":[]}"#).is_ok());
     }
@@ -597,9 +530,9 @@ mod tests {
             Err(Error::Version { found: 3, supported: FORMAT_VERSION })
         ));
 
-        let (found, typed) = File::<TypedFields>::read_typed_versioned(&text)?;
-        assert_eq!(found, FORMAT_VERSION);
-        assert_eq!(typed, file);
+        let obsolete = r#"{"stencilcraft":{"name":"stencilcraft","version":1}}"#;
+        assert!(matches!(File::<TypedFields>::read_typed(obsolete), Err(Error::Version { found: 1, supported: FORMAT_VERSION })));
+        assert!(matches!(File::<TypedFields>::read_typed_from(Cursor::new(obsolete)), Err(Error::Version { found: 1, supported: FORMAT_VERSION })));
         Ok(())
     }
 }

@@ -114,3 +114,13 @@ fn non_finite_power_or_zero_passes_fail_save_with_model_error() -> Result<(), Bo
     assert!(doc.save_json().is_ok());
     Ok(())
 }
+
+#[test]
+fn explicit_null_is_not_the_same_as_absent_fields() -> Result<(), Box<dyn std::error::Error>> {
+    for key in ["pages", "operations", "shapes"] {
+        let mut value = valid_v2_value()?;
+        value[key] = serde_json::Value::Null;
+        assert!(matches!(load_value(&value), Err(DocError::Structure { .. })), "{key} must be an array");
+    }
+    Ok(())
+}
