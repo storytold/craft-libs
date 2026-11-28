@@ -102,12 +102,12 @@ impl CanvasSpace {
     }
 
     /// Shows `shown`, part way to the target while a zoom eases: as it is, so the ease's anchor stays under its screen
-    /// point all the way, unless it is at a whole number of device pixels per document unit (shown [`pixel_aligned`]
-    /// then, as before).
+    /// point all the way, unless both document axes are drawn at a whole number of device pixels per document unit,
+    /// the view's stretch counted (shown [`pixel_aligned`] then, as before).
     pub(crate) fn ease_through(&mut self, shown: CanvasView) {
         let ppp = f64::from(self.pixels_per_point);
         let whole = |scale: f64| scale.is_finite() && scale.round() >= 1.0 && (scale - scale.round()).abs() <= 1e-5;
-        self.view = if whole(shown.zoom_x() * ppp) && whole(shown.zoom * ppp) { self.on_screen(shown) } else { shown };
+        self.view = if whole(shown.zoom_x() * ppp) && whole(shown.zoom_y() * ppp) { self.on_screen(shown) } else { shown };
         self.easing = true;
     }
 
