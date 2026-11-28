@@ -114,7 +114,8 @@ pub struct SplitButton<'a, T: Value + 'static> {
     /// entries instead. A body menu defaults to unavailable until its caller supplies this state.
     #[prop]
     body_menu_available: bool,
-    /// The arrow's accessible name and tooltip ("Tracing Presets"); the label alone names it without one.
+    /// The arrow's accessible name and tooltip ("Tracing Presets"); without one, `ButtonWords::split_options` names it
+    /// after the label ("Paste options").
     #[prop(into)]
     arrow_label: Option<Label>,
     /// A leading icon on the main part.
@@ -344,7 +345,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let name = match &self.arrow_label {
             Some(label) => cx.env.resolve(label).as_str().to_owned(),
-            None => cx.resolved.label.to_owned(),
+            None => cx.words::<super::ButtonWords>().split_options.fill(&[("label", cx.resolved.label)]),
         };
         let node = access.node(ARROW, Role::BUTTON);
         node.name = Name::Text(name);
