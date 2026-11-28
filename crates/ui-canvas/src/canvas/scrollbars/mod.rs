@@ -342,8 +342,9 @@ fn moved(view: &CanvasView, doc: DocRect, axis: Axis, range: &Range<f64>) -> Can
 /// one smaller than the view (or exactly its size) is centred in it, so zooming out around the pointer keeps it in the
 /// middle. Photoshop 25.4 was measured leaving a smaller document where zooming put it; reports of Photoshop itself
 /// say it stays centred with Overscroll off, which is what turning Overscroll off asks for. Overscroll on keeps the
-/// free view.
-fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64) -> f64 {
+/// free view. A larger document may scroll `margin` screen points past each edge
+/// ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin)).
+fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64, margin: f64) -> f64 {
     if !(zoom.is_finite() && zoom > 0.0 && len.is_finite() && len > 0.0 && size.is_finite() && size > 0.0) {
         return center;
     }
@@ -354,7 +355,8 @@ fn clamp_axis(center: f64, len: f64, size: f64, zoom: f64) -> f64 {
     if 2.0 * half >= len {
         return len / 2.0;
     }
-    center.clamp(half, len - half)
+    let reach = margin / zoom;
+    center.clamp(half - reach, len - half + reach)
 }
 
 /// Whether `host`, a view the app wrote back while a drag proposed `proposed`, is that proposal as the canvas settled
@@ -452,6 +454,12 @@ impl<'a> CanvasScrollbars<'a> {
     /// Applies overscroll off to `view` over the document `doc`: the view can't leave the document's edges, and a
     /// document smaller than the view is centred in it. True when the view moved (then repaint).
     pub fn clamp(view: &mut CanvasView, doc: DocRect) -> bool {
+        Self::clamp_with_margin(view, doc, 0.0)
+    }
+
+    /// [`clamp`](Self::clamp), with a document larger than the view free to scroll `margin` screen points past each
+    /// edge ([`ScrollBounds::FitMargin`](crate::canvas::ScrollBounds::FitMargin)).
+    pub(crate) fn clamp_with_margin(view: &mut CanvasView, doc: DocRect, margin: f64) -> bool {
         if !(doc.width() > 0.0 && doc.height() > 0.0) || !view.zoom.is_finite() || view.zoom <= 0.0 {
             return false;
         }
@@ -460,8 +468,8 @@ impl<'a> CanvasScrollbars<'a> {
         let zoom = view.zoom;
         let local = if view.rotation.abs() < 1e-8 {
             [
-                clamp_axis(view.center.x - doc.x0, w, f64::from(size.x) / aspect(view), zoom),
-                clamp_axis(view.center.y - doc.y0, h, f64::from(size.y), zoom),
+                clamp_axis(view.center.x - doc.x0, w, f64::from(size.x) / aspect(view), zoom, margin / aspect(view)),
+                clamp_axis(view.center.y - doc.y0, h, f64::from(size.y), zoom, margin),
             ]
         } else {
             if !size.is_finite() || size.x <= 0.0 || size.y <= 0.0 {
@@ -478,8 +486,8 @@ impl<'a> CanvasScrollbars<'a> {
             let offset = view.rect.center() - image.min;
             let (ox, oy) = (f64::from(offset.x), f64::from(offset.y));
             let wanted = Vec2::new(
-                (clamp_axis(ox, f64::from(image.width()), f64::from(size.x), 1.0) - ox) as f32,
-                (clamp_axis(oy, f64::from(image.height()), f64::from(size.y), 1.0) - oy) as f32,
+                (clamp_axis(ox, f64::from(image.width()), f64::from(size.x), 1.0, margin) - ox) as f32,
+                (clamp_axis(oy, f64::from(image.height()), f64::from(size.y), 1.0, margin) - oy) as f32,
             );
             let d = level.unmap_vec(wanted);
             [view.center.x + d.x - doc.x0, view.center.y + d.y - doc.y0]
