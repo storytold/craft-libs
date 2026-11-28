@@ -90,22 +90,6 @@ lucide = "wrench"
 tabler = "tool"
 
 [[icon]]
-name = "speaker"
-directional = false
-phosphor = "speaker-high"
-lucide = "volume-2"
-carbon = "volume--up"
-tabler = "volume"
-
-[[icon]]
-name = "microphone"
-directional = false
-phosphor = "microphone"
-lucide = "mic"
-carbon = "microphone"
-tabler = "microphone"
-
-[[icon]]
 name = "film"
 directional = false
 phosphor = "film-strip"
