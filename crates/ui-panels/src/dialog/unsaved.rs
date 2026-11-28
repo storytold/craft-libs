@@ -291,6 +291,11 @@ impl StackDialog for UnsavedChangesDialog {
         self.id
     }
 
+    /// The automation key the app gave the question (`quit`), so the host lists and keeps its result under it.
+    fn key(&self) -> Option<&str> {
+        self.automation_key.as_deref()
+    }
+
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<UnsavedAnswer>> {
         self.present(ui, true).answer.map(DialogResult::Ok)
     }
