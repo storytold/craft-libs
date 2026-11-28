@@ -2027,3 +2027,23 @@ fn a_scatter_drawn_as_markers_alone_keys_in_its_marker_colour() {
     assert_eq!(marks, [Rgb(0, 0xFF, 0); 3], "the markers");
     assert_eq!(swatch_colours(&items), marks, "the keys");
 }
+
+#[test]
+fn a_cut_bubbles_label_wider_than_the_plot_is_cut_short() {
+    // A narrow chart: the plot is narrower than the label of the bubble at its right edge.
+    let s = bser(0, "FF0000", &["3.9"], &["2"], Some(&["1"]));
+    let lbls = r#"<c:dLbls><c:dLblPos val="r"/><c:showVal val="1"/></c:dLbls><c:yVal>"#;
+    let s = s.replacen("<c:yVal>", lbls, 1).replacen("<c:v>2</c:v>", "<c:v>2.123456789012</c:v>", 1);
+    let items = bubble_chart(&[s], "", 60.0, 160.0);
+    let p = plot_box(&items);
+    let label = items
+        .iter()
+        .find_map(|it| match it {
+            GraphicItem::Text { rect, text, .. } if text.starts_with("2.1") => Some((text.clone(), *rect)),
+            _ => None,
+        })
+        .expect("a label");
+    let (text, rect) = label;
+    assert!(text.ends_with('…'), "cut short: {text}");
+    assert!(rect[0] >= p[0] - 0.01 && rect[0] + rect[2] <= p[2] + 0.01, "{text} {rect:?} in plot {p:?}");
+}

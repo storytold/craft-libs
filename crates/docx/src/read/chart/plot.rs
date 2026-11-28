@@ -930,10 +930,11 @@ fn draw_bubbles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, bubbles: &[Bub
                 super::canvas::stroke(out, clip_ring(&ring, plot), col, BUBBLE_OUTLINE);
             }
         }
-        if let Some(text) = label_of(s, b.i) {
+        if let Some(mut text) = label_of(s, b.i) {
             // At the bubble's edge on the side `c:dLblPos` names (right when it names none, as Word
             // places them), or its centre. For a bubble the plot cuts, the whole label is kept
-            // inside the plot.
+            // inside the plot: cut short to the plot's width, and left out when the plot can't
+            // hold a line of it.
             let pos = s.label_pos.unwrap_or(LabelPos::Right);
             let (mut x, mut y) = match pos {
                 LabelPos::Above => (cx, cy - r),
@@ -945,7 +946,14 @@ fn draw_bubbles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, bubbles: &[Bub
             if !whole {
                 // How far the label reaches left, right, up and down from (x, y), as
                 // `draw_data_labels` places it.
-                let (w, lh) = (text_w(&text, c.text_size) + 4.0, c.text_size * LINE);
+                let (fs, lh) = (c.text_size, c.text_size * LINE);
+                if text_w(&text, fs) + 4.0 > plot.w {
+                    text = clip_text(&text, plot.w - 4.0, fs);
+                }
+                let w = text_w(&text, fs) + 4.0;
+                if lh > plot.h || text.is_empty() || w > plot.w {
+                    continue;
+                }
                 let (l, rt, up, dn) = match pos {
                     LabelPos::Above => (w / 2.0, w / 2.0, lh, 0.0),
                     LabelPos::Below => (w / 2.0, w / 2.0, 0.0, lh),
