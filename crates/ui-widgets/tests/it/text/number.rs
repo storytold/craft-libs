@@ -1123,7 +1123,7 @@ fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
         }
         let actual = value.borrow().expect("a finite component");
         assert!((0.0..=0.1).contains(&actual), "input route {action} escaped the configured range: {actual}");
-        assert_eq!(actual, f64::from(actual as f32), "the in-range value remains exactly representable as f32");
+        assert_eq!(actual, f64::from(actual as f32), "input route {action}: the in-range value remains exactly representable as f32");
         assert!(actual > 0.05, "input route {action} really changed the value");
     }
 
