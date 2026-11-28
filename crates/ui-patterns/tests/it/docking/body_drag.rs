@@ -3,13 +3,14 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Layout, Node, SplitSize, Workspace};
-use craft_ui::contract::{Bind, BodyCx, Lazy, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Tracked};
-use craft_ui::layout_components::Stack;
+use craft_ui::contract::{Bind, BodyCx, Lazy, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
+use craft_ui::display::Text;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::commands::CommandScope;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::value_drag::Slider;
+use craft_ui::value_drag::{Slider, SliderThumb};
 use egui::{Ui, Vec2};
 use std::sync::Arc;
 
@@ -32,9 +33,24 @@ impl DockPanels<usize> for Panels {
         // As a mixer's strips are: in the panel's scroll body, each its own memoized view, which replays while nothing
         // in it changes.
         let value = &mut self.values[*panel];
-        Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
-            Lazy::new(*panel, 120.0).show(ui, |ui| {
-                Slider::new(Bind::bound(value), 0.0..=100.0).label(format!("Level {panel}")).show(ui);
+        Stack::new().fill().footer(|ui, _| {
+            Text::new("Transport").show(ui);
+        }).show(ui, |ui, _| {
+            Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Lazy::new(*panel, 120.0).show(ui, |ui| {
+                        // A fader: vertical, as tall as its strip, its value given and its edits read back.
+                        let edit = Slider::new(Bind::given(*value).reset(0.0), 0.0..=100.0)
+                            .axis(Axis::Y)
+                            .thumb(SliderThumb::Cap)
+                            .sizing(Sizing::FillHeight)
+                            .label(format!("Level {panel}"))
+                            .show(ui);
+                        if let Some(edited) = edit.value() {
+                            *value = *edited;
+                        }
+                    });
+                });
             });
         });
     }
@@ -55,9 +71,9 @@ fn a_slider_in_a_docked_panel_body_edits_on_drag() {
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
     let before = workspace.borrow().clone();
     let slider = fixture.by_label("Level 1").expect("the second panel's slider is shown");
-    fixture.drag(&slider, Vec2::new(60.0, 0.0)).settle();
+    fixture.drag(&slider, Vec2::new(0.0, -60.0)).settle();
     let values = panels.borrow().values;
-    assert!(values[1] > 50.0, "a drag to the right raises the slider under the press: {values:?}");
+    assert!(values[1] > 50.0, "a drag upward raises the fader under the press: {values:?}");
     assert!(values[0] == 50.0, "the other panel's slider keeps its value");
     assert!(Arc::ptr_eq(&before, &workspace.borrow()), "the dock's layout is not moved by a drag in a body");
 }
