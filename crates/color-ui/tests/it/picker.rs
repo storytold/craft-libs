@@ -719,7 +719,50 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
         let visible = fixture.visible(&cancel).map(|target| target.rect);
         let content = fixture.ctx().content_rect();
         let before_serial = dialogs.borrow().open_serial(id);
-        fixture.click(&cancel).settle();
+        let record_hit = |fixture: &Fixture, stage: &str| {
+            let ctx = fixture.ctx();
+            let shapes: Vec<_> = craft_ui::runtime::pointer::shapes_at(ctx, cancel.center())
+                .into_iter()
+                .map(|(owner, part)| {
+                    let node = fixture.node_of(owner);
+                    let is_cancel = node.is_some_and(|target| target.node == cancel.node);
+                    let response = is_cancel.then(|| ctx.read_response(owner)).flatten().map(|response| {
+                        json!({
+                            "read_response_enabled": response.enabled(),
+                            "read_response_clicked_last_pass": craft_ui::contract::clicked(&response)
+                        })
+                    });
+                    json!({
+                        "owner": format!("{owner:?}"), "part": format!("{part:?}"),
+                        "node": node.map(|target| format!("{:?}", target.node)), "is_cancel": is_cancel,
+                        "role": node.and_then(|target| fixture.tree().role_of(target.node)).map(|role| format!("{role:?}")),
+                        "name": node.and_then(|target| fixture.tree().name_of(target.node)), "response": response
+                    })
+                })
+                .collect();
+            let pointer = ctx.input(|input| {
+                json!({"position": input.pointer.latest_pos().map(|pos| [pos.x, pos.y]), "primary_down": input.pointer.button_down(egui::PointerButton::Primary)})
+            });
+            eprintln!(
+                "hdr-cancel-hit: {}",
+                json!({
+                    "layout": format!("{layout:?}"), "stage": stage, "passes": fixture.passes(),
+                    "target": format!("{:?}", cancel.node), "target_present": fixture.target(cancel.node).is_some(),
+                    "disabled": fixture.tree().is_disabled_key(cancel.node),
+                    "hidden": fixture.tree().is_hidden(cancel.node), "pointer": pointer, "top_layer_shapes": shapes
+                })
+            );
+        };
+        // The same hover/down/up/idle frames as Fixture::click; this trial holds no modifiers.
+        use craft_ui::testing::pointer::{moved, press, release};
+        for (stage, events) in [
+            ("hover", vec![moved(cancel.center())]), ("down", vec![press(cancel.center())]),
+            ("up", vec![release(cancel.center())]), ("idle", Vec::new()),
+        ] {
+            fixture.frame(events);
+            record_hit(&fixture, stage);
+        }
+        fixture.settle();
         let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
         let after_rect = fixture.target(cancel.node).map(|target| target.rect);
         let host_state = {
