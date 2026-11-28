@@ -332,6 +332,7 @@ fn a_rule_parts_the_drawers_list_from_its_footer_at_the_drawers_foot() {
     let shapes = fixture.frame_shapes();
     let rules = level_rules(&shapes, hint.bottom(), below.top(), drawer.width() / 2.0);
     assert_eq!(rules.len(), 1, "one rule lies between the list and the footer {below:?}: {rules:?}");
+    assert!(drawer.bottom() - restore.bottom() >= -1.0, "Restore Defaults {restore:?} stays inside the drawer {drawer:?}");
     assert!(
         drawer.bottom() - restore.bottom() <= title.top() - drawer.top() + 1.0,
         "the room under Restore Defaults {restore:?} is no more than the room above the title {title:?} in {drawer:?}"
