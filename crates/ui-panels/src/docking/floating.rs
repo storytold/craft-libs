@@ -22,6 +22,7 @@ use crate::display::Icon;
 use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
 use crate::sections::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
@@ -213,7 +214,18 @@ pub struct FloatingGroupOutput {
     pub resize: Vec<(ResizeEdge, Rect, Id)>,
     /// Where `files` were dropped, in the group's layer space, when the drop session knew the pointer.
     pub files_at: Option<Pos2>,
+    /// A move of the group's window is still running after this pass: its `Begin` has been reported in `placed`, and
+    /// its `Commit` or `Cancel` has not. The passes between two steps report no `placed`.
+    pub moving: bool,
 }
+
+/// Whether a move of the group's window is running: set by its `Begin` and `Update` steps, cleared by its `Commit`
+/// or `Cancel` and by any step of a resize.
+#[derive(Clone, Copy, Default)]
+struct Gesture(bool);
+
+/// The memory slot of [`Gesture`] under the group's id.
+const GESTURE: &str = "window_gesture";
 
 impl Outcome for FloatingGroupOutput {
     type Value = NoValue;
@@ -619,6 +631,11 @@ impl Component for FloatingGroup<'_> {
         // A dock window's band double click collapses or expands its column, as a dock column's bar does.
         let collapsed = self.column.map(|column| column.collapsed.is_some());
         let iconic = collapsed.filter(|_| self.chevron || self.toggled).map(|collapsed| !collapsed);
+        let gesture = &mut cx.core.memory.shown::<Gesture>(sub(cx.core.id, GESTURE)).0;
+        if let Some(change) = self.placed {
+            *gesture = change.kind == PlacementKind::Move && matches!(change.phase, GesturePhase::Begin | GesturePhase::Update);
+        }
+        let moving = *gesture;
         let output = FloatingGroupOutput {
             response: cx.response.clone(),
             placed: self.placed,
@@ -632,6 +649,7 @@ impl Component for FloatingGroup<'_> {
             grip: cx.move_band(),
             resize: cx.resize_grips(),
             files_at: self.files_at,
+            moving,
         };
         native::raise(&cx.core.ctx, &output, self.raise);
         native::fade(&cx.core.ctx, &output);
