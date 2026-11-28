@@ -65,7 +65,9 @@ pub struct PreferencesPage<'a> {
     /// Lays the pages out as `layout` says.
     #[prop]
     layout: PreferencesLayout,
-    /// The key the page's controls are keyed under: its Reset Section is `<key>.reset`.
+    /// Keys the page's controls under the key: Reset Section is `<key>.reset`, and in [`PreferencesLayout::Cards`],
+    /// where each card has its own, `<key>.reset.<page id>`.
+    #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
@@ -114,14 +116,6 @@ impl<'a> PreferencesPage<'a> {
     /// A page over the host's `state`, laid out as [`PreferencesLayout::Paged`].
     pub fn new(state: Bind<'a, PreferencesState>) -> Self {
         PreferencesPage { state, layout: PreferencesLayout::default(), automation_key: None }
-    }
-
-    /// Keys the page's controls under `key`: Reset Section is `<key>.reset`, and in [`PreferencesLayout::Cards`], where
-    /// each card has its own, `<key>.reset.<page id>`.
-    #[must_use]
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.automation_key = Some(key.into());
-        self
     }
 
     /// Shows the page for this pass over `host`. The values the rows edit and Reset Section reach the host once, after
