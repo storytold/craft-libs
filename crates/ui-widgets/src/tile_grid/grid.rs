@@ -703,7 +703,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             };
             let rect = clear_of_bar(Self::group_rect(rect.translate(shift), view, rtl));
             let Some(declared) = self.groups.get(group) else { continue };
-            if !rect.intersects(clip) {
+            // A view narrower than the header's inset and the bar leaves the header no width, and it takes no part.
+            if rect.width() <= 0.0 || !rect.intersects(clip) {
                 continue;
             }
             if rule {
@@ -725,7 +726,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         }
         for (at, (row, rect)) in self.tail.iter().zip(&arrangement.tails).enumerate() {
             let rect = clear_of_bar(Self::group_rect(rect.translate(shift), view, rtl));
-            if !rect.intersects(clip) {
+            if rect.width() <= 0.0 || !rect.intersects(clip) {
                 continue;
             }
             self.placed_tail.push((at, rect));
@@ -886,11 +887,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             let selected = group.selectable && cx.collection_selection().is_some_and(|held| held.contains(&group.key));
             let state = RowState { emphasized: lead == Some(Slot::Header(placed.group)), ..RowState::default() };
             let header = self.header_row(group, state);
-            ui.face(section_part(&group.key), if selected { header.selected(true) } else { header });
-            if placed.toggle {
-                let disclosure = Disclosure::new(Bind::given(group.open)).node(false).label(group.title.clone());
-                ui.face(TOGGLE.at(placed.group as u64), disclosure);
-            }
+            // The header's text is cut at its end, which stops at the scroll bar while the bar shows.
+            ui.clipped(rect, |ui| {
+                ui.face(section_part(&group.key), if selected { header.selected(true) } else { header });
+                if placed.toggle {
+                    let disclosure = Disclosure::new(Bind::given(group.open)).node(false).label(group.title.clone());
+                    ui.face(TOGGLE.at(placed.group as u64), disclosure);
+                }
+            });
         }
         for &(at, rect) in &self.placed_tail {
             let row = &self.tail[at];
@@ -898,7 +902,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Top);
             }
             let state = RowState { emphasized: lead == Some(Slot::Tail(at)), ..RowState::default() };
-            ui.face(section_part(&row.key), ListRow::new(row.label.clone()).rows(self.items.row_height).node(false).state(state));
+            ui.clipped(rect, |ui| {
+                ui.face(section_part(&row.key), ListRow::new(row.label.clone()).rows(self.items.row_height).node(false).state(state));
+            });
         }
         // The gap under the pointer shows where an insertion lands; the part's state layer shows hover and focus.
         for &(at, rect) in &self.placed_gaps {
