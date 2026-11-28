@@ -191,7 +191,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             // A viewport whose fallback covers the window is fixed in both modes, as a full-window mount is: its body
             // never sizes as a layer's content.
             Mount::Viewport { fallback, .. } if fallback.is_full_window() => true,
-            Mount::Viewport { .. } if windows::mount_window(&ctx, id) => true,
+            Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()) => true,
             Mount::Layer(_) | Mount::Viewport { .. } => {
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
                     let screen = crate::contract::overlay::screen_for(&ctx, env, overlay);
@@ -594,7 +594,11 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             self.window_movable(viewport, cx.core);
         }
         self.pane_drag(props, cx.core);
-        if layer && !(matches!(props.mount, Mount::Viewport { .. }) && windows::mount_window(cx.core.memory.ctx(), cx.core.id)) {
+        let own_window = match &props.mount {
+            Mount::Viewport { spec, .. } => windows::mount_window(cx.core.memory.ctx(), cx.core.id, spec.as_ref()),
+            _ => false,
+        };
+        if layer && !own_window {
             self.window_keys(props, cx);
             self.window_drag(props, cx);
         }

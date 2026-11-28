@@ -1039,6 +1039,31 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
     assert!(!own_window(&out) && in_root(&out), "the main window went full screen: the dialog shows in it and is still open");
 }
 
+/// A viewport mount whose spec opens over a full-screen window (a presenter's window beside its show) keeps a window
+/// of its own from a full-screen, or on Wayland maximized, main window, where a mount without it shows in that window.
+#[trial]
+fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
+    let frame = |windows: &Windows| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("Presenter", Some(WindowSpec::tool().over_full_screen(true))).show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let own_window = |out: &Out, title: &str| out.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some(title));
+    for (backend, fullscreen, maximized) in [(Backend::X11, true, false), (Backend::Wayland, true, false), (Backend::Wayland, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { fullscreen: Some(fullscreen), maximized: Some(maximized), ..ViewportInfo::default() });
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(frame(&windows));
+        }
+        let out = out.expect("the frames ran");
+        let case = format!("{backend:?}, full screen {fullscreen}, maximized {maximized}");
+        assert!(own_window(&out, "Presenter"), "{case}: the window that opens over full screen has its own");
+        assert!(!own_window(&out, "Tool"), "{case}: another mount shows in the main window");
+    }
+}
+
 /// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
 /// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]
@@ -1232,31 +1257,36 @@ fn a_window_focus_loss_releases_injected_held_keys() {
 }
 
 /// A withdrawal after a step whose pass ran keeps the rest of that step's request (a key press's own release, when the
-/// press opened a dialog that changed the document) and drops the requests queued behind it.
+/// press opened a dialog that changed the document), drops the click at a point queued behind it, whose point now
+/// means another place, and keeps the key queued behind that, which goes to the focus current when it runs.
 #[trial]
-fn a_withdrawal_keeps_the_rest_of_the_request_whose_step_ran() {
+fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     let windows = Windows::new();
     let host = WindowHost::of(&windows.ctx);
-    let (a_down, b_pressed) = (Cell::new(false), Cell::new(false));
+    let (a_down, b_pressed, clicked) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
             ui.ctx().input(|input| {
                 a_down.set(input.key_down(egui::Key::A));
                 b_pressed.set(b_pressed.get() || input.key_pressed(egui::Key::B));
+                clicked.set(clicked.get() || input.pointer.primary_pressed());
             });
         });
     };
     frame();
     host.inject_key(ViewportId::ROOT, Key::A, Mods::NONE, false);
+    host.inject_click(ViewportId::ROOT, Pos2::new(40.0, 40.0), PointerButton::Primary, 1, Mods::NONE, false);
     host.inject_key(ViewportId::ROOT, Key::B, Mods::NONE, false);
     frame();
     assert!(a_down.get(), "the press of A ran");
     host.withdraw_injected(ViewportId::ROOT);
-    for _ in 0..6 {
+    for _ in 0..8 {
         frame();
     }
     assert!(!a_down.get(), "A's own release still came");
-    assert!(!b_pressed.get(), "the request behind it was dropped");
+    assert!(!clicked.get(), "the click at a point behind it was dropped");
+    assert!(b_pressed.get(), "the key behind the click still ran");
+    assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
 }
 

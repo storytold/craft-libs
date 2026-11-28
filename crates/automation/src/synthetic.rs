@@ -8,8 +8,10 @@
 //! move, a press, a release, a key's down and up and each
 //! composition step land on separate passes as real input does. A request is validated whole before anything of it is
 //! queued, so a refused one leaves no half-queued press. The host answers the
-//! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]), and
-//! withdraws a step queued for a document or focus that changed before the pass consumed it.
+//! waiting replies once [`WindowHost::injected_idle`] turns true ([`crate::control::ControlChannel::poll_input`]). When
+//! the document, layout or focus changes before a pass consumed a step, it withdraws the input aimed at a point; keys,
+//! text and input-method steps go to the focus current when they run, and a node action to its node, failing only
+//! when the node is gone ([`gone`]).
 //!
 //! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, until `ui.release`; a
 //! `ui.move` while a button is held drags. Each request names the modifiers held during it; a move or wheel leaves
@@ -47,8 +49,14 @@ pub const MAX_SCREEN_POINT: f64 = 1e6;
 pub const MAX_REST: f64 = 10.0;
 
 /// The reason [`crate::control::ControlChannel::input_cancelled`] is given when the host withdrew
-/// the queued input.
+/// queued input aimed at a point.
 pub const TARGET_CHANGED: &str = "the active document or focus changed while the input was queued";
+
+/// The reason [`crate::control::ControlChannel::input_cancelled`] is given when the host withdrew a node action
+/// because its node (`node`, its number and name) is gone.
+pub fn gone(node: &str) -> String {
+    format!("{node} is no longer on screen")
+}
 
 /// The error of a document point the application cannot place on the screen.
 pub const NO_DOCUMENT: &str = "no document canvas to place document coordinates on";

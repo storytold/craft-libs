@@ -21,6 +21,19 @@ fn viewport_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(ViewportWindow, covers = [], drive = Drive::Never)]
+fn viewport_window_over_full_screen(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = data.value("open", true);
+    if !*open {
+        return StoryOutput::default();
+    }
+    let shown = ViewportWindow::new("Presenter View").opens_over_full_screen().show(ui, |ui, _| {
+        let _ = Text::new("Stays a window of its own while the gallery is full screen.").show(ui);
+    });
+    *open = shown.close_requested.is_none();
+    shown.into()
+}
+
+#[story(ViewportWindow, covers = [], drive = Drive::Never)]
 fn viewport_window_app_modal(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = data.value("open", true);
     if !*open {
