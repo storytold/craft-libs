@@ -72,10 +72,13 @@ impl Rule {
 
     /// The value `notches` steps of `scale` times the step from `from` as it is, without going to a multiple first (an
     /// options bar's field: 53 up by ten steps of 1 goes to 63), kept in the range. The sum is rounded to
-    /// [`ADDED_DECIMALS`] places, as many as a step can have, so a step of 0.1 adds no float noise and the finest
-    /// step still moves the value.
+    /// [`ADDED_DECIMALS`] places, so a step of 0.1 adds no float noise, unless that rounding would change the step
+    /// itself (a step of 1e-13 or 1.5e-12): that sum stays as it is, so the step still moves the value by its size.
     pub(super) fn added(&self, from: f64, notches: i32, scale: f64) -> f64 {
-        self.settle(round_to(from + f64::from(notches) * self.step * scale, ADDED_DECIMALS))
+        let size = self.step * scale;
+        let sum = from + f64::from(notches) * size;
+        let held = (round_to(size, ADDED_DECIMALS) - size).abs() <= size * ADDED_TOLERANCE;
+        self.settle(if held { round_to(sum, ADDED_DECIMALS) } else { sum })
     }
 
     /// `value` on the nearest multiple of the step.
@@ -84,9 +87,14 @@ impl Rule {
     }
 }
 
-/// The places [`Rule::added`] rounds its sum to: the most a step or a field's decimals have (12), short of float
+/// The places [`Rule::added`] rounds its sum to: the most places a step's decimals are counted to (12), short of float
 /// noise.
 const ADDED_DECIMALS: usize = 12;
+
+/// How far, relative to the step, rounding to [`ADDED_DECIMALS`] places may move a step for [`Rule::added`] to round
+/// its sum: float noise (0.001 × 10 is 0.010000000000000002) or a step with no finite decimal form (1/3) passes, a step
+/// with digits past those places (1.5e-12) does not.
+const ADDED_TOLERANCE: f64 = 1e-9;
 
 /// `value` rounded to `decimals` decimal places.
 pub(super) fn round_to(value: f64, decimals: usize) -> f64 {

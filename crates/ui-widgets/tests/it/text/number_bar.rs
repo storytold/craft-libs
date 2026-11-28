@@ -73,6 +73,10 @@ fn bar_steps_add_to_the_value_as_it_is() {
     assert_eq!(after_key(FEATHER, 10.05, Key::ArrowUp, Modifiers::SHIFT), Some(11.05), "Feather 10.05, Shift+Up");
     let fine = Setup { step: 1e-10, range: (0.0, 1.0), ..OPACITY };
     assert_eq!(after_key(fine, 0.0, Key::ArrowUp, Modifiers::NONE), Some(1e-10), "a step finer than a field's decimals still moves");
+    let finer = Setup { step: 1e-13, range: (0.0, 1.0), ..OPACITY };
+    assert_eq!(after_key(finer, 0.0, Key::ArrowUp, Modifiers::NONE), Some(1e-13), "a step finer than twelve places still moves");
+    let odd = Setup { step: 1.5e-12, range: (0.0, 1.0), ..OPACITY };
+    assert_eq!(after_key(odd, 0.0, Key::ArrowUp, Modifiers::NONE), Some(1.5e-12), "a step with digits past twelve places keeps them");
 }
 
 /// Ctrl+Up, Ctrl+Down, Page Up and Page Down leave a bar's field as it is.
