@@ -603,6 +603,8 @@ pub struct TextEditor<'a> {
     character_panel: bool,
     context: Option<Pos2>,
     ended: Option<EditorEnd>,
+    /// The host has its own Tab keys ([`TextEditorHost::tab_keys`]).
+    host_tabs: bool,
 }
 
 impl<'a> TextEditor<'a> {
@@ -610,6 +612,7 @@ impl<'a> TextEditor<'a> {
     pub fn new(label: impl Into<Label>, host: &'a mut dyn TextEditorHost, selection: Bind<'a, TextSelection>) -> Self {
         TextEditor {
             common: Common::new(),
+            host_tabs: host.tab_keys().is_some(),
             host,
             selection,
             smart_quotes: None,
@@ -828,6 +831,11 @@ impl Component for TextEditor<'_> {
         if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
     }
 
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    fn keys(&self) -> KeyUse {
+        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+    }
+
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {
         let overlay = &cx.tokens.color.overlay;
         TextEditorStyle {
@@ -934,7 +942,7 @@ impl Component for TextEditor<'_> {
         }
         // The canvas editor of a host with its own Tab keeps Shift+Tab beside the Tab it types, for the host to take (an
         // outdent); it never moves the focus out of the session.
-        if mode.takes_tab() && edits.host.tab_keys().is_some() {
+        if mode.takes_tab() && self.host_tabs {
             cx.claim(SHIFT_TAB);
             if cx.take_claimed(SHIFT_TAB) && edits.session.preedit.is_none() {
                 edits.host_tab(true);
