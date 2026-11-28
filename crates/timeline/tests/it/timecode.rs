@@ -6,7 +6,7 @@ use craft_timeline::ui::{TimecodeField, TimecodePanel, TimecodePanelSettings, Ti
 use craft_timeline::{FrameRate, Tick, TimeFormat};
 use craft_ui::contract::{Role, Show as _};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
-use egui::{Key, Modifiers, Ui, Vec2};
+use egui::{Event, Key, Modifiers, Ui, Vec2};
 
 /// One and a half seconds: "00:00:01:15" at 30 frames per second.
 fn start() -> Tick {
@@ -48,6 +48,38 @@ fn left_on_the_selected_timecode_starts_from_its_last_digit() {
     fixture.settle();
     let edited = time(&mut fixture);
     assert!(edited != start() && edited > Tick::from_seconds_f64(1.0), "Backspace took a digit of the frames, not nothing at the start");
+}
+
+/// A window in the background that a host drives (a control channel) has the focus only on the frames that carry the
+/// input: the click's whole-time selection and the edit survive the frames between, so Left still starts from the last
+/// digit, Delete takes that digit, and a click then typing still replaces the whole time.
+#[trial]
+fn a_timecode_edit_in_a_background_window_keeps_its_selection_between_inputs() {
+    let mut fixture = fixture();
+    let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+    let background = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::window_blurred()]);
+        fixture.idle(4);
+        fixture.frame(vec![Event::WindowFocused(true)]);
+    };
+    fixture.click(&target);
+    background(&mut fixture);
+    fixture.key(Key::ArrowLeft, Modifiers::NONE);
+    background(&mut fixture);
+    assert_eq!(time(&mut fixture), start(), "nothing is committed before Enter");
+    fixture.key(Key::Delete, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let edited = time(&mut fixture);
+    assert!(edited < start() && edited > Tick::from_seconds_f64(1.0), "Delete took the last digit of the frames: {edited:?}");
+
+    let target = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field");
+    fixture.click(&target);
+    background(&mut fixture);
+    fixture.type_text("2000");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(time(&mut fixture) > Tick::from_seconds_f64(10.0), "the typed time replaced the whole time: {:?}", time(&mut fixture));
 }
 
 #[trial]

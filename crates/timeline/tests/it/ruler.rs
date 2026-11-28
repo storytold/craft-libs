@@ -316,6 +316,24 @@ fn a_secondary_click_on_the_work_area_bar_reports_the_ruler_context() {
     assert!(ruler.seen.borrow().context.is_empty(), "a primary click on the bar asks for no menu");
 }
 
+/// A work area shorter than a frame: a press at its In end that drags either way keeps the In end at the start and the
+/// Out end where it was, so no drag of it reports a time before the start.
+#[trial]
+fn the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_the_start() {
+    let frame = FrameRate::FPS_30.frame_duration();
+    let area = TimeRange::new(Tick::ZERO, Tick(frame.0 / 2));
+    for by in [60.0, -60.0] {
+        let mut ruler = ruler_with(Setup { work_area: Some(area), ..Setup::default() });
+        let bar = ruler.fixture.by_label("Work Area").expect("the work-area bar").rect;
+        ruler.fixture.drag_at(pos2(bar.left() + bar.width() / 4.0, bar.center().y), vec2(by, 0.0));
+        let seen = ruler.seen.borrow();
+        assert!(!seen.work_area.is_empty(), "the press at the In end drags the work area");
+        for event in &seen.work_area {
+            assert!(event.value().is_none_or(|range| *range == area), "a drag of {by} pt keeps the sub-frame work area {area:?}: {event:?}");
+        }
+    }
+}
+
 /// The monitor look: an end drags only where its mark is set and the band only with both set, each by the shared range
 /// rule; a click with no drag moves no mark; the playhead's head wins over an end under it and scrubs without editing
 /// marks; Escape cancels an end drag.
@@ -393,8 +411,11 @@ struct Strip {
     edits: Rc<RefCell<Vec<MarkerEdit>>>,
     rerun: Rc<Cell<bool>>,
     /// Each strip output's held context marker, with the pass that showed it.
-    context_held: Rc<RefCell<Vec<(usize, Option<MarkerId>)>>>,
+    context_held: Rc<RefCell<Vec<HeldContext>>>,
 }
+
+/// A pass index and the context marker the strip held in it.
+type HeldContext = (usize, Option<MarkerId>);
 
 fn strip(markers: Vec<Marker>) -> Strip {
     let edits = Rc::new(RefCell::new(Vec::new()));
