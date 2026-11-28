@@ -1,8 +1,8 @@
 //! Integration tests of craft-keymap: keymap.
 
 use craft_keymap::{
-    Active, Binding, Chord, CommandDef, CommandRef, DeleteKeys, DropReason, Key, KeyInput, Keymap, Layout, Lookup, MAX_COMMANDS, Matcher, Mods,
-    Overrides, Platform, Policy, Press, Problem, Scope, Scopes, Trigger,
+    Active, Binding, Chord, CommandDef, CommandRef, DeleteKeys, Dispatch, DropReason, Key, KeyInput, Keymap, Layout, Lookup, MAX_COMMANDS, Matcher,
+    Mods, Overrides, Platform, Policy, Press, Problem, Scope, Scopes, Trigger,
 };
 use serde_json::json;
 
@@ -24,6 +24,61 @@ fn cmd(id: &str) -> CommandRef {
 
 fn app(id: &str, keys: &[&str]) -> CommandDef {
     keys.iter().fold(CommandDef::new(id, id, Scope::app()), |e, k| e.with_default(b(k)))
+}
+
+#[test]
+fn a_replacement_that_is_too_long_to_store_leaves_both_commands_intact() {
+    let context = "Text".repeat(16);
+    let scope = scope(&context);
+    let command = cmd("text.save");
+    let other = cmd("text.export");
+    let trigger = Trigger::parse("Cmd+Ctrl+Alt+Shift+IntlBackslash Cmd+Ctrl+Alt+Shift+IntlBackslash").unwrap();
+    let held = Binding::new(trigger);
+    let catalog = || vec![app("text.save", &["Cmd+S"]), CommandDef::new("text.export", "Export Text", scope.clone()).with_default(held.clone())];
+    let mut km = Keymap::new(catalog(), Scopes::new().with_context(&context), Platform::Mac);
+    let original = Binding::in_scope(Trigger::parse("Cmd+K").unwrap(), scope.clone());
+    km.set_bindings(&command, vec![original.clone()], Policy::Keep).unwrap();
+    let saved = km.overrides().clone();
+
+    let replacement = Binding::in_scope(trigger, scope.clone());
+    assert!(matches!(km.set_bindings(&command, vec![replacement], Policy::Steal), Err(craft_keymap::AssignError::Unstorable { .. })));
+    assert_eq!(km.bindings(&command), std::slice::from_ref(&original));
+    assert_eq!(km.bindings(&other), std::slice::from_ref(&held));
+    assert_eq!(km.overrides(), &saved);
+
+    let mut reopened = Keymap::new(catalog(), Scopes::new().with_context(&context), Platform::Mac);
+    reopened.set_overrides(km.overrides().clone());
+    assert_eq!(reopened.bindings(&command), [original]);
+}
+
+#[test]
+fn a_binding_that_would_reload_in_another_scope_is_refused() {
+    let command = cmd("text.save");
+    let mut km = Keymap::new(vec![app("text.save", &["Cmd+S"])], Scopes::new().with_context("Cmd+"), Platform::Mac);
+    let binding = Binding::in_scope(Trigger::parse("Cmd+:").unwrap(), scope("Cmd+"));
+    assert!(matches!(km.set_bindings(&command, vec![binding], Policy::Keep), Err(craft_keymap::AssignError::Unstorable { .. })));
+    assert_eq!(km.bindings(&command), [b("Cmd+S")]);
+    assert!(km.overrides().is_empty());
+}
+
+#[test]
+fn editing_one_shortcut_keeps_a_saved_spelling_that_can_be_read_back() {
+    let command = cmd("text.save");
+    let catalog = || vec![app("text.save", &["Cmd+S"])];
+    let scopes = || Scopes::new().with_context("Cmd+");
+    let mut km = Keymap::new(catalog(), scopes(), Platform::Mac);
+    let scoped = Binding::in_scope(Trigger::parse("Cmd+:").unwrap(), scope("Cmd+"));
+    let stored = "Cmd+: Cmd + :";
+    let mut overrides = Overrides::new();
+    assert!(overrides.insert(command.key(), vec![stored.into(), "Cmd+S".into()]));
+    km.set_overrides(overrides);
+    assert!(km.bindings(&command).contains(&scoped));
+
+    assert!(km.remove(&command, &b("Cmd+S")));
+    assert_eq!(km.overrides().get(&command.key()).unwrap(), [stored]);
+    let mut reopened = Keymap::new(catalog(), scopes(), Platform::Mac);
+    reopened.set_overrides(km.overrides().clone());
+    assert_eq!(reopened.bindings(&command), [scoped]);
 }
 
 fn in_scope(id: &str, home: &str, keys: &[&str]) -> CommandDef {
@@ -95,6 +150,35 @@ fn a_command_shows_only_the_chords_the_lookup_runs_it_for() {
 
     let alone = Keymap::new(vec![app("layer.hide", &["Cmd+,"]), app("edit.settings", &["Cmd+,"])], Scopes::new(), Platform::Mac);
     assert_eq!(alone.shown_chord(&cmd("edit.settings")), None, "every key shadowed");
+}
+
+/// A command the app runs itself keeps its bindings and the chord they show, and matching passes over it: the lookup
+/// finds nothing for its chords, the command holds none, another command on a chord it binds still shows it, and an
+/// assignment takes nothing from it.
+#[test]
+fn a_command_the_app_runs_itself_shows_its_chords_and_matches_none() {
+    let own = |id: &str, keys: &[&str]| app(id, keys).with_dispatch(Dispatch::App);
+    let km = Keymap::new(vec![own("tool.brush", &["J", "B"])], Scopes::new(), Platform::Mac);
+    assert_eq!(km.shown_chord(&cmd("tool.brush")), Some(chord("J")), "its first binding shows");
+    assert_eq!(km.bindings(&cmd("tool.brush")), [b("J"), b("B")], "and the shortcut editor lists them");
+    assert_eq!(press(&km, "J", &Active::NONE), Lookup::None, "the lookup passes over its chords");
+    assert_eq!(press(&km, "B", &Active::NONE), Lookup::None);
+    assert_eq!(km.holder(&chord("J")), None, "it holds no chord");
+    assert!(km.holders(&chord("J")).is_empty());
+
+    // Another command on a chord it binds runs, and it still shows its own chord: nothing here shadows it.
+    let shared = Keymap::new(vec![own("tool.brush", &["J"]), app("view.grid", &["J"])], Scopes::new(), Platform::Mac);
+    assert_eq!(press(&shared, "J", &Active::NONE), run("view.grid"), "the chord is the other command's");
+    assert_eq!(shared.shown_chord(&cmd("tool.brush")), Some(chord("J")));
+    assert_eq!(shared.shown_chord(&cmd("view.grid")), Some(chord("J")));
+    assert!(shared.conflicts().is_empty(), "a chord the app runs clashes with nothing here");
+
+    // Assigning a chord it binds to another command takes nothing from it.
+    let mut stealer = Keymap::new(vec![own("tool.brush", &["B"]), app("view.grid", &["J"])], Scopes::new(), Platform::Mac);
+    let done = stealer.assign(&cmd("view.grid"), b("B"), Policy::Steal).expect("the assignment is taken");
+    assert!(done.taken_from.is_empty(), "the command the app runs keeps its binding");
+    assert_eq!(stealer.bindings(&cmd("tool.brush")), [b("B")]);
+    assert_eq!(press(&stealer, "B", &Active::NONE), run("view.grid"));
 }
 
 /// The shown chords are worked out when the bindings change, not per call, and follow every change: a key freed by one
