@@ -80,7 +80,7 @@ impl OrbitCamera {
 
     /// Frames a bounding box at the viewport's width-to-height `aspect`, keeping the angles.
     /// Returns an error and leaves the camera unchanged when `aspect` is not finite or is at
-    /// most 0.0001, or when a finite view cannot contain every box corner.
+    /// most 0.0001, or when no finite, invertible view-projection contains every box corner.
     pub fn frame_with_aspect(&mut self, lo: Vec3, hi: Vec3, aspect: f32) -> crate::Result<()> {
         if !aspect.is_finite() || aspect <= 1e-4 {
             return Err(crate::GeomError::Invalid("camera aspect must be finite and greater than 0.0001".into()));
@@ -94,21 +94,57 @@ impl OrbitCamera {
         if !(target.is_finite() && distance.is_finite()) {
             return Err(crate::GeomError::Invalid("camera framing bounds do not produce a finite view".into()));
         }
+        // Rounding in the combined view-projection can push a corner just past the clip edge, so
+        // the distance grows a few times before the box is rejected.
         let framed = OrbitCamera { target, scene_radius: r, distance, ..*self };
-        let contains = framed.view_proj(aspect).is_finite()
-            && [lo.x, hi.x].into_iter().all(|x| {
-                [lo.y, hi.y].into_iter().all(|y| {
-                    [lo.z, hi.z]
-                        .into_iter()
-                        .all(|z| framed.project(Vec3::new(x, y, z), aspect).is_some_and(|p| p.is_finite() && p.x.abs() <= 1.0 && p.y.abs() <= 1.0))
-                })
-            });
-        if contains {
-            *self = framed;
-            Ok(())
-        } else {
-            Err(crate::GeomError::Invalid("camera framing bounds do not produce a finite view".into()))
+        for factor in (0..8).map(|i| 1.25f32.powi(i)) {
+            let candidate = OrbitCamera { distance: distance * factor, ..framed };
+            if candidate.distance.is_finite() && candidate.frames_box(lo, hi, aspect) {
+                *self = candidate;
+                return Ok(());
+            }
         }
+        Err(crate::GeomError::Invalid("camera framing bounds do not produce a finite view".into()))
+    }
+
+    /// Whether the view-projection at `aspect` is finite and invertible in `f64` (as
+    /// [`OrbitCamera::ray`] inverts it) and maps every box corner in front of the eye inside the
+    /// clip volume (x and y in -1..1, depth in 0..1), both through [`OrbitCamera::view_proj`], the
+    /// matrix a renderer uses, and through [`OrbitCamera::project`].
+    fn frames_box(&self, lo: Vec3, hi: Vec3, aspect: f32) -> bool {
+        let view_proj = self.view_proj(aspect);
+        if !view_proj.is_finite() {
+            return false;
+        }
+        let combined = self.proj(aspect).as_dmat4() * self.view().as_dmat4();
+        let determinant = combined.determinant();
+        if !(determinant.is_finite() && determinant != 0.0 && combined.inverse().is_finite()) {
+            return false;
+        }
+        for ndc in [Vec2::new(-1.0, -1.0), Vec2::new(-1.0, 1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::ZERO] {
+            let ray = self.ray(ndc, aspect);
+            if !(ray.origin.is_finite() && ray.dir.is_finite()) {
+                return false;
+            }
+        }
+        let view = self.view();
+        [lo.x, hi.x].into_iter().all(|x| {
+            [lo.y, hi.y].into_iter().all(|y| {
+                [lo.z, hi.z].into_iter().all(|z| {
+                    let p = Vec3::new(x, y, z).extend(1.0);
+                    if -(view * p).z <= 1e-6 {
+                        return false;
+                    }
+                    let c = view_proj * p;
+                    if !(c.is_finite() && c.w > 1e-6) {
+                        return false;
+                    }
+                    let ndc = c.truncate() / c.w;
+                    let inside = |q: Vec3| q.is_finite() && q.x.abs() <= 1.0 && q.y.abs() <= 1.0 && (0.0..=1.0).contains(&q.z);
+                    inside(ndc) && self.project(p.truncate(), aspect).is_some_and(inside)
+                })
+            })
+        })
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {
@@ -191,6 +227,72 @@ mod tests {
                     assert!(projected.x.abs() <= 1.0 && projected.y.abs() <= 1.0, "{projected:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn framing_rejects_a_singular_view_projection() {
+        let camera = OrbitCamera { ortho: true, pitch: 0.0, ..OrbitCamera::default() };
+        for aspect in [1e38, f32::MAX] {
+            let mut framed = camera;
+            if framed.frame_with_aspect(-Vec3::ONE, Vec3::ONE, aspect).is_ok() {
+                let ray = framed.ray(Vec2::ZERO, aspect);
+                assert!(ray.origin.is_finite() && ray.dir.is_finite(), "{aspect}: {ray:?}");
+            } else {
+                assert_eq!(framed, camera);
+            }
+        }
+    }
+
+    #[test]
+    fn orthographic_framing_requires_finite_viewport_rays() {
+        let camera = OrbitCamera { ortho: true, yaw: 0.0, pitch: 0.0, ..OrbitCamera::default() };
+        let mut framed = camera;
+        let aspect = 1.2e38;
+        if framed.frame_with_aspect(Vec3::new(2.2e38, 0.0, -1.0), Vec3::new(2.2e38, 0.0, 1.0), aspect).is_ok() {
+            for ndc in [Vec2::new(-1.0, -1.0), Vec2::new(-1.0, 1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::ZERO, Vec2::new(0.9, 0.0)] {
+                let ray = framed.ray(ndc, aspect);
+                assert!(ray.origin.is_finite() && ray.dir.is_finite(), "{ndc:?}: {ray:?}");
+            }
+        } else {
+            assert_eq!(framed, camera);
+        }
+    }
+
+    #[test]
+    fn framing_keeps_corners_inside_the_combined_view_projection() {
+        let camera = OrbitCamera { yaw: 0.0, pitch: 0.0, ..OrbitCamera::default() };
+        let (lo, hi) = (Vec3::new(1e8, -1.0, -1.0), Vec3::new(1e8 + 16.0, 1.0, 1.0));
+        let mut framed = camera;
+        framed.frame_with_aspect(lo, hi, 1.0).unwrap();
+        let view_proj = framed.view_proj(1.0);
+        for x in [lo.x, hi.x] {
+            for y in [lo.y, hi.y] {
+                for z in [lo.z, hi.z] {
+                    let c = view_proj * Vec3::new(x, y, z).extend(1.0);
+                    let ndc = c.truncate() / c.w;
+                    assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z), "{ndc:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn framing_keeps_corners_inside_the_depth_range() {
+        let camera = OrbitCamera { yaw: 0.0, pitch: 0.0, ..OrbitCamera::default() };
+        let (lo, hi) = (Vec3::new(1e8, -1.0, 1_000_000_064.0), Vec3::new(1e8 + 8.0, 1.0, 1_000_000_064.0));
+        let mut framed = camera;
+        if framed.frame_with_aspect(lo, hi, 0.3).is_ok() {
+            let view_proj = framed.view_proj(0.3);
+            for x in [lo.x, hi.x] {
+                for y in [lo.y, hi.y] {
+                    let c = view_proj * Vec3::new(x, y, lo.z).extend(1.0);
+                    let ndc = c.truncate() / c.w;
+                    assert!((0.0..=1.0).contains(&ndc.z), "{ndc:?}");
+                }
+            }
+        } else {
+            assert_eq!(framed, camera);
         }
     }
 
