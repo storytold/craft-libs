@@ -84,6 +84,31 @@ fn a_group_menu_keeps_its_key_until_the_menu_closes() {
     assert_eq!(request.get(), Some(100), "keyboard requests use the same lifecycle");
 }
 
+/// The grid reports where each header in view lies, so a menu the app opens for a group without a gesture can hang from
+/// it: each header sits above its group's first tile and below the tiles of the group before it.
+#[craft_ui::testing::trial]
+fn the_output_names_each_shown_header_and_its_rect() {
+    let headers = Rc::new(RefCell::new(Vec::new()));
+    let held = headers.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0usize, 1, 2, 3];
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(100, 0, 2, "Morning"), TileGroup::new(101, 2, 2, "Evening")];
+        let out = TileGrid::new("Library")
+            .column_rule(ColumnRule::Exactly(1))
+            .groups(&groups)
+            .show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        *held.borrow_mut() = out.headers;
+    });
+    fixture.room(Vec2::new(300.0, 2000.0)).settle();
+    let tile = |key: usize| fixture.by_label(&format!("Tile {key}")).expect("tile shown").rect;
+    let headers = headers.borrow().clone();
+    assert_eq!(headers.iter().map(|(group, _)| *group).collect::<Vec<_>>(), vec![0, 1], "both headers are in view");
+    let evening = headers[1].1;
+    assert!(evening.bottom() <= tile(2).top() + EPS && evening.top() >= tile(1).bottom() - EPS, "{evening:?} lies between its groups");
+    assert!(headers[0].1.bottom() <= tile(0).top() + EPS, "the first header lies above the first tile");
+}
+
 /// The title edit goes through the section's F2 path and the real text field; rejected drafts never reach the host.
 #[craft_ui::testing::trial]
 fn a_renamed_group_header_reports_its_title_once() {

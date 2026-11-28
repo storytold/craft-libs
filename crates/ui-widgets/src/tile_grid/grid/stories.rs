@@ -7,8 +7,10 @@ use crate::runtime::env::Label;
 use crate::testing::pictures::StoryPictures;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use crate::tile_grid::stories::{ACTIONS, TileStoryCommand};
-use crate::tile_grid::{BadgeKind, BadgeSlot, Tile, TileActionPlace, TileBadge, TileFlag, TilePartEvent, TileZoom};
-use craft_behavior::{DisplayOrder, IconId, ItemSource, SizeHint};
+use crate::tile_grid::{
+    BadgeKind, BadgeSlot, CaptionPlace, PictureEdge, Tile, TileActionPlace, TileBadge, TileFlag, TileMark, TilePartEvent, TileZoom,
+};
+use craft_behavior::{DisplayOrder, IconId, ItemSource, Selection, SizeHint};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::{Key, Modifiers, Ui, Vec2};
@@ -275,6 +277,25 @@ fn tile_grid_band_actions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     }
     let readout = format!("Last action: {}", last.as_deref().unwrap_or("none"));
     StoryOutput::from(out).readout(readout)
+}
+
+/// Slides in one column with their numbers at the start, each picture framed as a slide on the pane, the second
+/// selected with a rounded ring; every third slide has a mark under its number.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_framed_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let pictures = StoryPictures::of(ui.ctx());
+    let selection = data.value("selection", Selection::single(1usize));
+    let grid = TileGrid::new("Slides")
+        .column_rule(ColumnRule::Exactly(1))
+        .caption(CaptionPlace::Start)
+        .aspect(16.0 / 9.0)
+        .picture_edge(PictureEdge::Framed)
+        .selection(Bind::bound(selection));
+    grid.show_items(ui, &Photos(PAGES), &mut |key, _| {
+        let tile = Tile::new(format!("{}", key + 1)).thumb(ThumbAspect::new(16, 9), pictures.thumb(*key as u64));
+        if key % 3 == 0 { tile.mark(TileMark::new(IconId::new("star_filled"), "Has animation")) } else { tile }
+    })
+    .into()
 }
 
 /// Photos of the insert gap story.
