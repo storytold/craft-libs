@@ -308,6 +308,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let env = Env::of(ui);
         self.given = self.given_axes(props, &env, at);
         self.fixed_height = self.fixed_height(props, at);
+        self.least_width = self.least_width_of(props, &env, scx.tokens);
         self.passes = self.passes_width(props, &env, at);
         self.held = self.held(props, &env);
         self.across = self.held && matches!(env.column, Some(ColumnSweep::Column(..)));
@@ -1904,7 +1905,6 @@ impl BodyHooks<'_> {
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
-        self.least_width = least_of(&at.env.tokens, props.least_width);
         self.room = match at.width {
             Some(width) => Vec2::new(width, props.room_height.unwrap_or(f32::INFINITY)),
             None => self.mount_room(&props, at.ui, id, at.at, at.scx.tokens),
@@ -1912,6 +1912,7 @@ impl BodyHooks<'_> {
         self.given = self.given_axes(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
+        self.least_width = self.least_width_of(&props, at.env, at.scx.tokens);
         self.passes = self.passes_width(&props, at.env, at.at);
         self.held = self.held(&props, at.env);
         self.across = self.held && matches!(at.env.column, Some(ColumnSweep::Column(..)));
@@ -2028,12 +2029,10 @@ impl BodyHooks<'_> {
 
     /// The extent a measuring run reports from what its regions `took`.
     fn measured_took(&mut self, took: Vec2, pad: Vec2, vertical: bool) -> Vec2 {
-        // A layer hung from an opener or a rect is at least as wide as its overlay asks for, in the measuring run too,
-        // so the rows of a content-sized list inside it are placed at that width.
-        let took = Vec2::new(overlay_of(&self.props).map_or(took.x, |overlay| took.x.max(crate::contract::overlay::anchor_floor(overlay))), took.y);
         // The least width holds in the measure a parent places it by, as in its own extent (`wanted_width`): a row
         // measuring a side menu among its children gave it only its content's width, so the menu shrank to its widest
-        // row's name.
+        // row's name. A layer's anchor floor is part of it, so the rows of a content-sized list inside are placed at
+        // that width.
         let took = Vec2::new(took.x.max(self.least_width + pad.x), took.y);
         self.overflow = (took.x - self.room.x).max(0.0);
         // A body wider than the room overflows it, or scrolls along it; either way the container keeps to the room.
