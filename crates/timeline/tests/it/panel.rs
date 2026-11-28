@@ -295,6 +295,24 @@ fn a_click_on_a_lead_member_reaches_the_host() {
     assert!(panel.sequence.borrow().lead_clicks > 0, "the lead button's click reached the host");
 }
 
+/// The panel's `<key>.tracks` node covers the lanes, below the ruler over them, so a drop on it lands on a track and not
+/// on the ruler.
+#[trial]
+fn the_tracks_node_starts_below_the_ruler() {
+    let panel = panel();
+    let tree = panel.fixture.tree();
+    let tracks = keyed_target(&panel.fixture, "timeline.tracks");
+    let ruler = panel
+        .fixture
+        .by_role(Role::SLIDER)
+        .into_iter()
+        .find(|target| tree.name_of(target.node) == Some("Overview"))
+        .expect("the ruler is a slider named Overview");
+    assert!(tracks.rect.top() >= ruler.rect.bottom(), "the tracks ({:?}) start at or below the ruler ({:?})", tracks.rect, ruler.rect);
+    let v1 = panel.in_row("Clip", panel.row("V1"));
+    assert!(tracks.rect.contains(v1.rect.center()), "the tracks ({:?}) cover a clip's lane ({:?})", tracks.rect, v1.rect);
+}
+
 /// Text typed in the large timecode that is not a time reaches the host as the panel's error, and moves no playhead.
 #[trial]
 fn a_bad_time_in_the_timecode_reaches_the_host_as_an_error() {

@@ -345,7 +345,8 @@ pub struct TimelineView<'a> {
     /// sequence from zero with room past its end.
     #[prop]
     fit_origin: Option<Tick>,
-    /// Names the time area, where the tracks' lanes lie right of the headers and above the bar, for automation with
+    /// Names the time area, where the tracks' lanes lie right of the headers, below the strip over them (from the panes
+    /// an [`overlay`](Self::overlay) reports) and above the bar, for automation with
     /// `key`, a whole key the host supplies (a host's `timeline.tracks`).
     #[prop(into)]
     track_key: Option<Arc<str>>,
@@ -877,9 +878,11 @@ impl Component for TimelineView<'_> {
         if let Some(key) = &self.track_key {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let bottom = if self.shows_bar() { Self::bar_row(cx.rect, cx.style).top() } else { cx.rect.bottom() };
+            // The lanes start at the panes the body reported, below a strip over them (the ruler).
+            let top = self.overlay.and_then(|overlay| overlay.panes.get()).map_or(cx.rect.top(), |(panes, _)| panes.top().max(cx.rect.top()));
             let node = access.node(TRACKS, Role::GROUP);
             node.full_key(key.clone());
-            node.bounds(Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), bottom.max(cx.rect.top()))));
+            node.bounds(Rect::from_min_max(Pos2::new(span.left(), top), Pos2::new(span.right(), bottom.max(top))));
             node.name = Name::Text(cx.resolved.label.to_owned());
         }
         if !self.shows_bar() {
