@@ -260,8 +260,10 @@ fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id) {
 
 /// Ends the children of the wrapping `Row` body `id`, `room` wide; a measuring run records each child's line and the
 /// height of its tallest child. A measuring run returns how many children the row placed and what they took about a
-/// line when every one of them sits on its first line.
-fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) -> Option<(usize, LineTook)> {
+/// line when every one of them sits on its first line and the row's `content`, how far below its top everything in it
+/// reaches (direct egui allocations included), is no taller than its tallest child: egui sets anything it wraps below
+/// the first line.
+fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, content: f32) -> Option<(usize, LineTook)> {
     let took = pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
     if !sizing {
         return None;
@@ -277,7 +279,8 @@ fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2) -> Option<
     for (i, &(line, _)) in took.children.iter().enumerate() {
         found(ctx, true, sub(id, ("wrap", i)), room, Vec2::new(line as f32, heights.get(line).copied().unwrap_or_default()));
     }
-    (heights.len() <= 1).then_some((took.children.len(), took.line))
+    let first = heights.first().copied().unwrap_or_default();
+    (heights.len() <= 1 && content <= first + ONE_LINE_SLACK).then_some((took.children.len(), took.line))
 }
 
 /// Whether egui puts the next child `width` wide in `ui`, a wrapping row's block, on a new line (`Layout::next_frame`):
@@ -2158,6 +2161,10 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
     // line of its own.
     let block_layout = if wrap && env.least { child::column_layout(rtl) } else { child::row_layout(rtl, wrap) };
     let mut one_line = None;
+    // The children of a wrapping `SpaceBetween` row report their first line to the row, which reports the line they
+    // sit on when the real run spreads them on one line, and the first child's otherwise.
+    let spreads = lines && align == RowAlign::SpaceBetween;
+    let first_target = env.first_line.filter(|_| spreads && sizing).map(|target| (target, sub(id, "first_line")));
     let (inner, took) = child::block(ui, rect, block_layout, |ui| {
         let row = env.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
@@ -2165,6 +2172,9 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
             scoped.flow_body = Some(id);
             if line.is_some() {
                 scoped.first_line = None;
+            }
+            if let Some((_, own)) = first_target {
+                scoped.first_line = Some(own);
             }
             // A leaf wider than a whole line takes the line, never below its least, as in a stack.
             if wrap {
@@ -2175,25 +2185,48 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         if lines {
             open_wraps(&ctx, sizing, id);
         }
+        if let Some((_, own)) = first_target {
+            open_first_lines(&ctx, &[own]);
+        }
+        // How far below the row's top its content reaches, direct egui allocations included, which the children's
+        // lines (`close_wraps`) do not count.
+        let mut content = 0.0;
         let inner = if wrap && align == RowAlign::SpaceBetween {
             // In a child, as the spread row runs its children (`run_spread`): they take the same ids whether the real
             // run spreads them on one line or wraps them, and keep their state when the row starts or stops wrapping.
             let layout = *ui.layout();
-            child::block(ui, None, layout, |ui| Env::run_in(ui, row.clone(), &mut body)).0
+            child::block(ui, None, layout, |ui| {
+                let top = ui.max_rect().top();
+                let inner = Env::run_in(ui, row.clone(), &mut body);
+                content = (ui.min_rect().bottom() - top).max(0.0);
+                inner
+            })
+            .0
         } else if wrap {
             body(ui)
         } else {
             run_shrinking(ui, &row, id, &mut body)
         };
         if lines {
-            one_line = close_wraps(&ctx, sizing, id, room.size());
+            one_line = close_wraps(&ctx, sizing, id, room.size(), content);
             // Children that the real run may spread on one line sit on the line they take there, as an unwrapped
             // row's do: the block takes that line's height, which may be more than its tallest child's (a check box
             // with a detail line under its label sits its first line on the line).
             let spread = one_line.filter(|(count, _)| align == RowAlign::SpaceBetween && *count >= 2);
-            if let Some(line) = spread.and_then(|(_, took)| spread_line(id, took, shared)) {
-                let top = ui.max_rect().top();
+            let top = ui.max_rect().top();
+            let line = spread.and_then(|(_, took)| spread_line(id, took, shared));
+            if let Some(line) = line {
                 alloc::reach_down_to(ui, top + line.y);
+            }
+            // The row's first line is the line the real run spreads its children on, as `record_line` reports an
+            // unwrapped row's, else the first child's.
+            if let Some((target, own)) = first_target {
+                let child = close_first_line(&ctx, own);
+                if let Some(line) = line {
+                    report_first_line(&ctx, target, Some(top + line.x));
+                } else if let Some(at) = child {
+                    report_first_line(&ctx, target, at);
+                }
             }
         }
         Env::restore(&ctx, installed);
