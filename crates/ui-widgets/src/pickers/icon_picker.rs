@@ -158,6 +158,9 @@ pub enum IconPickerGroups {
     Headings,
     /// A filter row: All first, then each group.
     Filter,
+    /// As `Headings` while the search is empty; a typed search lists its matches as one run without headings, for a
+    /// library whose search results read as a single list.
+    FlatWhileSearching,
 }
 
 /// The visible cells as the grid's source, keyed by position.
@@ -227,7 +230,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         let grid_id = ui.scope_id().with("icons");
         let (query, search_changed) = match search {
             IconPickerSearch::Field | IconPickerSearch::KeepsQuery => {
-                let field = TextField::search(words.icon_search.clone(), Bind::kept()).drives(grid_id);
+                let field = TextField::search(words.icon_search.clone(), Bind::kept()).placeholder(words.icon_search.clone()).drives(grid_id);
                 let field = if search == IconPickerSearch::KeepsQuery { field.keeps_on_escape() } else { field };
                 let field = field.show(ui);
                 let query = match &field.shown {
@@ -275,7 +278,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             if kept.is_empty() {
                 continue;
             }
-            if group_display == IconPickerGroups::Headings && !group.name.is_empty() {
+            let headings = match group_display {
+                IconPickerGroups::Headings => true,
+                IconPickerGroups::FlatWhileSearching => matcher.is_none(),
+                IconPickerGroups::Filter => false,
+            };
+            if headings && !group.name.is_empty() {
                 named.push((items.len(), kept.len(), group.name.clone()));
             }
             items.extend(kept);

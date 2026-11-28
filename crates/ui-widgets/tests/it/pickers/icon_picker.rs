@@ -138,6 +138,62 @@ fn a_picker_that_keeps_its_query_closes_its_popover_on_one_escape() {
     assert!(!open_after_escape(IconPickerSearch::KeepsQuery), "one Escape closes the popover over a kept query");
 }
 
+/// The rects of a capped picker's popover and grid before and after a search that leaves one cell, for `display`.
+fn popover_before_and_after_search(display: IconPickerGroups) -> (Fixture, [egui::Rect; 4]) {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Show as _, Trigger};
+    use craft_ui::pickers::IconPickerSearch;
+    use craft_ui::popover::Popover;
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = [
+            IconPickerGroup::new("Shapes", (0..40u8).map(|at| IconPickerItem::new(at, format!("Shape {at}"))).collect()),
+            IconPickerGroup::new("Drawing", vec![IconPickerItem::new(100, "Brush")]),
+        ];
+        let opener = Button::new("Choose an icon").show(ui);
+        Popover::new("Icons", Bind::kept()).overlay(|overlay| overlay.opened_by(&opener, Trigger::Click)).show(ui, |ui, _| {
+            IconPicker::new("Tool", Bind::given(None), &groups).group_display(display).search(IconPickerSearch::KeepsQuery).max_rows(4).show(ui);
+        });
+    });
+    fixture.settle();
+    let button = fixture.by_label("Choose an icon").expect("the opener");
+    fixture.click(&button).idle(4);
+    let rects = |fixture: &Fixture| {
+        let popover = fixture.by_label("Icons").expect("the open popover").rect;
+        let grid = fixture.by_label("Tool").expect("the grid").rect;
+        (popover, grid)
+    };
+    let (popover, grid) = rects(&fixture);
+    assert!(fixture.texts().iter().any(|painted| painted.text == "Search icons"), "the empty search field shows its hint");
+    let field = fixture.by_label("Search icons").expect("the search field");
+    fixture.click(&field).type_text("bru").settle();
+    assert!(shows(&fixture, "Brush") && !shows(&fixture, "Shape 0"), "the query leaves one cell");
+    let (searched_popover, searched_grid) = rects(&fixture);
+    let brush = fixture.by_label("Brush").expect("the matching cell").rect;
+    assert!(searched_grid.bottom() - brush.bottom() < brush.height() / 2.0, "the grid {searched_grid:?} ends at its last row {brush:?}");
+    (fixture, [popover, grid, searched_popover, searched_grid])
+}
+
+/// A capped picker whose search leaves fewer rows than its cap is as tall as those rows, and its popover shrinks with
+/// it: no blank room under a short result.
+#[trial]
+fn a_capped_picker_shrinks_its_popover_to_a_short_search_result() {
+    let (_, [popover, grid, searched_popover, searched_grid]) = popover_before_and_after_search(IconPickerGroups::Headings);
+    assert!(searched_grid.height() < grid.height(), "the grid {searched_grid:?} is shorter than its capped rows {grid:?}");
+    assert!(searched_popover.height() < popover.height(), "the popover {searched_popover:?} shrinks from {popover:?}");
+    let room_under = (searched_popover.bottom() - searched_grid.bottom()) - (popover.bottom() - grid.bottom());
+    assert!(room_under.abs() <= 1.0, "the room under the grid stays the popover's padding: {room_under}");
+}
+
+/// Groups shown as headings drop them while a search is typed when the picker asks for a flat result, and keep them
+/// otherwise.
+#[trial]
+fn a_flat_while_searching_picker_lists_its_matches_without_headings() {
+    let (headed, _) = popover_before_and_after_search(IconPickerGroups::Headings);
+    assert!(shows(&headed, "Drawing"), "headings stay over the matches by default");
+    let (flat, _) = popover_before_and_after_search(IconPickerGroups::FlatWhileSearching);
+    assert!(!shows(&flat, "Drawing"), "the matches show as one list without their group's heading");
+}
+
 /// A long picker with its rows capped keeps its own scroll in a body that scrolls (16.3): it is as tall as its first
 /// rows, so the search field above stays in view and the cells past the cap wait in the grid's scroll.
 #[trial]

@@ -98,6 +98,12 @@ fn icon_picker_filter(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     IconPicker::new("Tool", data.bind("tool", Some(3u8)), &groups()).group_display(IconPickerGroups::Filter).show(ui).into()
 }
 
+/// Headings over the groups until a search is typed; the matches of "er" (Marquee, Eraser) then show as one list.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Type("er"))]
+fn icon_picker_flat_while_searching(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    IconPicker::new("Tool", data.bind("tool", Some(3u8)), &groups()).group_display(IconPickerGroups::FlatWhileSearching).show(ui).into()
+}
+
 /// Glyph faces use the cell's name for its tooltip and its selected state for its ink.
 #[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
 fn icon_picker_glyphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

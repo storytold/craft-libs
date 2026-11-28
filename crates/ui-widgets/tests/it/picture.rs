@@ -179,6 +179,31 @@ fn a_fit_picture_stays_inside_its_room_at_its_aspect() {
     }
 }
 
+/// A centred picture draws at its aspect in the middle of its room, in a room wider or taller than that aspect.
+#[trial]
+fn a_centred_picture_draws_in_the_middle_of_its_room() {
+    for room_size in [vec2(300.0, 120.0), vec2(120.0, 300.0)] {
+        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let drawn = Cell::new(Rect::NOTHING);
+            let room = ui
+                .allocate_ui(room_size, |ui| {
+                    let room = ui.available_rect_before_wrap();
+                    Picture::painter("Centred preview", ThumbAspect::new(1, 1), |_, rect| drawn.set(rect)).extent(PictureSize::FitCentred).show(ui);
+                    room
+                })
+                .inner;
+            out.set((room, drawn.get()));
+        });
+        fixture.room(vec2(800.0, 800.0)).settle();
+        let (room, drawn) = seen.get();
+        assert!(drawn.width() > 0.0 && room.expand(0.02).contains_rect(drawn), "{drawn:?} is drawn inside {room:?}");
+        assert!((drawn.width() - drawn.height()).abs() < 0.05, "{drawn:?} keeps its square aspect");
+        assert!((drawn.center() - room.center()).length() < 0.5, "{drawn:?} sits in the middle of {room:?}");
+    }
+}
+
 /// How many shapes a rendered picture of a transparent image paints: as built, or opted out of its transparency grid.
 fn shapes_of_rendered(opt_out: bool) -> usize {
     use craft_ui::list::ThumbSize;
