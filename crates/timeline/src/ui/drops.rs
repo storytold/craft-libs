@@ -11,12 +11,15 @@ use craft_ui::runtime::env::Label;
 use egui::{Pos2, Rect};
 
 use super::panel::TimelineRow;
-use super::view::{DropShape, Overlay, TimeAxis};
+use super::view::{DropPart, DropShape, Overlay, TimeAxis};
 use crate::clips::{SnapTargets, snap_time};
 use crate::model::{TrackId, TrackKind};
 use crate::time::{Tick, TimeRange};
 
-type ShownDrop = (DropMark, Vec<DropShape>, Vec<(Arc<str>, Rect)>);
+type ShownDrop = (DropMark, Vec<DropShape>, Vec<DropPart>);
+
+/// The part a [`DropPreview::Span`] is keyed by under the timeline's key, as production keys a transition's drop span.
+const SPAN_PART: &str = "transitionDropPreview";
 
 /// The hovering drop of one payload type `P`: the row (or a new track's kind), the frame-snapped time and the modifier
 /// operation. OS files are the payload type `OsFiles`, so a host taking items and files registers twice.
@@ -343,7 +346,8 @@ impl<P> Target<'_, P> {
                         text: band.tag.as_ref().map(|tag| tag.as_str().to_owned()),
                     })
                     .collect();
-                (mark, shapes, placed.iter().map(|(rect, band)| (Arc::clone(&band.part), *rect)).collect())
+                let parts = placed.iter().map(|(rect, band)| DropPart { part: Arc::clone(&band.part), name: band.part.to_string(), rect: *rect });
+                (mark, shapes, parts.collect())
             }
             DropPreview::Outline { track, range } => {
                 let mark =
@@ -355,7 +359,8 @@ impl<P> Target<'_, P> {
                     let rect = self.span_rect(row, *range);
                     let [from, to] = self.line_at(row, *cut);
                     let shape = DropShape { rect, fill: false, text: Some(label.as_str().to_owned()) };
-                    (DropMark::region_at(rect, from, to), vec![shape], Vec::new())
+                    let part = DropPart { part: Arc::from(SPAN_PART), name: label.as_str().to_owned(), rect };
+                    (DropMark::region_at(rect, from, to), vec![shape], vec![part])
                 }
                 None => (fallback(), Vec::new(), Vec::new()),
             },

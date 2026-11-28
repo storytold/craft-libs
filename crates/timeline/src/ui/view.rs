@@ -236,6 +236,15 @@ pub(crate) struct DropShape {
     pub(crate) text: Option<String>,
 }
 
+/// One keyed part of a hovering drop's preview, which the view reports as a node keyed `<timeline key>.<part>`: a band
+/// of [`DropPreview::Bands`](super::DropPreview::Bands), named by its part, or a transition's span, named by its label.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropPart {
+    pub(crate) part: Arc<str>,
+    pub(crate) name: String,
+    pub(crate) rect: Rect,
+}
+
 /// What the panel works out from its panes in a pass and the view draws over them in the same pass, after the body.
 #[derive(Debug, Default)]
 pub struct Overlay {
@@ -247,8 +256,8 @@ pub struct Overlay {
     marquee: Cell<Option<Rect>>,
     /// The tip of the running gesture and where it stands.
     tip: RefCell<Option<(String, Pos2)>>,
-    /// The hovering drop's shapes and the parts of its bands.
-    drop: RefCell<(Vec<DropShape>, Vec<(Arc<str>, Rect)>)>,
+    /// The hovering drop's shapes and its keyed parts.
+    drop: RefCell<(Vec<DropShape>, Vec<DropPart>)>,
     key: Option<Arc<str>>,
 }
 
@@ -278,15 +287,15 @@ impl Overlay {
         *self.tip.borrow_mut() = text;
     }
 
-    /// A hovering drop shows `shapes` over the panes; `parts` are its bands' parts, which the view reports.
-    pub(crate) fn show_drop(&self, shapes: Vec<DropShape>, parts: Vec<(Arc<str>, Rect)>) {
+    /// A hovering drop shows `shapes` over the panes; `parts` are its keyed parts, which the view reports.
+    pub(crate) fn show_drop(&self, shapes: Vec<DropShape>, parts: Vec<DropPart>) {
         *self.drop.borrow_mut() = (shapes, parts);
     }
 
-    /// The parts of the hovering drop's bands (`DropBand::part`), in the order the rule gave them; empty with no drop
-    /// hovering.
+    /// The keyed parts of the hovering drop (its bands' `DropBand::part`, in the order the rule gave them, or its
+    /// transition span), each with its rect; empty with no drop hovering.
     pub fn drop_parts(&self) -> Vec<(Arc<str>, Rect)> {
-        self.drop.borrow().1.clone()
+        self.drop.borrow().1.iter().map(|part| (Arc::clone(&part.part), part.rect)).collect()
     }
 }
 
@@ -868,11 +877,11 @@ impl Component for TimelineView<'_> {
         if let Some(overlay) = self.overlay
             && let Some(key) = &overlay.key
         {
-            for (index, (part, rect)) in overlay.drop.borrow().1.iter().enumerate() {
+            for (index, part) in overlay.drop.borrow().1.iter().enumerate() {
                 let node = access.node(DROP_BAND.at(index as u64), Role::GROUP);
-                node.full_key(format!("{key}.{part}"));
-                node.bounds(*rect);
-                node.name = Name::Text(part.to_string());
+                node.full_key(format!("{key}.{}", part.part));
+                node.bounds(part.rect);
+                node.name = Name::Text(part.name.clone());
             }
         }
         if let Some(key) = &self.track_key {

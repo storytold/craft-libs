@@ -80,6 +80,8 @@ struct Sequence {
     no_modifier_trims: bool,
     /// Whether the panes take drops of items and of files, with a bin's item to drag shown over the panel.
     drops: bool,
+    /// Whether an item dragged over a row previews a transition's span over its time, not a placeholder.
+    span_drops: bool,
     /// Where the panel's content painter records the faces it is handed.
     faces: Option<Faces>,
     /// The host's own automation parts for switch columns (`Timeline::switch_parts`).
@@ -186,7 +188,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let switch_parts = sequence.switch_parts.clone();
-    let lead = sequence.lead;
+    let (lead, span_drops) = (sequence.lead, sequence.span_drops);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
@@ -202,7 +204,14 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     if drops {
         // A picture takes no audio row: the rule refuses A1.
         timeline = timeline
-            .drops::<Item>(|hover| (hover.track != Some(A1)).then(|| DropPreview::placeholder(hover.track, hover.at, "Item")))
+            .drops::<Item>(move |hover| {
+                (hover.track != Some(A1)).then(|| match hover.track {
+                    Some(track) if span_drops => {
+                        DropPreview::span(track, TimeRange::from_bounds(hover.at, hover.at + secs(1.0)), hover.at, "Start at Cut")
+                    }
+                    _ => DropPreview::placeholder(hover.track, hover.at, "Item"),
+                })
+            })
             .drops::<OsFiles>(|hover| (hover.track != Some(A1)).then(|| DropPreview::placeholder(hover.track, hover.at, "Files")));
     }
     let out = timeline.show(ui);
@@ -259,6 +268,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         tool: TimelineTool::Selection,
         no_modifier_trims: false,
         drops: false,
+        span_drops: false,
         faces: None,
         switch_parts: Vec::new(),
         rows: Vec::new(),
@@ -637,6 +647,27 @@ const VOICEOVER_MENU: &[(ActionId, &str)] = &[(VOICEOVER_SETTINGS, VOICEOVER_SET
 const PLAIN_ACTIONS: &[TrackAction<'static>] = &[TrackAction::new(KEYFRAMES, "keyframes", KEYFRAMES_LABEL)];
 /// A header button whose secondary click opens one entry.
 const MENU_ACTIONS: &[TrackAction<'static>] = &[TrackAction::new(VOICEOVER, "mic", VOICEOVER_LABEL).menu(VOICEOVER_MENU)];
+
+/// A hovering drop that previews a transition's span reports the span as a node keyed under the timeline's key and
+/// named by its label, as a band's part is, inside the tracks; it goes once the drag drops.
+#[trial]
+fn a_hovering_transition_span_is_a_keyed_node_named_by_its_label() {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.drops = true;
+        sequence.span_drops = true;
+    });
+    let item = panel.fixture.by_label(ITEM_LABEL).expect("the bin item shows over the panel");
+    let over = panel.at(V1, 8.0);
+    panel.fixture.drag_hold_at(item.center(), over - item.center());
+    let span = keyed_target(&panel.fixture, "timeline.transitionDropPreview");
+    let named = panel.fixture.by_label("Start at Cut").expect("the span's node is named by its label");
+    assert_eq!(span.node, named.node, "the keyed node is the one its label names");
+    assert!(keyed_target(&panel.fixture, "timeline.tracks").rect.contains_rect(span.rect), "the span lies inside the tracks");
+    panel.fixture.release_at(over);
+    panel.fixture.settle();
+    assert!(panel.fixture.tree().find_key("timeline.transitionDropPreview").is_empty(), "the span goes with the drop");
+}
 
 /// A drop over the tracks reports the row under the pointer and a frame-snapped time; above the top video row it asks
 /// for a new video track; the rule's refusal (a picture on an audio row) and Escape drop nothing. Items and files are
