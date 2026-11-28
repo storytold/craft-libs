@@ -189,3 +189,154 @@ fn comment_without_source_mark_and_empty_comment_each_get_one_annotation_ref() {
     let save2 = craft_docx::write(&doc2).unwrap();
     assert_comment_marks(&unzip_part(&save2, "word/comments.xml"), &[1, 1], "CommentReference");
 }
+
+const CELL_TABLE: &str =
+    r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell text.</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+
+/// A package whose comments have the given bodies (comment `i` anchored on its own run).
+fn comments_docx(bodies: &[&str]) -> Vec<u8> {
+    let mut body = String::from("<w:p>");
+    let mut comments = format!("<w:comments {W_NS}>");
+    for (i, b) in bodies.iter().enumerate() {
+        body.push_str(&format!(
+            r#"<w:commentRangeStart w:id="{i}"/><w:r><w:t>Anchor {i}. </w:t></w:r><w:commentRangeEnd w:id="{i}"/><w:r><w:commentReference w:id="{i}"/></w:r>"#
+        ));
+        comments.push_str(&format!(r#"<w:comment w:id="{i}" w:author="Ada" w:initials="A">{b}</w:comment>"#));
+    }
+    body.push_str("</w:p>");
+    comments.push_str("</w:comments>");
+    let doc = format!("<w:document {W_NS}><w:body>{body}</w:body></w:document>");
+    let doc_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+    zip(&[
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+    ])
+}
+
+/// `xml` with every `<w:tbl>...</w:tbl>` (nesting included) cut out.
+fn without_tables(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<w:tbl>") {
+        out.push_str(&rest[..start]);
+        let mut depth = 0usize;
+        let mut i = start;
+        loop {
+            let open = rest[i..].find("<w:tbl>").map(|k| k + i);
+            let close = rest[i..].find("</w:tbl>").map(|k| k + i).unwrap_or_else(|| panic!("unclosed <w:tbl> in {xml}"));
+            match open {
+                Some(o) if o < close => {
+                    depth += 1;
+                    i = o + "<w:tbl>".len();
+                }
+                _ => {
+                    depth -= 1;
+                    i = close + "</w:tbl>".len();
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        rest = &rest[i..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Assert every `<w:comment>` has exactly one `<w:annotationRef/>`, in a `CommentReference`-styled
+/// run at the start of a top-level paragraph that is the comment's first block (none in a table).
+fn assert_top_level_marks(comments_xml: &str, count: usize) {
+    let expected_run = r#"<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r>"#;
+    let comments = split_elements(comments_xml, "w:comment");
+    assert_eq!(comments.len(), count, "comment count mismatch: {comments_xml}");
+    for (idx, comment) in comments.iter().enumerate() {
+        assert_eq!(comment.matches("<w:annotationRef/>").count(), 1, "comment {idx} must have exactly one <w:annotationRef/>: {comment}");
+        let inner = &comment[comment.find('>').unwrap() + 1..];
+        assert!(inner.starts_with("<w:p>") || inner.starts_with("<w:p "), "comment {idx} must start with a paragraph: {comment}");
+        let top = without_tables(inner);
+        assert!(top.contains("<w:annotationRef/>"), "comment {idx} carries its mark inside a table: {comment}");
+        let first = split_elements(&top, "w:p")[0];
+        assert!(para_body_after_ppr(first).starts_with(expected_run), "comment {idx} first paragraph must start with {expected_run}: {comment}");
+    }
+}
+
+/// `xml` without `w14:paraId`/`w14:textId` attributes, empty paragraphs written `<w:p/>`.
+fn without_para_ids(xml: &str) -> String {
+    let mut out = xml.to_string();
+    for attr in [" w14:paraId=\"", " w14:textId=\""] {
+        while let Some(start) = out.find(attr) {
+            let end = start + attr.len() + out[start + attr.len()..].find('"').unwrap() + 1;
+            out.replace_range(start..end, "");
+        }
+    }
+    out.replace("<w:p></w:p>", "<w:p/>")
+}
+
+/// Save `doc` three times, reopening in between, checking the marks each time. The second save
+/// writes the first's comments part again, paragraph ids aside (a paragraph the writer made has
+/// none until it is read back), and the third writes the second's byte for byte, with the same
+/// blocks and text. Returns the first save's reread document.
+fn save_repeatedly(doc: &craft_wordmodel::Document, count: usize) -> craft_wordmodel::Document {
+    let save1 = craft_docx::write(doc).unwrap();
+    let xml1 = unzip_part(&save1, "word/comments.xml");
+    assert_top_level_marks(&xml1, count);
+    let doc2 = craft_docx::read(&save1).unwrap();
+    let save2 = craft_docx::write(&doc2).unwrap();
+    let xml2 = unzip_part(&save2, "word/comments.xml");
+    assert_top_level_marks(&xml2, count);
+    assert_eq!(without_para_ids(&xml1), without_para_ids(&xml2), "a second save changed word/comments.xml");
+    let doc3 = craft_docx::read(&save2).unwrap();
+    let xml3 = unzip_part(&craft_docx::write(&doc3).unwrap(), "word/comments.xml");
+    assert_eq!(xml2, xml3, "a third save changed word/comments.xml");
+    for (id, c) in &doc2.comments {
+        let (p2, p3) = (c.part, doc3.comments[id].part);
+        assert_eq!(doc3.parts[&p3].blocks.len(), doc2.parts[&p2].blocks.len(), "comment {id} gained blocks on save");
+        assert_eq!(doc3.plain_text(StoryRef::Part(p3)), doc2.plain_text(StoryRef::Part(p2)), "comment {id} text drifted across saves");
+    }
+    doc2
+}
+
+#[test]
+fn comment_with_no_blocks_or_no_part_gets_one_annotation_ref() {
+    let mut doc = craft_docx::read(&comments_docx(&["<w:p><w:r><w:t>Kept.</w:t></w:r></w:p>", "<w:p/>", "<w:p/>"])).unwrap();
+    assert_eq!(doc.comments.len(), 3);
+    let emptied = doc.comments[&1].part;
+    doc.parts.get_mut(&emptied).unwrap().blocks.clear();
+    let removed = doc.comments[&2].part;
+    doc.parts.remove(&removed);
+
+    let reread = save_repeatedly(&doc, 3);
+    assert_eq!(reread.plain_text(StoryRef::Part(reread.comments[&0].part)), "Kept.");
+    assert_eq!(reread.plain_text(StoryRef::Part(reread.comments[&1].part)), "");
+    assert_eq!(reread.plain_text(StoryRef::Part(reread.comments[&2].part)), "");
+}
+
+#[test]
+fn table_only_comment_gets_one_annotation_ref_before_the_table() {
+    let input = comments_docx(&[CELL_TABLE]);
+    let doc = craft_docx::read(&input).unwrap();
+    assert!(matches!(*doc.parts[&doc.comments[&0].part].blocks[0], craft_wordmodel::Block::Table(_)));
+
+    let reread = save_repeatedly(&doc, 1);
+    let blocks = &reread.parts[&reread.comments[&0].part].blocks;
+    assert!(blocks.iter().any(|b| matches!(**b, craft_wordmodel::Block::Table(_))), "table lost on save");
+    assert!(reread.plain_text(StoryRef::Part(reread.comments[&0].part)).contains("Cell text."));
+}
+
+#[test]
+fn paragraph_then_table_comment_keeps_its_mark_in_the_paragraph() {
+    let body = format!("<w:p><w:r><w:t>Lead.</w:t></w:r></w:p>{CELL_TABLE}");
+    let doc = craft_docx::read(&comments_docx(&[&body])).unwrap();
+
+    let save1 = craft_docx::write(&doc).unwrap();
+    let xml1 = unzip_part(&save1, "word/comments.xml");
+    let first = split_elements(&without_tables(&xml1), "w:p")[0].to_string();
+    assert!(first.contains(">Lead.</w:t>"), "the mark must stay in the comment's own first paragraph: {xml1}");
+
+    let reread = save_repeatedly(&doc, 1);
+    let text = reread.plain_text(StoryRef::Part(reread.comments[&0].part));
+    assert!(text.starts_with("Lead.") && text.contains("Cell text."), "comment text changed: {text:?}");
+}
