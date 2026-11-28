@@ -5,7 +5,7 @@ use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Va
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Row;
-use crate::runtime::env::{Env, LengthUnits, Message, UnitKind, with_env};
+use crate::runtime::env::{Env, InchSpelling, LengthUnits, Message, UnitKind, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use craft_behavior::{Mixed, NumberCodec, Reader};
 use craft_theme::ControlSize;
@@ -308,6 +308,31 @@ fn precision_fields(ui: &mut Ui, data: &mut StoryData, precision: NumberPrecisio
                     row("Length").show(ui, |ui, _| {
                         let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Points, 72.0);
                         NumberField::length("X", data.bind("x", Some(357.1138)), lengths).show(ui);
+                    });
+                    first.inner
+                })
+                .inner
+        },
+    );
+    out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// Lengths in inches under the inch mark ([`InchSpelling::Mark`]), in the inline look: a slide editor's size fields,
+/// "2.5″".
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Inch mark")]
+fn number_field_inch_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(InchSpelling::Mark).set(NumberLook::Inline);
+        },
+        |ui| {
+            FieldGroup::new("Inch mark")
+                .show(ui, |ui, _| {
+                    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+                    let first = row("Height").show(ui, |ui, _| NumberField::length("Height", data.bind("height", Some(180.0)), lengths).show(ui).edit);
+                    row("Width").show(ui, |ui, _| {
+                        NumberField::length("Width", data.bind("width", Some(300.0)), lengths).show(ui);
                     });
                     first.inner
                 })

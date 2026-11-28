@@ -844,6 +844,9 @@ fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, rou
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
         focus::request_now(ctx, target);
     }
+    if matches!(request.kind(), ActionKind::Click) {
+        routed.entry(owner).or_default().access_click = Some(node.part);
+    }
     match request.kind() {
         ActionKind::Focus if node.focusable => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
