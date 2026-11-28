@@ -169,6 +169,9 @@ pub struct TileGridOutput<K> {
     pub response: CollectionResponse<K, TilePartEvent>,
     /// The grid's own events, in the order they happened.
     pub events: Vec<GridEvent<K>>,
+    /// The group headers this pass shows, each as its group's index and its rect in the grid's layer space (a pinned
+    /// header where it is pinned): a menu the app opens for a group without a gesture hangs from it.
+    pub headers: Vec<(usize, Rect)>,
 }
 
 impl<K> Outcome for TileGridOutput<K> {
@@ -1171,7 +1174,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         response.events = kept;
         // A tail row has no menu: its request is dropped above, and so is the request the grid would carry for it.
         response.menu = response.menu.filter(|request| !is_tail(&request.key));
-        TileGridOutput { response, events }
+        let headers = self.placed.iter().map(|placed| (placed.group, placed.rect)).collect();
+        TileGridOutput { response, events, headers }
     }
 }
 
