@@ -32,13 +32,15 @@ fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field under the cell's key holds key focus");
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
 
-    // From the search field, a command found with no shortcut: its None cell records and takes the focus from the field.
+    // From the search field, a command found with no shortcut: its None cell records and takes the focus from the field
+    // when it is clicked through its node.
     let search = keyed(&fixture, "shortcuts.search");
     fixture.click(&search).settle();
     fixture.type_text("Front");
     fixture.settle();
+    // A script's click on the cell is the node's own action, as a screen reader's is.
     let none = keyed(&fixture, "shortcuts.cell.object.front");
-    fixture.click(&none).settle();
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &none).settle();
     let recording = keyed(&fixture, "shortcuts.cell.object.front");
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field took the focus from the search field");
 }
