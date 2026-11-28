@@ -1947,9 +1947,62 @@ fn a_hidden_points_legend_key_is_blank_and_keeps_its_name() {
     // A one-series column chart with a formatted point lists its categories too (#5978).
     for (plot, what) in [(pie, "pie"), (column_chart("", std::slice::from_ref(&s)), "column")] {
         let items = with_legend(&plot, "r", 300.0, 200.0);
-        assert_eq!(swatch_colours(&items).len(), 2, "{what}: no key for Q2");
-        assert!(CATS.iter().all(|c| text_centre(&items, c).is_some()), "{what}: every name stays");
+        // The keys (left edge, centre height), and the legend's names: the texts that start
+        // where a key's name does, so a category axis label doesn't count.
+        let keys: Vec<(f32, f32)> = items
+            .iter()
+            .filter_map(|it| match it {
+                GraphicItem::Shape { rect, .. } if rect[2] == SWATCH => Some((rect[0], rect[1] + rect[3] / 2.0)),
+                _ => None,
+            })
+            .collect();
+        let name_x = keys.first().map(|k| k.0 + SWATCH + GAP).expect("a key");
+        let has_key = |c: &str| {
+            let rows: Vec<f32> = items
+                .iter()
+                .filter_map(|it| match it {
+                    GraphicItem::Text { rect, text, .. } if text == c && (rect[0] - name_x).abs() < 0.5 => Some(rect[1] + rect[3] / 2.0),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rows.len(), 1, "{what}: {c} is named once in the legend");
+            keys.iter().any(|k| (k.1 - rows[0]).abs() < 0.5)
+        };
+        assert_eq!(CATS.map(has_key), [true, false, true], "{what}: keys beside Q1 and Q3, none beside Q2");
     }
+}
+
+#[test]
+fn a_hidden_point_keeps_a_line_of_its_own() {
+    // Point 1 has `a:noFill` and its own red line; the series has no line of its own, and in
+    // the second case a line with `a:noFill`.
+    let hide =
+        r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr></c:dPt>"#;
+    let plain = ser(0, "S", Some("0000FF"), &CATS, &["1", "2", "3"]);
+    let no_line = plain.replacen("</a:solidFill></c:spPr>", "</a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>", 1);
+    for (s, what) in [(plain, "no series line"), (no_line, "series line off")] {
+        let s = with_dpts(&s, hide);
+        let bars = chart_items(&space(&column_chart("", std::slice::from_ref(&s))), &theme(), 300.0, 200.0);
+        assert_eq!(strokes_in(&bars, &[RED]), vec![RED], "column, {what}");
+        let pie = format!(r#"<c:pieChart><c:varyColors val="0"/>{s}</c:pieChart>"#);
+        assert_eq!(strokes_in(&chart_items(&space(&pie), &theme(), 200.0, 150.0), &[RED]), vec![RED], "pie, {what}");
+    }
+}
+
+#[test]
+fn a_hidden_slices_value_label_is_not_white() {
+    let hide = r#"<c:dPt><c:idx val="1"/><c:spPr><a:noFill/></c:spPr></c:dPt>"#;
+    let s = with_dpts(&ser(0, "S", None, &CATS, &["1", "2", "3"]), hide).replacen("<c:cat>", r#"<c:dLbls><c:showVal val="1"/></c:dLbls><c:cat>"#, 1);
+    let pie = format!(r#"<c:pieChart><c:varyColors val="1"/>{s}</c:pieChart>"#);
+    let items = chart_items(&space(&pie), &theme(), 200.0, 150.0);
+    let colour = |t: &str| {
+        items.iter().find_map(|it| match it {
+            GraphicItem::Text { text, color, .. } if text == t => Some(*color),
+            _ => None,
+        })
+    };
+    assert_eq!(colour("1"), Some(Rgb::WHITE), "a filled slice's label");
+    assert!(colour("2").is_some_and(|c| c != Rgb::WHITE), "the empty slice's label: {:?}", colour("2"));
 }
 
 /// The centre of the text item that reads `text`.
