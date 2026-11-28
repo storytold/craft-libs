@@ -150,3 +150,29 @@ fn a_disabled_slider_fields_reason_is_on_the_part_read_first() {
         assert_eq!(forward, order, "Tab order of a disabled {layout:?} slider field");
     }
 }
+
+/// A keyed slider field gives its key to its slider, the node that holds the value, and the slider's track composes
+/// from it; the number field takes the key's `field` part.
+#[trial]
+fn a_slider_fields_key_names_its_slider_and_its_parts_compose_from_it() {
+    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut size = 20.0;
+            SliderField::new("Size", Bind::bound(&mut size), 0.0..=100.0).layout(layout).automation_key("fx.size").show(ui);
+        });
+        fixture.settle();
+        let one = |fixture: &Fixture, key: &str| {
+            let keyed = fixture.tree().find_key(key);
+            let [node] = keyed.as_slice() else { panic!("{key} names one node in a {layout:?} slider field, not {}", keyed.len()) };
+            *node
+        };
+        let slider = one(&fixture, "fx.size");
+        assert_eq!(fixture.tree().role_of(slider), Some(Role::SLIDER), "the key names the slider of a {layout:?} field");
+        assert!(fixture.tree().numeric_of(slider).is_some_and(|numeric| numeric.value.is_some()), "the keyed node has the value");
+        let track = fixture.target(one(&fixture, "fx.size.track")).expect("the track is on screen");
+        let whole = fixture.target(slider).expect("the slider is on screen");
+        assert!(whole.rect.expand(1.0).contains_rect(track.rect), "the track is the keyed slider's");
+        let field = one(&fixture, "fx.size.field");
+        assert_eq!(fixture.tree().role_of(field), Some(Role::SPIN_BUTTON), "the number field is the key's field part");
+    }
+}
