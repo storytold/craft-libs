@@ -728,3 +728,35 @@ fn raw_float_channel_keeps_untouched_hdr_numbers_but_edits_an_sdr_track() {
     fixture.click_at(track.center()).settle();
     assert!((0.45..=0.55).contains(&*value.borrow()), "the midpoint selects an SDR component near 0.5, not the raw range's zero");
 }
+
+#[trial]
+fn exact_non_rgb_channels_keep_their_declared_track_range() {
+    use craft_color_ui::ui::{ChannelRow, ChannelRule};
+    use craft_theme::{Channel, ChannelPrecision, DefaultOn, HsbModel, MAX_CHANNELS, ModelValues};
+    struct FloatHue;
+    impl ColorModel for FloatHue {
+        fn id(&self) -> &'static str { "hsb" }
+        fn name(&self) -> &'static str { "HSB" }
+        fn channels(&self) -> &[Channel] {
+            static HSB: HsbModel = HsbModel;
+            HSB.channels()
+        }
+        fn channel_precision(&self) -> ChannelPrecision { ChannelPrecision::Float32 }
+        fn from_srgb(&self, c: Srgba) -> ModelValues { HsbModel.from_srgb(c) }
+        fn to_srgb(&self, v: &[f32; MAX_CHANNELS]) -> Srgba { HsbModel.to_srgb(v) }
+        fn default_on(&self) -> DefaultOn { HsbModel.default_on() }
+    }
+    let value = Rc::new(RefCell::new(0.0));
+    let shown = Rc::clone(&value);
+    let model = FloatHue;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let rule = ChannelRule::in_model(&model, &model.channels()[0]);
+        let _ = ChannelRow::new("Hue", Bind::bound(&mut *held), rule).show(ui);
+    });
+    fixture.room(vec2(1000.0, 400.0));
+    fixture.settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the hue track").rect;
+    fixture.click_at(track.center()).settle();
+    assert!((170.0..=190.0).contains(&*value.borrow()), "float precision does not replace the declared hue range with SDR RGB");
+}

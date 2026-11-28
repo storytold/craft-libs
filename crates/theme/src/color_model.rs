@@ -91,6 +91,11 @@ pub trait ColorModel {
     fn channel_precision(&self) -> ChannelPrecision {
         ChannelPrecision::Decimal
     }
+    /// A visual channel-track range different from the numeric channel ranges, when needed.
+    /// Defaults to each channel's declared range; exact numeric precision alone does not change it.
+    fn channel_track_range(&self) -> Option<(f32, f32)> {
+        None
+    }
     /// The model's values for `color` (alpha ignored).
     fn from_srgb(&self, color: Srgba) -> ModelValues;
     /// The opaque colour for `values` (their [`ModelValues::model`] is not checked).
@@ -243,6 +248,9 @@ impl ColorModel for FloatRgbModel {
     }
     fn channel_precision(&self) -> ChannelPrecision {
         ChannelPrecision::Float32
+    }
+    fn channel_track_range(&self) -> Option<(f32, f32)> {
+        Some((0.0, 1.0))
     }
     fn from_srgb(&self, color: Srgba) -> ModelValues {
         ModelValues::new(self.id(), &color.to_rgb_array())

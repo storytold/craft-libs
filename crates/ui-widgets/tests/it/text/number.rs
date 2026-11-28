@@ -910,3 +910,39 @@ fn exact_float_steps_wheel_scrub_and_accessibility_keep_the_fractional_origin() 
     assert!((delta - f64::from(origin)).abs() < 2e-6, "scrubbing is relative to the unrounded component");
     assert_ne!(*zero_value.borrow(), Some(0.0), "the drag actually scrubs");
 }
+
+#[trial]
+fn exact_float_writes_stay_inside_a_nonrepresentable_range_endpoint() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::set_value;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(Some(0.05)));
+    let held = Rc::clone(&value);
+    let owner = Rc::new(Cell::new(None));
+    let field_owner = Rc::clone(&owner);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.borrow_mut();
+        let out = NumberField::new("Bounded exact", Bind::bound(&mut *now)).range(0.0..=0.1).step(1.0).round_trip_f32(true).show(ui);
+        field_owner.set(Some(out.response.id));
+        let mut other = Some(0.0);
+        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    for action in 0..5 {
+        *value.borrow_mut() = Some(0.05);
+        fixture.settle();
+        let target = fixture.by_label("Bounded exact").expect("the bounded field");
+        match action {
+            0 => { fixture.frame(vec![set_value(owner.get().unwrap(), 0.1)]).settle(); }
+            1 => { fixture.click(&target).key(Key::ArrowUp, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle(); }
+            2 => { fixture.frame(vec![moved(target.rect.center()), wheel_lines(1.0)]).settle(); }
+            3 => { fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("0.1").key(Key::Tab, Modifiers::NONE).settle(); }
+            _ => { fixture.drag_at(target.rect.center(), Vec2::new(3.0, 0.0)).settle(); }
+        }
+        let actual = value.borrow().expect("a finite component");
+        assert!((0.0..=0.1).contains(&actual), "input route {action} escaped the configured range: {actual}");
+        assert_eq!(actual, f64::from(actual as f32), "the in-range value remains exactly representable as f32");
+        assert!(actual > 0.05, "input route {action} really changed the value");
+    }
+}

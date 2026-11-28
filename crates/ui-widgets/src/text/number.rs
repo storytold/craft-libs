@@ -35,7 +35,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-use rule::{Rule, Ruled, key_scale, round_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -496,6 +496,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.to_stored(self.rule().settle(self.to_shown(stored)))
     }
 
+    /// The stored number to write, with exact mode's f32 cast kept inside the stored range.
+    fn write_number(&self, stored: f64) -> Option<f64> {
+        if self.round_trip_f32 { in_f32_range(stored, self.range.as_ref()) } else { Some(stored) }
+    }
+
     /// The number the field holds, in the shown unit.
     fn shown_number(&self, value: Option<&V>) -> Option<f64> {
         value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
@@ -578,6 +583,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
+            round_trip_f32: self.round_trip_f32,
             decimals: self.commit_decimals.filter(|_| !self.round_trip_f32),
             mixed,
             positive_only: self.positive_only,
@@ -652,7 +658,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
             None => rule.stepped(from, notches, scale),
         };
-        cx.set(V::of_number(self.to_stored(if self.round_trip_f32 { f64::from(next as f32) } else { next })));
+        if let Some(next) = self.write_number(self.to_stored(next)) {
+            cx.set(V::of_number(next));
+        }
     }
 
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
@@ -871,10 +879,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let decimals = self.decimals();
         let scale = self.scale;
         let exact = self.round_trip_f32;
+        let range = self.range.clone();
+        let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         let mut scrub = Scrub::new(
             drag,
             move |value: &V| value.number().unwrap_or(0.0) * scale,
-            move |number| V::of_number(if exact { f64::from((number / scale) as f32) } else { round_to(number, decimals) / scale }),
+            move |number| {
+                V::of_number(if exact { in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback) } else { round_to(number, decimals) / scale })
+            },
         )
         .on_field();
         if self.scrub {
@@ -953,8 +965,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                         _ => round_to(next, decimals_for_step(rule.step / LARGE_STEPS)),
                     };
                     let next = rule.settle(next);
-                    let next = if self.round_trip_f32 { f64::from(next as f32) } else { next };
-                    (next != from).then(|| V::of_number(self.to_stored(next)))
+                    self.write_number(self.to_stored(next)).filter(|next| *next != self.to_stored(from)).map(V::of_number)
                 }
                 _ => None,
             };
@@ -965,7 +976,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 cx.commit();
             }
             let next = self.to_stored(rule.settle(next));
-            cx.set(V::of_number(if self.round_trip_f32 { f64::from(next as f32) } else { next }));
+            if let Some(next) = self.write_number(next) {
+                cx.set(V::of_number(next));
+            }
         }
     }
 
