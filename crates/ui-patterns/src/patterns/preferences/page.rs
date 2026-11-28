@@ -428,14 +428,7 @@ fn show_cards<H: PreferencesModel + ?Sized>(
 }
 
 /// One page as a card: its title, groups, footnote and Reset Section.
-fn show_card<H: PreferencesModel + ?Sized>(
-    ui: &mut Ui,
-    host: &mut H,
-    page: &ShownPage,
-    searching: bool,
-    look: &Look<'_>,
-    out: &mut BodyOut,
-) {
+fn show_card<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
     let Look { words, units, key, .. } = *look;
     Stack::new().fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).label(page.title.clone()).id_salt(page.id.as_str()).show(ui, |ui, _| {
         Text::new(page.title.clone()).role(TypeRole::Heading).show(ui);

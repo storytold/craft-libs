@@ -1619,7 +1619,16 @@ impl<M: TimelineModel> Timeline<'_, M> {
             };
             edits.push(TimelineEdit::ContextMenu { track, target: clip.map(ContextTarget::Clip), anchor, pointer: None });
         }
-        TimelineOutput { response: output.view.response, edits, timecode_error, toolbar, rows: shown_rows, axis: shown_axis, zones, drop_parts: output.drop_parts }
+        TimelineOutput {
+            response: output.view.response,
+            edits,
+            timecode_error,
+            toolbar,
+            rows: shown_rows,
+            axis: shown_axis,
+            zones,
+            drop_parts: output.drop_parts,
+        }
     }
 }
 
