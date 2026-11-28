@@ -78,7 +78,6 @@ fn levels_up_runs_the_bins_bottom_to_top_with_counts_to_the_right() {
             let coordinate = match axis {
                 HistogramAxis::LevelsAcross => rect.left() + fraction * rect.width(),
                 HistogramAxis::LevelsUp => rect.bottom() - fraction * rect.height(),
-                _ => unreachable!(),
             };
             mesh.vertices
                 .iter()
@@ -86,7 +85,6 @@ fn levels_up_runs_the_bins_bottom_to_top_with_counts_to_the_right() {
                     let (along, count) = match axis {
                         HistogramAxis::LevelsAcross => (vertex.pos.x, rect.bottom() - vertex.pos.y),
                         HistogramAxis::LevelsUp => (vertex.pos.y, vertex.pos.x - rect.left()),
-                        _ => unreachable!(),
                     };
                     ((along - coordinate).abs() < 0.1).then_some(count)
                 })

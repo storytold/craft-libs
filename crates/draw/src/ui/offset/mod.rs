@@ -231,7 +231,7 @@ impl Component for OffsetHandles<'_> {
                     if let Some(snap) = canvas_snap(&cx.env) {
                         to = snap.point(to, press.mods, GestureSnap::default()).0;
                     }
-                    let to = view.from_document(to);
+                    let to = view.document_to_object(to);
                     let along = (to - grip.from).dot(grip.normal);
                     let mut next = grip.start.clone();
                     if let Some(target) = next.iter_mut().find(|target| target.key == grip.key) {

@@ -38,22 +38,22 @@ impl ObjectView {
     }
 
     /// Where the view draws the object point `p`.
-    pub(crate) fn to_screen(&self, p: Point) -> Pos2 {
+    pub(crate) fn to_screen(self, p: Point) -> Pos2 {
         self.view.to_screen(self.object * p)
     }
 
     /// The object point under the screen position `p`.
-    pub(crate) fn to_object(&self, p: Pos2) -> Point {
+    pub(crate) fn to_object(self, p: Pos2) -> Point {
         self.inverse * self.view.to_doc(p)
     }
 
     /// The object point drawn at the document point `p`.
-    pub(crate) fn from_document(&self, p: Point) -> Point {
+    pub(crate) fn document_to_object(&self, p: Point) -> Point {
         self.inverse * p
     }
 
     /// The document point of the object point `p`.
-    pub(crate) fn to_document(&self, p: Point) -> Point {
+    pub(crate) fn to_document(self, p: Point) -> Point {
         self.object * p
     }
 

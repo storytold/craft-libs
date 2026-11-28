@@ -171,10 +171,10 @@ fn transformed_corner_widgets_sit_inside_their_transformed_corners_and_take_keys
     fixture.room(vec2(500.0, 500.0)).settle();
     let rect = *room.borrow();
     let quad = egui::Rect::from_two_pos(screen(rect, vertices[0]), screen(rect, vertices[2]));
-    for i in 0..4 {
+    for (i, vertex) in vertices.iter().enumerate() {
         let at = centre_of(&fixture, &format!("mask.widget.{i}"));
         assert!(quad.contains(at), "widget {i} lies inside the transformed shape: {at:?} in {quad:?}");
-        let corner = screen(rect, vertices[i]);
+        let corner = screen(rect, *vertex);
         assert!(at.distance(corner) < quad.width().min(quad.height()) / 2.0, "widget {i} sits by its own corner");
     }
 }

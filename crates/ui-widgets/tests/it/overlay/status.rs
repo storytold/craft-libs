@@ -7,7 +7,7 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Frames, trial};
-use egui::{Align2, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Align2, Key, Modifiers, Pos2, Rect, Ui};
 use std::cell::{Cell, RefCell};
 
 const BODY: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(600.0, 450.0) };

@@ -53,7 +53,7 @@ fn dropped_window_input_takes_no_native_menu_clicks() {
             assert!(clicks.is_empty());
             assert!(!commands.contains(&egui::ViewportCommand::RequestPaste));
         } else {
-            assert_eq!(clicks, [command.clone()]);
+            assert_eq!(clicks, std::slice::from_ref(&command));
             assert!(commands.contains(&egui::ViewportCommand::RequestPaste));
         }
     }

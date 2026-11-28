@@ -768,10 +768,10 @@ impl<'a> BezierOverlay<'a> {
     fn marquee_target(&self, paths: &[EditPath], view: &ObjectView, origin: Pos2, reach: f32) -> Target {
         let shown = shown_handles(paths, self.selection, &SelectedAnchors::of(self.selection), self.handles, view);
         let anchors = paths.iter().map(EditPath::anchor_count).sum::<usize>() <= MAX_ANCHORS;
-        if let Some(BezierHit::Fill { path }) = hit_test::hit_in(paths, &shown, anchors, self.body_drag, view, origin, reach) {
-            if let Some(entry) = Self::path(paths, path) {
-                return Target::Anchors { path, anchors: entry.knot_refs().collect(), from: view.to_object(origin) };
-            }
+        if let Some(BezierHit::Fill { path }) = hit_test::hit_in(paths, &shown, anchors, self.body_drag, view, origin, reach)
+            && let Some(entry) = Self::path(paths, path)
+        {
+            return Target::Anchors { path, anchors: entry.knot_refs().collect(), from: view.to_object(origin) };
         }
         Target::Marquee
     }
@@ -902,6 +902,31 @@ impl<'a> BezierOverlay<'a> {
         Some(self.selecting(path, anchors, None))
     }
 
+    /// The pointer on the canvas background under Add Anchor and Delete Anchor: their cursor, and a press or click off
+    /// the paths.
+    fn run_empty(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace) {
+        if !matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor) {
+            return;
+        }
+        let Some(result) = cx.part_if_declared(EMPTY) else { return };
+        let (press, hover) = (result.press, cx.hover_pos(EMPTY));
+        // The part covers the canvas background, so it owns the cursor the host tool shows off the paths too.
+        if hover.is_some() {
+            let tool = if self.tool == BezierTool::AddAnchor { PathTool::AddAnchor } else { PathTool::DeleteAnchor };
+            cx.cursor(Cursor::Painted(cursor_of(tool, press.mods, space.precise())), CursorPriority::Part);
+        }
+        if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary) {
+            self.report.pressed_empty = true;
+            // Add Anchor's click off the paths deselects the anchors; the path stays the one being edited.
+            if self.tool == BezierTool::AddAnchor && (!self.selection.anchors.is_empty() || self.selection.segment.is_some()) {
+                self.report.select = Some(self.deselected());
+            }
+        }
+        if matches!(press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Primary) {
+            self.report.clicked_empty = true;
+        }
+    }
+
     /// The pointer on the parts: selection, drags, clicks, the hover mark and the context request.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, scene: &Scene, paths: &[EditPath]) {
         let snap = canvas_snap(&cx.env);
@@ -974,26 +999,7 @@ impl<'a> BezierOverlay<'a> {
                 _ => {}
             }
         }
-        if matches!(self.tool, BezierTool::AddAnchor | BezierTool::DeleteAnchor)
-            && let Some(result) = cx.part_if_declared(EMPTY)
-        {
-            let (press, hover) = (result.press, cx.hover_pos(EMPTY));
-            // The part covers the canvas background, so it owns the cursor the host tool shows off the paths too.
-            if hover.is_some() {
-                let tool = if self.tool == BezierTool::AddAnchor { PathTool::AddAnchor } else { PathTool::DeleteAnchor };
-                cx.cursor(Cursor::Painted(cursor_of(tool, press.mods, space.precise())), CursorPriority::Part);
-            }
-            if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary) {
-                self.report.pressed_empty = true;
-                // Add Anchor's click off the paths deselects the anchors; the path stays the one being edited.
-                if self.tool == BezierTool::AddAnchor && (!self.selection.anchors.is_empty() || self.selection.segment.is_some()) {
-                    self.report.select = Some(self.deselected());
-                }
-            }
-            if matches!(press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Primary) {
-                self.report.clicked_empty = true;
-            }
-        }
+        self.run_empty(cx, space);
         // A press none of the parts carries any more (its part went with the paths) is over for the overlay.
         if !pressed && cx.press_slot::<Held>().is_some() {
             *cx.press_slot::<Held>() = None;
@@ -1261,7 +1267,7 @@ fn step(len: usize, at: Option<usize>, forward: bool) -> Option<usize> {
 fn nudge_vector(view: &ObjectView, direction: egui::Vec2, distance: f64) -> Vec2 {
     let doc = view.view.unmap_vec(direction);
     let length = doc.hypot();
-    if length > 0.0 { view.from_document(Point::ZERO + doc / length * distance) - view.from_document(Point::ZERO) } else { Vec2::ZERO }
+    if length > 0.0 { view.document_to_object(Point::ZERO + doc / length * distance) - view.document_to_object(Point::ZERO) } else { Vec2::ZERO }
 }
 
 /// ⇧ on a handle pulled out of the anchor at `anchor` to `to`, as the reference application turns it: the nearest of

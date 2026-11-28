@@ -11,7 +11,10 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
 
-fn row_fixture(count: usize, width: f32) -> (Fixture, Rc<RefCell<Vec<Rect>>>, Rc<Cell<usize>>) {
+/// The strips' rects in the last pass, shared with the fixture.
+type StripRects = Rc<RefCell<Vec<Rect>>>;
+
+fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>>) {
     let rects = Rc::new(RefCell::new(vec![Rect::NOTHING; count]));
     let runs = Rc::new(Cell::new(0));
     let (shown, called) = (Rc::clone(&rects), Rc::clone(&runs));

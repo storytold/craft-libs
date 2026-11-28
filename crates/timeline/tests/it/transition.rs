@@ -15,7 +15,10 @@ fn seconds(value: f64) -> Tick {
     Tick::from_seconds_f64(value)
 }
 
-fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<TransitionEdit>>>, Rc<RefCell<Vec<EditEvent<TransitionEdit>>>>) {
+/// What a trial keeps between passes, shared with its fixture.
+type Kept<T> = Rc<RefCell<Vec<T>>>;
+
+fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Kept<TransitionEdit>, Kept<EditEvent<TransitionEdit>>) {
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
     let phases = Rc::new(RefCell::new(Vec::new()));
@@ -48,13 +51,11 @@ fn lane(targets: SnapTargets, one_sided: bool) -> (Fixture, Rc<RefCell<Vec<Trans
                 TransitionLane::new("Transition", &info, if one_sided { None } else { Some(&a) }, Some(&b)).snap(Some(&targets)).show(ui)
             })
             .inner;
-        if let Some(out) = out {
-            if let Some(event) = out.edit {
-                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = &event {
-                    seen.borrow_mut().push(after.clone());
-                }
-                phase_sink.borrow_mut().push(event);
+        if let Some(event) = out.and_then(|out| out.edit) {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = &event {
+                seen.borrow_mut().push(after.clone());
             }
+            phase_sink.borrow_mut().push(event);
         }
     });
     fixture.room(vec2(900.0, 160.0));

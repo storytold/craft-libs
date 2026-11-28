@@ -280,7 +280,9 @@ fn a_bin_menu_holds_its_target_while_the_menu_is_open_and_a_footer_action_opens_
     use craft_ui::menu::{Menu, MenuItem};
     use craft_ui::sections::FooterAction;
 
-    let seen: Rc<RefCell<(Option<BinMenuOn<u32>>, egui::Rect, usize)>> = Rc::new(RefCell::new((None, egui::Rect::NOTHING, 0)));
+    /// What the bin's menu is on, the bin's rect and how many footer actions answered.
+    type Seen = (Option<BinMenuOn<u32>>, egui::Rect, usize);
+    let seen: Rc<RefCell<Seen>> = Rc::new(RefCell::new((None, egui::Rect::NOTHING, 0)));
     let last = seen.clone();
     let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
     state.settings.view = BinView::List;
