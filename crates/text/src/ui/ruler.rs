@@ -240,6 +240,29 @@ pub struct ColumnDrag {
     pub mods: craft_keymap::Mods,
 }
 
+/// Where a [`TextRuler`]'s numbers count from. The markers, stops and their values are the column's either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum RulerNumbers {
+    /// From the column's start edge, in the column only, so none stand in the margins (a word processor's ruler).
+    #[default]
+    Column,
+    /// From a zero `before` points ahead of the column's start edge, across the whole strip (a slide editor's ruler
+    /// over a text box, numbered from the slide's edge as the canvas rulers are).
+    #[non_exhaustive]
+    Document {
+        /// How far the zero lies ahead of the column's start edge, in points.
+        before: f32,
+    },
+}
+
+impl RulerNumbers {
+    /// Numbers from a zero `before` points ahead of the column's start edge, across the whole strip.
+    pub fn document(before: f32) -> Self {
+        RulerNumbers::Document { before: if before.is_finite() { before } else { 0.0 } }
+    }
+}
+
 /// Which edge of a column gap a [`GapDrag`] moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GapEdge {
@@ -428,6 +451,9 @@ pub struct TextRuler<'a> {
     /// The unit the markers' values and the ticks show.
     #[prop]
     unit: DocUnit,
+    /// Where the numbers count from.
+    #[prop]
+    numbers: RulerNumbers,
     /// The kind of stop a click sets, which Word's tab selector shows in the [`corner`](Self::corner). Without it a
     /// click sets a left stop.
     #[prop]
@@ -477,6 +503,7 @@ impl<'a> TextRuler<'a> {
             origin: None,
             extent: None,
             unit: DocUnit::points(),
+            numbers: RulerNumbers::Column,
             kind: None,
             corner: None,
             scale: None,

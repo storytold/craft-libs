@@ -3,7 +3,9 @@
 
 use craft_behavior::GesturePhase;
 use craft_text::ui::DocUnit;
-use craft_text::ui::ruler::{GapDrag, GapEdge, ParagraphModel, RulerItem, RulerValues, TabAlign, TabLeader, TabStop, TextRuler, TextRulerWords};
+use craft_text::ui::ruler::{
+    GapDrag, GapEdge, ParagraphModel, RulerItem, RulerNumbers, RulerValues, TabAlign, TabLeader, TabStop, TextRuler, TextRulerWords,
+};
 use craft_theme::ComponentSet;
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Rulers;
@@ -354,6 +356,41 @@ fn ruler_numbers_skip_margins_and_markers_thin_out_mirror_for_rtl_and_keep_clear
         // A number stands beside its tick, which lies over the column: it reaches at most its own width past the end.
         assert!(number.max.x + number.width() >= ruler.max.x - (ORIGIN + WIDTH) * 2.0, "numbers stay over the column: {number:?}");
     }
+}
+
+/// Document numbers count from a zero ahead of the column (a slide's edge) across the whole strip: numbers stand in
+/// the margins too, and the number at the column's start edge is the zero's distance, not 0.
+#[trial]
+fn document_numbers_count_from_the_zero_across_the_whole_strip() {
+    const ORIGIN: f32 = 150.0;
+    const WIDTH: f32 = 150.0;
+    let show = |numbers: RulerNumbers| {
+        let values = Rc::new(RefCell::new(RulerValues::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let stage = craft_ui::testing::stage(ui);
+            let (strip, _, _) = Rulers::strips(ui, stage);
+            TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), WIDTH)
+                .unit(DocUnit::new(UnitKind::Inches, 96.0))
+                .origin(strip.min.x + ORIGIN)
+                .scale(1.0)
+                .numbers(numbers)
+                .show_at(ui, strip);
+        });
+        fixture.settle();
+        fixture
+    };
+    let in_margins = |fixture: &Fixture| {
+        let ruler = ruler_rect(fixture);
+        numbers(fixture).iter().filter(|number| number.max.x < ruler.min.x + ORIGIN || number.min.x > ruler.min.x + ORIGIN + WIDTH).count()
+    };
+    assert_eq!(in_margins(&show(RulerNumbers::Column)), 0, "column numbers stay in the column");
+    // The zero at the strip's start, the column's origin ahead of the column.
+    let document = show(RulerNumbers::document(ORIGIN));
+    assert!(in_margins(&document) > 0, "document numbers stand in the margins too");
+    let labels = |fixture: &Fixture| -> Vec<f64> { fixture.texts().iter().filter_map(|text| text.text.trim().parse::<f64>().ok()).collect() };
+    let column_top = labels(&show(RulerNumbers::Column)).into_iter().fold(0.0, f64::max);
+    let document_top = labels(&document).into_iter().fold(0.0, f64::max);
+    assert!(document_top > column_top, "the numbers count from the zero, past the column's own width: {document_top} against {column_top}");
 }
 
 /// A ruler cut to an extent (a page's x range) paints its ticks over that extent only: the tick rule's labelled step
