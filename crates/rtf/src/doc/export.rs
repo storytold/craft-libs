@@ -584,10 +584,19 @@ impl Writer {
                 // A field keeps its instruction beside its cached result, so a reader can
                 // update it — the same shape the HYPERLINK case above writes (#7129). A plain
                 // run lost the instruction, and `SEQ Probe` came back as the bare text "7".
-                Inline::Field { instr, result, fmt, .. } => {
+                Inline::Field { instr, result, fmt, locked } => {
                     let mut r = String::new();
                     self.run(result, fmt, &mut r);
-                    out.push_str(&format!("{{\\field{{\\*\\fldinst{{{}}}}}{{\\fldrslt{{{}}}}}}}", esc(instr), r));
+                    // A HYPERLINK field's target gets the link check the `run` path applies:
+                    // an unsafe one writes its cached result as plain text, not a clickable
+                    // field.
+                    if super::word::hyperlink(instr).is_some_and(|t| !craft_wordmodel::link::is_safe_href(&t)) {
+                        out.push_str(&r);
+                        return;
+                    }
+                    // A locked field keeps its lock: a reader leaves the cached result alone.
+                    let lock = if *locked { "\\fldlock " } else { "" };
+                    out.push_str(&format!("{{\\field{lock}{{\\*\\fldinst{{{}}}}}{{\\fldrslt{{{}}}}}}}", esc(instr), r));
                 }
                 Inline::Control { text: result, fmt, .. } => self.run(result, fmt, out),
                 Inline::Figure(_)
