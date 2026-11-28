@@ -129,7 +129,17 @@ impl State {
         let leaves = was_text || (kind == PressFocus::Take && owner != text_stop);
         self.press.commit_now = text_stop.filter(|_| leaves);
         let pane = self.stop_of_focus().filter(|_| was_text).and_then(|rec| self.pane_of(&rec));
+        eprintln!(
+            "DIAG close_with_focused_graph_text: classify target {:?} winner {:?} root {:?} under {} focus_now {:?} at_begin {:?}",
+            at.target,
+            winner.map(|winner| winner.owner),
+            at.root,
+            at.under.len(),
+            self.focus_now,
+            self.press.focus_at_begin
+        );
         self.press.plan = Some(Plan { kind, owner, root: at.root, part, pane, was_text });
+        eprintln!("DIAG close_with_focused_graph_text: plan {:?}", self.press.plan);
     }
 
     /// The stop this pass's press takes focus for, which the end hook moves focus to.
@@ -155,6 +165,7 @@ impl State {
     /// egui's own surrender rule, by the app's `surrender_focus_on`, decides whether a press elsewhere takes it.
     pub(super) fn apply_press(&mut self, focused: Option<Id>, on_app_widget: bool) -> Vec<Act> {
         let Some(plan) = self.press.plan.take() else { return Vec::new() };
+        eprintln!("DIAG close_with_focused_graph_text: apply focused {focused:?} on_app_widget {on_app_widget} kind {:?}", plan.kind);
         match plan.kind {
             PressFocus::Take => self.take_focus(&plan),
             PressFocus::Release if plan.was_text => match plan.pane {
