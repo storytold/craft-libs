@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, GestureId, GesturePhase, IconId, Mixed};
 use craft_cms::convert::CmykConverter;
-use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{ChannelPrecision, ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, CommandSet, Gap, Held, LabelScheme, NoValue, Outcome, Pattern, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing,
@@ -510,7 +510,8 @@ impl<'a> ColorPanel<'a> {
     }
 
     /// The host's working-RGB colour model, whose channels replace the built-in `rgb` rows (wide working spaces show
-    /// their own numbers).
+    /// their own numbers). Float32 models use native component units even when `rgb_percent` is set, avoiding
+    /// another lossy f32 round trip through percentages.
     pub fn working_rgb(mut self, model: &'a dyn ColorModel) -> Self {
         self.rgb = Some(model);
         self
@@ -1074,7 +1075,13 @@ impl Body<'_> {
         if let Some(values) = self.picked().and_then(|picked| picked.model).filter(|values| values.model == model.id()) {
             return finite_values(values);
         }
-        let kept = self.kept.values[self.target.index()].iter().find(|v| v.model == model.id() && model.to_srgb(&v.values).same_rgb8(color));
+        let kept = self.kept.values[self.target.index()].iter().find(|v| {
+            v.model == model.id()
+                && match model.channel_precision() {
+                    ChannelPrecision::Float32 => model.to_srgb(&v.values).to_rgb_array() == color.to_rgb_array(),
+                    _ => model.to_srgb(&v.values).same_rgb8(color),
+                }
+        });
         finite_values(kept.copied().unwrap_or_else(|| self.read(model, color)))
     }
 
@@ -1174,14 +1181,15 @@ impl Body<'_> {
             self.kept.tracks.push((slot.0, slot.1, current));
         }
         for (i, ch) in model.channels().iter().enumerate() {
-            let mut rule = ChannelRule::of(ch);
+            let mut rule = ChannelRule::in_model(model, ch);
             if web {
                 rule.step = WEB_STEP;
             }
             // The R, G and B rows count percents of the channel's range; an edit goes back through `scale`.
             // PLAN: a double click on the units cell flips `rgb_percent` while the rows are enabled; `ChannelRow`
             // (color-w2) reports no signal for its units cell, so the panel cannot read it.
-            let percent = self.now.rgb_percent && model.id() == self.rgb.id();
+            // Exact components stay in model units: percentage scaling would round through a second f32 value.
+            let percent = self.now.rgb_percent && model.id() == self.rgb.id() && !rule.round_trip_f32;
             let scale = if percent { 100.0 / *rule.range.end() } else { 1.0 };
             let unit = if percent { ChannelUnit::Percent } else { ChannelUnit::of(ch.unit) };
             if percent {
@@ -1196,7 +1204,8 @@ impl Body<'_> {
             let track = model.track(i, &track_values);
             // The field shows the channel's places, as Photoshop's; the edits start from the unrounded values.
             let places = 10f64.powi(i32::from(rule.decimals));
-            let shown = (f64::from(current.values[i]) * scale * places).round() / places;
+            let value = f64::from(current.values[i]) * scale;
+            let shown = if rule.round_trip_f32 { value } else { (value * places).round() / places };
             let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track).show(ui);
             for event in row.into_iter().flat_map(|row| row.events) {
                 self.channel_event(model, current, i, event.map(|x| x / scale));
@@ -1303,7 +1312,11 @@ const WEB_STEP: f64 = 51.0;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use craft_ui::testing::trial;
+    use craft_theme::FloatRgbModel;
+    use craft_ui::testing::{Fixture, trial};
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     use super::*;
 
@@ -1339,5 +1352,70 @@ pub(crate) mod tests {
         assert_eq!(checked(ColorPanelLayout::FillStroke, &tint), [ColorPanelCommand::ShowRecentColors]);
         let without = ColorPanelMenu::states(ColorPanelLayout::FillStroke, &state, &shown, false);
         assert!(without.contains(&(ColorPanelCommand::Invert, CommandState::new().enabled(false))), "no colour, nothing to invert");
+    }
+
+    fn float_rgb_panel(percent: bool, opening: Srgba) -> (Fixture, Rc<Cell<Srgba>>) {
+        let host = Rc::new(Cell::new(opening));
+        let color = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            let current = color.get();
+            let model = FloatRgbModel::raw();
+            let mut state = ColorPanelState { mode: ColorPanelMode::RgbSliders, rgb_percent: percent, ..Default::default() };
+            let out = ColorPanel::new(Bind::bound(&mut state), [current; 2])
+                .working_rgb(&model)
+                .edited(Some(PickedColor::rgb(current)))
+                .layout(ColorPanelLayout::FillStroke)
+                .shown(ColorPanelShown::Mode(ColorPanelMode::RgbSliders))
+                .show(ui);
+            for (_, event) in out.edits {
+                if let Some(picked) = event.landed() {
+                    color.set(picked.color);
+                }
+            }
+        });
+        fixture.room(egui::vec2(500.0, 600.0)).settle();
+        (fixture, host)
+    }
+
+    fn type_rgb_channel(fixture: &mut Fixture, channel: usize, value: &str) {
+        let fields = fixture.by_role(craft_ui::contract::Role::SPIN_BUTTON);
+        fixture.click(&fields[channel]).key(Key::A, Modifiers::COMMAND).type_text(value).key(Key::Enter, Modifiers::NONE).settle();
+    }
+
+    #[trial]
+    fn exact_rgb_panel_fallback_refreshes_untouched_components_from_the_host() {
+        let opening = Srgba::new(0.5, 0.4, 0.6, 0.37);
+        let (mut fixture, host) = float_rgb_panel(false, opening);
+        type_rgb_channel(&mut fixture, 1, "0.45");
+        let kept = host.get();
+        assert_eq!(kept.r, opening.r);
+        assert_eq!(kept.g, 0.45_f32);
+        let fresh = Srgba::new(0.501, kept.g, kept.b, kept.a);
+        assert!(fresh.same_rgb8(kept), "the external update has the same display projection");
+        host.set(fresh);
+        fixture.settle();
+        type_rgb_channel(&mut fixture, 2, "0.7");
+        let after = host.get();
+        assert_eq!(after.r, fresh.r, "a later channel edit must not restore the cached red component");
+        assert_eq!(after.g, fresh.g);
+        assert_eq!(after.b, 0.7_f32);
+        assert_eq!(after.a, opening.a);
+    }
+
+    #[trial]
+    fn exact_rgb_panel_rows_keep_native_precision_and_the_sdr_track_with_percent_set() {
+        for percent in [false, true] {
+            let opening = Srgba::new(0.25, 2.000001, -0.125, 0.37);
+            let (mut fixture, host) = float_rgb_panel(percent, opening);
+            type_rgb_channel(&mut fixture, 0, "0.12345679");
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            let after = host.get();
+            assert_eq!(after.r, 0.12345679_f32, "native component precision is independent of the stored percent setting");
+            assert_eq!([after.g, after.b, after.a], [opening.g, opening.b, opening.a]);
+            let tracks = fixture.by_role(craft_ui::contract::Role::SLIDER);
+            fixture.click_at(tracks[0].rect.center()).settle();
+            assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
+            assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
+        }
     }
 }

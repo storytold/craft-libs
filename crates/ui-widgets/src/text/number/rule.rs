@@ -130,6 +130,8 @@ pub(super) struct Ruled<V> {
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) round_trip_f32: bool,
+    /// The original stored-unit range, before the display rule limits its samples to finite f32.
+    pub(super) stored_range: Option<RangeInclusive<f64>>,
     pub(super) decimals: Option<usize>,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
@@ -149,6 +151,7 @@ impl<V> Clone for Ruled<V> {
             rule: self.rule.clone(),
             snap: self.snap,
             round_trip_f32: self.round_trip_f32,
+            stored_range: self.stored_range.clone(),
             decimals: self.decimals,
             mixed: self.mixed,
             positive_only: self.positive_only,
@@ -249,8 +252,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 note.held = (number < self.rule.low || number > self.rule.high).then_some(number);
                 let stored = self.held(number) / self.scale;
                 let stored = if self.round_trip_f32 {
-                    let range = self.rule.low / self.scale..=self.rule.high / self.scale;
-                    in_f32_range(stored, Some(&range)).ok_or(NotAValue)?
+                    in_f32_range(stored, self.stored_range.as_ref()).ok_or(NotAValue)?
                 } else {
                     stored
                 };

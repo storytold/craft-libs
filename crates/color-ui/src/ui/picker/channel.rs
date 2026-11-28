@@ -33,7 +33,8 @@ pub struct ChannelRule {
 
 impl ChannelRule {
     /// The alpha row's rule: 0 to 100 %, whole percents.
-    pub const ALPHA: ChannelRule = ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
+    pub const ALPHA: ChannelRule =
+        ChannelRule { range: RangeInclusive::new(0.0, 100.0), step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
 
     /// The rule of `model`'s channel, including its opt-in numeric precision.
     pub fn in_model(model: &dyn ColorModel, channel: &Channel) -> Self {
