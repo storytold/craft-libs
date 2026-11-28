@@ -152,11 +152,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.column_keys(cx, lead_at.filter(|_| !header_held));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
-        // A disabled lead does not run, as a press on it does not.
+        // A disabled lead does not run, as a press on it does not: the collection is not activated, so the popup or menu
+        // it is in stays open.
         if activated
             && !header_held
             && let Some(row) = lead_at.filter(|&row| !self.source.enabled(row))
         {
+            cx.core.activation = None;
             self.events.push(CollectionEvent::Refused(self.source.key(row)));
         } else if activated
             && !header_held
