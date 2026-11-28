@@ -346,6 +346,9 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     );
     keys::register_node(ctx, own.id, own.id, None, own.focusable);
     keys::register_expanded(ctx, own.id, expanded, own.toggle);
+    if !own.enabled {
+        keys::register_disabled(ctx, own.id);
+    }
     scope::register(
         ctx,
         scope::ScopeNode {
@@ -383,6 +386,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
             },
         );
         keys::register_node(ctx, id, decl.owner, Some(node.part), false);
+        if !decl.enabled {
+            keys::register_disabled(ctx, id);
+        }
         return;
     }
     let face_name = decl.face.as_ref().map(|face| face.name);
@@ -440,6 +446,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     );
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable);
     keys::register_expanded(ctx, id, expanded, None);
+    if !decl.enabled {
+        keys::register_disabled(ctx, id);
+    }
     if decl.active {
         adapter::set_focus(ctx, id);
     }

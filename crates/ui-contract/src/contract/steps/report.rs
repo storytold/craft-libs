@@ -236,6 +236,9 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     }
     if let Some(folded) = &folded {
         keys::register_node(ctx, id, folded.inner, None, focusable);
+        if !resolved.enabled {
+            keys::register_disabled(ctx, id);
+        }
     }
     let editor_record = || {
         let widget = core.editor.as_ref()?.widget;
