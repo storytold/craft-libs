@@ -232,6 +232,44 @@ fn a_spread_wrapping_row_keeps_to_the_stacks_wrap_width() {
     assert!((last.max.x - stack.max.x).abs() < 0.5, "without a wrap width the last child ends at the stack's end: {dump}");
 }
 
+/// A wrapping `SpaceBetween` row whose children fit one line sets them on the line an unwrapped row sets them on, and
+/// takes that line's height: a nested row whose line is its first button's, above a column of two buttons beside it,
+/// stays inside the row and clear of the button below it.
+#[trial]
+fn a_spread_wrapping_row_keeps_a_child_whose_line_is_above_its_middle_inside_it() {
+    let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (row, nested, next, below) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let _ = Stack::new().gap(Gap::None).show(ui, |ui, _| {
+            let shown = Row::new().wrap(true).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                let shown = Row::new().show(ui, |ui, _| {
+                    let _ = Button::new("Home").id_salt("home").show(ui);
+                    let _ = Stack::new().show(ui, |ui, _| {
+                        let _ = Button::new("Up").id_salt("up").show(ui);
+                        let _ = Button::new("Down").id_salt("down").show(ui);
+                    });
+                });
+                nested.set(shown.output.rect);
+                next.set(Button::new("Next").id_salt("next").show(ui).rect);
+            });
+            row.set(shown.output.rect);
+            below.set(Button::new("Below").id_salt("below").show(ui).rect);
+        });
+        if !ui.is_sizing_pass() {
+            out.set((row.get(), nested.get(), next.get(), below.get()));
+        }
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    let (row, nested, next, below) = seen.get();
+    let dump = format!("row {row:?}, nested row {nested:?}, next {next:?}, below {below:?}");
+    assert!(nested.height() > next.height() * 1.5, "the nested row is two buttons tall: {dump}");
+    assert!(next.min.x > nested.max.x, "the children share one line: {dump}");
+    assert!(nested.max.y <= row.max.y + 0.5, "the nested row stays inside the row: {dump}");
+    assert!(nested.max.y <= below.min.y + 0.5, "the nested row stays clear of the button below: {dump}");
+    assert!((next.center().y - (nested.min.y + next.height() / 2.0)).abs() < 1.0, "the button sits on the nested row's line: {dump}");
+}
+
 /// A body that scrolls keeps the bar's lane clear: a child that fills the width stops where the bar starts, not under it
 /// (a Print page's buttons ran under the settings column's bar).
 #[trial]
