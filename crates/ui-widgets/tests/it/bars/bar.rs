@@ -63,6 +63,43 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
     }
 }
 
+/// The members of an over-picture bar read on its scrim: their labels and glyphs take the scrim's ink, not the
+/// panel's, which is dark on a light theme and vanished into the dark pill.
+#[trial]
+fn an_over_picture_bars_members_read_on_its_scrim() {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min, text_contrast_min};
+    use craft_ui::buttons::ToggleButton;
+    use craft_ui::testing::style::tokens;
+
+    let mut fixture = Fixture::new(|ui| {
+        Bar::new("Picture tools", BarKind::Tool).look(BarLook::OverPicture).show(ui, |ui, _| {
+            IconButton::new(IconId::new("chevron_left")).label("Previous").show(ui);
+            ToggleButton::new("Pen", Bind::given(false)).icon(IconId::new("pencil")).icon_only().show(ui);
+            ToggleButton::new("Black", Bind::given(false)).show(ui);
+            Button::new("End").show(ui);
+        });
+    });
+    let rest = |color: &craft_theme::Stateful<craft_ui::style::StyleColor>| Rgba(color.off.rest.egui().to_array());
+    for mode in [Mode::Light, Mode::Dark] {
+        fixture.theme(mode, Contrast::Standard).settle();
+        let scrim = tokens(mode, Contrast::Standard).color.surface.scrim;
+        for member in
+            [std::any::type_name::<IconButton<'static>>(), std::any::type_name::<ToggleButton<'static>>(), std::any::type_name::<Button<'static>>()]
+        {
+            for seen in fixture.styles_of(member) {
+                for text in seen.looks.texts.iter().take(1) {
+                    let ratio = contrast_ratio(rest(&text.color), scrim);
+                    assert!(ratio >= text_contrast_min(Contrast::Standard), "{member} label at {ratio:.2} on the scrim in {mode:?}");
+                }
+                for icon in seen.looks.icons.iter().take(1) {
+                    let ratio = contrast_ratio(rest(&icon.color), scrim);
+                    assert!(ratio >= non_text_contrast_min(Contrast::Standard), "{member} glyph at {ratio:.2} on the scrim in {mode:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The rects of a select and of the last of `buttons` buttons after it, in an options bar `width` wide.
 fn bar(width: f32, buttons: usize) -> (Rect, Rect) {
     let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));

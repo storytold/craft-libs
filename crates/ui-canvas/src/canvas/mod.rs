@@ -165,6 +165,8 @@ pub struct CanvasStyle {
     rulers: Vec2,
     /// The middle-button autoscroll mark's fill and ink: the overlay handle colours, so it reads on any page.
     mark: Option<(StyleColor, StyleColor)>,
+    /// The room editor fitting leaves around the document at each side (`space.inset.fit`).
+    fit_margin: f32,
 }
 
 /// A canvas: a pasteboard the caller's canvas controls and the active tool share.
@@ -415,7 +417,7 @@ impl<'a> Canvas<'a> {
         self.props.command_scope?;
         let pixels_per_point = cx.env.scale().0;
         let scheme = cx.env.get::<ZoomScheme>();
-        let target = view.zip(self.document);
+        let target = view.zip(self.target(cx));
         for command in ViewCommands::ALL {
             let enabled = target.is_some_and(|(view, document)| command.available(&view, &document, self.layer_bounds, pixels_per_point, &scheme));
             cx.publish(command, CommandState::new().enabled(enabled));
@@ -444,6 +446,12 @@ impl<'a> Canvas<'a> {
         (next != view || zoomed).then_some((next, motion, zoomed))
     }
 
+    /// The target the app gave, fitted with the theme's margin (`space.inset.fit`).
+    fn target(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
+        let margin = f64::from(cx.style.fit_margin);
+        self.document.map(|target| ViewTarget { fit_margin: margin, ..target })
+    }
+
     /// The document's size, from the target the app gave.
     fn document_size(&self) -> Option<Size> {
         self.document.map(|target| target.document)
@@ -464,7 +472,7 @@ impl<'a> Canvas<'a> {
         if area.width() > 0.0 && area.height() > 0.0 {
             let never_shown = !(view.rect.width() > 0.0 && view.rect.height() > 0.0);
             view.rect = area;
-            if never_shown && let Some(document) = self.document {
+            if never_shown && let Some(document) = self.target(cx) {
                 ViewCommands::FitOnScreen.apply(&mut view, &document, None, pixels_per_point, &scheme);
             }
         }
@@ -994,6 +1002,7 @@ impl Component for Canvas<'_> {
             surface: Some(surface),
             rulers: Rulers::content_rect(cx, Rect::ZERO).min.to_vec2(),
             mark: Some((cx.color(overlay.handle_fill), cx.color(overlay.stroke))),
+            fit_margin: cx.tokens.space.inset.fit,
             ..CanvasStyle::default()
         }
     }
