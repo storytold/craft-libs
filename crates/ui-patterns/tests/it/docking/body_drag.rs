@@ -4,8 +4,8 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Lazy, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Tracked};
-use craft_ui::layout_components::Stack;
 use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::commands::CommandScope;
 use craft_ui::testing::{Fixture, trial};
