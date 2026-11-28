@@ -691,6 +691,12 @@ impl Component for TextEditor<'_> {
         Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
     }
 
+    /// The caret's halo is centred on the caret, which stands on the rect's edge at either end of a line: in a text box
+    /// at a point, a rect with no width, the caret is all there is to draw.
+    fn paint_outset(tokens: &craft_ui::style::UiTokens) -> f32 {
+        tokens.stroke.thick / 2.0
+    }
+
     fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
         Vec2::ZERO
     }
