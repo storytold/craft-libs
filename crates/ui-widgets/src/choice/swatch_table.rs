@@ -3,8 +3,8 @@
 use super::swatch::hexagon;
 use super::{CellMarks, Swatch, SwatchMetrics, SwatchShape};
 use crate::contract::{
-    ActivateOn, Bind, BindMut, Collection, CollectionEvent, CollectionProps, Common, Component, ContainerProps, Cx, LeadOnOpen, ListDrag, NoValue,
-    Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
+    ActivateOn, Bind, BindMut, Collection, CollectionEvent, CollectionProps, Common, Component, ContainerProps, ContextMenuRequest, Cx, LeadOnOpen,
+    ListDrag, NoValue, Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
 };
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx};
@@ -104,6 +104,9 @@ pub struct SwatchTableOutput {
     /// What this pass did to the preview of the cell under the pointer: `Shows` in the pass the pointer moves onto a
     /// cell, `Ended` in the pass it leaves the last one. The keyboard lead previews nothing.
     pub preview: Preview<usize>,
+    /// The cell whose menu a secondary click, the context-menu key or Shift+F10 asked for, reported while the menu the
+    /// host hangs from [`response`](Self::response) (`Menu::context`) stays open (`CollectionResponse::menu`).
+    pub menu: Option<ContextMenuRequest<usize>>,
 }
 
 /// The cell the table last reported as previewed, kept in its shown memory, so a pass reports a preview only when the
@@ -368,6 +371,8 @@ impl ItemLayout for SwatchLayout {
 ///   dialog around it does not also answer OK.
 /// - The table is one Tab stop; the arrows move through the cells as a grid.
 /// - The cell under the pointer is previewed ([`SwatchTableOutput::preview`]); the selection stays.
+/// - A secondary click, the context-menu key or Shift+F10 asks for a cell's menu ([`SwatchTableOutput::menu`]) without
+///   applying the colour. [`reveal`](Self::reveal) lets the host follow a cell when its menu action reorders the table.
 /// - AccessKit: a list box named by the label; each cell a list box option named by its entry, with the hex colour as
 ///   its value.
 /// - A [`trailing`](Self::trailing) cell follows the entries at key `swatches.len()`: a well with a glyph, selected
@@ -420,6 +425,9 @@ pub struct SwatchTable<'a> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<usize>>>,
+    /// Moves the keyboard lead to this cell and reveals it for this pass, without selecting or activating it.
+    #[prop]
+    reveal: Option<usize>,
     /// A fixed number of cells to a row instead of wrapping to the width.
     #[prop]
     per_row: Option<usize>,
@@ -447,6 +455,9 @@ pub struct SwatchTable<'a> {
     arrangement: SwatchArrangement,
     /// The icon cell after the entries: its name and glyph.
     trailing: Option<(Label, IconId)>,
+    /// The pin the cells' pinned marks draw (`Swatch::pin_icon`): an app's own pin, so the mark matches its icons.
+    #[prop]
+    pin_icon: Option<IconId>,
 }
 
 impl<'a> SwatchTable<'a> {
@@ -471,6 +482,7 @@ impl<'a> SwatchTable<'a> {
                 .primary_picks(true),
             swatches,
             selection: None,
+            reveal: None,
             per_row: None,
             span: false,
             tips: false,
@@ -480,6 +492,7 @@ impl<'a> SwatchTable<'a> {
             max_rows: None,
             arrangement: SwatchArrangement::default(),
             trailing: None,
+            pin_icon: None,
         }
         .label(label)
     }
@@ -535,7 +548,7 @@ impl<'a> SwatchTable<'a> {
 
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
-        let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
+        let (swatches, tips, wells, pin_icon) = (self.swatches, self.tips, self.wells, self.pin_icon.clone());
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };
         let marks = self.marks.take();
         // A clone, not a take: `ideal_width` reads the trailing cell while the table shows.
@@ -553,6 +566,10 @@ impl<'a> SwatchTable<'a> {
             };
             let cell = cell.cell().shape(shape);
             let cell = if wells { cell.well() } else { cell };
+            let cell = match &pin_icon {
+                Some(pin) => cell.pin_icon(pin.clone()),
+                None => cell,
+            };
             let cell = match &marks {
                 Some(marks) => cell.marks(marks.of(key)),
                 None => cell,
@@ -611,6 +628,7 @@ impl Component for SwatchTable<'_> {
             open,
             delete,
             preview,
+            menu: response.menu,
         }
     }
 }
@@ -629,6 +647,10 @@ impl Collection for SwatchTable<'_> {
 
     fn selection(&mut self) -> Option<BindMut<'_, Selection<usize>>> {
         self.selection.as_mut().map(Bind::reborrow)
+    }
+
+    fn reveal(&self) -> Option<&usize> {
+        self.reveal.as_ref()
     }
 
     /// Where the table takes its width from its content it asks for every cell in one row, or its count per row: the

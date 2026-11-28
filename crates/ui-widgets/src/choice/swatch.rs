@@ -12,7 +12,7 @@ use crate::primitives::textures::UNTINTED;
 use crate::primitives::{Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, PaintShape, StrokeWidth, TextureCache, WellFill};
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, Ink, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
 use craft_behavior::{IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
@@ -75,10 +75,19 @@ pub struct SwatchStyle {
     mark_size: f32,
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
     glyph: f32,
+    /// The side of the pinned mark's pin: `size.icon.glyph_sm`, the glyph of a small icon-only button, cut to the well.
+    pin: f32,
+    /// The side of the icon whose line weight the pin's strokes keep: `size.icon.md`, a standard icon's, so the small
+    /// pin reads with the weight of the icons around it.
+    pin_weight: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
     checker: [Rgba; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
     mixed_rgba: Rgba,
+    /// The inks a mark on the well's own colour chooses from: `text.normal` and `text.on_strong`.
+    inks: [Rgba; 2],
+    /// The contrast a mark on the well's own colour is pushed to: the non-text minimum of the contrast setting.
+    ink_min: f64,
 }
 
 impl SwatchStyle {
@@ -92,6 +101,19 @@ impl SwatchStyle {
         let (black, white) = (Srgba::BLACK.to_rgba(), Srgba::WHITE.to_rgba());
         let base = if least(black) >= least(white) { black } else { white };
         let [r, g, b, a] = ring(base).0;
+        DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a))
+    }
+
+    /// The ink of a mark painted on the well's own `color` (the pinned mark): of `text.normal` and `text.on_strong`,
+    /// the one that stands out more from the colour as it shows over the checkerboard, pushed to the non-text contrast
+    /// (`non_text_contrast_min`), as `StyleCx::icon_ink_on` picks an icon's ink on a user colour.
+    pub fn mark_ink_on(&self, color: Srgba) -> DataColor {
+        let shown = self.checker.map(|behind| over(color.to_rgba(), behind));
+        let least = |ink: Rgba| shown.iter().map(|&s| craft_theme::contrast_ratio(ink, s)).fold(f64::INFINITY, f64::min);
+        let [normal, strong] = self.inks;
+        let start = if least(strong) > least(normal) { strong } else { normal };
+        let worst = if craft_theme::contrast_ratio(start, shown[0]) <= craft_theme::contrast_ratio(start, shown[1]) { shown[0] } else { shown[1] };
+        let [r, g, b, a] = craft_theme::ensure_contrast(start, worst, self.ink_min).0;
         DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a))
     }
 }
@@ -243,7 +265,7 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// value, whose keys and focus are the group's. `cell` makes it a cell of a table of touching swatches, a list box
 /// option. The selected ring is `selected` or a checked radio. `marks` draws the cell marks (`CellMarks`): a thin edge
 /// in the text colour just inside the outline for a cell that stands out from its row, such as the harmony colour among
-/// its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
+/// its variations, and the locked, web-safe, transparent, source and pinned marks. `stroke` shows the colour as a ring and
 /// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
 /// round, or a hexagon, a cell of a honeycomb.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -263,7 +285,7 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[prop(flag)]
     well: bool,
     /// Paints these marks on the well: the edge mark, a locked corner square, a web-safe centre diamond, the
-    /// transparent checker half and the source-colour corner triangle, each from tokens.
+    /// transparent checker half, the source-colour corner triangle and the pinned corner pin, each from tokens.
     #[prop]
     marks: CellMarks,
     /// The well shows its colour as a ring: a band of the colour round the edge, open in the middle.
@@ -281,6 +303,10 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
+    /// The pin the pinned mark draws: an app's own drawing of a pin, so the mark matches the app's other icons; the
+    /// catalogue's `pin` when unset.
+    #[prop]
+    pin_icon: Option<IconId>,
     /// The payload a drag from the well carries, set by [`drag`](Swatch::drag).
     drag: Option<Arc<dyn Any + Send + Sync>>,
     checked: bool,
@@ -307,6 +333,7 @@ impl Swatch<()> {
             shape: SwatchShape::default(),
             picker: None,
             icon: None,
+            pin_icon: None,
             drag: None,
             checked: false,
             activation: None,
@@ -340,6 +367,7 @@ impl<T: Value + 'static> Swatch<T> {
             shape: self.shape,
             picker: self.picker,
             icon: self.icon,
+            pin_icon: self.pin_icon,
             drag: self.drag,
             checked: false,
             activation: None,
@@ -371,6 +399,9 @@ pub struct CellMarks {
     pub transparent: bool,
     /// The source-colour corner triangle.
     pub source: Option<Srgba>,
+    /// The pinned mark: a pin at the end-top, inside the ring and the edge mark ([`Swatch::pin_icon`]), in the ink that
+    /// stands out from the well's colour ([`SwatchStyle::mark_ink_on`]).
+    pub pinned: bool,
 }
 
 impl CellMarks {
@@ -403,6 +434,19 @@ impl CellMarks {
     pub fn source(self, color: Srgba) -> Self {
         Self { source: Some(color), ..self }
     }
+
+    /// Sets the pinned mark: a pin at the well's end-top corner (`Swatch::pin_icon`), clear of the lines the outline
+    /// can carry. In a `SwatchTable`, every pin in one row is one size at every scale where the cells are at least as
+    /// wide as they are tall.
+    ///
+    /// Known limits: sizes can differ by a pixel between the rows of a table of more than one row at some fractional
+    /// scales, such as 1.1x and 1.25x, and within a row of tiles narrower than they are tall, as a spanning table can
+    /// make, or of hexagons (a honeycomb). No app draws pins in those layouts yet. Table-wide uniform sizing is not part
+    /// of this change.
+    #[must_use]
+    pub fn pinned(self, on: bool) -> Self {
+        Self { pinned: on, ..self }
+    }
 }
 
 /// The share of a ring well's shorter side its band of colour takes.
@@ -412,6 +456,12 @@ pub const RING_SHARE: f32 = 0.3;
 #[must_use]
 pub fn ring_band(well: Rect) -> f32 {
     well.width().min(well.height()) * RING_SHARE
+}
+
+/// How deep the lines on a well's outline reach into it: the ring (`stroke.thick`, inside the outline) and the edge mark
+/// (a thin line, one thin line inside the outline).
+fn outline_depth(draw: &Draw<'_>) -> f32 {
+    draw.width(StrokeWidth::Thick).max(2.0 * draw.width(StrokeWidth::Thin))
 }
 
 /// Paints `color` as a ring in `well`: a band of the colour round the edge, open in the middle, each side with the
@@ -457,8 +507,12 @@ impl<T: Value + 'static> Component for Swatch<T> {
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
             glyph: cx.tokens.size.icon.sm,
+            pin: cx.tokens.size.icon.glyph_sm,
+            pin_weight: cx.tokens.size.icon.md,
             checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
             mixed_rgba: colors.surface.sunken,
+            inks: [colors.text.normal, colors.text.on_strong],
+            ink_min: craft_theme::non_text_contrast_min(cx.contrast()),
         }
     }
 
@@ -545,6 +599,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             stroke: self.stroke,
             marks: self.marks,
             glyph: self.icon.as_ref(),
+            pin: self.pin_icon.clone().unwrap_or_else(|| IconId::new("pin")),
             shape: self.shape,
             rtl: cx.flow.is_rtl(),
         };
@@ -573,6 +628,8 @@ struct Face<'a> {
     stroke: bool,
     marks: CellMarks,
     glyph: Option<&'a IconId>,
+    /// The pin the pinned mark draws.
+    pin: IconId,
     shape: SwatchShape,
     rtl: bool,
 }
@@ -623,7 +680,8 @@ impl Face<'_> {
         });
     }
 
-    /// The cell marks that `Draw` paints, with the corner marks at the start-top and end-bottom corners of the flow.
+    /// The cell marks that `Draw` paints, with the corner marks at the start-top, end-top (pinned) and end-bottom
+    /// corners of the flow.
     fn paint_marks(&self, draw: &Draw<'_>, well: Rect) {
         let (marks, rtl, side, style) = (&self.marks, self.rtl, self.style.mark_size, self.style);
         if marks.edge {
@@ -644,6 +702,41 @@ impl Face<'_> {
             let (x, step) = if rtl { (well.min.x, side) } else { (well.max.x, -side) };
             let triangle = vec![pos2(x, well.max.y), pos2(x + step, well.max.y), pos2(x, well.max.y - side)];
             draw.data_fill(&PaintShape::Polygon(triangle), DataColor::new(Color32::from(color)));
+        }
+        if marks.pinned {
+            // The pin at the end-top, drawn as an icon is and with a standard icon's line weight, so it has the
+            // icon set's look; its ink is the one that stands out from the well's own colour, and its accent parts take
+            // that ink, as an icon's do on any strong fill. It sits inside the lines the outline can carry, the ring
+            // and the edge mark, which on a dark colour can take the pin's own ink. Laid out, its square keeps a pixel
+            // clear of them at the top, which a pin's head comes up to, and at the start and bottom, and meets them at
+            // the end, where the icon's own margin keeps its ink clear. The square is on whole pixels, each side rounded
+            // inward, because the icon's image is drawn on whole pixels: rounded there, it could reach a line at a
+            // fractional scale. Painted, a line stroked inside a rect is put on whole pixels first, so at a fractional
+            // scale it can reach half a pixel further in: the ink keeps a whole painted pixel clear at 1x and 2x, and at
+            // least half of one at a fractional scale. A whole painted pixel there too was tried: it makes the pins of
+            // one row differ by a pixel at 1.25x.
+            let depth = outline_depth(draw);
+            let px = draw.width(StrokeWidth::Hairline);
+            // The pixel at or after `at`, and at or before it; a hundredth of a pixel absorbs rounding error, so a side
+            // already on a pixel stays there.
+            let after = |at: f32| (at / px - 0.01).ceil() * px;
+            let before = |at: f32| (at / px + 0.01).floor() * px;
+            let top = after(well.min.y + depth + px);
+            let bottom = before(well.max.y - depth - px);
+            let (start, end) = if rtl {
+                (before(well.max.x - depth - px), after(well.min.x + depth))
+            } else {
+                (after(well.min.x + depth + px), before(well.max.x - depth))
+            };
+            let side = ((style.pin / px).round() * px).min((end - start).abs()).min(bottom - top).max(0.0);
+            let x = if rtl { end } else { end - side };
+            let corner = Rect::from_min_size(pos2(x, top), Vec2::splat(side));
+            let pin = IconSpec::svg(self.pin.clone()).ink(Ink::OnDark).weight_of(style.pin_weight);
+            let pin = match self.fill {
+                SwatchFill::Color(Mixed::Same(color)) => pin.data_color(style.mark_ink_on(*color)),
+                _ => pin.color(style.mark),
+            };
+            draw.icon(corner, &pin);
         }
     }
 
@@ -838,6 +931,7 @@ impl SwatchFace {
             stroke: false,
             marks: CellMarks::default(),
             glyph: None,
+            pin: IconId::new("pin"),
             shape: SwatchShape::Square,
             rtl: false,
         };

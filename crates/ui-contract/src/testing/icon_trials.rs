@@ -317,3 +317,38 @@ fn a_glyph_that_paints_with_draw_lays_out_text_in_the_themes_type() {
     assert_eq!(circles.len(), 1, "a glyph with no Draw path paints with its painter, got {plain:?}");
     assert!(rect.contains(circles[0].center), "inside the icon");
 }
+
+/// A small icon that keeps a larger icon's line weight paints heavier strokes than the same icon scaled to its own
+/// square: a mark drawn small among full-size icons reads with their weight.
+#[trial]
+fn an_icon_that_keeps_a_larger_icons_line_weight_paints_heavier_strokes() {
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(10.0, 10.0));
+    let ink = |spec: &IconSpec<'_>| -> u64 {
+        let mut frames = Frames::new();
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| paint_icon(ui.painter(), &tokens, Direction::Ltr, square, spec));
+        let Some(mut paint) = frames.take_paint() else { return 0 };
+        let shapes: Vec<Shape> = paint.shapes.iter().map(|clipped| clipped.shape.clone()).collect();
+        let painted: Vec<TextureId> = textured(&shapes).into_iter().map(|(id, _)| id).collect();
+        let alpha = paint
+            .textures_delta
+            .set
+            .iter()
+            .filter(|(id, _)| painted.contains(id))
+            .flat_map(|(_, deltas)| deltas.iter())
+            .map(|delta| {
+                let egui::ImageData::Color(image) = &delta.image;
+                image.pixels.iter().map(|pixel| u64::from(pixel.a())).sum::<u64>()
+            })
+            .sum();
+        // The texture changes are read, not rendered.
+        paint.textures_delta.clear();
+        alpha
+    };
+    let pin = IconSpec::svg(IconId::new("pin"));
+    let own = ink(&pin);
+    let kept = ink(&pin.clone().weight_of(16.0));
+    assert!(own > 0, "the icon paints");
+    assert!(kept > own, "a 10-point icon with a 16-point icon's weight paints more ink ({kept}) than with its own ({own})");
+}

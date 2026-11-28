@@ -142,6 +142,9 @@ pub struct IconSpec<'a> {
     /// A data-colour mark on the icon: a dot at the bottom-trailing corner (see [`badge`](Self::badge)) or a bar across
     /// the bottom (see [`with_mark`](Self::with_mark)).
     pub badge: Option<IconMark>,
+    /// The side, in points, of the icon whose line weight a stroke drawing keeps in place of its own square's (see
+    /// [`weight_of`](Self::weight_of)); `None` scales the strokes with the square, as every glyph does.
+    pub weight_of: Option<f32>,
 }
 
 /// A data-colour mark on an icon.
@@ -175,23 +178,23 @@ impl IconMark {
 impl<'a> IconSpec<'a> {
     /// An icon of the SVG set or a tool icon, in the panel ink.
     pub fn svg(id: IconId) -> Self {
-        IconSpec { source: IconSource::Svg(id), ink: Ink::OnPanel, color: None, mirror: Mirror::Auto, badge: None }
+        IconSpec { source: IconSource::Svg(id), ink: Ink::OnPanel, color: None, mirror: Mirror::Auto, badge: None, weight_of: None }
     }
 
     /// An icon whose glyph is the mark of the cursor `badge` (the plus or minus drawn at the cursor), painted by the
     /// one cursor-badge painter.
     pub fn mark(badge: craft_behavior::CursorBadge) -> IconSpec<'a> {
-        IconSpec { source: IconSource::Mark(badge), ink: Ink::OnPanel, color: None, mirror: Mirror::Auto, badge: None }
+        IconSpec { source: IconSource::Mark(badge), ink: Ink::OnPanel, color: None, mirror: Mirror::Auto, badge: None, weight_of: None }
     }
 
     /// An icon of `glyph` in the panel ink.
     pub fn glyph(glyph: &'a (dyn Glyph + 'static)) -> Self {
-        IconSpec { source: IconSource::Glyph(glyph), ink: Ink::OnPanel, color: None, mirror: Mirror::Auto, badge: None }
+        IconSpec { source: IconSource::Glyph(glyph), ink: Ink::OnPanel, color: None, mirror: Mirror::Auto, badge: None, weight_of: None }
     }
 
     /// A swatch of `color`, painted as [`Draw::swatch_well`](super::Draw::swatch_well) paints a well.
     pub fn swatch(color: Srgba) -> Self {
-        IconSpec { source: IconSource::Swatch(Some(color)), ink: Ink::OnPanel, color: None, mirror: Mirror::Never, badge: None }
+        IconSpec { source: IconSource::Swatch(Some(color)), ink: Ink::OnPanel, color: None, mirror: Mirror::Never, badge: None, weight_of: None }
     }
 
     /// The empty swatch of a colour the theme decides (a "Default" pasteboard colour): it keeps a swatch's place, so
@@ -204,13 +207,13 @@ impl<'a> IconSpec<'a> {
     /// none. A blank name shows an empty box.
     pub fn initial(name: &str) -> Self {
         let letter = name.trim_start().chars().next().map_or(' ', |first| first.to_uppercase().next().unwrap_or(first));
-        IconSpec { source: IconSource::Initial(letter), ink: Ink::OnPanel, color: None, mirror: Mirror::Never, badge: None }
+        IconSpec { source: IconSource::Initial(letter), ink: Ink::OnPanel, color: None, mirror: Mirror::Never, badge: None, weight_of: None }
     }
 
     /// A filled circle in the panel ink, or in the colour [`color`](Self::color) or [`data_color`](Self::data_color)
     /// sets (a status dot, a person's dot).
     pub fn disc() -> Self {
-        IconSpec { source: IconSource::Disc, ink: Ink::OnPanel, color: None, mirror: Mirror::Never, badge: None }
+        IconSpec { source: IconSource::Disc, ink: Ink::OnPanel, color: None, mirror: Mirror::Never, badge: None, weight_of: None }
     }
 
     /// Sets the ink.
@@ -249,6 +252,14 @@ impl<'a> IconSpec<'a> {
     /// Puts `mark` on the icon in place of any mark it has.
     pub fn with_mark(mut self, mark: IconMark) -> Self {
         self.badge = Some(mark);
+        self
+    }
+
+    /// Draws the strokes as an icon `side` points square draws them, whatever square the icon paints in: a small icon
+    /// among full-size ones (a mark in a swatch's corner) keeps their line weight. A drawing without strokes is
+    /// unchanged.
+    pub fn weight_of(mut self, side: f32) -> Self {
+        self.weight_of = Some(side);
         self
     }
 }
@@ -299,7 +310,10 @@ pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, 
         }
         IconSource::Glyph(glyph) => glyph.paint(painter, tokens, square, color, glyph_mirrored(*glyph, spec, direction)),
         IconSource::Svg(id) => {
-            if let Some(icon) = SvgIcon::of(tokens, direction, side, id, spec.mirror) {
+            if let Some(mut icon) = SvgIcon::of(tokens, direction, side, id, spec.mirror) {
+                if let Some(weight_of) = spec.weight_of {
+                    icon.stroke = stroke(tokens, weight_of);
+                }
                 icon.paint_layers(painter, square, LayerInks::of(tokens, color, single_ink, on_dark || spec.ink == Ink::OnDark));
             }
         }
