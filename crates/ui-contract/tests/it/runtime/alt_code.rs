@@ -146,9 +146,7 @@ impl Session {
         self.typed.borrow_mut().clear();
         self.rerun.set(true);
         for events in frames {
-            if keypad {
-                self.frames.on_numpad(&digit_presses(&events));
-            }
+            let events = if keypad { on_keypad(events) } else { events };
             let passes = self.frames.frame(events, &mut show);
             assert_eq!(passes, 2, "each input frame runs a second pass, which gets none of the frame's events");
         }
@@ -162,19 +160,26 @@ const ALT: Modifiers = Modifiers::ALT;
 
 const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
 
-/// The digit key of `digit`; egui names keypad and main-row digits alike, and the platform tells them apart
-/// (`Frames::on_numpad`).
+/// The digit key of `digit`; egui names keypad and main-row digits alike as logical keys, and the physical key tells
+/// them apart (`on_keypad`).
 fn digit_key(digit: char) -> Key {
     DIGITS[digit.to_digit(10).expect("a decimal digit") as usize]
 }
 
-/// The digit keys `events` press, for the platform to report them pressed on the keypad.
-fn digit_presses(events: &[Event]) -> Vec<Key> {
+const KEYPAD: [Key; 10] =
+    [Key::Numpad0, Key::Numpad1, Key::Numpad2, Key::Numpad3, Key::Numpad4, Key::Numpad5, Key::Numpad6, Key::Numpad7, Key::Numpad8, Key::Numpad9];
+
+/// `events` with each digit key on the numeric keypad: its physical key is the keypad's, as egui-winit and the web
+/// backend report a keypad digit.
+fn on_keypad(events: Vec<Event>) -> Vec<Event> {
     events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Key { key, pressed: true, .. } if DIGITS.contains(key) => Some(*key),
-            _ => None,
+        .into_iter()
+        .map(|event| match event {
+            Event::Key { key, pressed, repeat, modifiers, .. } if DIGITS.contains(&key) => {
+                let at = DIGITS.iter().position(|d| *d == key).expect("a digit key");
+                Event::Key { key, physical_key: Some(KEYPAD[at]), pressed, repeat, modifiers }
+            }
+            other => other,
         })
         .collect()
 }
@@ -322,9 +327,7 @@ fn an_alt_digit_a_host_canvas_claims_reaches_the_app_and_a_field_still_types_cod
             reached.borrow_mut().clear();
             typed.borrow_mut().clear();
             for events in sequence {
-                if keypad {
-                    frames.on_numpad(&digit_presses(&events));
-                }
+                let events = if keypad { on_keypad(events) } else { events };
                 frames.frame(events, &mut *show);
             }
             frames.frame(Vec::new(), &mut *show);
