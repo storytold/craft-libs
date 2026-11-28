@@ -75,6 +75,24 @@ fn a_thinned_grid_doubles_its_step_until_it_fits_and_a_hiding_one_draws_nothing(
 }
 
 #[trial]
+fn grid_step_follows_spacing_and_rejects_unusable_values() {
+    const STEP: f64 = 72.0;
+    let grid = |step: f64| CanvasGrid::new("Grid").spacing((step, step).into()).crowding(GridCrowding::Thin);
+    let lines = majors(&grid(STEP), 0.5);
+    assert!(lines.len() >= 2, "a 72 point grid at 50 % draws: {lines:?}");
+    assert!(lines.windows(2).all(|pair| pair[1] - pair[0] == STEP), "the lines are one spacing apart: {lines:?}");
+    assert!(lines.iter().all(|at| at.rem_euclid(STEP) == 0.0), "the lines lie on multiples of the spacing: {lines:?}");
+    for step in [0.0, -STEP, f64::NAN, f64::INFINITY] {
+        assert!(majors(&grid(step), 1.0).is_empty(), "a {step} point spacing draws nothing");
+    }
+    for zoom in [0.0, -1.0, f64::NAN] {
+        assert!(majors(&grid(STEP), zoom).is_empty(), "a zoom of {zoom} draws nothing");
+    }
+    // A negative spacing seen through a negative zoom multiplies to a usable screen step; it is still not a grid.
+    assert!(majors(&grid(-STEP), -1.0).is_empty(), "a negative spacing at a negative zoom draws nothing");
+}
+
+#[trial]
 fn the_grid_colour_follows_the_pixel_below() {
     let grey = |v: f32, alpha: f32| [v, v, v, alpha];
     let row = [grey(0.0, 1.0), grey(1.0, 1.0), grey(0.0, 0.0), grey(0.54, 1.0), grey(0.56, 1.0), grey(0.0, 0.5)];
