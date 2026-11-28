@@ -42,6 +42,8 @@ pub struct Frames {
     told: egui::Modifiers,
     /// The OS files hovering over the window in every following frame.
     files: fixture::OsFiles,
+    /// The keys the next frame's events press on the numeric keypad.
+    numpad: Vec<egui::Key>,
     /// The size of the egui screen rect: the window every press has to land in.
     screen: Vec2,
     /// The window's pixels per point; egui's default when `None`.
@@ -140,6 +142,7 @@ impl Frames {
             modifiers: egui::Modifiers::NONE,
             told: egui::Modifiers::NONE,
             files: fixture::OsFiles::default(),
+            numpad: Vec::new(),
             screen: Self::SCREEN,
             pixels_per_point: None,
             paint: None,
@@ -228,6 +231,12 @@ impl Frames {
     /// The modifiers [`Frames::hold`] keeps.
     pub(crate) fn held(&self) -> egui::Modifiers {
         self.modifiers
+    }
+
+    /// The next frame's presses of `keys` are on the numeric keypad, as the platform reports them
+    /// (`RawInput::numpad_keys`); egui names a keypad digit and the main row's alike.
+    pub fn on_numpad(&mut self, keys: &[egui::Key]) {
+        self.numpad = keys.to_vec();
     }
 
     /// Files named `names` are dragged over the window from the OS, in this frame and every following one until they
@@ -328,7 +337,8 @@ impl Frames {
             read: std::mem::take(&mut self.files.read),
             given: std::mem::take(&mut self.files.given),
         };
-        let mut result = fixture::run_frame(&self.ctx, self.time, self.screen, self.pixels_per_point, viewport, events, files, ui);
+        let numpad = std::mem::take(&mut self.numpad);
+        let mut result = fixture::run_frame(&self.ctx, self.time, self.screen, self.pixels_per_point, viewport, events, numpad, files, ui);
         match &mut self.paint {
             Some(Recorded(paint)) => {
                 paint.textures_delta.append(std::mem::take(&mut result.textures));
