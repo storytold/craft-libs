@@ -12,7 +12,7 @@ use craft_pages::ui::{
 };
 use craft_theme::ComponentSet;
 use craft_ui::canvas::{
-    CanvasTool, CropOverlay, HandTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, WheelScheme,
+    CanvasTool, CropOverlay, HandTool, Momentary, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, WheelScheme,
 };
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::primitives::textures::{Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource};
@@ -22,6 +22,8 @@ use craft_ui::primitives::{Draw, EditorPurpose};
 use craft_ui::runtime::commands::{CommandState, EditCommands, resolve};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::EditSet;
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -2779,4 +2781,71 @@ fn full_screen_shows_no_scroll_bars() {
     };
     assert!(bars(false), "the view shows its scroll bars by default");
     assert!(!bars(true), "full screen shows none");
+}
+
+/// With the app's momentary tools reporting taps of the Hand's key (`Momentary::taps`), a tap of Space moves a
+/// continuous view about a screen on, as Page Down does, and Shift+Space as far back. Space held over a drag pans with
+/// the Hand and its release moves no screen; nor does the release of a hold that began with the key's repeats, whose
+/// press went to something else.
+#[trial]
+fn a_tap_of_space_moves_a_screen_and_shift_space_a_screen_back() {
+    let state = Rc::new(RefCell::new(state_with(|s| s.continuous = true)));
+    let momentary = Rc::new(RefCell::new(Momentary::new(NavigationOptions::default()).taps(true)));
+    let screen = Rc::new(Cell::new(0.0_f32));
+    let (kept, held, seen) = (Rc::clone(&state), Rc::clone(&momentary), Rc::clone(&screen));
+    let source = DemoPages::new(8);
+    let mut hand = HandTool::new(NavigationOptions::default());
+    // The app's tool host runs in the page body, and the view it moves (the Hand's pan) goes back to the page view.
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = kept.borrow().clone();
+        let shown = PageView::new("Pages", &source, &mut now, PAPER).options(LayoutOptions::ACROBAT).show_with(
+            ui,
+            &mut (),
+            |ui, body, _| {
+                body.pass.map(|pass| ToolHost::new().momentary(&mut held.borrow_mut()).run(ui, pass, &mut hand)).and_then(|reply| reply.view)
+            },
+            |_, _, _| (),
+        );
+        seen.set(shown.canvas.response.rect.height());
+        *kept.borrow_mut() = now;
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    focus_canvas(&mut fixture);
+    let offset = |state: &Rc<RefCell<PageViewState>>| state.borrow().offset.1;
+    let screen = f64::from(screen.get());
+    let tap = |fixture: &mut Fixture, mods: Modifiers| {
+        fixture.frame(vec![key_press(Key::Space, mods)]);
+        fixture.frame(vec![key_release(Key::Space, mods)]);
+        fixture.idle(2);
+    };
+
+    let start = offset(&state);
+    tap(&mut fixture, Modifiers::NONE);
+    let on = offset(&state);
+    assert!(on - start > screen * 0.5 && on - start <= screen, "a tap moves about a screen on: {start} -> {on}, screen {screen}");
+    tap(&mut fixture, Modifiers::SHIFT);
+    let back = offset(&state);
+    assert!((back - start).abs() < 1.0, "Shift+Space moves it back: {back}, from {start}");
+
+    // A hold that begins with repeats (its press went to something else): its release moves nothing.
+    fixture.frame(vec![key_repeat(Key::Space, Modifiers::NONE)]);
+    fixture.frame(vec![key_repeat(Key::Space, Modifiers::NONE)]);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert_eq!(offset(&state), back, "a hold that began with repeats is no tap");
+
+    // Space held over a drag: the Hand pans, and the release moves no screen.
+    let at = pos2(450.0, 300.0);
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]);
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(at - vec2(0.0, 10.0 * step as f32))]);
+    }
+    fixture.frame(vec![pointer::release(at - vec2(0.0, 40.0))]);
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]);
+    // The Hand's glide after the drag comes to rest first.
+    fixture.settle();
+    let panned = offset(&state);
+    assert!(panned > back && panned - back < screen * 0.5, "the drag pans and its release moves no screen: {back} -> {panned}");
 }

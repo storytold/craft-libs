@@ -86,7 +86,7 @@
 //! ```
 
 use super::frame_step;
-use super::momentary::{Momentary, MomentaryCommands, MomentaryTool};
+use super::momentary::{HandTap, Momentary, MomentaryCommands, MomentaryTool};
 use super::navigate::Autoscroll;
 use super::readout::shown as readouts_shown;
 use super::tool::{CanvasTool, DragRequest, March, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPointer, ToolRequests};
@@ -298,6 +298,9 @@ pub struct ToolHostResponse {
     /// The text of the tip the tool asked for at the pointer ([`ToolContext::tip`]) while it stands: the host shows it
     /// after the tooltip delay; this is the data for automation.
     pub tip: Option<Label>,
+    /// A tap of the Hand's key that ended this pass ([`Momentary::taps`]). The host also hands it to the canvas
+    /// ([`CanvasSpace::take_hand_tap`]), so a document view that pages itself moves a screen for it in the same pass.
+    pub hand_tap: Option<HandTap>,
 }
 
 /// Where and how the app opens its canvas menu, from [`ToolHostResponse::context`].
@@ -575,7 +578,7 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 for (command, event) in fired {
-                    momentary.fired(command, event.phase);
+                    momentary.fired_with(command, event.phase, event.mods);
                 }
                 let injected = held_momentary(&ctx, pass.id, env.view().command_chain(), &holds, input.mods);
                 momentary.tool_holding(injected, navigates, input.mods, state.gesture.is_some())
@@ -653,6 +656,7 @@ impl<'m> ToolHost<'m> {
         }
         let Run { mut response, mut requests, momentary: momentary_tool, hovered, answered, .. } = run;
         keep_gesture_box(&mut state, &mut requests, answered);
+        response.hand_tap = momentary.as_deref_mut().and_then(|momentary| hand_tap::settle(&ctx, pass, momentary, response.gesture.is_some()));
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
             let step = frame_step(input.time - state.time.unwrap_or(input.time));
@@ -1540,5 +1544,40 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 self.response.took_key = Some(tap);
             }
         }
+    }
+}
+
+/// The tap of the Hand's key a canvas's host reported this pass ([`ToolHostResponse::hand_tap`]), kept under the canvas's
+/// id until its body takes it ([`CanvasSpace::take_hand_tap`]).
+pub(crate) mod hand_tap {
+    use super::{HandTap, Momentary, ToolPass, with_session};
+
+    /// The tap of the Hand's key that ended in this pass of `pass`'s canvas, kept for the canvas's body. A press on
+    /// the canvas or a gesture (`gesture`) while the key is down makes the hold a pan, and a release that a lost window
+    /// focus sends is not the user's: neither is a tap.
+    pub(super) fn settle(ctx: &egui::Context, pass: &ToolPass, momentary: &mut Momentary, gesture: bool) -> Option<HandTap> {
+        if pass.press.phase.is_press() || gesture || !ctx.input(|i| i.focused) {
+            momentary.cancel_tap();
+        }
+        let tap = momentary.take_tap()?;
+        put(ctx, pass.id, tap);
+        Some(tap)
+    }
+
+    #[derive(Clone, Default)]
+    struct Slot(Option<HandTap>);
+
+    fn key(canvas: egui::Id) -> egui::Id {
+        canvas.with("hand tap")
+    }
+
+    /// Keeps `tap` for the canvas `canvas`.
+    pub(crate) fn put(ctx: &egui::Context, canvas: egui::Id, tap: HandTap) {
+        with_session(ctx, key(canvas), |slot: &mut Slot| slot.0 = Some(tap));
+    }
+
+    /// Takes the tap kept for the canvas `canvas`.
+    pub(crate) fn take(ctx: &egui::Context, canvas: egui::Id) -> Option<HandTap> {
+        with_session(ctx, key(canvas), |slot: &mut Slot| slot.0.take())
     }
 }

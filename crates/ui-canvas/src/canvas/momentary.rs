@@ -9,6 +9,9 @@
 //! the tool for the pass; [`ToolHost::momentary`](super::ToolHost::momentary) runs that tool instead of the selected
 //! one. An app plumbs nothing. A drag that began with a tool finishes with it. Space during a marquee or shape drag is the
 //! tool's own key ([`ToolContext::held`](super::ToolContext::held)), and the host withholds it from the shortcuts then.
+//!
+//! With [`Momentary::taps`] on, the Hand's key pressed and let go with nothing between is a [`HandTap`]: a document
+//! view moves a screen for it, a screen back with Shift ([`ToolHostResponse::hand_tap`](super::ToolHostResponse::hand_tap)).
 
 use super::CanvasTool;
 use super::navigate::NavigationOptions;
@@ -24,8 +27,9 @@ use craft_keymap::Mods;
 #[non_exhaustive]
 pub enum MomentaryCommands {
     /// The Hand tool while the key is held. While it is held, the keys of the `canvasHand` scope come before every
-    /// other scope's: an app binds there what a key does with the Hand held (Photoshop's Space+F).
-    #[command(label = "Hand (Hold)", kind = "momentary", modal = "in_dialogs", default = "Space", holds = "canvasHand")]
+    /// other scope's: an app binds there what a key does with the Hand held (Photoshop's Space+F). Shift+Space holds it
+    /// too, so Shift pressed first is the Hand with Shift, as Shift added to a held Space is.
+    #[command(label = "Hand (Hold)", kind = "momentary", modal = "in_dialogs", default = "Space", default = "Shift+Space", holds = "canvasHand")]
     Hand,
     /// The Zoom tool, zooming in, while the keys are held.
     #[command(label = "Zoom In (Hold)", kind = "momentary", modal = "in_dialogs", default = "Cmd+Space")]
@@ -81,6 +85,32 @@ impl From<MomentaryCommands> for MomentaryTool {
     }
 }
 
+/// A tap of the Hand's key ([`Momentary::taps`]): pressed and let go with no pointer press, drag or Cmd, Ctrl or Alt
+/// between. A document view moves a screen for it, as for Page Down, and a screen back for [`HandTap::Back`], as for
+/// Page Up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HandTap {
+    /// The key alone: a screen on.
+    Forward,
+    /// The key with Shift: a screen back.
+    Back,
+}
+
+/// Where a tap of the Hand's key stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tap {
+    /// No tap is in progress.
+    #[default]
+    Idle,
+    /// The key went down this pass; the pass's modifiers decide whether it can be a tap.
+    Pressed,
+    /// The key is down and still a tap.
+    Armed(HandTap),
+    /// The key went down and came up within one pass; the pass's modifiers decide whether it was a tap.
+    Released,
+}
+
 /// The momentary tools and the one in effect, kept by the app across passes. The app hands it to
 /// [`ToolHost::momentary`](super::ToolHost::momentary), which feeds it the fired [`MomentaryCommands`]s and runs its
 /// Hand or Zoom tool in place of the selected tool while a key is held.
@@ -97,6 +127,14 @@ pub struct Momentary {
     shift: MomentaryShift,
     /// The selected tool is the Hand: Cmd and Alt at a press then give Zoom In and Zoom Out.
     hand_selected: bool,
+    /// Whether a tap of the Hand's key is reported ([`Momentary::taps`]).
+    taps: bool,
+    /// The tap in progress.
+    tap: Tap,
+    /// The tap that ended, until [`Momentary::take_tap`] takes it.
+    tapped: Option<HandTap>,
+    /// The modifiers of the chord whose press started the tap in progress (Shift+Space is a tap back).
+    press_mods: Mods,
 }
 
 impl Momentary {
@@ -110,6 +148,10 @@ impl Momentary {
             rotate: RotateViewTool::default(),
             shift: MomentaryShift::Hand,
             hand_selected: false,
+            taps: false,
+            tap: Tap::Idle,
+            tapped: None,
+            press_mods: Mods::NONE,
         }
     }
 
@@ -119,6 +161,29 @@ impl Momentary {
     pub fn shift(mut self, shift: MomentaryShift) -> Self {
         self.shift = shift;
         self
+    }
+
+    /// Whether a tap of the Hand's key is a [`HandTap`], which a document view moves a screen for. Off by default: an
+    /// editor that only pans with the held key leaves it off. Only a press of the key starts a tap: a hold that begins
+    /// with the key's repeats (its press went to something else) is none, nor is one that a pointer press, a drag, the
+    /// host's navigation or Cmd, Ctrl or Alt joins, nor Shift when it turns the Hand into Rotate View.
+    #[must_use]
+    pub fn taps(mut self, taps: bool) -> Self {
+        self.taps = taps;
+        self
+    }
+
+    /// Takes the tap of the Hand's key that ended, if any ([`taps`](Self::taps)). [`ToolHost::run`](super::ToolHost::run)
+    /// takes it for its canvas and reports it.
+    pub fn take_tap(&mut self) -> Option<HandTap> {
+        self.tapped.take()
+    }
+
+    /// Ends the tap in progress: something joined the held key (a press on the canvas), or its release is not the
+    /// user's (the window lost focus).
+    pub(crate) fn cancel_tap(&mut self) {
+        self.tap = Tap::Idle;
+        self.tapped = None;
     }
 
     /// Tells the set whether the selected tool is the Hand: with the Hand selected and no Space held, Cmd and Alt at a
@@ -145,9 +210,32 @@ impl Momentary {
 
     /// Takes a fired momentary command: a press puts its tool in effect, a release ends it.
     pub fn fired(&mut self, command: MomentaryCommands, phase: FirePhase) {
+        self.fired_with(command, phase, Mods::NONE);
+    }
+
+    /// [`fired`](Self::fired) with `mods`, the modifiers of the chord that fired it: those of the press count toward
+    /// a tap with the pass's (Shift+Space is a tap back even when the pass's pointer saw no Shift).
+    pub(crate) fn fired_with(&mut self, command: MomentaryCommands, phase: FirePhase, mods: Mods) {
+        let hand = command == MomentaryCommands::Hand;
         match phase {
-            FirePhase::Press | FirePhase::Repeat => self.held = Some(command),
-            FirePhase::Release => self.held = None,
+            FirePhase::Press => {
+                self.held = Some(command);
+                self.tap = if self.taps && hand { Tap::Pressed } else { Tap::Idle };
+                self.press_mods = mods;
+            }
+            // A repeat keeps the hold, and a tap in progress; a hold that begins with repeats starts none.
+            FirePhase::Repeat => self.held = Some(command),
+            FirePhase::Release => {
+                self.held = None;
+                self.tap = match self.tap {
+                    Tap::Armed(tap) if hand => {
+                        self.tapped = Some(tap);
+                        Tap::Idle
+                    }
+                    Tap::Pressed if hand => Tap::Released,
+                    _ => Tap::Idle,
+                };
+            }
         }
     }
 
@@ -169,12 +257,38 @@ impl Momentary {
         mods: Mods,
         in_gesture: bool,
     ) -> Option<MomentaryTool> {
+        self.settle_tap(navigates, mods, in_gesture);
         if in_gesture {
             return self.latched;
         }
         let tool = if navigates { Some(MomentaryTool::Hand) } else { self.pick(injected.or(self.held), mods) };
         self.latched = tool;
         tool
+    }
+
+    /// Moves the tap on with the pass's `mods`: the press of the pass becomes a tap (back with Shift) unless Cmd, Ctrl
+    /// or Alt is held, Shift turns the Hand into Rotate View, the host navigates or a drag runs; a tap in progress ends
+    /// for the same reasons.
+    fn settle_tap(&mut self, navigates: bool, mods: Mods, in_gesture: bool) {
+        // The press's own chord counts while the press is being settled.
+        let mods = if matches!(self.tap, Tap::Pressed | Tap::Released) {
+            let press = self.press_mods;
+            Mods { cmd: mods.cmd || press.cmd, ctrl: mods.ctrl || press.ctrl, alt: mods.alt || press.alt, shift: mods.shift || press.shift }
+        } else {
+            mods
+        };
+        let rotates = mods.shift && self.shift == MomentaryShift::RotateView;
+        let still = !(mods.cmd || mods.ctrl || mods.alt || rotates || navigates || in_gesture);
+        let tap = if mods.shift { HandTap::Back } else { HandTap::Forward };
+        self.tap = match self.tap {
+            Tap::Pressed if still => Tap::Armed(tap),
+            Tap::Armed(armed) if still => Tap::Armed(armed),
+            Tap::Released if still => {
+                self.tapped = Some(tap);
+                Tap::Idle
+            }
+            _ => Tap::Idle,
+        };
     }
 
     fn pick(&self, held: Option<MomentaryCommands>, mods: Mods) -> Option<MomentaryTool> {

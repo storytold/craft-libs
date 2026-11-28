@@ -278,6 +278,16 @@ impl CanvasSpace {
         self.keys
     }
 
+    /// Takes the tap of the Hand's key that the canvas's tool host reported this pass ([`ToolHostResponse::hand_tap`],
+    /// with [`Momentary::taps`] on): a body that pages its document itself moves a screen for it, as for Page Down, and
+    /// a screen back for [`HandTap::Back`]. `None` when there was none, or outside a canvas.
+    ///
+    /// [`ToolHostResponse::hand_tap`]: super::ToolHostResponse::hand_tap
+    /// [`Momentary::taps`]: super::Momentary::taps
+    pub fn take_hand_tap(&self, ctx: &egui::Context) -> Option<super::HandTap> {
+        super::tool_host::hand_tap::take(ctx, self.canvas?)
+    }
+
     /// Takes this pass's arrow that nothing in the canvas's body took: the one routed to the focused canvas, or, with
     /// nothing in the window focused, the window's. A body that pages its document itself
     /// ([`Canvas::keys_to_body`](super::Canvas)) runs its tool host and controls first, which take the arrows a tool

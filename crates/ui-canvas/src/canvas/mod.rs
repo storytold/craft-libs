@@ -70,7 +70,7 @@ pub(crate) mod rotate;
 mod tools;
 mod zoom_motion;
 
-pub use momentary::{Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
+pub use momentary::{HandTap, Momentary, MomentaryCommands, MomentaryShift, MomentaryTool};
 pub use navigate::{
     Autoscroll, FlickPan, MiddleAutoscrollFeel, MiddleButton, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey, WheelAction, WheelInput,
     WheelNavigation, WheelScheme, pan,
