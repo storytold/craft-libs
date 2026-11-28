@@ -727,12 +727,12 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
                     let node = fixture.node_of(owner);
                     let is_cancel = node.is_some_and(|target| target.node == cancel.node);
                     let response = is_cancel.then(|| ctx.read_response(owner)).flatten().map(|response| {
-                        json!({
+                        serde_json::json!({
                             "read_response_enabled": response.enabled(),
                             "read_response_clicked_last_pass": craft_ui::contract::clicked(&response)
                         })
                     });
-                    json!({
+                    serde_json::json!({
                         "owner": format!("{owner:?}"), "part": format!("{part:?}"),
                         "node": node.map(|target| format!("{:?}", target.node)), "is_cancel": is_cancel,
                         "role": node.and_then(|target| fixture.tree().role_of(target.node)).map(|role| format!("{role:?}")),
@@ -741,11 +741,11 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
                 })
                 .collect();
             let pointer = ctx.input(|input| {
-                json!({"position": input.pointer.latest_pos().map(|pos| [pos.x, pos.y]), "primary_down": input.pointer.button_down(egui::PointerButton::Primary)})
+                serde_json::json!({"position": input.pointer.latest_pos().map(|pos| [pos.x, pos.y]), "primary_down": input.pointer.button_down(egui::PointerButton::Primary)})
             });
             eprintln!(
                 "hdr-cancel-hit: {}",
-                json!({
+                serde_json::json!({
                     "layout": format!("{layout:?}"), "stage": stage, "passes": fixture.passes(),
                     "target": format!("{:?}", cancel.node), "target_present": fixture.target(cancel.node).is_some(),
                     "disabled": fixture.tree().is_disabled_key(cancel.node),
