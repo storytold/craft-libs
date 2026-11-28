@@ -175,8 +175,13 @@ impl Chart {
     /// varied accent or the series colour. For a bar or slice that's its fill (Word outlines
     /// the key in a point's line colour but fills it as the bar); for a line, scatter or radar
     /// point, its marker or else its line colour (Word draws the key's marker and line in them,
-    /// and ignores a fill).
+    /// and ignores a fill). A line or scatter series drawn as markers alone keys in its markers'
+    /// colour, as they're drawn, since its line doesn't show.
     fn key_colour(&self, j: usize, i: usize) -> Rgb {
+        let marks_only = matches!(self.kind, Kind::Line | Kind::Scatter) && self.draws_markers(j) && self.series.get(j).is_some_and(|s| !s.line);
+        if marks_only {
+            return self.marker_colour(j, i);
+        }
         let own = self.point(j, i).and_then(|p| match self.kind {
             Kind::Line | Kind::Scatter | Kind::Radar => {
                 if self.draws_markers(j) {

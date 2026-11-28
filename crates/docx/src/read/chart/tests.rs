@@ -619,7 +619,7 @@ fn several_series_area_and_filled_radar_do_not_vary() {
     let radar = format!(r#"<c:radarChart><c:radarStyle val="filled"/>{vary}{one}</c:radarChart><c:valAx/>"#);
     let items = with_legend(&radar, "r", 300.0, 220.0);
     assert_eq!(filled(&items).iter().map(|b| b.0).collect::<Vec<_>>(), [accent(0)]);
-    assert!(line_colours(&items).iter().all(|c| *c == accent(0)), "{:?}", line_colours(&items));
+    assert_eq!(line_colours(&items), [accent(0)], "one outline, in the series colour");
     assert_eq!(swatch_colours(&items), [accent(0)]);
 
     // A pie draws only its first series, and still varies with two.
@@ -1940,8 +1940,11 @@ fn bubble_data_labels_take_their_c_dlblpos() {
     };
     let (dx, dy, r) = at(r#"<c:dLblPos val="ctr"/>"#);
     assert!(dx.abs() < r / 2.0 && dy.abs() < r / 2.0, "centred: ({dx}, {dy}), r {r}");
-    let (_, dy, r) = at("");
-    assert!(dy < -r, "above by default: {dy}, r {r}");
+    // Word puts them right of the bubble when the file names no position.
+    let (dx, dy, r) = at("");
+    assert!(dx > r && dy.abs() < r / 2.0, "right by default: ({dx}, {dy}), r {r}");
+    let (_, dy, r) = at(r#"<c:dLblPos val="t"/>"#);
+    assert!(dy < -r, "above: {dy}, r {r}");
     let (dx, _, r) = at(r#"<c:dLblPos val="r"/>"#);
     assert!(dx > r, "right: {dx}, r {r}");
 }
@@ -1973,4 +1976,54 @@ fn a_line_point_key_takes_its_marker_colour_only_when_markers_are_drawn() {
     assert_eq!(swatch_colours(&with_legend(&line_chart(vary, &plain), "r", 300.0, 200.0))[1], BLUE, "no markers: the line's colour");
     let marked = plain.replacen("</c:tx>", r#"</c:tx><c:marker><c:symbol val="circle"/></c:marker>"#, 1);
     assert_eq!(swatch_colours(&with_legend(&line_chart(vary, &marked), "r", 300.0, 200.0))[1], RED, "markers: the marker's colour");
+}
+
+#[test]
+fn empty_bubbles_dont_use_up_the_overdraw_budget() {
+    // 10,000 full-size bubbles with neither a fill nor a line, then one filled bubble: the empty
+    // ones paint nothing, so the filled one is still drawn.
+    let n = 10_000;
+    let xs: Vec<String> = (0..n).map(|i| (i % 100).to_string()).collect();
+    let ys: Vec<String> = (0..n).map(|i| (i / 100).to_string()).collect();
+    let (xs, ys): (Vec<&str>, Vec<&str>) = (xs.iter().map(String::as_str).collect(), ys.iter().map(String::as_str).collect());
+    let empty =
+        bser(0, "000000", &xs, &ys, Some(&vec!["1"; n])).replacen(r#"<a:solidFill><a:srgbClr val="000000"/></a:solidFill>"#, "<a:noFill/>", 1);
+    let filled = bser(1, "FF0000", &["50"], &["50"], Some(&["1"]));
+    let items = auto_bubble_chart(&[empty, filled], r#"<c:bubbleScale val="300"/>"#, 432.0, 252.0);
+    assert_eq!(painted(&items, RED).len(), 1);
+}
+
+#[test]
+fn a_cut_bubbles_label_stays_inside_the_plot() {
+    // A large bubble at the top-right corner of axes fixed at 0..4, cut by the plot's top and
+    // right edges, labelled above and to the right.
+    let s = bser(0, "FF0000", &["3.9"], &["3.9"], Some(&["1"]));
+    for (pos, what) in [(r#"<c:dLblPos val="t"/>"#, "above"), (r#"<c:dLblPos val="r"/>"#, "right")] {
+        let lbls = format!(r#"<c:dLbls>{pos}<c:showVal val="1"/></c:dLbls><c:xVal>"#);
+        let items = bubble_chart(&[s.replacen("<c:xVal>", &lbls, 1)], "", 432.0, 252.0);
+        let p = plot_box(&items);
+        let rect = items
+            .iter()
+            .find_map(|it| match it {
+                GraphicItem::Text { rect, text, .. } if text == "3.9" => Some(*rect),
+                _ => None,
+            })
+            .expect("a label");
+        let inside = rect[0] >= p[0] - 0.01 && rect[1] >= p[1] - 0.01 && rect[0] + rect[2] <= p[2] + 0.01 && rect[1] + rect[3] <= p[3] + 0.01;
+        assert!(inside, "{what}: label {rect:?} in plot {p:?}");
+    }
+}
+
+#[test]
+fn a_scatter_drawn_as_markers_alone_keys_in_its_marker_colour() {
+    // No line, green markers, and point 1 with a blue line of its own (which doesn't show): the
+    // legend lists the points (#5978), each key in the green its marker is drawn in.
+    let green = r#"<c:marker><c:symbol val="circle"/><c:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></c:spPr></c:marker>"#;
+    let dpt = r#"<c:dPt><c:idx val="1"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln></c:spPr></c:dPt>"#;
+    let plot = scatter("", true).replacen("</a:ln></c:spPr>", &format!("</a:ln></c:spPr>{green}"), 1);
+    let plot = plot.replacen("<c:xVal>", &format!("{dpt}<c:xVal>"), 1);
+    let items = with_legend(&plot, "r", 300.0, 200.0);
+    let marks = marker_colours(&items);
+    assert_eq!(marks, [Rgb(0, 0xFF, 0); 3], "the markers");
+    assert_eq!(swatch_colours(&items), marks, "the keys");
 }

@@ -138,9 +138,9 @@ impl Axes {
     fn fitting(c: &Chart, bubbles: &[Bubble], w: f32, h: f32) -> Axes {
         let (dlo, dhi) = extent(c);
         let (vmin, vmax) = if c.grouping == Grouping::Percent { (Some(0.0), Some(1.0)) } else { (c.val.min, c.val.max) };
-        // Lines, scatters and bubbles don't need zero for a narrow range (1000..1050 stays on its
-        // own scale). Word's bubble charts take zero on both axes, and for a single value too
-        // (x = 3 gets 0..3.5).
+        // Lines, scatters and bubbles don't need zero for a narrow range: 1000..1050 stays on its
+        // own scale, on both axes of a bubble chart too (Word). Otherwise Word's bubble charts
+        // take zero on both axes, and for a single value too (x = 3 gets 0..3.5).
         let bubble = c.kind == Kind::Bubble;
         let zero_for = |lo: f64, hi: f64| (bubble && lo == hi) || !narrow(lo, hi);
         let zero = !(c.kind == Kind::Line || c.kind.xy()) || zero_for(dlo, dhi);
@@ -592,7 +592,7 @@ fn lines(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut Vec<Data
                     y: *y,
                     text,
                     inside: false,
-                    pos: s.label_pos.unwrap_or(LabelPos::Right),
+                    pos: s.label_pos.unwrap_or(LabelPos::Above),
                     off: marker_half(s, c.draws_markers(j)) + 2.0,
                 });
             }
@@ -792,7 +792,7 @@ fn draw_scatter(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, labels: &mut V
                     y: *y,
                     text,
                     inside: false,
-                    pos: s.label_pos.unwrap_or(LabelPos::Right),
+                    pos: s.label_pos.unwrap_or(LabelPos::Above),
                     off: marker_half(s, c.draws_markers(j)) + 2.0,
                 });
             }
@@ -888,10 +888,6 @@ fn draw_bubbles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, bubbles: &[Bub
         if b.x < xs.lo || b.x > xs.hi || b.y < g.vs.lo || b.y > g.vs.hi {
             continue;
         }
-        covered += std::f64::consts::FRAC_PI_4 * f64::from(b.d) * f64::from(b.d);
-        if covered > budget {
-            break;
-        }
         let Some(s) = c.series.get(b.j) else { continue };
         let (cx, cy, d) = (g.scat_x(b.x), g.val(b.y), b.d);
         let line = s.outlines.get(b.i).copied().flatten();
@@ -903,11 +899,21 @@ fn draw_bubbles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, bubbles: &[Bub
         };
         let (fill, stroke) =
             if b.v < 0.0 { (Some(Rgb::WHITE), Some(line.unwrap_or(Rgb::BLACK))) } else { (filled.then(|| c.point_colour(b.j, b.i)), line) };
+        // Only a bubble that paints something counts against the budget; an empty one may
+        // still have a label.
+        let paints = fill.is_some() || stroke.is_some();
+        if paints {
+            covered += std::f64::consts::FRAC_PI_4 * f64::from(b.d) * f64::from(b.d);
+            if covered > budget {
+                break;
+            }
+        }
         let r = d / 2.0;
-        if cx - r >= plot.x && cy - r >= plot.y && cx + r <= plot.right() && cy + r <= plot.bottom() {
+        let whole = cx - r >= plot.x && cy - r >= plot.y && cx + r <= plot.right() && cy + r <= plot.bottom();
+        if paints && whole {
             let stroke_width = if stroke.is_some() { BUBBLE_OUTLINE } else { 0.0 };
             out.push(GraphicItem::Shape { rect: [cx - r, cy - r, d, d], kind: ShapeKind::Ellipse, fill, stroke, stroke_width, alpha: 1.0 });
-        } else {
+        } else if paints {
             let ring = circle(cx, cy, r);
             corners += ring.len();
             if corners > MAX_CUT_CORNERS {
@@ -925,16 +931,31 @@ fn draw_bubbles(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame, bubbles: &[Bub
             }
         }
         if let Some(text) = label_of(s, b.i) {
-            // At the bubble's edge on the side `c:dLblPos` names (above when it names none), or
-            // its centre; kept inside the plot for a bubble the plot cuts.
-            let pos = s.label_pos.unwrap_or(LabelPos::Above);
-            let (x, y) = match pos {
-                LabelPos::Above => (cx, (cy - r).max(plot.y)),
-                LabelPos::Below => (cx, (cy + r).min(plot.bottom())),
-                LabelPos::Left => ((cx - r).max(plot.x), cy),
-                LabelPos::Right => ((cx + r).min(plot.right()), cy),
+            // At the bubble's edge on the side `c:dLblPos` names (right when it names none, as Word
+            // places them), or
+            // its centre. For a bubble the plot cuts, the whole label is kept inside the plot.
+            let pos = s.label_pos.unwrap_or(LabelPos::Right);
+            let (mut x, mut y) = match pos {
+                LabelPos::Above => (cx, cy - r),
+                LabelPos::Below => (cx, cy + r),
+                LabelPos::Left => (cx - r, cy),
+                LabelPos::Right => (cx + r, cy),
                 LabelPos::Center => (cx, cy),
             };
+            if !whole {
+                // How far the label reaches left, right, up and down from (x, y), as
+                // `draw_data_labels` places it.
+                let (w, lh) = (text_w(&text, c.text_size) + 4.0, c.text_size * LINE);
+                let (l, rt, up, dn) = match pos {
+                    LabelPos::Above => (w / 2.0, w / 2.0, lh, 0.0),
+                    LabelPos::Below => (w / 2.0, w / 2.0, 0.0, lh),
+                    LabelPos::Left => (w, 0.0, lh / 2.0, lh / 2.0),
+                    LabelPos::Right => (0.0, w, lh / 2.0, lh / 2.0),
+                    LabelPos::Center => (w / 2.0, w / 2.0, lh / 2.0, lh / 2.0),
+                };
+                x = x.min(plot.right() - rt).max(plot.x + l);
+                y = y.min(plot.bottom() - dn).max(plot.y + up);
+            }
             labels.push(DataLabel { x, y, text, inside: false, pos, off: 0.0 });
         }
     }
