@@ -19,6 +19,8 @@ craft_ui::words! {
         points: unit "units.points" = "{n} pt";
         times: unit "units.times" = "{n}×";
         inches: unit "units.inches" = "{n} in";
+        /// Inches under `InchSpelling::Mark`.
+        inches_mark: unit "units.inchesMark" = "{n}″";
         centimetres: unit "units.centimetres" = "{n} cm";
         millimetres: unit "units.millimetres" = "{n} mm";
         picas: unit "units.picas" = "{n} pica";
@@ -96,6 +98,25 @@ impl EnvValue for PointSize {
 impl EnvValue for craft_behavior::ZoomScheme {
     fn root() -> Self {
         craft_behavior::ZoomScheme::PHOTOSHOP
+    }
+}
+
+/// How a number of inches spells its unit. An app sets it once on its root env with `RootEnv::values`; `Units` writes
+/// inches with it, and under `Mark` reads typed inches in either spelling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum InchSpelling {
+    /// The abbreviation: `2.5 in`.
+    #[default]
+    Abbreviation,
+    /// The inch mark against the number: `2.5″` (a slide editor's lengths).
+    Mark,
+}
+
+impl EnvValue for InchSpelling {
+    fn root() -> Self {
+        InchSpelling::default()
     }
 }
 
@@ -370,14 +391,16 @@ pub struct Units {
     readers: Arc<[OnceLock<Reader>; UnitKind::ALL.len() + 1]>,
     /// The scope's point size: what `reader` and `points_per_inch` use for Points and Picas.
     point_size: PointSize,
+    /// The scope's spelling of inches.
+    inches: InchSpelling,
 }
 
 /// What every number it reads and writes depends on: the format, the unit words and the scope's words (each by its
 /// generation) and the point size.
 impl crate::contract::MemoProps for Units {
     fn key(&self, key: &mut crate::contract::MemoKey) {
-        let Units { format, words, scope_words, readers: _, point_size } = self;
-        crate::contract::MemoProps::key(&(format, words, scope_words, point_size), key);
+        let Units { format, words, scope_words, readers: _, point_size, inches } = self;
+        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches), key);
     }
 }
 
@@ -396,7 +419,13 @@ const ZOOM_DECIMALS: usize = 2;
 impl Units {
     #[doc(hidden)]
     pub fn new(format: Arc<Format>, words: Arc<UnitWords>, scope_words: Arc<Words>, point_size: PointSize) -> Units {
-        Units { format, words, scope_words, readers: Arc::default(), point_size }
+        Units { format, words, scope_words, readers: Arc::default(), point_size, inches: InchSpelling::default() }
+    }
+
+    /// These units with inches spelt `inches`.
+    pub(crate) fn inches(mut self, inches: InchSpelling) -> Units {
+        self.inches = inches;
+        self
     }
 
     /// How many points make an inch in the scope: the app's point-size preference.
@@ -412,7 +441,10 @@ impl Units {
             UnitKind::Degrees => words.degrees.as_str(),
             UnitKind::Points => words.points.as_str(),
             UnitKind::Times => words.times.as_str(),
-            UnitKind::Inches => words.inches.as_str(),
+            UnitKind::Inches => match self.inches {
+                InchSpelling::Abbreviation => words.inches.as_str(),
+                InchSpelling::Mark => words.inches_mark.as_str(),
+            },
             UnitKind::Centimetres => words.centimetres.as_str(),
             UnitKind::Millimetres => words.millimetres.as_str(),
             UnitKind::Picas => words.picas.as_str(),
@@ -625,11 +657,15 @@ impl Units {
         if let Some(group) = group {
             reader = reader.group(group);
         }
-        let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size);
+        let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size).inches(self.inches);
+        // Under the inch mark a typed abbreviation still reads as inches.
+        let abbreviations = (self.inches == InchSpelling::Mark)
+            .then(|| [self.clone(), english.clone()].map(|units| units.inches(InchSpelling::Abbreviation).symbol(UnitKind::Inches)));
         let points = factor(UnitKind::Points);
         for (tag, other) in UnitKind::ALL.into_iter().enumerate() {
             let Some(factor) = factor(other) else { continue };
-            for spelling in [self.symbol(other), english.symbol(other)] {
+            let abbreviated = abbreviations.iter().filter(|_| other == UnitKind::Inches).flatten().cloned();
+            for spelling in [self.symbol(other), english.symbol(other)].into_iter().chain(abbreviated) {
                 if is_unit_spelling(&spelling) {
                     reader = reader.unit_tagged(&spelling, factor, tag as u32);
                 }

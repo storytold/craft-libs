@@ -3,7 +3,7 @@
 //! precision (`NumberPrecision::Measured`).
 
 use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::runtime::env::{LengthUnits, UnitKind};
+use craft_ui::runtime::env::{InchSpelling, LengthUnits, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, NumberLook, NumberPrecision};
 use egui::{Id, Key, Modifiers, Rect};
@@ -157,4 +157,33 @@ fn the_hundredths_precision_shows_two_decimals_and_whole_percents() {
     assert!(shown(0.75, UnitKind::Points, hundredths) > shown(0.75, UnitKind::Points, None), "a point size keeps its hundredths");
     assert!(shown(2.7778, UnitKind::Inches, hundredths) < shown(2.7778, UnitKind::Inches, None), "an inch length drops its thousandths");
     assert!(shown(60.4, UnitKind::Percent, hundredths) < shown(60.4, UnitKind::Percent, None), "a percentage reads whole");
+}
+
+/// Under the inch mark a length in inches is written with the mark, not the abbreviation, and a typed abbreviation
+/// still reads as inches.
+#[trial]
+fn inches_under_the_inch_mark_read_and_write_with_it() {
+    let value = Rc::new(Cell::new(Some(144.0)));
+    let v = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = v.get();
+        let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+        NumberField::length("Height", Bind::bound(&mut shown), lengths).show(ui);
+        v.set(shown);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.root_value(InchSpelling::Mark);
+    fixture.settle();
+    let text = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.keys().into_iter().find_map(|key| tree.value_of(key).filter(|text| text.starts_with('2') || text.starts_with('3')).map(str::to_owned))
+    };
+    let shown = text(&fixture).unwrap_or_default();
+    assert!(shown.contains('″') && !shown.contains("in"), "inches show the mark: {shown:?}");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("3 in");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(value.get(), Some(216.0), "a typed abbreviation reads as inches");
 }

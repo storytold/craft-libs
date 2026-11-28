@@ -700,7 +700,8 @@ pub(crate) fn run<C: Component>(
     outcome.caret_visible = caret_visible;
     outcome.composing = crate::runtime::ime::composing(&ctx, widget);
     outcome.completions = completions;
-    outcome.clicked = out.clicked;
+    // An AccessKit Click on the field (a screen reader's, an automation client's) is a click on its text.
+    outcome.clicked = out.clicked || cx.core.intents.take_access_click_on(part.key.into());
     // The focus service moved focus off the widget with Tab before this pass's widgets ran.
     let left_by_tab = if was_focused && !out.focused { crate::runtime::focus::tabbed_off(&ctx, widget) } else { None };
     // The edit menu holds the part's editing focus while it is open (`was_focused` stays true through it): key focus

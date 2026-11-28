@@ -22,10 +22,22 @@ pub struct Intents {
     nudge: Option<Nudge>,
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
+    /// The node an AccessKit Click named: the component's own (`None`) or a part's.
+    access_click: Option<Option<PartRef>>,
     whole_reset: bool,
 }
 
 impl Intents {
+    /// Takes an AccessKit Click on the component's own node or on `part`'s, once per pass: a text part reports it as
+    /// a click on the text, as it reports a pointer click.
+    pub(crate) fn take_access_click_on(&mut self, part: PartRef) -> bool {
+        let on = self.access_click.is_some_and(|clicked| clicked.is_none_or(|clicked| clicked == part));
+        if on {
+            self.access_click = None;
+        }
+        on
+    }
+
     /// Queues an intent for this pass, as the key stage does for its own.
     pub(crate) fn push(&mut self, intent: Intent) {
         self.items.push((intent, false));
@@ -308,6 +320,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         nudge: routed.nudge,
         chords: routed.chords,
         set_value: routed.set_value,
+        access_click: routed.access_click,
         whole_reset: routed.whole_reset,
     }
 }
@@ -509,6 +522,9 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         }
         if intents.set_value.is_none() {
             routed.set_value = None;
+        }
+        if intents.access_click.is_none() {
+            routed.access_click = None;
         }
     });
 }
