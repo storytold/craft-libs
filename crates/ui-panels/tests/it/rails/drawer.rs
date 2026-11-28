@@ -337,3 +337,19 @@ fn a_rule_parts_the_drawers_list_from_its_footer_at_the_drawers_foot() {
         "the room under Restore Defaults {restore:?} is no more than the room above the title {title:?} in {drawer:?}"
     );
 }
+
+/// A rail whose host draws no footer shows no rule under its last tool.
+#[trial]
+fn a_rail_without_a_footer_shows_no_rule_under_its_tools() {
+    use craft_ui::rails::{LastUsed, ToolRail};
+    let slots = Tracked::new(vec![slot(0, &[UNDO]), slot(1, &[REDO]), slot(2, &[CUT])]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last).show_rail(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(60.0, 400.0)).settle();
+    let cut = fixture.by_label("Cut").expect("the rail shows Cut").rect;
+    let shapes = fixture.frame_shapes();
+    let rules = level_rules(&shapes, cut.bottom(), f32::MAX, cut.width());
+    assert!(rules.is_empty(), "no rule lies under the last tool {cut:?} of a rail with no footer: {rules:?}");
+}
