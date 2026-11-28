@@ -52,6 +52,18 @@ fn icon_picker_in_a_popover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     StoryOutput::from(shown.output).readout(readout)
 }
 
+/// A popover's picker whose search keeps its query on Escape, so one Escape closes the popover whatever is typed.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_keeps_query(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = groups();
+    let opener = Button::new("Choose an icon").show(ui);
+    let (open, open_at) = data.value_at("open", false);
+    let shown = Popover::new("Icons", open_at.bind(open)).opened_by(&opener).show(ui, |ui, _| {
+        IconPicker::new("Tool", Bind::bound(&mut None), &groups).search(IconPickerSearch::KeepsQuery).show(ui);
+    });
+    shown.output.into()
+}
+
 /// A long library in a popover with its rows capped: the grid scrolls its own rows under the search field.
 #[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
 fn icon_picker_capped_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
