@@ -2304,3 +2304,74 @@ fn tight_thumbnail_rows_stand_lower_and_indent_less() {
     assert!(tight_height < roomy_height, "the tight row ({tight_height}) is lower than the roomy one ({roomy_height})");
     assert!(0.0 < tight_indent && tight_indent < roomy_indent, "a level indents less ({tight_indent}) than an icon slot ({roomy_indent})");
 }
+
+/// A section heading with children offers Expand while closed and Collapse while open, and neither while its list or
+/// its own row is disabled.
+#[trial]
+fn a_disabled_section_heading_offers_no_expand_or_collapse() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::Declared;
+    use std::borrow::Cow;
+    use std::cell::Cell;
+
+    const ROWS: [&str; 2] = ["Inks", "Cyan"];
+    struct Source {
+        heading_enabled: bool,
+        open: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            if self.open { ROWS.len() } else { 1 }
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn open(&self, at: usize) -> bool {
+            at == 0 && self.open
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stop(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stops_before(&self, at: usize) -> usize {
+            usize::from(at > 0)
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 0 || self.heading_enabled
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(ROWS[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+
+    let state = Rc::new(Cell::new((true, true, false)));
+    let shown = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, heading_enabled, open) = shown.get();
+        let source = Source { heading_enabled, open };
+        let _ = List::new("Plates").enabled(list_enabled).show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+    });
+    for (open, offered, other) in [(false, Declared::Expand, Declared::Collapse), (true, Declared::Collapse, Declared::Expand)] {
+        state.set((true, true, open));
+        fixture.settle();
+        let heading = fixture.by_label("Inks").expect("the heading");
+        assert_eq!(fixture.tree().expanded_of(heading.node), Some(open), "the heading reports its open state");
+        assert!(fixture.tree().declares_key(heading.node, offered), "an enabled heading offers {offered:?} (open: {open})");
+        assert!(!fixture.tree().declares_key(heading.node, other), "an enabled heading offers no {other:?} (open: {open})");
+        for (list_enabled, heading_enabled, denied) in [(false, true, "disabled list"), (true, false, "disabled section")] {
+            state.set((list_enabled, heading_enabled, open));
+            fixture.settle();
+            let heading = fixture.by_label("Inks").expect("a disabled heading stays in the accessibility tree");
+            assert_eq!(fixture.tree().expanded_of(heading.node), Some(open), "the heading of a {denied} still reports its open state");
+            for action in [Declared::Expand, Declared::Collapse] {
+                assert!(!fixture.tree().declares_key(heading.node, action), "the heading of a {denied} still offers {action:?} (open: {open})");
+            }
+        }
+    }
+}
