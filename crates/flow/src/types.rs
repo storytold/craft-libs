@@ -481,6 +481,9 @@ pub struct FlowOpts {
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
+    /// A heading numbered through its style stays a list paragraph, for a format without
+    /// heading numbering of its own (HTML: the browser numbers the list).
+    pub numbered_headings: bool,
 }
 
 /// Base text size (points) a phonetic guide falls back to when the source states none: the
