@@ -761,7 +761,7 @@ fn vert_align_from_iss() {
     };
     let doc = read(&rich_doc(&spec)).expect("opens");
     let p = para0(&doc);
-    let va = |i: usize| p.runs.get(i).and_then(|r| r.props.vert_align.clone());
+    let va = |i: usize| p.runs.get(i).and_then(|r| r.props.vert_align);
     assert_eq!(va(1).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Superscript)), Some(true), "run 1 superscript: {:?}", p.runs);
     assert_eq!(va(2).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Subscript)), Some(true), "run 2 subscript: {:?}", p.runs);
     assert_eq!(va(3).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Baseline)), Some(true), "run 3 baseline: {:?}", p.runs);
