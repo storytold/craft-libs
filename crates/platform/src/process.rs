@@ -8,20 +8,28 @@
 /// Dropping the future or reaching its timeout kills the owned child; async-process reaps it.
 /// This does not supervise descendants: a caller that starts them must own their lifetime too.
 pub async fn capture(program: &std::path::Path, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    let mut command = async_process::Command::new(program);
+    command.args(args);
+    capture_command(command, timeout).await
+}
+
+// The fixture can set its working directory through the OS, without putting a path in a shell
+// command. Public capture and the fixture share every limit and child-lifetime/deadline check.
+async fn capture_command(mut command: async_process::Command, timeout: std::time::Duration) -> Option<String> {
     use futures_lite::io::AsyncReadExt;
     use std::process::Stdio;
     let deadline = std::time::Instant::now().checked_add(timeout)?;
-    let mut child = async_process::Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .reap_on_drop(true)
-        .spawn()
-        .ok()?;
+    if std::time::Instant::now() >= deadline {
+        return None;
+    }
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).reap_on_drop(true).spawn().ok()?;
     let stdout = child.stdout.take()?;
-    futures_lite::future::race(
+    futures_lite::future::or(
+        // Expiration wins when the timer and completion are ready on the same poll.
+        async {
+            async_io::Timer::at(deadline).await;
+            None
+        },
         async {
             let mut bytes = Vec::new();
             stdout.take(8193).read_to_end(&mut bytes).await.ok()?;
@@ -31,11 +39,9 @@ pub async fn capture(program: &std::path::Path, args: &[&str], timeout: std::tim
             if !child.status().await.ok()?.success() {
                 return None;
             }
-            String::from_utf8(bytes).ok()
-        },
-        async {
-            async_io::Timer::at(deadline).await;
-            None
+            let output = String::from_utf8(bytes).ok()?;
+            // Reading, reaping or decoding may itself cross the deadline in this poll.
+            (std::time::Instant::now() < deadline).then_some(output)
         },
     )
     .await
@@ -63,19 +69,23 @@ mod tests {
     }
 
     fn bytes(bytes: &[u8]) -> std::io::Result<Option<String>> {
-        let dir = crate::temp::TempDir::new("craft-platform-capture")?;
-        let (path, mut file) = dir.create("stdout.bin")?;
+        let dir = crate::temp::TempDir::new("craft-platform-capture space & % ! ^")?;
+        let mut file = dir.create("stdout.bin")?.1;
         file.write_all(bytes)?;
         drop(file);
-        let path = path.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "capture fixture path is not UTF-8"))?;
         #[cfg(windows)]
         {
-            // TYPE writes the fixture bytes to its redirected stdout; /D disables AutoRun.
+            // Only a fixed leaf name enters CMD; the OS sets the directory, including metacharacters.
+            // TYPE writes the fixture bytes to redirected stdout; /D disables AutoRun.
             let program = std::env::var_os("COMSPEC").map(std::path::PathBuf::from).unwrap_or_else(|| "cmd.exe".into());
-            Ok(block_on(capture(&program, &["/D", "/Q", "/C", "type", path], TIMEOUT)))
+            let mut command = async_process::Command::new(program);
+            command.current_dir(dir.path()).args(["/D", "/Q", "/C", "type", "stdout.bin"]);
+            Ok(block_on(capture_command(command, TIMEOUT)))
         }
         #[cfg(unix)]
         {
+            let path = dir.path().join("stdout.bin");
+            let path = path.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "capture fixture path is not UTF-8"))?;
             Ok(block_on(capture(std::path::Path::new("/bin/cat"), &[path], TIMEOUT)))
         }
     }
@@ -126,5 +136,6 @@ mod tests {
         // The finite call proves this is a real successful program, not a spawn-error tautology.
         assert_eq!(block_on(script("echo captured", TIMEOUT)).map(|s| s.trim_end().to_string()), Some("captured".into()));
         assert_eq!(block_on(script("echo captured", Duration::MAX)), None);
+        assert_eq!(block_on(script("echo captured", Duration::ZERO)), None, "an already expired deadline refuses a valid command");
     }
 }
