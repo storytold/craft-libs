@@ -177,9 +177,12 @@ where
         if let Some(color) = item.label_color {
             line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
         }
-        if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
-            line = line.automation_key(super::key(Some(prefix), &item_key(key)).unwrap());
+        let row_key = prefix.zip(item_key).and_then(|(prefix, item_key)| super::key(Some(prefix), &item_key(key)));
+        if let Some(row_key) = &row_key {
+            line = line.automation_key(row_key.clone());
         }
+        // The row's marks are keyed under the row's key, as the tile's are under the tile's.
+        let part_key = |part: &str| row_key.as_ref().map(|row| format!("{row}.{part}"));
         match thumbnails {
             Some((thumbs, source)) if !row.group && thumb != ThumbSize::None => {
                 let key = key.clone();
@@ -197,11 +200,20 @@ where
         if let Some((glyph, text)) = status_mark(&item.status, &tile_words) {
             let text = item.status_tip.clone().unwrap_or(text);
             line = line.tone(Tone::Bad).trailing_tone(Tone::Bad).optional(text.clone()).trailing_icon(IconSpec::from(IconId::new(glyph)), text);
+            if let Some(key) = part_key("offline") {
+                line = line.trailing_key(key);
+            }
         }
         for badge in item.badges.iter().rev() {
             line = match &badge.kind {
                 BadgeKind::Text(text) => line.trailing(text.clone()),
-                BadgeKind::Glyph(icon) => line.trailing_icon(IconSpec::from(icon.clone()), badge.tip.clone().unwrap_or(Label::Empty)),
+                BadgeKind::Glyph(icon) => {
+                    let line = line.trailing_icon(IconSpec::from(icon.clone()), badge.tip.clone().unwrap_or(Label::Empty));
+                    match badge.part.as_deref().and_then(part_key) {
+                        Some(key) => line.trailing_key(key),
+                        None => line,
+                    }
+                }
                 _ => line,
             };
         }

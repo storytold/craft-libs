@@ -15,6 +15,7 @@ mod words;
 use crate::runtime::env::Label;
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
+use std::sync::Arc;
 
 pub use grid::{GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
 pub use layout::{Around, ArrangeSpacing, GridLayout, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
@@ -119,12 +120,21 @@ pub struct TileBadge {
     pub tone: Tone,
     /// The tooltip, also a part of the tile's accessible name.
     pub tip: Option<Label>,
+    /// The part the badge is keyed as under the tile's key (`<tile>.<part>`), for automation.
+    pub part: Option<Arc<str>>,
 }
 
 impl TileBadge {
     /// A badge of `kind` in `slot`, in `tone`, with the tooltip `tip`.
     pub fn new(slot: BadgeSlot, kind: BadgeKind, tone: Tone, tip: Option<Label>) -> Self {
-        TileBadge { slot, kind, tone, tip }
+        TileBadge { slot, kind, tone, tip, part: None }
+    }
+
+    /// Keys the badge `<tile>.<part>` under its tile's key, for automation.
+    #[must_use]
+    pub fn keyed(mut self, part: impl Into<Arc<str>>) -> Self {
+        self.part = Some(part.into());
+        self
     }
 }
 

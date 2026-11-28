@@ -1106,6 +1106,16 @@ impl Component for Tile<'_> {
         if let Some((part, text)) = offline.filter(|(part, _)| cx.part_if_declared(*part).is_some()) {
             access.node(part, Role::LABEL).automation_key("offline").name = Name::Text(text.as_str().to_owned());
         }
+        // A badge the app keyed, under the tile's key.
+        for (at, badge) in self.pills.iter().enumerate() {
+            let part = PILL.at(at as u64);
+            if let Some(key) = badge.part.as_deref().filter(|_| cx.part_if_declared(part).is_some()) {
+                let node = access.node(part, Role::LABEL).automation_key(key);
+                if let Some(tip) = &badge.tip {
+                    node.name = Name::Text(tip.as_str().to_owned());
+                }
+            }
+        }
         // Only the actions `parts` declared show; a named one takes its name over the command's label.
         for (at, (_, _, name)) in self.actions.iter().enumerate() {
             let part = ACTION.at(at as u64);

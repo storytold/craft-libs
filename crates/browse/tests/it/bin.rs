@@ -103,6 +103,56 @@ fn a_rows_key_tail_is_the_hosts() {
     }
 }
 
+/// `Project` with Beach.mov unreadable.
+struct Unreadable;
+
+impl BinModel<u32> for Unreadable {
+    fn children(&self, parent: Option<&u32>, out: &mut Vec<BinEntry<u32>>) {
+        Project.children(parent, out);
+    }
+
+    fn item(&self, key: &u32, item: &mut BinItem) {
+        Project.item(key, item);
+        if *key == 10 {
+            item.status = TileStatus::Unreadable;
+        }
+    }
+
+    fn cell(&self, key: &u32, column: &ColumnKey) -> String {
+        Project.cell(key, column)
+    }
+
+    fn is_bin(&self, key: &u32) -> bool {
+        Project.is_bin(key)
+    }
+
+    fn parent(&self, key: &u32) -> Option<u32> {
+        Project.parent(key)
+    }
+
+    fn count(&self, bin: &u32) -> usize {
+        Project.count(bin)
+    }
+}
+
+/// An unreadable item's sign is keyed `<item>.offline` under the item's key in the List view as in the Icon view, so a
+/// script finds it the same way in either.
+#[trial]
+fn an_items_status_sign_is_keyed_offline_in_both_views() {
+    for view in [BinView::List, BinView::Icon] {
+        let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+        state.settings.view = view;
+        let mut fixture = Fixture::new(move |ui| {
+            let tail = |key: &u32| format!("item.{key}");
+            let _ = MediaBin::new("Project", Bind::bound(&mut state), &Unreadable).automation_prefix("project").item_key(tail).show(ui);
+        });
+        fixture.room(vec2(600.0, 700.0)).settle();
+        let tree = fixture.tree();
+        assert_eq!(tree.find_key("project.item.10.offline").len(), 1, "{view:?}: the unreadable item's sign is keyed once");
+        assert!(tree.find_key("project.item.3.offline").is_empty(), "{view:?}: a readable entry has no sign");
+    }
+}
+
 /// A drag from another list dropped on an item or on the empty background of the List and Icon views goes into the
 /// bin shown.
 #[trial]

@@ -51,19 +51,29 @@ fn a_status_tip_shows_on_hover() {
 }
 
 /// A keyed tile's offline sign, the band of an offline file or the badge of an unreadable one, is its own node
-/// `<key>.offline` inside the tile, and the reason shows on hovering it.
+/// `<key>.offline` inside the tile, and the reason shows on hovering it. A badge the app keyed is `<key>.<part>`, a
+/// node apart from the sign, the unreadable badge after it included.
 #[trial]
 fn a_keyed_tiles_offline_sign_is_keyed_and_hovers_with_its_reason() {
+    use craft_theme::variant::Tone;
     use craft_ui::testing::{Fixture, pointer};
-    use craft_ui::tile_grid::TileStatus;
+    use craft_ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
     use std::cell::Cell;
     use std::rc::Rc;
     for status in [TileStatus::Offline(None), TileStatus::Unreadable] {
         let rect = Rc::new(Cell::new(Rect::NOTHING));
         let seen = rect.clone();
         let mut fixture = Fixture::new(move |ui| {
+            let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy".into())).keyed("proxy");
             seen.set(
-                Tile::new("Asset").status(status.clone()).status_tip("Permission denied".into()).automation_key("item.7").show(ui).response.rect,
+                Tile::new("Asset")
+                    .status(status.clone())
+                    .status_tip("Permission denied".into())
+                    .badge(proxy)
+                    .automation_key("item.7")
+                    .show(ui)
+                    .response
+                    .rect,
             );
         });
         fixture.settle();
@@ -71,6 +81,11 @@ fn a_keyed_tiles_offline_sign_is_keyed_and_hovers_with_its_reason() {
         assert_eq!(nodes.len(), 1, "the offline sign is one keyed node");
         let sign = fixture.tree().bounds_of(nodes[0]).expect("the sign has bounds");
         assert!(rect.get().contains_rect(sign) && sign.area() < rect.get().area(), "the sign is a part inside the tile");
+        let badges = fixture.tree().find_key("item.7.proxy");
+        assert_eq!(badges.len(), 1, "the keyed badge is one keyed node");
+        assert_ne!(badges[0], nodes[0], "the keyed badge is not the offline sign");
+        let badge = fixture.tree().bounds_of(badges[0]).expect("the badge has bounds");
+        assert!(rect.get().contains_rect(badge), "the badge is a part inside the tile");
         let shown = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == "Permission denied" && !run.elided).count();
         let before = shown(&fixture);
         fixture.frame(vec![pointer::moved(sign.center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
