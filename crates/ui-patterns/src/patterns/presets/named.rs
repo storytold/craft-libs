@@ -258,7 +258,8 @@ pub struct NamedPresetRow<'a, K: Value + Eq + Hash + crate::contract::MemoProps 
     #[prop]
     style: NamedPresetStyle,
     /// Names the row's parts for automation under `key`: `<key>.save` (New… or Save as New Preset…), `<key>.delete`,
-    /// and the name prompt's `<key>.name` field and `<key>.ok` button.
+    /// the file entries `<key>.import` (Load…), `<key>.replace`, `<key>.export` (Save…) and `<key>.folder`, and the
+    /// name prompt's `<key>.name` field and `<key>.ok` button.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
@@ -342,7 +343,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 let mut asked: Vec<Ask> = Vec::new();
                 match style {
                     NamedPresetStyle::Buttons => {
-                        file_buttons(ui, files, held.as_ref(), &mut asked);
+                        file_buttons(ui, files, held.as_ref(), &key, &mut asked);
                         let _ = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
@@ -360,7 +361,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                         let _ = keyed(save, key("save")).show(ui);
                         let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
                         let _ = keyed(delete, key("delete")).show(ui);
-                        file_buttons(ui, files, held.as_ref(), &mut asked);
+                        file_buttons(ui, files, held.as_ref(), &key, &mut asked);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
@@ -379,7 +380,8 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                                 Divider::horizontal().show(ui);
                             }
                             for command in commands {
-                                if MenuItem::command(command).enabled(files.enabled(command, held.as_ref())).show(ui).ran {
+                                let item = MenuItem::command(command).enabled(files.enabled(command, held.as_ref()));
+                                if keyed(item, file_part(command).and_then(&key)).show(ui).ran {
                                     asked.push(Ask::File(command));
                                 }
                             }
@@ -441,13 +443,26 @@ fn keyed<C: crate::contract::Props>(component: C, key: Option<Arc<str>>) -> C {
 }
 
 /// The file entries as buttons after a row's own buttons; a click asks for its command.
-fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, asked: &mut Vec<Ask>) {
+fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, key: &dyn Fn(&str) -> Option<Arc<str>>, asked: &mut Vec<Ask>) {
     let Some(files) = files else { return };
     for command in files.commands() {
         let enabled = files.enabled(command, held);
-        if clicked(&Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled).show(ui)) {
+        let button = Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled);
+        if clicked(&keyed(button, file_part(command).and_then(key)).show(ui)) {
             asked.push(Ask::File(command));
         }
+    }
+}
+
+/// The part a file entry is keyed as under the row's key: `import` (Load…), `replace`, `export` (Save…) and `folder`
+/// (Show Folder). Save… is `export` because `save` is the row's New….
+fn file_part(command: PresetCommands) -> Option<&'static str> {
+    match command {
+        PresetCommands::Load => Some("import"),
+        PresetCommands::Replace => Some("replace"),
+        PresetCommands::Save => Some("export"),
+        PresetCommands::RevealFolder => Some("folder"),
+        _ => None,
     }
 }
 

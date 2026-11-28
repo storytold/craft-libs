@@ -3,7 +3,8 @@
 
 use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
+    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource,
+    PresetState,
 };
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
@@ -27,10 +28,15 @@ fn rig(style: NamedPresetStyle, current: u32) -> Rig {
     let mut state = PresetState::<u32>::new();
     let mut fixture = Fixture::new(move |ui| {
         let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+        let files = PresetFiles::new("contours", "Contours", &["json"])
+            .replace(true)
+            .reveal_folder(true)
+            .export(|_: Option<&u32>| Some(PresetExport::new("Contour.json", Vec::new())));
         let out = NamedPresetRow::new("Contour preset", picker)
             .style(style)
             .suggest_name("Contour 3")
             .built_in(|key| *key == LINEAR)
+            .files(&files)
             .automation_key("contour")
             .show(ui);
         seen.borrow_mut().extend(out.events);
@@ -64,6 +70,7 @@ fn f2_on_the_picker_renames_a_user_preset_and_enter_reports_the_name() {
 }
 
 /// Every style keys Save and Delete the same way, and the prompt's field and OK appear under the row's key once open.
+/// The file entries shown on the row are keyed apart from Save (New…), each once.
 #[trial]
 fn a_keyed_row_names_save_delete_and_the_prompt_parts_in_every_style() {
     for style in [NamedPresetStyle::Buttons, NamedPresetStyle::Menu, NamedPresetStyle::Icons] {
@@ -72,6 +79,11 @@ fn a_keyed_row_names_save_delete_and_the_prompt_parts_in_every_style() {
         if style == NamedPresetStyle::Icons {
             for key in ["contour.save", "contour.delete"] {
                 assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key}");
+            }
+        }
+        if style != NamedPresetStyle::Menu {
+            for key in ["contour.save", "contour.import", "contour.replace", "contour.export", "contour.folder"] {
+                assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key} once");
             }
         }
         rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
