@@ -76,7 +76,7 @@ pub use navigate::{
     WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
 pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
-pub use tools::{HandTool, LayerBounds, RotateViewTool, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
+pub use tools::{HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
 pub(crate) mod rulers;
@@ -457,6 +457,11 @@ impl<'a> Canvas<'a> {
         self.document.map(|target| target.document)
     }
 
+    /// The document's size and the room, in points, the view may scroll past its edges with Overscroll off.
+    fn scroll_bounds(&self, cx: &Cx<'_, Self>) -> Option<(Size, f64)> {
+        self.target(cx).map(|target| (target.document, target.scroll_margin()))
+    }
+
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
     /// ease.
@@ -605,7 +610,7 @@ impl<'a> Canvas<'a> {
                 _ => {}
             }
         }
-        let target = clamped(view, self.document_size(), &self.navigation);
+        let target = clamped(view, self.scroll_bounds(cx), &self.navigation);
         if glide != Vec2::ZERO {
             motion.glide.moved(target != before_glide);
         }
@@ -854,7 +859,7 @@ impl<'a> Canvas<'a> {
             space,
             view: self.settled.map(|settled| settled.target).filter(|target| Some(*target) != self.given),
             snap: self.snapped(cx.env.shell().os),
-            document: self.document_size(),
+            scroll_bounds: self.scroll_bounds(cx),
             navigation: self.navigation,
             editor_input: self.editor_input.clone(),
             editor: cx.editor_handle(),
@@ -927,7 +932,7 @@ pub struct ToolPass {
     /// The canvas's view of this pass, when it differs from the view the app gave, as [`CanvasOutput::view`].
     pub view: Option<CanvasView>,
     pub(crate) snap: Option<Snap>,
-    pub(crate) document: Option<Size>,
+    pub(crate) scroll_bounds: Option<(Size, f64)>,
     pub(crate) navigation: NavigationOptions,
     /// The editor part's inputs of this pass, in the order they arrived; the body applies them to its own document.
     pub editor_input: Arc<[EditorInput]>,
@@ -960,10 +965,10 @@ impl ToolPass {
         }
     }
 
-    /// `view` as the canvas keeps it: inside the document's edges with Overscroll off. The tool host passes a tool's
-    /// view through it.
+    /// `view` as the canvas keeps it: inside the document's scroll bounds with Overscroll off. The tool host passes a
+    /// tool's view through it.
     pub(crate) fn clamped(&self, view: CanvasView) -> CanvasView {
-        clamped(view, self.document, &self.navigation)
+        clamped(view, self.scroll_bounds, &self.navigation)
     }
 
     /// Hides the pointer for this pass while it is over the canvas, over every other request, links and the tool's
@@ -1139,15 +1144,16 @@ impl Component for Canvas<'_> {
 
 impl Container for Canvas<'_> {}
 
-/// `view` inside the document's edges with Overscroll off: the one clamp of a canvas's view, the canvas's own and a
-/// tool's alike. A view with no rect yet, or a canvas without a document, is left as it is.
-fn clamped(mut view: CanvasView, document: Option<Size>, navigation: &NavigationOptions) -> CanvasView {
-    if let Some(document) = document
+/// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
+/// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
+/// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
+fn clamped(mut view: CanvasView, bounds: Option<(Size, f64)>, navigation: &NavigationOptions) -> CanvasView {
+    if let Some((document, margin)) = bounds
         && !navigation.overscroll
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        CanvasScrollbars::clamp(&mut view, DocRect::from_origin_size(Point::ZERO, document));
+        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, document), margin);
     }
     view
 }

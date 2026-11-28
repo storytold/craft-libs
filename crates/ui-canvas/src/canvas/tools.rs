@@ -47,6 +47,20 @@ pub enum ViewFit {
     EdgeToEdge,
 }
 
+/// How far a view with Overscroll off scrolls a document larger than it. A document smaller than the view is centred
+/// either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScrollBounds {
+    /// Up to the document's edges, as Photoshop's.
+    #[default]
+    Document,
+    /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
+    /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
+    /// [`ViewFit::EdgeToEdge`] leaves no room.
+    FitMargin,
+}
+
 /// What the view commands act on: the document's size and the facts some commands need. The app gives it to
 /// [`Canvas::document`](super::Canvas::document); a command whose fact is absent is disabled
 /// ([`ViewCommands::available`]). Fit Layers reads the layers' bounds from [`LayerBounds`] instead, which only the
@@ -69,6 +83,8 @@ pub struct ViewTarget {
     pub fit_ceiling: f64,
     /// The policy shared by initial fitting and Fit on Screen.
     pub fit: ViewFit,
+    /// How far a view with Overscroll off scrolls past the document's edges. Default: [`ScrollBounds::Document`].
+    pub scroll: ScrollBounds,
     /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
     /// canvas.
     pub(crate) fit_margin: f64,
@@ -84,7 +100,31 @@ impl ViewTarget {
 
     /// A document of `size` with no artboard and no resolution.
     pub fn new(document: Size) -> Self {
-        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, fit: ViewFit::Editor, fit_margin: FIT_MARGIN }
+        Self {
+            document,
+            artboard: None,
+            ppi: None,
+            screen_ppi: SCREEN_PPI,
+            fit_ceiling: 1.0,
+            fit: ViewFit::Editor,
+            scroll: ScrollBounds::Document,
+            fit_margin: FIT_MARGIN,
+        }
+    }
+
+    /// How far a view with Overscroll off scrolls past the document's edges.
+    #[must_use]
+    pub fn scroll(mut self, scroll: ScrollBounds) -> Self {
+        self.scroll = scroll;
+        self
+    }
+
+    /// The room, in points, a view with Overscroll off scrolls past each edge of a document larger than it.
+    pub(crate) fn scroll_margin(&self) -> f64 {
+        match (self.scroll, self.fit) {
+            (ScrollBounds::FitMargin, ViewFit::Editor) => self.fit_margin,
+            _ => 0.0,
+        }
     }
 
     /// The artboard Fit Artboard on Screen shows.
