@@ -22,7 +22,7 @@
 //! Panes belong to the root viewport; the window's other viewports are left alone. Apps that make no pane are
 //! not affected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui::accesskit::{self, NodeId};
@@ -87,6 +87,8 @@ struct Shared {
     keyboard: Owner,
     /// The first and last widget of the window's own Tab order at its last pass.
     window_tab: Option<(Id, Id)>,
+    /// The nodes of the window's own tree at its last pass.
+    window_nodes: HashSet<NodeId>,
 }
 
 /// The pane's last run, in window points.
@@ -174,7 +176,9 @@ impl Shared {
         let cycle = self.cycle();
         let at = cycle.iter().position(|o| *o == here)?;
         let n = cycle.len();
-        let next = (1..n).map(|k| cycle[if back { (at + n - k) % n } else { (at + k) % n }]).find(|o| self.tab_ends(*o).is_some())?;
+        let next = (1..n).map(|k| cycle[if back { (at + n - k) % n } else { (at + k) % n }]).find(|o| self.tab_ends(*o).is_some());
+        // With no other context to go to, Tab stays here and wraps round.
+        let Some(next) = next else { return Some(here) };
         self.move_focus(window, next, !back);
         None
     }
@@ -436,6 +440,12 @@ impl egui::plugin::Plugin for Plugin {
                         if here != shared.hover {
                             let from = std::mem::replace(&mut shared.hover, here);
                             shared.send(from, Event::PointerGone, &mut window_events);
+                            // and needs a position there to scroll.
+                            let at = match here {
+                                Owner::Window => *pos,
+                                Owner::Pane(i) => shared.slots[i].to_pane(ctx, *pos),
+                            };
+                            shared.send(here, Event::PointerMoved(at), &mut window_events);
                         }
                     }
                     to
@@ -489,7 +499,11 @@ impl egui::plugin::Plugin for Plugin {
                             continue;
                         }
                         None => {
-                            if request.action == accesskit::Action::Focus && shared.keyboard != Owner::Window {
+                            // egui ignores a Focus on a node it doesn't know, so the keyboard stays.
+                            if request.action == accesskit::Action::Focus
+                                && shared.keyboard != Owner::Window
+                                && shared.window_nodes.contains(&request.target_node)
+                            {
                                 surrender(&shared.ctx(ctx, shared.keyboard));
                                 shared.keyboard = Owner::Window;
                             }
@@ -524,6 +538,7 @@ impl egui::plugin::Plugin for Plugin {
         }
         let mut shared = lock(&self.shared);
         shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
+        shared.window_nodes = output.platform_output.accesskit_update.iter().flat_map(|t| t.nodes.iter().map(|(id, _)| *id)).collect();
         let (hover, capture, keyboard) = (shared.hover, shared.capture, shared.keyboard);
         let mut drag = false;
         // Panes placed before the window's content come first among the root's children, in their order.
@@ -561,6 +576,9 @@ impl egui::plugin::Plugin for Plugin {
                                 .collect::<Vec<_>>();
                         (i.pointer.latest_pos().unwrap_or_default(), i.modifiers, down)
                     });
+                    // Moving beyond a click's reach first, so the release isn't a click.
+                    let pos = pos + egui::Vec2::splat(slot.ctx.options(|o| o.input_options.max_click_dist) + 1.0);
+                    slot.events.push(Event::PointerMoved(pos));
                     for button in down {
                         slot.events.push(Event::PointerButton { pos, button, pressed: false, modifiers });
                     }
@@ -644,6 +662,10 @@ fn remap_relations(node: &mut accesskit::Node, map: impl Fn(NodeId) -> NodeId) {
     single!(active_descendant set_active_descendant, error_message set_error_message,
         in_page_link_target set_in_page_link_target, member_of set_member_of, next_on_line set_next_on_line,
         previous_on_line set_previous_on_line, popup_for set_popup_for);
+    if let Some(&selection) = node.text_selection() {
+        let at = |p: accesskit::TextPosition| accesskit::TextPosition { node: map(p.node), ..p };
+        node.set_text_selection(accesskit::TextSelection { anchor: at(selection.anchor), focus: at(selection.focus) });
+    }
 }
 
 #[cfg(test)]
@@ -843,6 +865,46 @@ mod tests {
         assert_eq!(node.active_descendant(), Some(NodeId(102)));
         assert_eq!(node.described_by(), [NodeId(103)]);
         assert!(node.children().is_empty() && node.owns().is_empty(), "relations the node didn't have stay empty");
+
+        let mut field = accesskit::Node::new(accesskit::Role::TextInput);
+        let at = |node, character_index| accesskit::TextPosition { node: NodeId(node), character_index };
+        field.set_text_selection(accesskit::TextSelection { anchor: at(4, 1), focus: at(5, 3) });
+        remap_relations(&mut field, |n| NodeId(n.0 + 100));
+        assert_eq!(
+            field.text_selection(),
+            Some(&accesskit::TextSelection { anchor: at(104, 1), focus: at(105, 3) }),
+            "a caret names the pane's text runs"
+        );
+    }
+
+    #[test]
+    fn a_screen_reader_focus_takes_the_keyboard_only_to_a_node_the_window_has() {
+        let mut w = Window::new(1.0);
+        for _ in 0..3 {
+            w.frame(Vec::new());
+        }
+        let focus = |target_node| {
+            Event::AccessKitActionRequest(accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let node = |w: &mut Window, label: &str| {
+            let tree = w.frame(Vec::new()).platform_output.accesskit_update.expect("accesskit is on");
+            tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id).expect("labelled node")
+        };
+        let keyboard = |w: &Window| lock(&w.title.shared).keyboard;
+        let title = node(&mut w, "Title");
+        w.frame(vec![focus(title)]);
+        let on_title = keyboard(&w);
+        assert_ne!(on_title, Owner::Window, "a focus on the title's button gives it the keyboard");
+        w.frame(vec![focus(NodeId(u64::MAX))]);
+        assert_eq!(keyboard(&w), on_title, "a focus on an unknown node leaves the keyboard where it is");
+        let page = node(&mut w, "Page");
+        w.frame(vec![focus(page)]);
+        assert_eq!(keyboard(&w), Owner::Window, "a focus on the page's button gives the window the keyboard");
     }
 
     #[test]
@@ -868,5 +930,6 @@ mod tests {
         w.frame(Vec::new());
         w.frame(Vec::new());
         assert!(!w.title.context().input(|i| i.pointer.any_down()), "the title pane's button is up after the drag");
+        assert!(w.clicked.is_empty(), "and the drag isn't a click: {:?}", w.clicked);
     }
 }
