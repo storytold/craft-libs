@@ -7,8 +7,8 @@ use craft_behavior::press::MULTI_CLICK_TIME;
 use craft_behavior::{Axis, Metrics, PartKey, PressPhase, Sense};
 use craft_theme::{Channel, ColorModel, Srgba};
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, GlyphLabel, LabelKind, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _, Role,
-    Show as _, ShowContainer as _, SideLabel, Sizing,
+    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, GlyphLabel, LabelKind, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _,
+    Remember as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing,
 };
 use craft_ui::form::{Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
@@ -294,6 +294,12 @@ pub struct UnitsCellStyle {
     size: Vec2,
 }
 
+/// The previous release in this shown units cell's consecutive-click run.
+#[derive(Clone, Default)]
+struct UnitsClickRun {
+    last: Option<(f64, u32)>,
+}
+
 /// The blank cell after a channel row's number field ([`ChannelRow::show_with_units`]): highlighted under the pointer, it
 /// reports a double click. It has no keyboard stop and no node: the host's command that switches the units is its
 /// keyboard path.
@@ -349,23 +355,25 @@ impl Component for UnitsCell {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let first = cx.id.with("units-first-click");
-        let ctx = &cx.response.ctx;
+        // Read the pass's input before borrowing the typed slot.
+        let outside = pointer::frame(&cx.response.ctx).press.is_some_and(|press| !cx.response.rect.contains(press.origin));
+        let phase = cx.part(UNITS).press.phase;
+        // Mark the slot on every shown pass, including the idle passes between clicks.
+        let run = cx.memory::<UnitsClickRun>();
         // A press off the cell ends the cell's click run, even when it starts a new count that the next click on the
         // cell continues.
-        if pointer::frame(ctx).press.is_some_and(|press| !cx.response.rect.contains(press.origin)) {
-            ctx.data_mut(|data| data.remove::<(f64, u32)>(first));
+        if outside {
+            run.last = None;
         }
-        let PressPhase::Release { start, click: true, .. } = cx.part(UNITS).press.phase else { return };
+        let PressPhase::Release { start, click: true, .. } = phase else { return };
         // The click count also counts a press just beside the cell, on the number field, so a click is the second of a
         // double click only when the click just before it, by the count, was a click on this cell.
-        let earlier = ctx.data(|data| data.get_temp::<(f64, u32)>(first));
-        let follows = earlier.is_some_and(|(time, clicks)| start.clicks == clicks + 1 && start.time - time <= MULTI_CLICK_TIME);
+        let follows = run.last.is_some_and(|(time, clicks)| start.clicks == clicks + 1 && start.time - time <= MULTI_CLICK_TIME);
         if start.clicks >= 2 && follows {
             self.double_clicked = true;
-            ctx.data_mut(|data| data.remove::<(f64, u32)>(first));
+            run.last = None;
         } else {
-            ctx.data_mut(|data| data.insert_temp(first, (start.time, start.clicks)));
+            run.last = Some((start.time, start.clicks));
         }
     }
 
