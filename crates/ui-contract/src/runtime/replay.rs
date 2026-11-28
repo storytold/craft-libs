@@ -249,6 +249,14 @@ pub(crate) fn recording(ctx: &Context) -> bool {
     OPEN.load(Ordering::Acquire) > 0 && pass_state::with::<Recorder, _>(ctx, |recorder| !recorder.open.is_empty())
 }
 
+/// How many records are open around the running code.
+pub(crate) fn depth(ctx: &Context) -> usize {
+    if OPEN.load(Ordering::Acquire) == 0 {
+        return 0;
+    }
+    pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.len())
+}
+
 /// Opens a record around the real run of a region, which `close` ends. A run inside an open label scope cannot be
 /// replayed: the scope's patches reach nodes the record would not hold.
 pub(crate) fn open(ctx: &Context) {

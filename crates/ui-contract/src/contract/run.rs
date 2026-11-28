@@ -896,6 +896,7 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let scope = enter_scope(p, ui);
     let env = host_env.unwrap_or(p.env);
     if let Some(mut h) = sense_steps(p, ui, host_at, env) {
+        sensing::open_host(ui);
         update_steps(p, env, &h);
         overlay_step(p, ui, env, &h);
         state_steps(p, ui, env, &h);
@@ -1303,10 +1304,12 @@ fn content_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     }
 }
 
-/// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3).
+/// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3). An edge pane's
+/// `over` parts wait for the container that shows it (`sensing::close_host`).
 fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     ui.set_clip_rect(h.outer_clip);
-    sensing::place_over_widgets(ui, h.id, h.member, h.parts.decls.parts());
+    let decls = h.parts.decls.parts();
+    sensing::close_host(ui, h.id, h.member, decls, super::body::holds_pane_grip(decls));
     ui.set_clip_rect(h.inside);
     let e = &mut *p.p;
     let fade = steps::fade(ui, env, e.core());

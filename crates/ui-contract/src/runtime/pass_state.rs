@@ -94,6 +94,7 @@ pass_state! {
         row_shortfalls: crate::layout::body::RowShortfalls,
         bar_rules: crate::contract::BarRules,
         surface_frames: crate::primitives::SurfaceFrames,
+        held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
         view_fills: crate::layout::body::ViewFills,
         held_widths: crate::layout::body::HeldWidths,
