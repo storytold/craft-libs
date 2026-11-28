@@ -211,7 +211,7 @@ where
     let out = grid.show_items(ui, &cards, &mut |key, _| {
         let tile = tile_of(&facts, key);
         if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
-            tile.automation_key(super::key(Some(prefix), &format!("{}.{}", if model.is_bin(key) { "bin" } else { "item" }, item_key(key))).unwrap())
+            tile.automation_key(super::key(Some(prefix), &item_key(key)).unwrap())
         } else {
             tile
         }

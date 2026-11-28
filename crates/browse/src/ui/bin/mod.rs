@@ -726,7 +726,8 @@ where
         self
     }
 
-    /// The item key an item's or bin's automation key is built from.
+    /// The tail of an item's or bin's automation key after the [prefix](Self::automation_prefix): the host names the
+    /// whole tail (`item.<id>`, `bin.<id>`, or a kind of its own such as `searchBin.<id>`).
     pub fn item_key(mut self, key: impl Fn(&K) -> String + 'a) -> Self {
         self.item_key = Some(Box::new(key));
         self

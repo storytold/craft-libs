@@ -178,7 +178,7 @@ where
             line = line.label_chip(color, item.label_name.clone().unwrap_or_default());
         }
         if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
-            line = line.automation_key(super::key(Some(prefix), &format!("{}.{}", if row.group { "bin" } else { "item" }, item_key(key))).unwrap());
+            line = line.automation_key(super::key(Some(prefix), &item_key(key)).unwrap());
         }
         match thumbnails {
             Some((thumbs, source)) if !row.group && thumb != ThumbSize::None => {

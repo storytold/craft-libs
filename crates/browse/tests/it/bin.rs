@@ -84,6 +84,25 @@ fn dropped(view: BinView, down: f32) -> Option<Option<u32>> {
     })
 }
 
+/// The host names a row's whole key tail, so a kind of bin of its own (a search bin) keeps its own key in the List and
+/// Icon views, beside a plain bin's.
+#[trial]
+fn a_rows_key_tail_is_the_hosts() {
+    for view in [BinView::List, BinView::Icon] {
+        let mut state = BinState::<u32>::default();
+        state.settings.view = view;
+        let mut fixture = Fixture::new(move |ui| {
+            let tail = |key: &u32| if *key == 2 { format!("searchBin.{key}") } else { format!("bin.{key}") };
+            let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).automation_prefix("project").item_key(tail).show(ui);
+        });
+        fixture.room(vec2(600.0, 700.0)).settle();
+        let tree = fixture.tree();
+        assert_eq!(tree.find_key("project.searchBin.2").len(), 1, "{view:?}: the host's tail names its search bin");
+        assert_eq!(tree.find_key("project.bin.1").len(), 1, "{view:?}: and its plain bin");
+        assert!(tree.find_key("project.bin.2").is_empty(), "{view:?}: no tail of the bin's own beside the host's");
+    }
+}
+
 /// A drag from another list dropped on an item or on the empty background of the List and Icon views goes into the
 /// bin shown.
 #[trial]
