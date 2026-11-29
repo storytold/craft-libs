@@ -9,7 +9,7 @@ use craft_ui::contract::{CommandSet, Props as _, Show as _, ShowContainer as _, 
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::FacePaint;
-use craft_ui::runtime::commands::CommandState;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
 use egui::Rect;
@@ -90,6 +90,33 @@ fn a_row_sample_sits_between_the_label_and_the_shortcut_and_mirrors() {
     }
 }
 
+/// A row whose label sets the menu's width keeps `space.gap.section` between the label and its sample, as between the
+/// label and a shortcut, so a font's name does not run into its sample.
+#[trial]
+fn a_wide_label_keeps_the_section_gap_before_its_sample() {
+    const LABEL: &str = "A family name long enough to set the width of the whole menu";
+    let cells = Cells::default();
+    let painted = cells.clone();
+    let section = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&section);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.section);
+        Menu::inline("Fonts").show(ui, |ui, _| {
+            let painted = painted.clone();
+            let face = FacePaint::new(1, move |_, rect| {
+                painted.lock().unwrap().insert(1, rect);
+            });
+            MenuItem::new(LABEL).sample(ThumbAspect::new(4, 1), face).show(ui);
+        });
+    });
+    fixture.settle();
+    let label = run(&fixture, LABEL).expect("the label is painted");
+    let sample = cells.lock().unwrap().get(&1).copied().expect("the sample is painted");
+    let (gap, section) = (sample.min.x - label.max.x, section.get());
+    assert!(section > 0.0, "the tokens give a section gap");
+    assert!(gap >= section - 0.5, "the sample stands {gap} after the label, under the section gap {section}: {label:?} then {sample:?}");
+}
+
 /// The app commands the shortcut trial's rows bind, each with a chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "menuRowsTrial")]
@@ -139,6 +166,26 @@ fn a_caller_shortcut_wins_over_the_bound_commands_chord_and_hide_shortcut_shows_
     let plain = row(&fixture, "Plain");
     assert!(other_runs(&fixture, plain.rect, "Plain").is_empty(), "a row with no command and no text shows no shortcut");
     assert_eq!(listed(&fixture, "Plain"), None, "and lists none");
+}
+
+/// A command row's shortcut part is named by its chord spoken, the name its `Kbd` face gives itself, not by the row's
+/// command label.
+#[trial]
+fn a_command_rows_shortcut_part_is_named_by_its_chord_spoken() {
+    let save =
+        CommandDef::new(CommandRef::new("demo.save"), "Save", Scope::app()).with_default(Binding::parse("Cmd+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::command(CommandRef::new("demo.save")).show(ui);
+        });
+    });
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let row = fixture.by_label("Save").expect("the row is named by its command");
+    let shortcut = fixture.by_label("Ctrl+S").expect("a node is named by the row's chord spoken");
+    assert!(row.rect.contains(shortcut.rect.center()), "the chord's node is the row's shortcut part: {:?} in {:?}", shortcut.rect, row.rect);
+    assert_ne!(shortcut.node, row.node, "the chord names the shortcut part's sub-node, not the row");
 }
 
 #[trial]

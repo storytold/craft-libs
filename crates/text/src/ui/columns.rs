@@ -4,11 +4,10 @@
 
 use super::length::{DocUnit, length_field, shown};
 use craft_behavior::{EditEvent, EditEvents, Metrics, Mixed, NumberCodec};
-use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, Entry, FieldLayout, MeasureCx, PaintUi, Props as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing,
-    Validity, clicked,
+    Bind, Common, Component, Cx, Entry, FieldLayout, MeasureCx, PaintUi, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
+    Sizing, Validity,
 };
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft_ui::form::{Field, FieldGroup};
@@ -18,7 +17,7 @@ use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label, Message, Units};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, GroupBox};
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use craft_ui::text::{NumberField, NumberOutput};
 use egui::{Pos2, Rect, Ui, Vec2, pos2, vec2};
 use std::cell::Cell;
@@ -127,6 +126,19 @@ pub enum ColumnsPreset {
     Left,
     /// Two columns, the right one narrower.
     Right,
+}
+
+impl ColumnsPreset {
+    /// The number of columns, and for Left and Right whether the narrow one is first.
+    fn shape(self) -> (u32, Option<bool>) {
+        match self {
+            ColumnsPreset::One => (1, None),
+            ColumnsPreset::Two => (2, None),
+            ColumnsPreset::Three => (3, None),
+            ColumnsPreset::Left => (2, Some(true)),
+            ColumnsPreset::Right => (2, Some(false)),
+        }
+    }
 }
 
 /// The Columns dialog: only what changed comes back.
@@ -287,13 +299,7 @@ impl TextColumnsDialog {
         let Some(width) = self.word else { return };
         let spacing = DEFAULT_SPACING;
         self.edited.spacing = Some(spacing);
-        let (count, narrow_first) = match preset {
-            ColumnsPreset::One => (1, None),
-            ColumnsPreset::Two => (2, None),
-            ColumnsPreset::Three => (3, None),
-            ColumnsPreset::Left => (2, Some(true)),
-            ColumnsPreset::Right => (2, Some(false)),
-        };
+        let (count, narrow_first) = preset.shape();
         self.edited.count = Some(count);
         match narrow_first {
             None => {
@@ -533,13 +539,36 @@ impl TextColumnsDialog {
         let mut chosen = None;
         Row::new().show(ui, |ui, _| {
             for (preset, label) in every {
-                if clicked(&Button::new(label.clone()).show(ui)) {
+                let tile = Field::new(label.clone())
+                    .layout(FieldLayout::Above)
+                    .sizing(Sizing::Content)
+                    .show(ui, |ui, _| ColumnsPresetTile::new(label.clone(), Self::preset_rows(preset)).show(ui).clicked);
+                if tile.inner == Some(true) {
                     chosen = Some(preset);
                 }
             }
         });
         if let Some(preset) = chosen {
             self.apply_preset(preset);
+        }
+    }
+
+    /// The columns a preset draws as, over a text width of 1 and a spacing of a twelfth.
+    pub(crate) fn preset_rows(preset: ColumnsPreset) -> Vec<(f32, f32)> {
+        let (count, narrow_first) = preset.shape();
+        let spacing = 1.0 / 12.0;
+        match narrow_first {
+            // Not `even_rows`: its minimum column width is in points and would close the gaps over a width of 1.
+            None => {
+                let each = (1.0 - spacing * (count - 1) as f32) / count as f32;
+                (0..count).map(|i| (each, if i + 1 < count { spacing } else { 0.0 })).collect()
+            }
+            Some(left) => {
+                let narrow = (1.0 - spacing) * NARROW_SHARE;
+                let wide = 1.0 - spacing - narrow;
+                let (first, second) = if left { (narrow, wide) } else { (wide, narrow) };
+                vec![(first, spacing), (second, 0.0)]
+            }
         }
     }
 
@@ -723,6 +752,25 @@ pub struct ColumnsPreviewStyle {
     pane: f32,
     /// The distance between text lines.
     pitch: f32,
+    #[style(focus)]
+    focus: FocusLook,
+}
+
+impl ColumnsPreviewStyle {
+    /// The preview's look; a preset thumbnail takes the same with a smaller pane.
+    fn at(cx: &StyleCx<'_>) -> Self {
+        let colors = &cx.tokens.color;
+        ColumnsPreviewStyle {
+            metrics: Metrics::new(),
+            page: cx.color(colors.surface.raised),
+            edge: cx.color(colors.line.border),
+            line: cx.color(colors.text.faint),
+            separator: cx.color(colors.text.normal),
+            pane: cx.tokens.size.thumb.sample.lg,
+            pitch: cx.tokens.typography.get(TypeRole::Body).line_height * LINE_PITCH,
+            focus: cx.focus_look(),
+        }
+    }
 }
 
 /// The page preview: the columns and the line between them on a page, as Word's dialog draws it.
@@ -750,16 +798,7 @@ impl Component for ColumnsPreview {
     type Output = egui::Response;
 
     fn style(cx: &StyleCx<'_>, _: ColumnsPreviewStyleKey) -> ColumnsPreviewStyle {
-        let colors = &cx.tokens.color;
-        ColumnsPreviewStyle {
-            metrics: Metrics::new(),
-            page: cx.color(colors.surface.raised),
-            edge: cx.color(colors.line.border),
-            line: cx.color(colors.text.faint),
-            separator: cx.color(colors.text.normal),
-            pane: cx.tokens.size.thumb.md,
-            pitch: cx.tokens.typography.get(TypeRole::Body).line_height * LINE_PITCH,
-        }
+        ColumnsPreviewStyle::at(cx)
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -767,30 +806,111 @@ impl Component for ColumnsPreview {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let style = cx.style;
-        let pane = cx.rect;
-        let height = pane.height().min(pane.width() / PAGE_ASPECT);
-        let page = Rect::from_center_size(pane.center(), vec2(height * PAGE_ASPECT, height));
-        let draw = ui.draw();
-        draw.surface(pane, SurfaceKind::Sunken, craft_ui::style::Corners::None);
-        draw.fill(&PaintShape::Rect(page, egui::CornerRadius::ZERO), style.page);
-        draw.stroke(&PaintShape::Rect(page, egui::CornerRadius::ZERO), StrokeWidth::Thin, style.edge);
-        let plan = preview_plan(&self.rows, self.text_width, self.line_between, page);
-        let line = |a: Pos2, b: Pos2, color: StyleColor| draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, color);
-        for &(left, right) in &plan.columns {
-            let mut y = plan.text.top();
-            while y + style.pitch / 2.0 <= plan.text.bottom() {
-                line(pos2(left, y), pos2(right, y), style.line);
-                y += style.pitch;
-            }
-        }
-        for &x in &plan.separators {
-            line(pos2(x, plan.text.top()), pos2(x, plan.text.bottom()), style.separator);
-        }
+        paint_columns(
+            ui,
+            [cx.style.page, cx.style.edge, cx.style.line, cx.style.separator],
+            cx.style.pitch,
+            cx.rect,
+            &self.rows,
+            self.text_width,
+            self.line_between,
+        );
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
         cx.response.clone()
+    }
+}
+
+/// Draws the page of `rows` over `text_width` in `pane`.
+fn paint_columns(ui: &mut PaintUi<'_>, inks: [StyleColor; 4], pitch: f32, pane: Rect, rows: &[(f32, f32)], text_width: f32, line_between: bool) {
+    let height = pane.height().min(pane.width() / PAGE_ASPECT);
+    let page = Rect::from_center_size(pane.center(), vec2(height * PAGE_ASPECT, height));
+    let draw = ui.draw();
+    draw.surface(pane, SurfaceKind::Sunken, craft_ui::style::Corners::None);
+    let [page_ink, edge, text, separator] = inks;
+    draw.fill(&PaintShape::Rect(page, egui::CornerRadius::ZERO), page_ink);
+    draw.stroke(&PaintShape::Rect(page, egui::CornerRadius::ZERO), StrokeWidth::Thin, edge);
+    let plan = preview_plan(rows, text_width, line_between, page);
+    let line = |a: Pos2, b: Pos2, color: StyleColor| draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, color);
+    for &(left, right) in &plan.columns {
+        let mut y = plan.text.top();
+        while y + pitch / 2.0 <= plan.text.bottom() {
+            line(pos2(left, y), pos2(right, y), text);
+            y += pitch;
+        }
+    }
+    for &x in &plan.separators {
+        line(pos2(x, plan.text.top()), pos2(x, plan.text.bottom()), separator);
+    }
+}
+
+/// A preset's thumbnail: a small page with the preset's columns, a button named by the label.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+pub struct ColumnsPresetTile {
+    #[common]
+    common: Common,
+    rows: Vec<(f32, f32)>,
+    clicked: bool,
+}
+
+/// What a preset tile reports.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ColumnsPresetTileOutput {
+    /// The tile's response.
+    pub response: egui::Response,
+    /// A click, Space or Enter reached the enabled tile.
+    pub clicked: bool,
+}
+
+impl craft_ui::contract::Outcome for ColumnsPresetTileOutput {
+    type Value = craft_ui::contract::NoValue;
+
+    fn response(&self) -> &egui::Response {
+        &self.response
+    }
+}
+
+impl ColumnsPresetTile {
+    /// A tile named `label` drawing `rows` (each column's width and the spacing after it).
+    pub fn new(label: impl Into<Label>, rows: Vec<(f32, f32)>) -> Self {
+        ColumnsPresetTile { common: Common::new(), rows, clicked: false }.label(label)
+    }
+}
+
+impl Component for ColumnsPresetTile {
+    const ROLE: Role = Role::BUTTON;
+    const PARTS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = ColumnsPreviewStyle;
+    type Output = ColumnsPresetTileOutput;
+
+    fn style(cx: &StyleCx<'_>, _: ColumnsPresetTileStyleKey) -> ColumnsPreviewStyle {
+        let mut style = ColumnsPreviewStyle::at(cx);
+        style.pane = cx.tokens.size.thumb.lg;
+        style.pitch /= 2.0;
+        style
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(cx.style.pane)
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::CLICK | craft_behavior::Sense::FOCUS
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.clicked = cx.activation().is_some() && cx.resolved.enabled;
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        paint_columns(ui, [cx.style.page, cx.style.edge, cx.style.line, cx.style.separator], cx.style.pitch, cx.rect, &self.rows, 1.0, false);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> ColumnsPresetTileOutput {
+        ColumnsPresetTileOutput { response: cx.response.clone(), clicked: self.clicked }
     }
 }
 

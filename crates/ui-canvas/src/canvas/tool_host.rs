@@ -456,6 +456,11 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
+/// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
+pub(super) fn space_held(ctx: &Context) -> bool {
+    keys::held(ctx).contains(&Key::Space)
+}
+
 /// The tool input a canvas publishes to its body.
 #[derive(Clone, PartialEq, crate::contract::MemoProps)]
 #[memo_props(every_pass = "a context the canvas rebuilds each pass")]
@@ -1278,13 +1283,14 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if self.state.gesture.is_none() {
             return;
         }
-        // A pass delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band
-        // or past it keeps one drag per pass, since the view scrolls under it.
-        let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
-        if !stirred && self.edge_depth(pos).is_none() {
+        // A tool that takes every move gets each move of the pass, a move to the last move's position included. A pass
+        // delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band or past
+        // it keeps one drag per pass, since the view scrolls under it.
+        if self.every_move(start, press) {
             return;
         }
-        if !self.every_move(start, press) {
+        let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
+        if stirred || self.edge_depth(pos).is_some() {
             self.drag(press_pointer(start, pos, self.time, press, self.kind));
         }
     }
