@@ -2,7 +2,7 @@
 //! An unchanged chart also keeps the embedded workbook and the other parts it points at.
 
 use crate::chart::{Chart, ChartType, ErrorBars, Series, Trendline, TrendlineType};
-use crate::style::Fill;
+use crate::style::{Fill, Line};
 
 use crate::ns::{NS_A, NS_C, NS_R};
 
@@ -328,7 +328,8 @@ fn series(w: &mut Writer, c: &Chart, s: &Series, i: usize, kind: ChartType, g: G
         w.close();
         w.close();
     } else {
-        sp_pr(w, s.fill.as_ref(), s.line.as_ref());
+        let hidden_scatter_line = (g == Group::Scatter && !s.scatter_lines).then(|| Line { fill: Some(Fill::None), ..Default::default() });
+        sp_pr(w, s.fill.as_ref(), s.line.as_ref().or(hidden_scatter_line.as_ref()));
     }
     if g == Group::Stock {
         // High-low-close: the close is a dash on the high-low line; with up/down bars (or a set
@@ -1183,6 +1184,12 @@ mod tests {
             assert_eq!((read.x_min, read.x_max), (c.x_min, c.x_max), "explicit horizontal bounds survive saving");
             assert!(read.series.iter().all(|s| s.scatter_lines == lines), "scatter line style survives saving");
             assert!(read.series.iter().all(|s| s.marker.as_deref() == Some("none")), "saving keeps markers hidden");
+            if !lines {
+                assert!(
+                    read.series.iter().all(|s| matches!(s.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None))),
+                    "scatter series without connecting lines explicitly suppress their line fill"
+                );
+            }
         }
     }
 
@@ -1213,7 +1220,7 @@ mod tests {
 
     use crate::chart::{Chart, ChartType, Series};
     use crate::color::{ColorTransform, Rgba};
-    use crate::style::ColorRef;
+    use crate::style::{ColorRef, Fill};
 
     /// A legend entry's own text (`c:legendEntry/c:txPr`: size, bold, colour) is read, and a
     /// rebuilt part writes it back, in schema order before `c:overlay` (DeckCraft #2067).

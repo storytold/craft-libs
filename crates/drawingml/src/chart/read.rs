@@ -385,16 +385,20 @@ fn read_error_bars(s: &El, kind: ChartType, budget: &mut usize) -> Option<ErrorB
 /// setting); the first series with categories sets `categories`.
 fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categories: &mut Vec<String>, budget: &mut usize) -> Series {
     let (kind, secondary, group_labels) = group;
+    let sp = s.child(Local("spPr"));
+    let line = simple_line(sp);
+    // A series can turn off its connecting line even in a line-and-marker group.
+    let scatter_lines = !matches!(line.as_ref().and_then(|l| l.fill.as_ref()), Some(Fill::None))
+        && g.child(Local("scatterStyle"))
+            .and_then(|style| style.attr_local("val"))
+            .is_some_and(|style| matches!(style, "line" | "lineMarker" | "smooth" | "smoothMarker"));
     let mut ser = Series {
         name: s.child(Local("tx")).map(|t| strings(t, budget)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
-        fill: simple_fill(s.child(Local("spPr"))),
-        line: simple_line(s.child(Local("spPr"))),
+        fill: simple_fill(sp),
+        line,
         smooth: on(s.child(Local("smooth"))),
         marker: s.path(&[Local("marker"), Local("symbol")]).and_then(|m| m.attr_local("val")).map(String::from),
-        scatter_lines: g
-            .child(Local("scatterStyle"))
-            .and_then(|style| style.attr_local("val"))
-            .is_some_and(|style| matches!(style, "line" | "lineMarker" | "smooth" | "smoothMarker")),
+        scatter_lines,
         kind: Some(kind),
         secondary_axis: secondary,
         ..Default::default()
@@ -747,6 +751,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn scatter_series_with_no_line_fill_keeps_only_its_markers() {
+        // Original minimal chart with both series sharing the same line-and-marker style.
+        let xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="lineMarker"/>
+            <c:ser><c:idx val="0"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/></c:marker></c:ser>
+            <c:ser><c:idx val="1"/><c:marker><c:symbol val="circle"/></c:marker></c:ser>
+          </c:scatterChart></c:plotArea></c:chart>
+        </c:chartSpace>"#;
+        let chart = read_chart_xml(xml).expect("scatter chart");
+        assert!(!chart.series[0].scatter_lines);
+        assert_eq!(chart.series[0].marker.as_deref(), Some("circle"));
+        assert!(chart.series[1].scatter_lines);
+    }
 
     #[test]
     fn point_count_charges_every_retained_vector() {
