@@ -2454,22 +2454,26 @@ fn panel_body<'p, P: Clone + Eq + Hash>(
     body: &mut BodyCx<'_>,
 ) {
     let host = scene.host_body(panel);
-    let scope = scene.spec(panel).command_scope;
-    scene.hosted(panel, HostPart::Body, ui, |ui| {
-        // The app's own egui body keeps its background: the host's panel fill over the group's surface, as it showed
-        // outside the dock.
-        if host {
-            scene.host_style.paint_panel(ui, ui.max_rect());
-        }
-        match scope {
-            // The body is an instance of the panel's scope, inside the group's: the scope's bindings match while focus
-            // is in the body.
-            Some(scope) => {
-                Stack::new().fill().gap(Gap::None).command_scope(scope).show(ui, |ui, inner| panels.borrow_mut().body(panel, ui, inner));
+    // The guard sits next to the app's code, inside any container the dock holds the body in, so a container's own
+    // measuring run does not run the app's egui code a second time in the pass.
+    let show = |ui: &mut Ui, body: &mut BodyCx<'_>| {
+        scene.hosted(panel, HostPart::Body, ui, |ui| {
+            // The app's own egui body keeps its background: the host's panel fill over the group's surface, as it showed
+            // outside the dock.
+            if host {
+                scene.host_style.paint_panel(ui, ui.max_rect());
             }
-            None => panels.borrow_mut().body(panel, ui, body),
+            panels.borrow_mut().body(panel, ui, body);
+        });
+    };
+    match scene.spec(panel).command_scope {
+        // The body is an instance of the panel's scope, inside the group's: the scope's bindings match while focus is in
+        // the body.
+        Some(scope) => {
+            Stack::new().fill().gap(Gap::None).command_scope(scope).show(ui, |ui, inner| show(ui, inner));
         }
-    });
+        None => show(ui, body),
+    }
 }
 
 /// The props of a tool rail's grip strip: the group it drags, its name, and the outbox the drag's start goes to, with
