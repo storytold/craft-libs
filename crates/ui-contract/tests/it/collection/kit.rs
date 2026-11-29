@@ -259,6 +259,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// Deletable and renamable, taking `keys` under the pointer too.
+    pub fn hover_keys(mut self, keys: craft_ui::contract::HoverKeys) -> Self {
+        self.items = self.items.deletable(true).rename(true).hover_keys(keys);
+        self
+    }
+
     /// The host's current item.
     pub fn current(mut self, key: usize) -> Self {
         self.items = self.items.current(Some(key));

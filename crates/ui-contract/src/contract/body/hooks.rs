@@ -1440,7 +1440,7 @@ impl BodyHooks<'_> {
             room_x: plan.room.x,
             scroll: plan.scroll,
             layout: &props.layout,
-            line: layout::BodyLine { shared: plan.line, least: props.least_height.unwrap_or(0.0) },
+            line: layout::BodyLine { shared: plan.line, least: props.least_height.map_or(0.0, |least| least.points(&env.tokens)) },
             columns: LabelColumns::of(props, !self.wide() && !self.held(props, env)),
             env: body_env,
             reveal_clip,
