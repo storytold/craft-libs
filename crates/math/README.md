@@ -35,9 +35,10 @@ assert_eq!(mathml::parse(&ml).and_then(|m| mathml::read(&m)), Some(("a/b+√x".t
 ## Reading OMML
 
 `omml::read_omath` takes an `m:oMath` element of a `craft_xml` tree read with the canonical
-prefixes of `omml::NAMESPACES` (`m`, `w` and `mc`, transitional and strict URIs), so a document
-reader passes the element it already has. `omml::read_str` and `omml::parse` read a string. The
-source XML is kept in `Math::omml`; `write_equation` writes it back unchanged while the
+prefixes of `omml::NAMESPACES` (`m`, `w`, `a` and `mc`), so a document reader passes the
+element it already has. `omml::read_str` and `omml::parse` read a string. Both readers take run
+formatting from WordprocessingML or DrawingML. The source XML is kept in `Math::omml`;
+`write_equation` writes it back unchanged while the
 equation's colour is the same and the XML is well formed, so a saved document carries the
 equation as Word wrote it.
 
