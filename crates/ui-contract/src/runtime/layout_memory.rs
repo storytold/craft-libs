@@ -1538,3 +1538,17 @@ pub(crate) mod guard {
         panic!("a measuring run touched the service {name} outside layout_memory::emit_record and contribute");
     }
 }
+
+/// `record_control_baseline` for the control of the row `id`; `size`: the control's size, when the row's label step
+/// knows it.
+pub(crate) fn record_baseline(ctx: &egui::Context, id: egui::Id, size: Option<craft_theme::ControlSize>, baseline: f32) {
+    record(ctx, crate::runtime::memory::sub(id, "baseline"), egui::Vec2::new(0.0, baseline));
+    if let Some(size) = size {
+        note_typical(ctx, baseline_kind(size), egui::Vec2::new(0.0, baseline));
+    }
+}
+
+/// The key the baselines of the controls of `size` are noted under.
+pub(crate) fn baseline_kind(size: craft_theme::ControlSize) -> egui::Id {
+    crate::runtime::memory::unique(("label control baseline", size))
+}

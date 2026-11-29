@@ -6,6 +6,7 @@ pub(crate) mod column_group;
 mod label;
 mod slot;
 
+pub(crate) use crate::runtime::layout_memory::record_baseline;
 pub use arrange::{Placed, arrange};
 pub use body::{BodyLayout, CellAlign, GridFit, RowAlign, ShrinkOrder, ShrinkUnit, empty_cell, levelled_unit, plan_levels, shrink_widths};
 pub use column_group::ColumnGroup;
@@ -14,7 +15,6 @@ pub use column_group::ambient_width;
 #[doc(hidden)]
 pub use column_group::report_beyond;
 pub(crate) use column_group::{Columns, GLYPHS, LABELS, Reached, ambient_room, note_beside};
-pub(crate) use label::record_baseline;
 pub use label::{control_baseline, place_label, record_control_baseline};
 pub use slot::measure_slot;
 
