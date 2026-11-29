@@ -49,7 +49,8 @@ pub struct LocalGguf {
     weights: Weights,
     tokenizer: Tokenizer,
     device: Device,
-    eos: u32,
+    /// Token ids that end a reply without being part of it (see [`Self::stop_ids`]).
+    stops: Vec<u32>,
     entry: &'static ModelEntry,
 }
 
@@ -89,8 +90,25 @@ impl LocalGguf {
         }))
         .map_err(|_| AiError::Inference("GGUF loader panicked on malformed metadata".to_owned()))??;
         let tokenizer = Tokenizer::from_file(tokenizer_path).map_err(|e| AiError::Inference(format!("bad tokenizer.json: {e}")))?;
-        let eos = tokenizer.token_to_id("<|im_end|>").ok_or_else(|| AiError::Inference("tokenizer has no EOS token".into()))?;
-        Ok(Self { weights, tokenizer, device, eos, entry })
+        let stops = Self::stop_ids(entry.arch, tokenizer.token_to_id("<|im_end|>"), tokenizer.token_to_id("<|endoftext|>"))?;
+        Ok(Self { weights, tokenizer, device, stops, entry })
+    }
+
+    /// Token ids that end a reply without entering it. `<|im_end|>` closes
+    /// the ChatML turn for every curated model and stays required. Qwen3's
+    /// pinned generation config also declares `<|endoftext|>` (151643,
+    /// beside `<|im_end|>` at 151645): sampling it must end the reply rather
+    /// than be appended, or generation runs on and fails on `max_tokens`.
+    /// Qwen2 and Llama keep `<|im_end|>` alone, matching their configs.
+    fn stop_ids(arch: Arch, im_end: Option<u32>, endoftext: Option<u32>) -> Result<Vec<u32>, AiError> {
+        let im_end = im_end.ok_or_else(|| AiError::Inference("tokenizer has no EOS token".into()))?;
+        let mut stops = vec![im_end];
+        if arch == Arch::Qwen3
+            && let Some(endoftext) = endoftext
+        {
+            stops.push(endoftext);
+        }
+        Ok(stops)
     }
 
     /// ChatML wrap. Qwen3 runs in thinking mode by default, which would
@@ -130,7 +148,7 @@ impl LocalGguf {
             // logits [batch, vocab] — index the batch row only.
             let logits = logits.i(0).map_err(|e| AiError::Inference(e.to_string()))?;
             let next = sampler.sample(&logits).map_err(|e| AiError::Inference(e.to_string()))?;
-            if next == self.eos {
+            if self.stops.contains(&next) {
                 hit_eos = true;
                 break;
             }
@@ -187,6 +205,27 @@ mod tests {
         arch: Arch::Qwen3,
         langs: "",
     };
+
+    #[test]
+    fn qwen3_stops_on_both_generation_config_eos_ids() {
+        // Pinned Qwen3 config: eos = [151645 `<|im_end|>`, 151643 `<|endoftext|>`].
+        assert_eq!(LocalGguf::stop_ids(Arch::Qwen3, Some(151645), Some(151643)).unwrap(), vec![151645, 151643]);
+        // A tokenizer without `<|endoftext|>` still gets the required turn end.
+        assert_eq!(LocalGguf::stop_ids(Arch::Qwen3, Some(151645), None).unwrap(), vec![151645]);
+    }
+
+    #[test]
+    fn qwen2_and_llama_stop_only_on_the_turn_end() {
+        for arch in [Arch::Qwen2, Arch::Llama] {
+            assert_eq!(LocalGguf::stop_ids(arch, Some(151645), Some(151643)).unwrap(), vec![151645], "{arch:?}");
+        }
+    }
+
+    #[test]
+    fn a_tokenizer_without_the_turn_end_is_an_error() {
+        let Err(err) = LocalGguf::stop_ids(Arch::Qwen3, None, Some(151643)) else { panic!("accepted a tokenizer with no EOS") };
+        assert!(matches!(err, AiError::Inference(_)), "{err:?}");
+    }
 
     #[test]
     fn qwen3_prompt_forces_thinking_off() {

@@ -53,9 +53,14 @@ and commercial users run it):
 - ❌ NLLB-200, M2M-100 — CC-BY-NC, excluded
 - ❌ Llama-* — custom license acceptable? default: exclude until reviewed
 
-`registry::suggest(&caps)` picks the best fitting model: prefers 3B when
-VRAM ≥ 6 GB or RAM ≥ 16 GB, falls to 1.5B at 8 GB, 0.5B below. Always shows
-alternatives — the suggestion is a default, not a cage.
+`registry::suggest(&caps)` picks the best quality tier the machine can run —
+Medium when VRAM ≥ 6 GB or RAM ≥ 16 GB, Small at ≥ 8 GB RAM, Tiny below —
+then the newest entry inside that tier, so Qwen3 wins over Qwen2.5: **Qwen3
+1.7B** at 8 GB RAM and up, **Qwen3 0.6B** below, disk permitting. When the
+tier's newest entry does not fit (`fits` gates on `min_ram_gb` and free disk
+× 1.3), the newest fitting entry at or below that tier is used instead; no
+Medium-tier model is curated today, so a roomy machine lands on the Small
+tier. Always shows alternatives — the suggestion is a default, not a cage.
 
 ### `provider` — inference backends
 
