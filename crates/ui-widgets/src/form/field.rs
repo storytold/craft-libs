@@ -41,6 +41,9 @@ pub struct FieldRowStyle {
     metrics: Metrics,
 }
 
+/// The group `Field::trailing` shows at the line's end.
+type Trailing<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
+
 /// One control with a side label: beside it, above it, as a caption or after it (`Field::layout`). The label step
 /// names the control by the label, runs the label's scrub and reset, and focuses the control when the label is
 /// clicked. The control is the body's one child and returns its own output. `Field::help` adds a help line under
@@ -62,7 +65,7 @@ pub struct Field<'a> {
     #[prop(into)]
     value: Option<String>,
     /// The group `Field::trailing` set, shown at the line's end after the control.
-    trailing: Option<Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>>,
+    trailing: Option<Trailing<'a>>,
 }
 
 impl<'a> Field<'a> {
