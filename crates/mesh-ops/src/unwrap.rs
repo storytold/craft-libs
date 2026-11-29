@@ -147,17 +147,16 @@ pub(crate) fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
 /// The tangent-split pairs in the unwrapped index space: per chart, the new vertices of an
 /// original and its copy. `remap` maps (old vertex, chart) to the new vertex.
 fn remap_tangent_splits(splits: &[(u32, u32)], remap: &HashMap<(u32, u32), u32>) -> Vec<(u32, u32)> {
-    let mut vertex_charts: HashMap<u32, Vec<(u32, u32)>> = splits.iter().map(|&(original, _)| (original, Vec::new())).collect();
-    for (&(v, chart), &vertex) in remap {
-        if let Some(charts) = vertex_charts.get_mut(&v) {
-            charts.push((chart, vertex));
-        }
-    }
+    let groups = crate::mesh::tangent_split_groups(splits);
+    let mut representatives = HashMap::new();
     let mut out = Vec::new();
-    for &(original, copy) in splits {
-        for &(chart, vertex) in vertex_charts.get(&original).into_iter().flatten() {
-            if let Some(&copy) = remap.get(&(copy, chart)) {
-                out.push((vertex, copy));
+    let mut vertices: Vec<_> = remap.iter().collect();
+    vertices.sort_unstable_by_key(|(key, _)| **key);
+    for (&(old, chart), &vertex) in vertices {
+        if let Some(&group) = groups.get(&old) {
+            let representative = *representatives.entry((group, chart)).or_insert(vertex);
+            if vertex != representative {
+                out.push((representative, vertex));
             }
         }
     }
@@ -671,6 +670,19 @@ impl Mesh {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chart_remap_keeps_split_copies_without_the_original() {
+        let remap = HashMap::from([((0, 0), 10), ((1, 1), 11), ((2, 1), 12), ((2, 2), 13), ((3, 2), 14), ((9, 1), 15)]);
+        let splits = remap_tangent_splits(&[(0, 1), (0, 2), (2, 3)], &remap);
+        let groups = crate::mesh::tangent_split_groups(&splits);
+        assert_eq!(groups.get(&11), groups.get(&12));
+        assert!(groups.contains_key(&11));
+        assert_eq!(groups.get(&13), groups.get(&14));
+        assert_ne!(groups.get(&11), groups.get(&13));
+        assert!(!groups.contains_key(&10));
+        assert!(!groups.contains_key(&15));
+    }
+
     #[test]
     fn tiny_quads_keep_their_shared_chart_edge() {
         let mut mesh = quad();
