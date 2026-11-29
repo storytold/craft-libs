@@ -504,6 +504,33 @@ fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
     assert!(draft.uncommitted(), "a chord the field takes itself leaves its draft uncommitted");
 }
 
+/// A close asked in the app's `logic` while a text field holds a draft, as for a minimized or hidden window that runs
+/// no UI pass: the close stays put off until a pass has committed the draft, and is asked again after it.
+#[trial]
+fn a_close_put_off_for_a_draft_waits_for_the_pass_that_commits_it() {
+    let draft = Draft::default();
+    let mut show = |ui: &mut Ui| draft.show(ui);
+    let windows = Windows::new();
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    request(&windows.ctx, FocusTarget::Id(draft.id.get().expect("the field showed")));
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    windows.frame(vec![Event::Text(DRAFT.into())], Vec::new(), &mut show);
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    windows.frame(Vec::new(), Vec::new(), &mut show);
+    assert!(draft.uncommitted(), "the typed text is a draft before the close");
+    // `logic` between passes: the first ask puts the close off; with no pass since, the draft is not in the document.
+    assert!(!root_close_requested(&windows.ctx), "a close that finds a draft is put off");
+    assert!(!root_close_requested(&windows.ctx), "the put-off close waits while no pass has committed the draft");
+    windows.root_info(ViewportInfo::default());
+    windows.frame(Vec::new(), Vec::new(), &mut show);
+    assert_eq!(*draft.commits.borrow(), [DRAFT], "the pass committed the draft");
+    assert!(root_close_requested(&windows.ctx), "the close is asked again once the draft committed");
+}
+
 /// The text the platform's paste event carries.
 const PASTED: &str = "pasted words";
 
