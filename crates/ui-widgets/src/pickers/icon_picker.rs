@@ -16,7 +16,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
 use crate::tabs::{Tab, TabKind, TabStrip};
 use crate::text::TextField;
-use crate::tile_grid::{CaptionPlace, GlyphLayout, GridEvent, Tile, TileGrid, TileGroup};
+use crate::tile_grid::{CaptionPlace, GlyphLayout, GridEvent, PictureEdge, Tile, TileGrid, TileGroup};
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange, keyed};
 use craft_i18n::matcher::Matcher;
 use egui::{Response, Ui};
@@ -137,6 +137,10 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// rows): its width holds this many cells. 0 asks for one cell, and the room offered decides the rest.
     #[prop]
     columns: usize,
+    /// How the chosen cell shows: a ring round its picture (the default), or the selection fill across the cell
+    /// ([`PictureEdge::Fill`]).
+    #[prop]
+    picture_edge: PictureEdge,
 }
 
 /// Whether the icon picker draws its search field.
@@ -209,14 +213,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             natural_height: false,
             max_rows: None,
             columns: 0,
+            picture_edge: PictureEdge::default(),
         }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows, columns } = self;
+        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows, columns, picture_edge } = self;
         let shown = Stack::new().show(ui, |ui, cx| {
-            Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height, max_rows, columns))
+            Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height, max_rows, columns, picture_edge))
         });
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
     }
@@ -229,13 +234,14 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows, columns): (
+        (group_display, empty, search, natural_height, max_rows, columns, picture_edge): (
             IconPickerGroups,
             Option<&Label>,
             IconPickerSearch,
             bool,
             Option<u16>,
             usize,
+            PictureEdge,
         ),
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
@@ -326,6 +332,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             .caption(CaptionPlace::None)
             .content_cells()
             .card_columns(columns)
+            .picture_edge(picture_edge)
             .groups(&shown_groups)
             .collapsible()
             .selection(Bind::given(selection))

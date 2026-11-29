@@ -77,6 +77,9 @@ pub enum PictureEdge {
     /// picture fades into the surface under the grid instead of going under the scrim, and the marks keep their faint
     /// ink while the tile is selected.
     Framed,
+    /// No edge or ring: the selected tile takes the selection fill across the whole cell, its glyph and name in the
+    /// selection's ink, as a picker of bullet or numbering styles shows its choice.
+    Fill,
 }
 
 /// How a text glyph sizes its cell.
@@ -910,9 +913,10 @@ impl Component for Tile<'_> {
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
         let sizes = Sizes::of(cx, key.card, key.card_text, key.caption, key.regular_card_padding);
-        // Band tiles use the collection's selection fill over the whole tile. Otherwise selection and hover are rings
-        // around the picture; only a card has a fill of its own.
-        let fill = if key.action_place == TileActionPlace::Band {
+        // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
+        // are rings around the picture; only a card has a fill of its own.
+        let filled = key.picture_edge == PictureEdge::Fill;
+        let fill = if key.action_place == TileActionPlace::Band || filled {
             Stateful::new(c(clear)).off(States::new(c(clear), c(state.hover), c(state.pressed), c(clear))).on(States::new(
                 c(state.selected),
                 c(state.selected_hover),
@@ -949,7 +953,7 @@ impl Component for Tile<'_> {
             .when(Flags::CURRENT, accent);
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
         let rest = if framed { thin } else { 0.0 };
-        let ring_width = if key.action_place == TileActionPlace::Band {
+        let ring_width = if key.action_place == TileActionPlace::Band || filled {
             Stateful::new(0.0)
         } else {
             Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
@@ -958,7 +962,7 @@ impl Component for Tile<'_> {
         let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
         let gap = if framed { tokens.space.gap.tight } else { 0.0 };
         let ring_gap = Stateful::new(0.0).on(States::new(gap, gap, gap, gap)).when(Flags::CURRENT, gap);
-        let halo_width = if key.action_place == TileActionPlace::Band || framed {
+        let halo_width = if key.action_place == TileActionPlace::Band || framed || filled {
             Stateful::new(0.0)
         } else {
             Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
@@ -972,8 +976,9 @@ impl Component for Tile<'_> {
             surface = surface.border(Stateful::new(line).on(States::new(accent, accent, accent, accent)), tokens.stroke.medium);
         }
         let surface = if key.card && !page_card { surface.kind(SurfaceKind::Raised) } else { surface };
-        // A selected tile's name reads in the normal ink: the selection is the ring, not a fill under the name.
-        let normal = c(text.normal);
+        // A selected tile's name reads in the normal ink: the selection is the ring, not a fill under the name. A filled
+        // tile's reads in the selection's ink, over its fill.
+        let normal = c(if filled { text.on_selected } else { text.normal });
         let ink = |base: StyleColor| Stateful::new(base).on(States::new(normal, normal, normal, normal));
         let fixed = |color: Rgba| Stateful::new(c(color));
         let pill = cx.with_variant(pill_variant(Tone::Neutral)).variant_look();
