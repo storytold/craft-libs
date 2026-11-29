@@ -1805,12 +1805,11 @@ fn measure_step(
             None => reads::note(ctx, key, id, measuring, &[ideal]),
         }
     }
-    // In the least measure of a body every leaf in flow takes its least, a leaf that fills the row included: it takes
-    // the room its row leaves, so the row's least holds only its least. In a stack a leaf wider than the stack's room
+    // In the least measure of a body every leaf in flow takes its least. In a stack a leaf wider than the stack's room
     // takes the room, down to its least.
     let leaf_in_flow = shape == ShapeKind::Leaf && in_flow;
     let least = |t: &mut dyn Erased| ask(t, Proposal::Min, None, Vec2::ZERO).0.x;
-    let cap = match shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && env.least {
+    let cap = match leaf_in_flow && env.least {
         true => {
             let least = least(&mut *t);
             Some(cap.map_or(least, |cap| cap.min(least)))
