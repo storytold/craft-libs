@@ -509,7 +509,48 @@ fn egui_draws(shape: &Shape, transform: TSTransform, clip: Rect, pixels_per_poin
     let clipped = ClippedShape { clip_rect: clip, shape: shape.clone(), transform_after_tessellation: transform };
     let options = egui::epaint::TessellationOptions { debug_paint_clip_rects: false, ..options };
     let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
-    !tessellator.tessellate_shapes(vec![clipped]).is_empty()
+    let mut primitives = Vec::new();
+    tessellator.tessellate_clipped_shape(clipped, &mut primitives);
+    primitives.into_iter().any(|primitive| {
+        primitive.clip_rect.is_positive()
+            && match primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => !mesh.is_empty(),
+                egui::epaint::Primitive::Callback(_) => true,
+            }
+    })
+}
+
+fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
+    let corner_radius = if let Shape::Rect(rect) = shape { Some(rect.corner_radius) } else { None };
+    shape.transform(transform);
+    if transform.scaling >= 0.0 {
+        return;
+    }
+    match shape {
+        Shape::Circle(circle) => {
+            circle.radius = -circle.radius;
+            circle.stroke.width = -circle.stroke.width;
+        }
+        Shape::Ellipse(ellipse) => {
+            ellipse.radius = -ellipse.radius;
+            ellipse.stroke.width = -ellipse.stroke.width;
+        }
+        Shape::LineSegment { stroke, .. } => stroke.width = -stroke.width,
+        Shape::Path(path) => path.stroke.width = -path.stroke.width,
+        Shape::QuadraticBezier(bezier) => bezier.stroke.width = -bezier.stroke.width,
+        Shape::CubicBezier(bezier) => bezier.stroke.width = -bezier.stroke.width,
+        Shape::Band(band) => band.stroke.width = -band.stroke.width,
+        Shape::Rect(rect) => {
+            rect.rect = Rect::from_two_pos(rect.rect.min, rect.rect.max);
+            if let Some(corner_radius) = corner_radius {
+                rect.corner_radius = corner_radius * transform.scaling.abs();
+            }
+            rect.stroke.width = -rect.stroke.width;
+            rect.blur_width = -rect.blur_width;
+        }
+        Shape::Text(text) => text.underline.width = -text.underline.width,
+        _ => {}
+    }
 }
 
 /// A blurred rect: the shadow of a surface.
@@ -570,12 +611,7 @@ fn flatten_owned(
                 return;
             }
             if transform != TSTransform::IDENTITY {
-                other.transform(transform);
-                if transform.scaling < 0.0
-                    && let Shape::Rect(rect) = &mut other
-                {
-                    rect.rect = Rect::from_two_pos(rect.rect.min, rect.rect.max);
-                }
+                transform_fixture_shape(&mut other, transform);
                 if transform.scaling != 1.0
                     && let Shape::Text(text) = &mut other
                 {
