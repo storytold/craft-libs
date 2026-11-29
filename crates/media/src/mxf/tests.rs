@@ -582,6 +582,26 @@ fn container_link(package: [u8; 32], body: u32, index: u32) -> Vec<u8> {
 }
 
 #[test]
+fn unlinked_packages_cannot_identify_sound_during_full_fallback() {
+    let mut bytes = build_with_packages(2, prores_like, &[], &[], Some(&umid(2)), true);
+    for (clip, def, package, track) in [(31, PICTURE_DEF, 3, 2), (32, SOUND_DEF, 2, 3)] {
+        replace_fixture_set(&mut bytes, &source_clip(clip, def, 2, umid(package), track), &source_clip(clip, def, 2, [0; 32], track));
+    }
+    let package = |track, descriptor| {
+        let mut set = LocalSet::new(7);
+        set.p(0x4401, &umid(3)).p(0x4403, &batch(&[&uuid(track)])).p(0x4701, &uuid(descriptor));
+        set.0
+    };
+    replace_fixture_set(&mut bytes, &package(13, 41), &package(14, 42));
+    replace_fixture_set(&mut bytes, &container_link(umid(2), 1, 2), &container_link(umid(99), 1, 2));
+
+    let file = open(&bytes).unwrap();
+    let sound = file.track_of_kind(TrackKind::Sound).unwrap();
+    assert!(file.read_pcm(&bytes, sound, 0, 8).unwrap()[0][7] > 0.0);
+    assert!(file.tracks.iter().all(|track| track.file_package_uid.is_none()));
+}
+
+#[test]
 fn damaged_link_material_track_remains_readable_without_claiming_the_wrong_body() {
     let original = build(2, prores_like, &[], &[]);
     for body in [0, 7] {

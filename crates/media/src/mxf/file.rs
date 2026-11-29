@@ -844,18 +844,18 @@ fn resolve_tracks(md: &Metadata, warnings: &mut Vec<String>) -> (Vec<TrackRef>, 
                     continue;
                 }
                 if let Some(mut tr) = file_track(pkg, None, Some(id), 0, None, None) {
+                    // Without a material reference, only a local container link can
+                    // associate the stored essence with a particular source package.
+                    // Descriptor-only fallback can still read the samples.
+                    if tr.body_sid == 0 {
+                        if partial && tr.file_package_uid.is_some_and(|uid| sids.contains_key(&uid)) {
+                            continue; // Explicit external package alongside resolved tracks.
+                        }
+                        tr.file_package_uid = None;
+                    }
                     if partial {
                         if !tr.kind.matches_element(tr.track_number.to_be_bytes()) {
                             continue;
-                        }
-                        // Only a local EssenceContainerData link can establish a package ID
-                        // independently of the broken material reference.
-                        if let Some(uid) = tr.file_package_uid {
-                            match sids.get(&uid) {
-                                Some((0, _)) => continue, // External essence.
-                                None => tr.file_package_uid = None,
-                                Some(_) => {}
-                            }
                         }
                         if tr.kind == TrackKind::Picture {
                             // This duration belongs to the file track, independently of material timing.
