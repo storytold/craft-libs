@@ -529,8 +529,9 @@ impl Fixture {
         // Only the shapes are asked for: the texture changes since the first recorded frame go unrendered.
         paint.textures_delta.clear();
         let mut shapes = Vec::new();
+        let options = self.ctx().tessellation_options(|options| *options);
         for clipped in paint.shapes {
-            fixture::flatten(clipped, &mut shapes);
+            fixture::flatten(clipped, paint.pixels_per_point, options, &mut shapes);
         }
         out.extend(shapes.into_iter().map(|(shape, clip)| (clip, shape)));
         out
@@ -545,8 +546,9 @@ impl Fixture {
         // Only the shapes are asked for: the texture changes since the first recorded frame go unrendered.
         paint.textures_delta.clear();
         let mut shapes = Vec::new();
+        let options = self.ctx().tessellation_options(|options| *options);
         for clipped in paint.shapes {
-            fixture::flatten(clipped, &mut shapes);
+            fixture::flatten(clipped, paint.pixels_per_point, options, &mut shapes);
         }
         shapes.into_iter().map(|(shape, _)| shape).collect()
     }
