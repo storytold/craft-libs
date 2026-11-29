@@ -28,6 +28,8 @@ pub(crate) struct State {
     gesture: WheelGesture<Id>,
     /// The running gesture's gathered scroll in its owner's points, reset when the gesture closes.
     gathered: Vec2,
+    /// The running gesture's gathered zoom-modifier wheel motion in the device's unit, reset when the gesture closes.
+    zoom_gathered: Vec2,
     /// Whether the owner marked the running gesture moved, reset when the gesture closes.
     moved: bool,
     /// The last gesture the device ended, which a momentum run of the same owner within `GESTURE_GAP` resumes.
@@ -42,6 +44,7 @@ struct Ended {
     owner: Id,
     at: f64,
     gathered: Vec2,
+    zoom_gathered: Vec2,
     moved: bool,
 }
 
@@ -100,6 +103,7 @@ impl State {
         let ended = self.gesture.end(if pressed { f64::INFINITY } else { now });
         if open && !self.gesture.last.is_finite() {
             self.gathered = Vec2::ZERO;
+            self.zoom_gathered = Vec2::ZERO;
             self.moved = false;
         }
         ended
@@ -113,7 +117,8 @@ impl State {
             return None;
         }
         let swipe = self.device_ended.filter(|ended| source == WheelSource::Momentum && now - ended.at < GESTURE_GAP);
-        (self.gathered, self.moved) = swipe.map_or((Vec2::ZERO, false), |ended| (ended.gathered, ended.moved));
+        (self.gathered, self.zoom_gathered, self.moved) =
+            swipe.map_or((Vec2::ZERO, Vec2::ZERO, false), |ended| (ended.gathered, ended.zoom_gathered, ended.moved));
         swipe.map(|ended| ended.owner)
     }
 
@@ -128,10 +133,13 @@ impl State {
         }
         if self.gesture.owner == Some(owner) {
             self.gathered += share.scroll;
+            self.zoom_gathered += share.zoom_lines;
             share.gathered = self.gathered;
+            share.zoom_gathered = self.zoom_gathered;
             share.moved = self.moved;
         } else {
             share.gathered = share.scroll;
+            share.zoom_gathered = share.zoom_lines;
         }
     }
 
@@ -155,6 +163,7 @@ pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>) {
         return;
     }
     crate::runtime::replay::journal(ctx, || taker, |ctx, &taker| register(ctx, taker));
+    crate::runtime::replay::note_taker(ctx, taker.owner);
     let layer = crate::runtime::overlay::drawing_parent(ctx);
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         state.this_layers.insert(taker.owner, layer);
@@ -183,13 +192,14 @@ fn scroll_owner_inside(takers: &[WheelTaker<Id>], owner: Id, at: Pos2, dy: f32) 
 
 /// The begin hook (H7): rotates the registrations, ends the wheel gesture a press or the gap closed, and splits this
 /// pass's wheel input.
-pub(crate) fn begin(ctx: &Context) {
+pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let viewport = pass::current_viewport(ctx);
     // Takes the pass's snapshot of the canvas a modal keeps open, which the input hook and the layer test read.
     let hole = sampler::hole_of_pass(ctx);
     let pass_pointer = pointer::pass_pointer(ctx);
     let frame = pass_pointer.frame.clone();
     let wheel_in = input::wheel_read(ctx, 1.0, 1.0);
+    let zoom_lines = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A text field the app drew itself holds key focus: it reads its own wheel.
@@ -199,15 +209,16 @@ pub(crate) fn begin(ctx: &Context) {
     // take the wheel by position.
     let by_position =
         wheel_in.is_some() && hover.is_some_and(|at| focus::popup_above_focus(ctx, at) || hole.as_ref().is_some_and(|hole| hole.answers(at)));
-    let pressed_on = pass_pointer
-        .events
-        .iter()
-        .rev()
-        .find_map(|event| match event {
-            PointerEvent::Pressed { button: PointerButton::Primary, pos, .. } => Some(*pos),
+    let last_press = pass_pointer.events.iter().rposition(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Primary, .. }));
+    let pressed_on = last_press
+        .and_then(|at| match pass_pointer.events[at] {
+            PointerEvent::Pressed { pos, .. } => Some(pos),
             _ => None,
         })
         .map(|at| pointer::press_winner(ctx, at, pass_pointer.press_targets).map(|(winner, _)| winner.owner));
+    // The pointer's path through the pass after the press that may arm a control: a slow frame merges a move out of
+    // the control and back into one pass, which still leaves it.
+    let path = &pass_pointer.events[last_press.map_or(0, |at| at + 1)..];
     // A modal layer holds the wheel, except over the canvas it keeps open and inside its own family.
     let blocked = hover.is_some_and(|at| !sampler::wheel_allowed(ctx, at));
     let modal_family = crate::runtime::overlay::top_modal_in(ctx, viewport)
@@ -221,13 +232,14 @@ pub(crate) fn begin(ctx: &Context) {
             state.armed = winner.filter(|id| state.last.iter().any(|taker| taker.gated && taker.owner == *id));
         }
         if let Some(armed) = state.armed {
-            let inside = state
-                .last
-                .iter()
-                .find(|taker| taker.owner == armed)
-                .zip(hover)
-                .is_some_and(|(taker, at): (&WheelTaker<Id>, Pos2)| taker.rect.contains(at));
-            if !inside {
+            let rect = state.last.iter().find(|taker| taker.owner == armed).map(|taker| taker.rect);
+            let inside = rect.zip(hover).is_some_and(|(rect, at): (egui::Rect, Pos2)| rect.contains(at));
+            let left = path.iter().any(|event| match event {
+                PointerEvent::Moved { at, .. } => rect.is_none_or(|rect| !rect.contains(*at)),
+                PointerEvent::Gone => true,
+                _ => false,
+            });
+            if !inside || left {
                 state.armed = None;
             }
         }
@@ -250,12 +262,21 @@ pub(crate) fn begin(ctx: &Context) {
             let zoom = frame.zoom;
             // A device's end reaches the gesture's owner even when it moves nothing.
             let device_end = wheel_in.is_some() && matches!(phase, WheelPhase::End | WheelPhase::Cancel);
-            let moves =
-                scroll != Vec2::ZERO || zoom != 1.0 || touch_zoom != 1.0 || frame.rotation != 0.0 || touch_rotation != 0.0 || touch_pan != Vec2::ZERO;
+            let moves = scroll != Vec2::ZERO
+                || zoom != 1.0
+                || zoom_lines != Vec2::ZERO
+                || touch_zoom != 1.0
+                || frame.rotation != 0.0
+                || touch_rotation != 0.0
+                || touch_pan != Vec2::ZERO;
             if moves || device_end {
+                let outside_field = pointer_scoped_field_wheel
+                    && state.last.iter().find(|taker| taker.field && Some(taker.owner) == focused).is_some_and(|taker| !taker.rect.contains(at));
+                let by_position = by_position || outside_field;
                 let share = Wheel::new(scroll, mods, unit, phase)
                     .source(source)
                     .zoom(zoom)
+                    .zoom_lines(zoom_lines)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)
@@ -277,7 +298,7 @@ pub(crate) fn begin(ctx: &Context) {
                 let shares = split(&eligible, at, share, focus, state.armed, &mut state.gesture, now);
                 // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
                 if swipe.is_some() && state.gesture.owner != swipe {
-                    (state.gathered, state.moved) = (Vec2::ZERO, false);
+                    (state.gathered, state.zoom_gathered, state.moved) = (Vec2::ZERO, Vec2::ZERO, false);
                 }
                 state.device_ended = None;
                 // The device's lines and pages become points of each taker: the notch is the scroll owner's to choose.
@@ -293,8 +314,8 @@ pub(crate) fn begin(ctx: &Context) {
                     state.shares.push((owner, share));
                 }
                 if device_end {
-                    let (gathered, moved) = (state.gathered, state.moved);
-                    state.device_ended = state.gesture.owner.map(|owner| Ended { owner, at: now, gathered, moved });
+                    let (gathered, zoom_gathered, moved) = (state.gathered, state.zoom_gathered, state.moved);
+                    state.device_ended = state.gesture.owner.map(|owner| Ended { owner, at: now, gathered, zoom_gathered, moved });
                 }
             }
         }
@@ -313,6 +334,16 @@ pub(crate) fn begin(ctx: &Context) {
     if let Some(seconds) = wake {
         repaint::request_after(ctx, viewport, seconds.max(0.0));
     }
+}
+
+/// Whether this pass's wheel reaches one of `takers`: a share of it goes to one, or one's ease owes motion it pays in
+/// this pass.
+pub(crate) fn reaches(ctx: &Context, takers: &[Id]) -> bool {
+    !takers.is_empty()
+        && PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+            state.shares.iter().any(|(owner, _)| takers.contains(owner))
+                || state.eases.iter().any(|(owner, ease)| ease.owes() && takers.contains(owner))
+        })
 }
 
 /// The component's share of this pass's wheel, left in place.
