@@ -17,6 +17,7 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
   overwrite a populated destination or silently abandon a populated source. Direct launches and
   launcher launches must agree on the selected root after migration; the Flatpak sandbox uses
   its own XDG data scope, not a host filesystem path passed blindly into the sandbox.
+- Portable layouts identified by an app's marker and stable executable or bundle names retain their existing storage policy; unrelated marker files alone do not identify a portable installation.
 - Validate each app's actual stable paths and environment overrides, not just its package ID.
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
   literal arguments, and platform-specific storage behavior before rollout.

@@ -31,7 +31,7 @@ pub struct AppProfileSpec {
     pub profile_root_env: Option<&'static str>,
     /// Environment variables that must not be set when launching a nightly build.
     pub forbidden_env_vars: &'static [&'static str],
-    /// Filenames next to the executable that indicate portable mode (disallowed in nightly).
+    /// Filenames that indicate portable mode beside an executable or app bundle (disallowed in nightly).
     pub portable_markers: &'static [&'static str],
     /// Top-level entries inside the profile root that, if present, must be directories.
     pub folder_only_entries: &'static [&'static str],
@@ -58,12 +58,14 @@ pub(crate) fn validate_and_prepare_root_with(
     check_environment(spec, env)?;
     check_portable_markers(spec, exe_path)?;
     check_no_symlink_components(root)?;
+    check_portable_copy_ancestors(root, spec)?;
 
     let forbidden_roots = collect_forbidden_roots(spec, env, exe_path);
     check_forbidden_overlaps(root, &forbidden_roots)?;
 
     let canonical = create_and_harden_root(root)?;
     check_no_symlink_components(root)?;
+    check_portable_copy_ancestors(&canonical, spec)?;
     check_forbidden_overlaps(&canonical, &forbidden_roots)?;
     check_folder_only_entries(&canonical, spec.folder_only_entries)?;
     validate_tree_contents(&canonical, spec.folder_only_entries)?;
@@ -124,6 +126,29 @@ fn check_portable_markers(spec: &AppProfileSpec, exe_path: Option<&Path>) -> Res
         let candidate = exe_dir.join(marker);
         if candidate.exists() {
             return Err(ProfileError::PortableModeUnsupported { marker, path: candidate });
+        }
+    }
+    Ok(())
+}
+
+/// Recognize portable installations using the same application identity as the stable storage fence.
+fn check_portable_copy_ancestors(root: &Path, spec: &AppProfileSpec) -> Result<(), ProfileError> {
+    for dir in root.ancestors() {
+        for &marker in spec.portable_markers {
+            if marker.is_empty() {
+                continue;
+            }
+            let path = dir.join(marker);
+            if !path.is_file() {
+                continue;
+            }
+            let names = std::iter::once(spec.app_id).chain(std::iter::once(spec.display_name)).chain(spec.stable_dir_names.iter().copied());
+            if names
+                .filter(|name| !name.is_empty())
+                .any(|name| dir.join(name).is_file() || dir.join(format!("{name}.exe")).is_file() || dir.join(format!("{name}.app")).is_dir())
+            {
+                return Err(ProfileError::PortableModeUnsupported { marker, path });
+            }
         }
     }
     Ok(())
@@ -703,6 +728,16 @@ mod tests {
             validate_and_prepare_root_with(&profile, &spec, &env_ok, Some(&fake_exe)),
             Err(ProfileError::PortableModeUnsupported { marker: "portable.marker", .. })
         ));
+    }
+
+    #[test]
+    fn standalone_portable_marker_does_not_identify_an_application() {
+        let tmp = TempDir::new("standalone-marker");
+        fs::write(tmp.path().join("portable.marker"), b"").expect("write unrelated marker");
+        let spec = test_spec(Vec::new());
+        let env = test_env_with_home(&tmp.path().join("home"));
+        let profile = tmp.path().join("profile");
+        assert!(validate_and_prepare_root_with(&profile, &spec, &env, None).is_ok());
     }
 
     #[cfg(not(target_os = "windows"))]
