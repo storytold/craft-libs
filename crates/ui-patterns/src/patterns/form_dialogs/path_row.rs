@@ -88,7 +88,7 @@ impl<'a> PathRow<'a> {
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
-        let shown = Row::new().show(ui, |ui, cx| {
+        let shown = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
                 && let Some(answer) = cx.take_pick_answer(ticket)
