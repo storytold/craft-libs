@@ -677,9 +677,29 @@ impl Lp {
         // Keep the permissive equation-array fallback, but do not claim it represents an unknown environment.
         if !matches!(
             base,
-            "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "smallmatrix" | "array" | "tabular"
-                | "cases" | "dcases" | "rcases" | "aligned" | "align" | "gathered" | "gather" | "equation" | "split" | "multline"
-                | "flalign" | "eqnarray" | "displaymath" | "math"
+            "matrix"
+                | "pmatrix"
+                | "bmatrix"
+                | "Bmatrix"
+                | "vmatrix"
+                | "Vmatrix"
+                | "smallmatrix"
+                | "array"
+                | "tabular"
+                | "cases"
+                | "dcases"
+                | "rcases"
+                | "aligned"
+                | "align"
+                | "gathered"
+                | "gather"
+                | "equation"
+                | "split"
+                | "multline"
+                | "flalign"
+                | "eqnarray"
+                | "displaymath"
+                | "math"
         ) {
             self.lose(format!("The environment {env}"));
         }
@@ -1493,8 +1513,7 @@ mod tests {
         let styled = |text, color| MNode::Run(MRun { color, ..MRun::new(text) });
         let expected = MNode::Script { kind: ScriptKind::Sup, base: vec![run("x")], sub: Vec::new(), sup: vec![styled("2", red)] };
         assert_eq!(parse_latex(r"x\color{red}^2"), vec![expected]);
-        let expected =
-            MNode::Script { kind: ScriptKind::SubSup, base: vec![run("x")], sub: vec![styled("a", red)], sup: vec![styled("2", blue)] };
+        let expected = MNode::Script { kind: ScriptKind::SubSup, base: vec![run("x")], sub: vec![styled("a", red)], sup: vec![styled("2", blue)] };
         assert_eq!(parse_latex(r"x\color{red}_a\color{blue}^2"), vec![expected]);
     }
 
