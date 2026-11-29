@@ -52,13 +52,14 @@ fn candidates_unchecked(tag: &str) -> Vec<String> {
         out.extend(candidates_unchecked(&parts.join("-")));
         return out;
     }
+    let alt = (original != primary).then_some(original).or_else(|| legacy_language(primary));
     let mut out = Vec::new();
     for n in (1..=parts.len()).rev() {
         out.push(parts.get(..n).unwrap_or_default().join("-"));
-        if original != primary {
+        if let Some(alt_lang) = alt {
             let mut raw = parts.get(..n).unwrap_or_default().to_vec();
             if let Some(first) = raw.first_mut() {
-                *first = original;
+                *first = alt_lang;
             }
             let raw = raw.join("-");
             if !out.contains(&raw) {
@@ -90,6 +91,17 @@ pub(crate) fn canonical_language(language: &str) -> &str {
         "ji" => "yi",
         "in" => "id",
         other => other,
+    }
+}
+
+/// Legacy ISO 639-1 primary language aliases (`he` → `iw`, `yi` → `ji`, `id` → `in`) so
+/// modern tags can also match catalogs keyed by deprecated codes.
+fn legacy_language(language: &str) -> Option<&'static str> {
+    match language {
+        "he" => Some("iw"),
+        "yi" => Some("ji"),
+        "id" => Some("in"),
+        _ => None,
     }
 }
 

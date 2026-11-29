@@ -350,11 +350,14 @@ fn hebrew_legacy_aliases_plurals_and_rtl_isolate() {
     assert_eq!(i.match_tag("iw_IL.UTF-8"), Some(he));
     assert_eq!(i.match_tag("iw-IL"), Some(he));
     assert_eq!(candidates("iw-IL"), ["he-il", "iw-il", "he", "iw"]);
+    assert_eq!(candidates("he-IL"), ["he-il", "iw-il", "he", "iw"]);
 
     static IW_ONLY: &Embedded = &[("iw", "\tSave\tשמירה\n", "")];
     let iw_i18n = all(IW_ONLY).0;
     let iw = lang(&iw_i18n, "iw");
     assert_eq!(iw_i18n.match_tag("iw-IL"), Some(iw));
+    assert_eq!(iw_i18n.match_tag("he-IL"), Some(iw));
+    assert_eq!(iw_i18n.match_tag("he_IL.UTF-8"), Some(iw));
 
     assert_eq!(i.trn(he, 1, "{n} page", "{n} pages"), "\u{2066}1\u{2069} עמוד");
     assert_eq!(i.trn(he, 2, "{n} page", "{n} pages"), "\u{2066}2\u{2069} עמודים");
