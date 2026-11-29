@@ -1428,6 +1428,10 @@ pub(crate) mod guard {
         ("layout::body::Brackets", "bracket reports: opened by each sweep of the bracketed row and taken after its body"),
         ("layout::body::Cursors", "grid and spread cursors: opened and closed by the body's own run"),
         ("layout::body::ShrinkReports", "shrink reports: opened and closed by the row's own first sweep; the widths go through emit_record"),
+        (
+            "layout::body::LevelledCache",
+            "levelled unit probes: pure memoization keyed by unit, host version, levels, env style/scope inputs, line ratio, DPI, tokens, and font generation",
+        ),
         ("layout::body::LeastReports", "least reports: opened and closed by the row's own least sweep; the widths go through emit_record"),
         ("layout::body::FillLeasts", "fill leasts: opened and closed by the row's own first sweep; the sum goes through contribute"),
         ("layout::body::RowShortfalls", "shortfalls: asked and taken by the container around the row in the same measuring sweep"),

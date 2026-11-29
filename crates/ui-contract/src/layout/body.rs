@@ -574,6 +574,7 @@ struct Reported {
     /// The rank by which the unit leaves whole before the cut-first drops; `None` never leaves by rank.
     rank: Option<u8>,
     levels: Vec<f32>,
+    heights: Vec<f32>,
 }
 
 /// The widths of a unit of a row that shrinks to fit: the width it asks for and the least it narrows to.
@@ -593,9 +594,40 @@ impl ShrinkUnit {
     }
 }
 
+type LevelledCacheKey = (Id, u64, usize, u32, u32, usize, crate::style::EnvKey, u128, u64);
+type LevelledCacheEntry = (Vec<f32>, Vec<f32>, Vec2, usize);
+
+/// Cached measured widths `(widths, heights, widest, expected_levels)` for levelled units keyed by
+/// `(unit_id, host_version, levels, ppp_bits, line_ratio_bits, tokens_ptr, env_key, scope_key, font_generation)`.
+#[derive(Default, Clone)]
+pub(crate) struct LevelledCache {
+    entries: std::collections::HashMap<LevelledCacheKey, LevelledCacheEntry>,
+    generation: u64,
+    font_revision: Option<egui::epaint::text::FontCacheRevision>,
+}
+
+impl LevelledCache {
+    fn sync_fonts(&mut self, rev: &egui::epaint::text::FontCacheRevision) -> u64 {
+        if self.font_revision.as_ref() != Some(rev) {
+            self.entries.clear();
+            self.generation = self.generation.wrapping_add(1);
+            self.font_revision = Some(rev.clone());
+        }
+        self.generation
+    }
+}
+
+#[derive(Default)]
+struct ShrinkMeta {
+    full_only: bool,
+    probe_rest: bool,
+    needs_rest: bool,
+    first_pass: IdMap<(Vec<f32>, Vec<f32>, Vec2)>,
+}
+
 /// The units each `Row` body counting this pass reported, in order, by body id.
 #[derive(Default)]
-pub(crate) struct ShrinkReports(IdMap<Vec<Reported>>);
+pub(crate) struct ShrinkReports(IdMap<Vec<Reported>>, IdMap<ShrinkMeta>);
 
 /// The least widths the body units of each `Row` body asking for them this pass reported, by row id.
 #[derive(Default)]
@@ -636,17 +668,26 @@ pub(crate) fn report_shrink(
 ) {
     let (whole, least) = whole_least.map_or((ideal, ideal), |(whole, least)| (whole.min(ideal), least.min(ideal)));
     let widths = ShrinkUnit { ideal, least: least.min(whole) };
-    let leaf = Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, levels: Vec::new() };
+    let leaf = Reported { leaf, took, widths, whole, body: whole_least.is_none(), cut_first, rank, levels: Vec::new(), heights: Vec::new() };
     pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
 }
 
 /// Reports the widths of the levelled unit `unit` of the row `row` that counts them, one per level, widest first. The
 /// unit took the first (widest) in the counting sweep.
-fn report_levels(ctx: &egui::Context, row: Id, unit: Id, levels: Vec<f32>) {
+fn report_levels(ctx: &egui::Context, row: Id, unit: Id, levels: Vec<f32>, heights: Vec<f32>) {
     let ideal = levels.first().copied().unwrap_or_default();
     let least = levels.last().copied().unwrap_or_default().min(ideal);
-    let leaf =
-        Reported { leaf: unit, took: ideal, widths: ShrinkUnit { ideal, least }, whole: ideal, body: false, cut_first: false, rank: None, levels };
+    let leaf = Reported {
+        leaf: unit,
+        took: ideal,
+        widths: ShrinkUnit { ideal, least },
+        whole: ideal,
+        body: false,
+        cut_first: false,
+        rank: None,
+        levels,
+        heights,
+    };
     pass_state::with::<ShrinkReports, _>(ctx, |reports| reports.0.entry(row).or_default().push(leaf));
 }
 
@@ -719,8 +760,51 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
     });
     match shrink {
         Some(Shrink::Count(row)) => {
-            let mut widths = Vec::with_capacity(levels);
-            let mut widest = Vec2::ZERO;
+            let expected = levels.max(1);
+            let (full_only, probe_rest) =
+                pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.1.get(&row).map_or((false, false), |m| (m.full_only, m.probe_rest)));
+            let viewport = crate::runtime::egui::pass::current_viewport(&ctx);
+            let font_rev = env
+                .host_version
+                .zip(env.levelled_scope_key())
+                .map(|(ver, scope_key)| (ver, scope_key, ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used())));
+            let (cache_key, cached) = match &font_rev {
+                Some((ver, scope_key, rev)) => crate::runtime::frame::PerViewport::<LevelledCache>::with(&ctx, viewport, |cache| {
+                    let font_gen = cache.sync_fonts(rev);
+                    let ck = (
+                        key,
+                        *ver,
+                        expected,
+                        ctx.pixels_per_point().to_bits(),
+                        env.line_ratio.to_bits(),
+                        std::sync::Arc::as_ptr(&env.tokens) as usize,
+                        env.key,
+                        *scope_key,
+                        font_gen,
+                    );
+                    (Some(ck), cache.entries.get(&ck).cloned())
+                }),
+                None => (None, None),
+            };
+            if !probe_rest
+                && let Some((widths, heights, widest, _)) = cached.as_ref().filter(|(w, _, _, _)| w.len() == expected || (full_only && !w.is_empty()))
+            {
+                if widths.len() < expected {
+                    pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
+                        let m = reports.1.entry(row).or_default();
+                        m.needs_rest = true;
+                        m.first_pass.insert(key, (widths.clone(), heights.clone(), *widest));
+                    });
+                }
+                alloc::space(ui, *widest);
+                report_levels(&ctx, row, key, widths.clone(), heights.clone());
+                return;
+            }
+            if probe_rest && let Some((widths, heights, widest, _)) = cached.as_ref().filter(|(w, _, _, _)| w.len() == expected) {
+                alloc::space(ui, *widest);
+                report_levels(&ctx, row, key, widths.clone(), heights.clone());
+                return;
+            }
             // Each level measures at what it takes in no room: unbounded along x, in a region as wide as the row's,
             // and off the row's line, which a probe is not placed on. An infinite egui region would put
             // right-to-left content's start edge at infinity.
@@ -729,22 +813,64 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
                 scoped.row_line = None;
             });
             let width = ui.max_rect().width();
-            for level in 0..levels.max(1) {
+            let mut measure_one = |level: usize| {
                 // Every level shows the same bodies under the same ids: each measures as a probe, so no level reuses a
                 // record another level left, and none serves the sweep at the levels given, which records its own.
-                let (_, took) = layout_memory::probing(&ctx, || {
+                layout_memory::probing(&ctx, || {
                     crate::runtime::egui::sizing::run_sized(ui, width, child::column_layout(rtl), |ui| {
                         Env::run_in(ui, no_room.clone(), |ui| show(ui, level))
                     })
-                });
-                if level == 0 {
-                    widest = took;
+                })
+                .1
+            };
+            let (widths, heights, widest) = if probe_rest {
+                let (mut widths, mut heights, widest) = cached
+                    .map(|(w, h, widest, _)| (w, h, widest))
+                    .or_else(|| pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.1.get_mut(&row).and_then(|m| m.first_pass.remove(&key))))
+                    .unwrap_or_else(|| {
+                        let took = measure_one(0);
+                        (vec![took.x], vec![took.y], took)
+                    });
+                for level in widths.len()..expected {
+                    let took = measure_one(level);
+                    widths.push(took.x);
+                    heights.push(took.y);
                 }
-                widths.push(took.x);
+                (widths, heights, widest)
+            } else {
+                let to_measure = if full_only { 1 } else { expected };
+                let mut widths = Vec::with_capacity(to_measure);
+                let mut heights = Vec::with_capacity(to_measure);
+                let mut widest = Vec2::ZERO;
+                for level in 0..to_measure {
+                    let took = measure_one(level);
+                    if level == 0 {
+                        widest = took;
+                    }
+                    widths.push(took.x);
+                    heights.push(took.y);
+                }
+                if widths.len() < expected {
+                    pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
+                        let m = reports.1.entry(row).or_default();
+                        m.needs_rest = true;
+                        m.first_pass.insert(key, (widths.clone(), heights.clone(), widest));
+                    });
+                }
+                (widths, heights, widest)
+            };
+            if let Some((ck, (_, _, ref rev))) = cache_key.zip(font_rev) {
+                crate::runtime::frame::PerViewport::<LevelledCache>::with(&ctx, viewport, |cache| {
+                    cache.sync_fonts(rev);
+                    if cache.entries.len() >= 512 && !cache.entries.contains_key(&ck) {
+                        cache.entries.clear();
+                    }
+                    cache.entries.insert(ck, (widths.clone(), heights.clone(), widest, expected));
+                });
             }
             // The counting sweep places the unit at its widest; the row sweeps again at the levels it gives.
             alloc::space(ui, widest);
-            report_levels(&ctx, row, key, widths);
+            report_levels(&ctx, row, key, widths, heights);
         }
         // The probe for the leasts of body units asks nothing of a levelled unit: its least is its last level.
         Some(Shrink::Least(_)) => {}
@@ -1010,24 +1136,50 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         return child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0;
     }
     let room = shrink_room(ui, place);
+    let sizing_pass = ui.is_sizing_pass();
     let order = if place.values.get::<InBar>().0 { ShrinkOrder::FromEnd } else { ShrinkOrder::Even };
     let (drops, gap) = (view_room(ui, place, Axis::X).is_none(), ui.spacing().item_spacing.x);
-    let settle = |leaves: &[Reported], fixed: f32| settle_shrink(&ctx, id, (leaves, fixed), (room, gap), (rank_short, order, drops));
+    let settle = |leaves: &[Reported], fixed: f32| settle_shrink(&ctx, id, (leaves, fixed), (room, gap), (rank_short, order, drops, sizing_pass));
     // A row that is the first control under a label holds every control the label's placement must leave room for.
     let labelled = scope::label_awaiting_min(&ctx);
+    let allow_full_only = room.is_finite() && rank_short.is_none();
     let (inner, rect, mut leaves, fixed, fills, probe, again) = crate::contract::keeping_ids(&ctx, || {
         let mut first = laid_out_child(ui, layout);
-        pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.insert(id, Vec::new()));
+        pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
+            reports.0.insert(id, Vec::new());
+            reports.1.insert(id, ShrinkMeta { full_only: allow_full_only, ..ShrinkMeta::default() });
+        });
         if labelled.is_some() {
             pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
         }
         let inner = sweep(&mut first, Shrink::Count(id), &mut body);
-        let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+        let (mut leaves, meta) = pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
+            let l = reports.0.remove(&id).unwrap_or_default();
+            let m = reports.1.remove(&id).unwrap_or_default();
+            (l, m)
+        });
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let rect = first.min_rect();
         let fixed = rect.width() - leaves.iter().map(|leaf| leaf.took).sum::<f32>();
         let shortfall = fixed + leaves.iter().map(|leaf| leaf.widths.ideal).sum::<f32>() - room;
         let short = shortfall >= 0.5;
+        if (short || labelled.is_some()) && meta.needs_rest {
+            crate::contract::keeping_ids(&ctx, || {
+                layout_memory::probing(&ctx, || {
+                    pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
+                        reports.0.insert(id, Vec::new());
+                        reports.1.insert(id, ShrinkMeta { full_only: false, probe_rest: true, needs_rest: false, first_pass: meta.first_pass });
+                    });
+                    let mut rest_ui = laid_out_child(ui, layout);
+                    sweep(&mut rest_ui, Shrink::Count(id), &mut body);
+                    leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| {
+                        reports.1.remove(&id);
+                        reports.0.remove(&id).unwrap_or_default()
+                    });
+                });
+                ((), true)
+            });
+        }
         if short {
             pass_state::with::<RowShortfalls, _>(&ctx, |asked| asked.0.get_mut(&id).map(|slot| *slot = Some(shortfall)));
         }
@@ -1077,7 +1229,7 @@ fn settle_shrink(
     id: Id,
     (leaves, fixed): (&[Reported], f32),
     (room, gap): (f32, f32),
-    (rank_short, order, drops): (Option<f32>, ShrinkOrder, bool),
+    (rank_short, order, drops, sizing_pass): (Option<f32>, ShrinkOrder, bool, bool),
 ) -> bool {
     let (levelled, continuous): (Vec<&Reported>, Vec<&Reported>) = leaves.iter().partition(|leaf| !leaf.levels.is_empty());
     let units: Vec<ShrinkUnit> = continuous.iter().map(|leaf| leaf.widths).collect();
@@ -1102,14 +1254,21 @@ fn settle_shrink(
         units.iter().map(|unit| ShrinkCap { width: unit.ideal, dropped: false, narrowed: false }).collect()
     };
     // A levelled unit took no place of its own content in the first sweep (it measured each level apart), so the
-    // records its content's run leaves for the real run come from a sweep at the levels given.
-    let mut again = !levelled.is_empty();
+    // records its content's run leaves for the real run come from a sweep at the levels given. Inside a sizing
+    // pass, when the chosen levels preserve both the maximum height and total width of level 0 already allocated in
+    // `Shrink::Count`, running `Shrink::Apply` a second time leaves the row's measured rect unchanged.
+    let max_h0 = levelled.iter().filter_map(|leaf| leaf.heights.first().copied()).fold(0.0_f32, f32::max);
+    let max_hc =
+        levelled.iter().zip(&levels).filter_map(|(leaf, level)| leaf.heights.get(*level).or(leaf.heights.last()).copied()).fold(0.0_f32, f32::max);
+    let w0: f32 = levelled.iter().map(|leaf| width_at(leaf, 0)).sum();
+    let same_extent = (max_hc - max_h0).abs() < 0.5 && (held - w0).abs() < 0.5;
+    let mut again = !levelled.is_empty() && !(sizing_pass && same_extent);
     for (leaf, cap) in continuous.iter().zip(widths) {
         let measured = layout_memory::Measured::new(Vec2::new(room, 0.0), Vec2::new(cap.width, 0.0));
         let given = layout_memory::ShrinkGiven { dropped: cap.dropped, narrowed: cap.narrowed };
         layout_memory::emit_shrink(ctx, shrink_key(id, leaf.leaf), measured, given);
         // Half a point: less than a pixel shows at any scale the box runs.
-        again |= (leaf.took - cap.width).abs() >= 0.5;
+        again |= cap.dropped || (leaf.took - cap.width).abs() >= 0.5;
     }
     for (leaf, level) in levelled.iter().zip(levels) {
         // The level travels as the record's height (`level_of`).
@@ -2331,7 +2490,7 @@ fn run_wrap_start<R>(ui: &mut Ui, row: &Env, (id, sizing, rtl): (Id, bool, bool)
     let narrows = if sizing {
         let counted = if room.is_finite() { narrows_to_line(ui, row, id, (child::row_layout(rtl, false), room), body) } else { None };
         if let Some((leaves, fixed)) = &counted {
-            settle_shrink(&ctx, id, (leaves, *fixed), (room, ui.spacing().item_spacing.x), (None, ShrinkOrder::FromEnd, false));
+            settle_shrink(&ctx, id, (leaves, *fixed), (room, ui.spacing().item_spacing.x), (None, ShrinkOrder::FromEnd, false, false));
         }
         found(&ctx, true, key, Vec2::new(room, 0.0), Vec2::new(if counted.is_some() { 1.0 } else { 0.0 }, 0.0));
         counted.is_some()

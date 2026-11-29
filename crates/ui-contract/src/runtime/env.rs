@@ -129,6 +129,9 @@ pub struct Scoped {
     /// (`MemoKey::follows`): its content version. A body inside measures under it (`EnvFacts`), so a run of the view
     /// with other inputs measures afresh instead of taking a transcript its last inputs left.
     pub(crate) view_version: Option<u128>,
+    /// The host's content version for an `AppShell` slot, invariant across window resizes.
+    #[doc(hidden)]
+    pub host_version: Option<u64>,
     /// Ambient control size; the root default is `Md`.
     pub size: ControlSize,
     /// How the icon-only buttons of the scope show their glyph; the root default and a layer's is `Control`.
@@ -606,6 +609,40 @@ impl Scoped {
         matches!(self.shrink, Some(Shrink::Count(_) | Shrink::Least(_) | Shrink::Apply(_) | Shrink::Fit))
     }
 
+    fn feed_scope_fields(&self, key: &mut crate::contract::MemoKey) -> usize {
+        use crate::contract::MemoProps as _;
+        key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
+        key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
+        key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+        // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
+        key.feed_hash(&self.view_scale.to_bits());
+        self.footer_slot.map(|slot| (slot.owner, slot.size)).key(key);
+        self.measure.key(key);
+        for id in self.commands.ids() {
+            id.key(key);
+        }
+        key.feed_hash(&(
+            std::mem::discriminant(&self.motion.mode),
+            self.canvas_pattern,
+            self.tab_toggles_chrome,
+            self.escape_leaves_fields,
+            self.today,
+        ));
+        (&self.format, &self.dates, &self.host).key(key);
+        self.values.key(key)
+    }
+
+    /// Hash of scope inputs that affect pure layout probes without mutating pass key counters; `None` inside
+    /// per-pass item or inside-label scopes.
+    pub(crate) fn levelled_scope_key(&self) -> Option<u128> {
+        if self.item_facts.is_some() || self.inside_label.is_some() {
+            return None;
+        }
+        let mut key = crate::contract::MemoKey::new();
+        self.feed_scope_fields(&mut key);
+        Some(key.finish())
+    }
+
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
     /// wheel, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
@@ -614,31 +651,13 @@ impl Scoped {
     /// whether the key follows every input it holds (`MemoKey::follows`).
     pub(crate) fn scope_key(&self) -> (u128, bool) {
         *self.scope_key.get_or_init(|| {
-            use crate::contract::{MemoKey, MemoProps as _};
+            use crate::contract::MemoKey;
             let mut key = MemoKey::of_view(&self.ctx);
-            key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
-            key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
-            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
-            // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
-            key.feed_hash(&self.view_scale.to_bits());
-            self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
-            self.measure.key(&mut key);
+            let value_bytes = self.feed_scope_fields(&mut key);
             // State a key cannot follow, rebuilt each pass: a view under it runs in every pass.
             if self.item_facts.is_some() || self.inside_label.is_some() {
                 key.changes_every_pass();
             }
-            for id in self.commands.ids() {
-                id.key(&mut key);
-            }
-            key.feed_hash(&(
-                std::mem::discriminant(&self.motion.mode),
-                self.canvas_pattern,
-                self.tab_toggles_chrome,
-                self.escape_leaves_fields,
-                self.today,
-            ));
-            (&self.format, &self.dates, &self.host).key(&mut key);
-            let value_bytes = self.values.key(&mut key);
             #[cfg(feature = "testing")]
             crate::runtime::measure::count_memo_key_bytes(&self.ctx, key.bytes() + value_bytes);
             #[cfg(not(feature = "testing"))]
@@ -779,6 +798,7 @@ impl Env {
                 key,
                 scope_key: std::sync::OnceLock::new(),
                 view_version: None,
+                host_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
                 size: ControlSize::Md,
@@ -1013,6 +1033,13 @@ impl Env {
     /// Records `env` as the root env of `viewport`, which `Env::of` falls back to for a `Ui` with no entry above it.
     pub(crate) fn set_root(ctx: &Context, viewport: ViewportId, env: Env) {
         PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root = Some(env));
+    }
+
+    /// Runs `body` with `host_version` recorded on `ui`'s env for memoizing slot-internal layout probes.
+    #[doc(hidden)]
+    pub fn run_with_host_version<R>(ui: &mut Ui, version: u64, body: impl FnOnce(&mut Ui) -> R) -> R {
+        let env = Env::of(ui).derive_local(|scoped| scoped.host_version = Some(version));
+        Env::run_in(ui, env, body)
     }
 }
 

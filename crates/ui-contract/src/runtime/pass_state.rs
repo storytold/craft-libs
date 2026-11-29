@@ -151,6 +151,7 @@ pass_state! {
         keys: crate::runtime::keys::Stage,
         window_records: crate::runtime::windows::Record,
         raw_input: crate::runtime::egui::input::RawState,
+        levelled_cache: crate::layout::body::LevelledCache,
     }
     stamped {
         reads: crate::runtime::reads::Reads,
