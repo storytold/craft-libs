@@ -483,6 +483,23 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_nonempty_read_detects_loss_before_the_callback_updates_health() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("nonempty", b"abcd").expect("upload");
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+        let next_request = ctx.next_request;
+        assert!(matches!(ctx.request_read(handle), Err(GpuFault::DeviceLost(_))));
+        assert_eq!(ctx.next_request, next_request);
+        assert!(ctx.ready.is_empty());
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
     fn an_upload_to_a_destroyed_device_fails_when_the_loss_waits_for_pending_work() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};

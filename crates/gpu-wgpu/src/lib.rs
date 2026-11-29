@@ -520,8 +520,8 @@ impl GpuContext for WgpuContext {
                 let (buffer, true_len) =
                     d.buffers.get(handle.0 as usize).and_then(Option::as_ref).ok_or_else(|| GpuFault::InvalidJob("bad handle".into()))?;
                 let true_len = *true_len;
+                d.check_device_valid()?;
                 if true_len == 0 {
-                    d.check_device_valid()?;
                     // An empty buffer has nothing to copy or map (wgpu refuses an empty map
                     // range); resolve it immediately, same as the staging path.
                     let id = self.next_request;
