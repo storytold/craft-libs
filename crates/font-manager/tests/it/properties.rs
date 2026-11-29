@@ -377,6 +377,25 @@ fn outline_properties_resume_after_the_host_drops_a_lane() {
     assert!(listed(&fx, "Book"));
 }
 
+/// The open list announces that font information is loading, and announces an empty result once it loads.
+#[trial]
+fn the_open_list_announces_loading_and_an_empty_result() {
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    filters.borrow_mut().properties.height = Some(Grade::High);
+    let mut fx = properties_rig_on(filters, FilterLayout::Toolbar, true, Some(jobs.clone()));
+    let words = craft_font_manager::picker::FontPickerWords::default();
+    let said = |fx: &Fixture, text: &str| {
+        craft_ui::runtime::frame::take_output(fx.ctx()).announcements.iter().filter(|said| said.trim_end_matches('\u{200b}') == text).count()
+    };
+    fx.idle(2);
+    assert_eq!(said(&fx, words.information_loading.as_str()), 1, "the loading line is announced once over several passes");
+    jobs.run_all();
+    fx.settle();
+    assert!(jobs.waiting() == 0, "every read ran");
+    assert_eq!(said(&fx, words.no_match_filters.as_str()), 1, "the empty result is announced once");
+}
+
 /// A host that drops every lane it is given until `ready` is set, and then hands them to `jobs`.
 struct Refusing {
     ready: std::sync::atomic::AtomicBool,

@@ -68,6 +68,8 @@ craft_ui::words! {
         no_favorites: "fontPicker.noFavorites" = "No favorite fonts yet: click the star beside a font to add it.";
         no_match_filters: "fontPicker.noMatchFilters" = "No fonts match these filters.";
         information_loading: "fontPicker.informationLoading" = "Font information is loading.";
+        /// Announced when the open list stops waiting on font information and lists fonts.
+        list_ready: "fontPicker.listReady" = "The font list is ready.";
         serif: "fontPicker.classSerif" = "Serif";
         slab_serif: "fontPicker.classSlabSerif" = "Slab Serif";
         sans_serif: "fontPicker.classSansSerif" = "Sans Serif";
@@ -769,6 +771,8 @@ struct Typing {
     rested: Vec<String>,
     focused: bool,
     steps: Vec<ClosedInput>,
+    /// The open list waited on font information in the last pass, so its loading and its result are announced once.
+    loading: bool,
 }
 
 #[derive(Clone)]
@@ -1100,12 +1104,17 @@ impl<'a> FontPicker<'a> {
             }
             // The wheel steps one stop a line down for a step forward, as one run the wheel's end commits.
             if wheel_ended {
-                // Only a wheel run's commit of a family splits the replay; a host row or an arrow's stop stays in this
-                // pass's one move, which later inputs can still move on from.
-                let (host, arrow) = (last.is_some() && !is_family(&last), matches!(last, Some((_, None))));
+                // Only a wheel run's commit of a family splits the replay; a host row stays in this pass's one move,
+                // which later inputs can still move on from. An arrow's stop is not the wheel's: it stays pending
+                // for a later input to replace.
+                if matches!(last, Some((_, None))) {
+                    cx.wheel_run(WheelPhase::End, None);
+                    continue;
+                }
+                let host = last.is_some() && !is_family(&last);
                 let open = cx.in_wheel_run();
                 let applied = self.apply_stop(cx, all, start, last.take());
-                let committed = !host && !arrow && (applied || open);
+                let committed = !host && (applied || open);
                 start = current;
                 cx.wheel_run(WheelPhase::End, None);
                 if committed && !inputs.as_slice().is_empty() {
@@ -1117,8 +1126,12 @@ impl<'a> FontPicker<'a> {
                 for _ in 0..along.abs().round() as usize {
                     stop = step_stop(&stops, stop, along < 0.0);
                 }
+                // A tick that cannot move leaves a pending arrow stop as it is.
+                let moved = stop != current;
                 current = stop;
-                if let Some(at) = stop {
+                if let Some(at) = stop
+                    && (moved || !matches!(last, Some((_, None))))
+                {
                     let started = matches!(last, Some((_, Some(WheelPhase::Start))));
                     last = Some((at, Some(if started { WheelPhase::Start } else { phase })));
                 }

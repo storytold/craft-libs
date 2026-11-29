@@ -626,6 +626,34 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
     }
 }
 
+/// What the list shows when no rows are left: no favorites yet, no match for the filters, or no match for the query.
+fn empty_message<'w>(words: &'w FontPickerWords, narrowing: &FontFilters, favorites_empty: bool) -> &'w str {
+    if narrowing.favorites && favorites_empty {
+        words.no_favorites.as_str()
+    } else if narrowing.any() {
+        words.no_match_filters.as_str()
+    } else {
+        words.no_match.as_str()
+    }
+}
+
+/// Announces the loading line when the open list starts waiting on font information, and once it loads, `empty`, the
+/// message the list shows for no rows, or that the list is ready. The two change away from focus, so each
+/// change is announced once. A closed list announces nothing and forgets that it was loading.
+fn announce_loading(cx: &mut Cx<'_, FontPicker<'_>>, words: &FontPickerWords, open: bool, loading: bool, empty: Option<&str>) {
+    let was_loading = std::mem::replace(&mut cx.memory::<Typing>().loading, open && loading);
+    if !open {
+        return;
+    }
+    let text = match (was_loading, loading, empty) {
+        (false, true, _) => words.information_loading.as_str(),
+        (true, false, Some(message)) => message,
+        (true, false, None) => words.list_ready.as_str(),
+        _ => return,
+    };
+    craft_ui::contract::announce(&cx.response.ctx, text, craft_ui::contract::Politeness::Polite);
+}
+
 /// The list popup: the host rows above, one option row per family, the current row selected, and the styles of the
 /// open families under their rows. A pick comes back as `Activate` (Enter, Tab or a click), a family row the lead
 /// moves to is reported as the preview (the field's value and text stay), and a star flips a favourite. A host face
@@ -662,6 +690,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let layout = Layout { sections: plain && query.trim().is_empty(), actions: actions.len() };
     let shown_host = host_rows(picker.host, &query, &folder);
     let slots = slots(catalog, picker.host, &shown_host, found, &expanded, &layout);
+    let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
+    let empty_message = empty_message(&words, &narrowing, favorites_empty);
+    let open = popup.is_open(cx);
+    announce_loading(cx, &words, open, information_loading, slots.is_empty().then_some(empty_message));
     let current = match picker.current_host.as_deref() {
         Some(key) => slots.iter().position(|slot| matches!(slot, Slot::Host { row, .. } if row.key == key)),
         None => slots.iter().position(|slot| matches!(slot, Slot::Family { row, .. } if row.family == family)),
@@ -676,7 +708,6 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     if size != ThumbSize::None {
         columns.push(ColumnSpec::new(SAMPLE, words.sample.clone(), ColumnWidth::Fixed(sample_size.side * SAMPLE_WIDTH)));
     }
-    let favorites_empty = settings.as_ref().is_none_or(|s| s.favorites.is_empty());
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
     let narrowed_by = (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, &narrowing.sets);
@@ -748,14 +779,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         if information_loading {
                             return;
                         }
-                        let message = if narrowing.favorites && favorites_empty {
-                            &words.no_favorites
-                        } else if narrowing.any() {
-                            &words.no_match_filters
-                        } else {
-                            &words.no_match
-                        };
-                        Text::new(message.clone()).show(ui);
+                        Text::new(empty_message.to_owned()).show(ui);
                         return;
                     }
                     let source = Slots { slots: &slots, row: sample_size.row };

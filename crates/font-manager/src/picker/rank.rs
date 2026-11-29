@@ -118,11 +118,17 @@ impl ReadKind {
 /// How long a pass waits before retrying outline reads that no lane is running.
 const READ_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// What a finished read calls: a repaint of the viewport whose pass is waiting on reads.
+type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 struct Reads {
     jobs: Arc<dyn craft_host::Jobs>,
     queue: JobQueue<(String, ReadKind), FontRead>,
     waiting: HashSet<(String, ReadKind)>,
     inline_frame: Option<u64>,
+    /// Set by each pass while reads are waiting and cleared once none are, so the queue holds the context only
+    /// while it has reads to report.
+    waker: Waker,
 }
 
 /// What a face's tables say about its family, as the class filter and similar fonts read them.
@@ -201,16 +207,26 @@ impl FamilyInfos {
         let mut reads = lock(&self.reads);
         let jobs = cx.env.host().map_or_else(|| Arc::clone(&self.fallback_jobs), |host| host.jobs_shared().clone());
         if reads.as_ref().is_none_or(|reads| !Arc::ptr_eq(&reads.jobs, &jobs)) {
-            let ctx = cx.response.ctx.clone();
-            let wake = Wake::new(move || ctx.request_repaint());
+            let waker: Waker = Arc::new(Mutex::new(None));
+            let calls = Arc::clone(&waker);
+            let wake = Wake::new(move || {
+                if let Some(wake) = lock(&calls).as_ref() {
+                    wake();
+                }
+            });
             *reads = Some(Reads {
                 jobs: Arc::clone(&jobs),
                 queue: JobQueue::new(jobs, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
                 waiting: HashSet::new(),
                 inline_frame: None,
+                waker,
             });
         }
         let Some(reads) = reads.as_mut() else { return };
+        // The repaint is in place before this pass submits or resumes reads; the pass's end clears it when none wait.
+        let ctx = cx.response.ctx.clone();
+        let viewport = ctx.viewport_id();
+        *lock(&reads.waker) = Some(Box::new(move || ctx.request_repaint_of(viewport)));
         reads.queue.resume();
         while let Some(finished) = reads.queue.try_recv() {
             reads.waiting.remove(&finished.key);
@@ -270,6 +286,11 @@ impl FamilyInfos {
         // A host that drops a lane unrun, when it is given or later, sends no wake, so while this pass's list waits on
         // reads and none is running, the pass asks for a later one, whose `resume` tries again. Reads a cleared filter
         // left behind ask for nothing.
+        if let Some(reads) = lock(&self.reads).as_ref()
+            && reads.waiting.is_empty()
+        {
+            *lock(&reads.waker) = None;
+        }
         if pending && lock(&self.reads).as_ref().is_some_and(|reads| !reads.waiting.is_empty() && reads.queue.counts().running == 0) {
             craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, READ_RETRY.as_secs_f64());
         }

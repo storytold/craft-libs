@@ -1363,9 +1363,16 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
             .filters(Bind::given(filters.clone()))
             .show(ui);
     });
+    // The script reads run as host jobs; the trial runs them itself before reading the rows.
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
     fx.in_room(Room::Window);
     fx.settle();
     open(&mut fx);
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
 
     let words = FontPickerWords::default();
     assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
