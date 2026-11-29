@@ -52,7 +52,8 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
                     n = bytes.iter().rev().fold(0usize, |a, &b| (a << 8) | usize::from(b));
                     pos += extra;
                 }
-                n += 1;
+                // Four extra bytes can hold `usize::MAX` on a 32-bit target.
+                n = n.checked_add(1).ok_or_else(bad)?;
                 let lit = src.get(pos..pos.checked_add(n).ok_or_else(bad)?).ok_or_else(bad)?;
                 if out.len() + n > expected {
                     return Err(bad());
@@ -251,6 +252,8 @@ mod tests {
         assert!(decompress(&[4, 0x0C, b'a'], 4).is_err());
         // Overlong varint.
         assert!(decompress(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 0).is_err());
+        // A literal length of 2^32 - 1 in four extra bytes, the most a 32-bit `usize` holds.
+        assert!(decompress(&[0, 0xFC, 0xFF, 0xFF, 0xFF, 0xFF], 0).is_err());
         // Output past the stated length.
         assert!(decompress(&[2, 0x0C, b'a', b'b', b'c', b'd'], 2).is_err());
         // Too short.
