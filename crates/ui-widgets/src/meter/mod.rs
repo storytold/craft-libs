@@ -5,6 +5,41 @@
 //! is full scale), for example from its own peak and RMS detectors, and keeps a [`PeakHold`] per
 //! channel when it wants a held peak. [`amplitude_to_db`] converts a linear peak. One call paints
 //! one bar; a stereo meter is two calls.
+//!
+//! ```no_run
+//! use craft_ui_widgets::meter::{LevelMeter, LevelMeterStyle, MeterOrientation, MeterScale, MeterZone, PeakHold, amplitude_to_db};
+//! use egui::{Color32, Stroke, Ui, vec2};
+//!
+//! let zone = |lit, unlit| MeterZone { lit, unlit };
+//! let style = LevelMeterStyle {
+//!     scale: MeterScale::default(),
+//!     low: zone(Color32::GREEN, Color32::DARK_GREEN),
+//!     mid: zone(Color32::YELLOW, Color32::BROWN),
+//!     high: zone(Color32::RED, Color32::DARK_RED),
+//!     mid_from_db: -18.0,
+//!     high_from_db: -6.0,
+//!     rms: Stroke::new(1.0, Color32::WHITE),
+//!     hold: Stroke::new(1.0, Color32::LIGHT_GRAY),
+//! };
+//! // One hold per channel, kept between frames: a 1.5 s hold, then a fall of 20 dB per second.
+//! let mut holds = [PeakHold::new(1.5, 20.0), PeakHold::new(1.5, 20.0)];
+//!
+//! // Each frame, with the channels' linear peaks and the current time in seconds.
+//! let mut frame = |ui: &mut Ui, peaks: [f32; 2], now: f64| {
+//!     ui.horizontal(|ui| {
+//!         for (name, (peak, hold)) in ["L", "R"].into_iter().zip(peaks.into_iter().zip(holds.iter_mut())) {
+//!             let level = amplitude_to_db(peak);
+//!             let mut meter =
+//!                 LevelMeter::new(name, vec2(12.0, 120.0), &style).orientation(MeterOrientation::Vertical).level_db(level);
+//!             if let Some(hold) = hold {
+//!                 meter = meter.hold_db(hold.update(level, now));
+//!             }
+//!             meter.show(ui);
+//!         }
+//!     });
+//! };
+//! # let _ = &mut frame;
+//! ```
 
 use egui::{Color32, Rect, Response, Sense, Stroke, Ui, Vec2, accesskit, pos2};
 
