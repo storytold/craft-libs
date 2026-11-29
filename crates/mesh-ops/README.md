@@ -11,7 +11,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   glTF 2.0 recommends for meshes without tangents
   (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign.
   `compute_tangents` keeps the indices and the vertex count; a vertex whose triangles have
-  different tangent frames (mirrored UVs) takes the frame of its first corner. Faces with coincident corners stay in the mesh and reuse shared vertex frames when
+  different tangent frames (mirrored UVs) takes the frame of its first corner.
+  `compute_tangents_split` instead splits such a vertex into one copy per frame. Faces with coincident corners stay in the mesh and reuse shared vertex frames when
   available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
   positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
   An edge-connected region containing a face whose f32 UV gradients overflow or underflow uses that fallback.
