@@ -131,10 +131,13 @@ fn tab_stays_in_a_dialog_opened_inside_a_tab_exits_menu() {
         Menu::new("Options menu").opened_by(&opener, Trigger::Click).tab_exits().show(ui, |ui, _| {
             MenuItem::new("Menu option").show(ui);
             let mut dialog_open = shown_open.get();
-            Popover::new("Option details", Bind::bound(&mut dialog_open)).overlay(|_| Overlay::dialog()).show(ui, |ui, _| {
-                shown_first.set(Some(Button::new("First dialog control").show(ui).id));
-                shown_last.set(Some(Button::new("Last dialog control").show(ui).id));
-            });
+            Popover::new("Option details", Bind::bound(&mut dialog_open)).overlay(|_| Overlay::dialog()).initial_focus(focus::Initial::First).show(
+                ui,
+                |ui, _| {
+                    shown_first.set(Some(Button::new("First dialog control").show(ui).id));
+                    shown_last.set(Some(Button::new("Last dialog control").show(ui).id));
+                },
+            );
             shown_open.set(dialog_open);
         });
         Button::new("After options").show(ui);
@@ -147,10 +150,9 @@ fn tab_stays_in_a_dialog_opened_inside_a_tab_exits_menu() {
     fixture.settle();
     let first = first.get().expect("the dialog's first control");
     let last = last.get().expect("the dialog's last control");
-    for (start, end, modifiers) in [(last, first, Modifiers::NONE), (first, last, Modifiers::SHIFT)] {
-        focus::request(fixture.ctx(), FocusTarget::Id(start));
-        fixture.settle();
-        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(start), "traversal starts inside the dialog");
+    assert!(open.get() && fixture.by_label("First dialog control").is_some(), "the nested dialog is shown");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(first), "traversal starts inside the dialog");
+    for (end, modifiers) in [(last, Modifiers::SHIFT), (first, Modifiers::NONE)] {
         fixture.key(Key::Tab, modifiers).settle();
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(end), "Tab wraps inside the dialog for {modifiers:?}");
         assert!(open.get(), "the dialog stays open for {modifiers:?}");
