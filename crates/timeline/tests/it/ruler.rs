@@ -640,17 +640,25 @@ fn a_review_dialog_saves_a_point_when_range_is_off_and_gives_the_duration_back_w
 }
 
 /// Open Link asks for the address the link rule gives, once per click even when the frame runs a second pass; where
-/// the rule gives none it asks for nothing, and a non-empty URL it refuses shows the invalid-address line.
+/// the rule gives none it asks for nothing, and a non-empty URL it refuses shows the invalid-address line. Only a Web
+/// Link marker shows the URL and Open Link.
 #[trial]
 fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_open_once() {
     let format = TimeFormat::timecode(FrameRate::FPS_30);
     let point = Marker { id: MarkerId(3), start: secs(1.0), ..Marker::default() };
-    let with_url = |url: &str| {
-        let draft = MarkerDraft { url: url.into(), ..MarkerDialog::new(&point, format).draft_value().clone() };
+    let of_kind = |kind: MarkerKind, url: &str| {
+        let draft = MarkerDraft { kind, url: url.into(), ..MarkerDialog::new(&point, format).draft_value().clone() };
         dialog(review(&point, format).draft(draft))
     };
+    let with_url = |url: &str| of_kind(MarkerKind::WebLink, url);
 
     let url = "https://example.com/notes";
+    let words = MarkerWords::default();
+    for kind in [MarkerKind::Comment, MarkerKind::Chapter] {
+        let other = of_kind(kind, url);
+        assert!(other.fixture.by_label(words.open_link.as_str()).is_none(), "a {kind:?} marker shows no link fields");
+    }
+
     let mut valid = with_url(url);
     assert!(!valid.says_invalid(), "an address the rule takes is valid");
     valid.rerun.set(true);
