@@ -257,16 +257,23 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     let b0 = 1.0 - b1 - b2;
     let p = |v: &[Vec3]| -> Option<Vec3> { Some(*v.get(a)? * b0 + *v.get(b)? * b1 + *v.get(c)? * b2) };
     let pos = p(&mesh.positions)?;
-    let nrm = p(&mesh.normals)?.try_normalize().unwrap_or(Vec3::Y);
+    let raw_nrm = p(&mesh.normals)?;
+    let (nrm, raw_nrm) = raw_nrm.try_normalize().map_or((Vec3::Y, Vec3::Y), |n| (n, raw_nrm));
     // In `f64` the edges between any two finite `f32` positions and their cross product neither
     // overflow nor round to zero.
     let (pa, pb, pc) = (mesh.positions.get(a)?.as_dvec3(), mesh.positions.get(b)?.as_dvec3(), mesh.positions.get(c)?.as_dvec3());
     let geo_nrm = (pb - pa).cross(pc - pa).try_normalize().map_or(nrm, |n| n.as_vec3());
     let tan = *mesh.tangents.get(a)? * b0 + *mesh.tangents.get(b)? * b1 + *mesh.tangents.get(c)? * b2;
     let uv = *mesh.uvs.get(a)? * b0 + *mesh.uvs.get(b)? * b1 + *mesh.uvs.get(c)? * b2;
-    // Interpolated tangents drift off the interpolated normal: take the part perpendicular to it.
+    // Take the tangent component perpendicular to the returned normal.
     let tan3 = tan.truncate();
-    let tdir = (tan3 - nrm * nrm.dot(tan3)).try_normalize().unwrap_or_else(|| nrm.any_orthonormal_vector());
+    // n × (t × r) in f64, with r the interpolated normal before its `f32` normalization, is zero for
+    // a tangent parallel to r and keeps a small perpendicular part without the cancellation of
+    // t - n (n · t). The outer cross makes the result perpendicular to the returned normal n.
+    let t64 = tan3.as_dvec3();
+    let rej = nrm.as_dvec3().cross(t64.cross(raw_nrm.as_dvec3()));
+    let tdir = rej.try_normalize().map(|d| d.as_vec3());
+    let tdir = tdir.unwrap_or_else(|| nrm.any_orthonormal_vector());
     let w = mesh.tangents.get(a).map(|t| if t.w < 0.0 { -1.0 } else { 1.0 }).unwrap_or(1.0);
     Some(Surface { pos, nrm, geo_nrm, tangent: tdir.extend(w), uv, tri: t })
 }
@@ -376,6 +383,40 @@ mod tests {
         let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
         let t = s.tangent.truncate();
         assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "{t}");
+        // Swapped corner frames interpolate to a tangent parallel to the normal with a rounding residual.
+        let m = Mesh {
+            normals: vec![Vec3::X, Vec3::Y, Vec3::Y],
+            tangents: vec![Vec4::new(0.0, 1.0, 0.0, 1.0), Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::new(1.0, 0.0, 0.0, 1.0)],
+            ..m
+        };
+        let s = surface_at(&m, 0, 0.5, 0.0).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        // A tangent nearly parallel to the normal keeps the direction of its small perpendicular part.
+        let m = Mesh { normals: vec![Vec3::Z; 3], tangents: vec![Vec4::new(1e-5, 0.0, 0.6, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((s.tangent.truncate() - Vec3::X).length() < 1e-6, "{}", s.tangent);
+        let m = Mesh { tangents: vec![Vec4::new(5e-7, 0.0, 1.0, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((s.tangent.truncate() - Vec3::X).length() < 1e-6, "{}", s.tangent);
+        let m = Mesh { normals: vec![Vec3::new(0.6, 0.8, 0.0); 3], tangents: vec![Vec4::new(0.6, 0.8, 2e-6, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        let m = Mesh { normals: vec![Vec3::new(1.0, 1e-7, 0.0); 3], tangents: vec![Vec4::new(1.0, 1e-7, 2e-12, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t.length() - 1.0).abs() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        assert!((t - Vec3::Z).length() < 1e-6, "{t}");
+        let m = Mesh { normals: vec![Vec3::new(0.4639038, 0.5336603, 0.0); 3], tangents: vec![Vec4::new(0.4639038, 0.5336603, 2e-12, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        let t = s.tangent.truncate();
+        assert!(s.nrm.dot(t).abs() < 1e-6 && (t - Vec3::Z).length() < 1e-6, "nrm {} tangent {}", s.nrm, t);
+        // Opposing normals cancel: the tangent is projected against the +Y fallback normal.
+        let m = Mesh { normals: vec![Vec3::X, Vec3::NEG_X, Vec3::NEG_X], tangents: vec![Vec4::new(0.0, 0.0, 1.0, 1.0); 3], ..m };
+        let s = surface_at(&m, 0, 0.5, 0.0).unwrap();
+        assert_eq!(s.nrm, Vec3::Y);
+        assert!((s.tangent.truncate() - Vec3::Z).length() < 1e-6, "{}", s.tangent);
     }
 
     #[test]
