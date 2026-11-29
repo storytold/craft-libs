@@ -275,13 +275,9 @@ impl Component for RangeSlider<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
-<<<<<<< HEAD
         let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon() };
-        Vec2::new(cx.style.length, height + self.marks.below(&cx.style.track))
-=======
         let labels = self.marks.least_width(&self.track_scale());
-        Vec2::new(cx.style.length.max(labels), cx.icon() + self.marks.below(&cx.style.track))
->>>>>>> 07a8c471ed
+        Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track))
     }
 
     /// No wheel bits: as a value control the row takes the vertical wheel only while focused or armed, and no scope
