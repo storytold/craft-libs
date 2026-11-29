@@ -303,12 +303,16 @@ fn text_carriers(p: &El) -> Vec<&El> {
     p.elements().filter(|e| (e.is(Local("r")) || e.is(Local("fld"))) && e.child(Local("t")).is_some_and(|t| !t.text().is_empty())).collect()
 }
 
-/// The size (points) every node's text shares in a data part, as [`data_xml`] writes it (and
-/// PowerPoint, when Font Size is set on the whole graphic): from every run and field that carries
-/// text in the paragraphs [`outline`] keeps, or from the paragraph ends of a node with no text, and
-/// only when all of them agree. Line breaks and the end marks of paragraphs with text do not count.
+/// The size (points) set for every node's text in a data part, as [`data_xml`] writes it: from
+/// every run and field that carries text in the paragraphs [`outline`] keeps, or from the paragraph
+/// ends of a node with no text, and only when all of them agree. Line breaks and the end marks of
+/// paragraphs with text do not count. Sizes that agree are a set size only where the text is marked
+/// customised (`custT` on the node's own properties, ECMA-376 21.4.3.4, where PowerPoint writes it):
+/// without the mark, layout still sizes the text, so the graphic stays automatic. The mark on a
+/// presentation point is about that shape's own text, so it does not count.
 pub fn text_size(data: &El) -> Option<f64> {
     let pts = data.child(Local("ptLst"))?;
+    let custom = |pr: Option<&El>| pr.and_then(|p| p.attr_local("custT")).is_some_and(|v| v == "1" || v == "true");
     let mut sizes = vec![];
     for pt in pts.children(Local("pt")).take(MAX_NODES * 4) {
         if !matches!(pt.attr_local("type").unwrap_or("node"), "node" | "asst") {
@@ -317,6 +321,9 @@ pub fn text_size(data: &El) -> Option<f64> {
         let t = pt.child(Local("t"))?;
         let paras: Vec<&El> = t.children(Local("p")).collect();
         if paras.is_empty() {
+            return None;
+        }
+        if !custom(pt.child(Local("prSet"))) {
             return None;
         }
         // `outline` drops paragraphs whose text is blank.
@@ -363,13 +370,16 @@ pub fn data_xml(d: &Diagram, seed: u32, drawing_rel: &str, pics: &[(usize, Strin
     w.close();
     // Node k: model id 1 + 3k; its link's parent and sibling transitions 2 + 3k and 3 + 3k.
     let node = |k: usize| guid(seed, 1 + 3 * k);
+    let sized = d.font_size.is_some_and(|v| v.is_finite());
     for (k, n) in d.nodes.iter().enumerate() {
         let mut a = A::new().a("modelId", node(k));
         if n.assistant {
             a = a.a("type", "asst");
         }
         w.tag("dgm:pt").list(a).open();
-        w.tag("dgm:prSet").attr("phldrT", "[Text]").empty();
+        // A set size is customised text (`custT`, ECMA-376 21.4.3.4): the mark that tells a size the
+        // user chose from sizes that merely agree.
+        w.tag("dgm:prSet").attr("phldrT", "[Text]").attr_opt("custT", sized.then_some("1")).empty();
         w.empty("dgm:spPr", &[]);
         text(&mut w, &n.text, Some(d));
         w.close();
@@ -897,6 +907,26 @@ mod tests {
         assert_eq!(xml.matches("sz=\"1850\"").count(), 3, "{xml}");
         assert_eq!(size(&xml), d.font_size);
         assert_eq!(outline(&crate::xmlx::parse(xml.as_bytes()).unwrap()), d.nodes);
+        // The size is marked as customised text; sizes that merely agree, without the mark, leave
+        // the graphic automatic.
+        assert_eq!(xml.matches("custT=\"1\"").count(), 3, "{xml}");
+        let unmarked = xml.replace(" custT=\"1\"", "");
+        assert_eq!(size(&unmarked), None);
+        assert_eq!(size(&xml.replacen(" custT=\"1\"", "", 1)), None);
+        // The mark on a presentation point of a node is about that shape, not the node's text.
+        let ids: Vec<&str> = unmarked
+            .split("<dgm:pt modelId=\"")
+            .skip(1)
+            .filter(|p| p.contains("phldrT") && !p.starts_with('<'))
+            .filter_map(|p| p.split('"').next())
+            .collect();
+        let marked: Vec<&str> = ids.iter().copied().filter(|id| unmarked.contains(&format!("<dgm:pt modelId=\"{id}\"><dgm:prSet phldrT"))).collect();
+        assert_eq!(marked.len(), 3, "{unmarked}");
+        let pres: String = marked
+            .iter()
+            .map(|id| format!("<dgm:pt modelId=\"{{pres-{id}}}\" type=\"pres\"><dgm:prSet presAssocID=\"{id}\" presName=\"node\" custT=\"1\"/><dgm:spPr/></dgm:pt>"))
+            .collect();
+        assert_eq!(size(&unmarked.replacen("</dgm:ptLst>", &format!("{pres}</dgm:ptLst>"), 1)), None);
         // Nodes that differ have no size for the whole graphic.
         assert_eq!(size(&xml.replacen("sz=\"1850\"", "sz=\"2000\"", 1)), None);
         // So do runs of one node: a later run at another size is not skipped.
