@@ -246,9 +246,9 @@ fn the_canvas_pans_and_zooms_from_the_keyboard() {
     press(&mut h, Key::ArrowRight);
     assert!(h.state().editor.pan.x > 0.0);
     press(&mut h, Key::Plus);
-    assert!(h.state().editor.zoom > 1.0);
+    assert!(h.state().editor.zoom() > 1.0);
     press(&mut h, Key::Num0);
-    assert_eq!((h.state().editor.pan, h.state().editor.zoom), (egui::Vec2::ZERO, 1.0));
+    assert_eq!((h.state().editor.pan, h.state().editor.zoom()), (egui::Vec2::ZERO, 1.0));
     assert!(h.state().undo.is_empty(), "the view is not an edit");
     assert!(focused_label(&h).starts_with("Node graph"));
 }
@@ -421,4 +421,102 @@ fn the_host_text_names_the_tree_and_the_announcements() {
     assert_eq!(focused_label(&h), "Alpha, nœud Toy");
     press(&mut h, Key::Enter);
     assert_eq!(h.state().editor.announcement, "Alpha choisi");
+}
+
+#[trial]
+fn the_zoom_stays_in_range_and_a_broken_view_recovers() {
+    let mut e = NodeEditor::default();
+    e.set_zoom(0.0);
+    assert!(e.zoom() > 0.0, "never zero: the canvas divides by it");
+    e.set_zoom(f32::NAN);
+    assert!(e.zoom().is_finite());
+    e.set_zoom(1e9);
+    assert!(e.zoom() <= craft_ui::node_editor::ZOOM_RANGE.1);
+    // a pan that is not finite is reset on the next frame
+    let mut h = harness(two());
+    h.state_mut().editor.pan = egui::vec2(f32::NAN, f32::INFINITY);
+    h.run();
+    assert!(h.state().editor.pan.x.is_finite() && h.state().editor.pan.y.is_finite());
+}
+
+/// Where node `id` sits on screen, as a share of the 900-pixel-wide canvas (0: its left edge).
+fn screen_x(h: &Harness<'static, State>, id: u64) -> f32 {
+    let x = h.state().graph.nodes.iter().find(|n| n.0 == id).and_then(|n| n.2).map_or(0.0, |p| p[0]);
+    (x - h.state().editor.pan.x) * h.state().editor.zoom() / 900.0
+}
+
+#[trial]
+fn a_node_moved_from_the_keyboard_stays_in_sight_and_mouse_panning_is_left_alone() {
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Node(0));
+    // 60 nudges right: far past the right edge of the canvas
+    for _ in 0..60 {
+        press(&mut h, Key::ArrowRight);
+    }
+    let x = screen_x(&h, 0);
+    assert!((0.0..1.0).contains(&x), "the moved node is on screen: {x}");
+    assert!(h.state().editor.pan.x > 0.0, "the view followed it");
+    assert!(focused_label(&h).starts_with("Alpha"));
+    // panning the view away (as a mouse drag does) is not undone while the focus stays put
+    h.state_mut().editor.pan.x -= 2000.0;
+    let panned = h.state().editor.pan;
+    h.run();
+    h.run();
+    assert_eq!(h.state().editor.pan, panned, "no snap back");
+    // focus moving to a port of a node out of sight brings that node in
+    focus(&mut h, Part::Output(0, 0));
+    assert!((0.0..1.0).contains(&screen_x(&h, 0)), "the port's node is on screen");
+}
+
+#[trial]
+fn a_link_being_made_ends_when_its_node_goes() {
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Output(0, 0));
+    press(&mut h, Key::Enter);
+    assert_eq!(h.state().editor.pending, Some((0, 0)));
+    // the host removes the node (its own undo, a script): the link being made is dropped
+    h.state_mut().graph.nodes.retain(|n| n.0 != 0);
+    h.run();
+    assert_eq!(h.state().editor.pending, None);
+    // deleting the node from the keyboard drops it too
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Output(0, 0));
+    press(&mut h, Key::Enter);
+    focus(&mut h, Part::Node(0));
+    press(&mut h, Key::Delete);
+    assert_eq!(h.state().editor.pending, None);
+    // so Enter on an input links nothing
+    focus(&mut h, Part::Input(1, 0));
+    press(&mut h, Key::Enter);
+    assert!(h.state().graph.links.is_empty());
+}
+
+#[trial]
+fn the_node_browser_closes_when_the_focus_leaves_it_and_a_click_on_an_entry_still_adds() {
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Canvas);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::A);
+    h.run();
+    h.run();
+    assert!(h.state().editor.wants_escape());
+    // a click on the canvas takes the focus: the browser closes
+    h.get_by_role(Role::Canvas).click();
+    h.run();
+    h.run();
+    assert!(!h.state().editor.wants_escape(), "closed");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Wave, Sources").is_none());
+    // a click on an entry adds it
+    focus(&mut h, Part::Canvas);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::A);
+    h.run();
+    h.run();
+    h.get_by_role_and_label(Role::ListBoxOption, "Wave, Sources").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().graph.nodes.last().map(|n| n.1.clone()), Some("Wave".into()));
+    assert!(!h.state().editor.wants_escape());
 }

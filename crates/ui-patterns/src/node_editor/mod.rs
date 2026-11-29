@@ -321,10 +321,10 @@ struct Browser {
 /// The editor's view state; the graph itself stays with the host.
 #[derive(Clone, Debug)]
 pub struct NodeEditor {
-    /// The canvas point at the top left of the view.
+    /// The canvas point at the top left of the view (a point that is not finite is reset).
     pub pan: Vec2,
-    /// The zoom.
-    pub zoom: f32,
+    /// Within [`ZOOM_RANGE`]: set through [`NodeEditor::set_zoom`].
+    zoom: f32,
     /// The node shown selected.
     pub selected: Option<u64>,
     /// An output port a link is being made from.
@@ -336,6 +336,9 @@ pub struct NodeEditor {
     focus: Option<Part>,
     /// The last announcement, read by screen readers from a live region.
     pub announcement: String,
+    /// The focused node or port and where its node was last frame: when either changes by the
+    /// keyboard, the view pans to keep the node in sight.
+    follow: Option<(Part, [f32; 2])>,
 }
 
 impl Default for NodeEditor {
@@ -349,6 +352,7 @@ impl Default for NodeEditor {
             moving: None,
             focus: None,
             announcement: String::new(),
+            follow: None,
         }
     }
 }
@@ -471,6 +475,16 @@ fn key(ui: &egui::Ui, k: Key) -> bool {
 }
 
 impl NodeEditor {
+    /// The zoom, within [`ZOOM_RANGE`].
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Set the zoom, clamped to [`ZOOM_RANGE`]; a value that is not finite gives 1.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = if zoom.is_finite() { zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1) } else { 1.0 };
+    }
+
     /// Move the keyboard focus to `part` next frame.
     pub fn focus(&mut self, part: Part) {
         self.focus = Some(part);
@@ -502,7 +516,7 @@ impl NodeEditor {
 
     fn zoom_at(&mut self, rect: Rect, at: Pos2, factor: f32) {
         let before = self.view(rect).canvas(at);
-        self.zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        self.set_zoom(self.zoom * factor);
         let after = self.view(rect).canvas(at);
         self.pan += before - after;
     }
@@ -524,7 +538,14 @@ impl NodeEditor {
         text: &dyn NodeEditorText,
     ) -> Vec<Edit> {
         let mut edits = Vec::new();
+        if !(self.pan.x.is_finite() && self.pan.y.is_finite()) {
+            self.pan = Vec2::ZERO;
+        }
         let nodes = graph.nodes();
+        // A link being made from a node that has gone is dropped.
+        if self.pending.is_some_and(|(p, _)| !nodes.iter().any(|n| n.id == p)) {
+            self.pending = None;
+        }
         let links = graph.links();
         let positions = layout(&nodes, &links);
         let titles: HashMap<u64, String> = nodes.iter().map(|n| (n.id, n.title.clone())).collect();
@@ -554,6 +575,7 @@ impl NodeEditor {
         painter.rect_filled(rect, CornerRadius::ZERO, visuals.extreme_bg_color);
         self.grid(&painter, rect, visuals.weak_text_color().gamma_multiply(0.4));
         self.canvas_input(ui, rect, &canvas);
+        self.follow_focus(ui, rect, &nodes, &positions, &id);
 
         let view = self.view(rect);
         let moving = self.moving;
@@ -629,6 +651,43 @@ impl NodeEditor {
         let r = ui.label(egui::RichText::new(self.announcement.clone()).small());
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(Live::Polite));
         edits
+    }
+
+    /// Keep the focused node (or the node of a focused port) in sight: when the focus moves to
+    /// another part, or the focused node moves, without the pointer pressed, pan the least that
+    /// shows it. The pointer's own clicks and drags, and panning the view, are left alone.
+    fn follow_focus(&mut self, ui: &egui::Ui, rect: Rect, nodes: &[NodeInfo], positions: &HashMap<u64, [f32; 2]>, id: &dyn Fn(Part) -> Id) {
+        let Some(focused) = ui.memory(|m| m.focused()) else {
+            self.follow = None;
+            return;
+        };
+        let found = nodes.iter().find_map(|n| {
+            let parts = std::iter::once(Part::Node(n.id))
+                .chain((0..n.inputs.len()).map(|k| Part::Input(n.id, k)))
+                .chain((0..n.outputs.len()).map(|k| Part::Output(n.id, k)));
+            parts.into_iter().find(|p| id(*p) == focused).map(|p| (p, n))
+        });
+        let Some((part, n)) = found else {
+            self.follow = None;
+            return;
+        };
+        let at = positions.get(&n.id).copied().unwrap_or([0.0, 0.0]);
+        let changed = self.follow != Some((part, at));
+        self.follow = Some((part, at));
+        if !changed || ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            return;
+        }
+        let margin = 12.0 / self.zoom;
+        let (lo, hi) = (Vec2::new(at[0], at[1]), Vec2::new(at[0] + NODE_WIDTH, at[1] + node_height(n)));
+        let span = rect.size() / self.zoom;
+        for axis in 0..2 {
+            let (start, end) = (self.pan[axis] + margin, self.pan[axis] + span[axis] - margin);
+            if lo[axis] < start || hi[axis] - lo[axis] > end - start {
+                self.pan[axis] = lo[axis] - margin;
+            } else if hi[axis] > end {
+                self.pan[axis] = hi[axis] + margin - span[axis];
+            }
+        }
     }
 
     /// The canvas: drag or scroll to pan, Ctrl+scroll to zoom, keys while it has the focus.
@@ -715,6 +774,9 @@ impl NodeEditor {
                 edits.push(Edit::Remove(n.id));
                 if self.selected == Some(n.id) {
                     self.selected = None;
+                }
+                if self.pending.is_some_and(|(p, _)| p == n.id) {
+                    self.pending = None;
                 }
                 self.focus = Some(Part::Canvas);
                 self.say(text.removed(&n.title));
@@ -824,7 +886,10 @@ impl NodeEditor {
         let replaces = links.iter().any(|l| l.to == link.to && l.input == link.input);
         let to = titles.get(&link.to).cloned().unwrap_or_default();
         let from = titles.get(&link.from).cloned().unwrap_or_default();
-        if !replaces && links.len() >= limits.max_links {
+        // both ends must be in this frame's graph, whatever the host's `can_link` says
+        if !titles.contains_key(&link.from) || !titles.contains_key(&link.to) {
+            self.say(text.cannot_link(&from, input, &to));
+        } else if !replaces && links.len() >= limits.max_links {
             self.say(text.too_many_links(limits.max_links));
         } else if !graph.can_link(&link) {
             self.say(text.cannot_link(&from, input, &to));
@@ -872,7 +937,8 @@ impl NodeEditor {
                             said = Some(text.entry(&e.title, &e.category));
                         }
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    let left = r.lost_focus() && !ui.input(|i| i.key_pressed(Key::Enter));
+                    if r.lost_focus() && !left {
                         add = matches.get(b.cursor).map(|e| e.id.clone());
                     }
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
@@ -891,6 +957,16 @@ impl NodeEditor {
                             ui.label(text.no_match());
                         }
                     });
+                    // The search lost the focus without Enter: a click in the browser (an entry
+                    // adds itself above) keeps it open with the focus back in the search; focus
+                    // anywhere else closes it.
+                    if left && add.is_none() {
+                        if ui.rect_contains_pointer(ui.min_rect()) {
+                            ui.memory_mut(|m| m.request_focus(search_id));
+                        } else {
+                            close = true;
+                        }
+                    }
                 });
             },
         );
