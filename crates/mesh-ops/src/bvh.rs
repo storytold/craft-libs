@@ -247,18 +247,28 @@ impl Bvh {
         (&self.tris, &self.order)
     }
 
-    fn slab(lo: Vec3A, hi: Vec3A, o: Vec3A, d: Vec3A, tmax: f32) -> Option<f32> {
-        // In f64, where the differences and quotients of finite f32 input neither overflow nor
-        // become infinite for a subnormal direction component.
-        let (lo, hi, o, d) = (Vec3::from(lo).as_dvec3(), Vec3::from(hi).as_dvec3(), Vec3::from(o).as_dvec3(), Vec3::from(d).as_dvec3());
-        let t0 = (lo - o) / d;
-        let t1 = (hi - o) / d;
+    /// The ray's origin and the reciprocal of its direction in f64, computed once per ray for
+    /// [`Self::slab`]. The reciprocal of a subnormal f32 component is finite in f64, and a zero
+    /// component gives an infinite one.
+    fn slab_ray(o: Vec3, d: Vec3) -> (DVec3, DVec3) {
+        (o.as_dvec3(), 1.0 / d.as_dvec3())
+    }
+
+    fn slab(lo: Vec3A, hi: Vec3A, (o, inv): (DVec3, DVec3), tmax: f32) -> Option<f32> {
+        // In f64, where the differences and products of finite f32 input do not overflow.
+        let (lo, hi) = (Vec3::from(lo).as_dvec3(), Vec3::from(hi).as_dvec3());
+        let t0 = (lo - o) * inv;
+        let t1 = (hi - o) * inv;
         // A ray lying in a slab plane gives 0/0 = NaN: it is inside that slab, so the axis does
         // not bound the hit.
         let open = t0.is_nan_mask() | t1.is_nan_mask();
         let tn = DVec3::select(open, DVec3::NEG_INFINITY, t0.min(t1)).max_element().max(0.0);
         let tf = DVec3::select(open, DVec3::INFINITY, t0.max(t1)).min_element().min(f64::from(tmax));
-        if tn > tf {
+        // Each product is within 2 ulps of the exact quotient, so an entry and an exit that meet
+        // exactly may round 4 ulps apart. A ray parallel to a slab outside it gives tf = -inf and a
+        // NaN sum, which is rejected too.
+        let bound = tf + 4.0 * f64::EPSILON * tf.abs();
+        if bound.is_nan() || tn > bound {
             return None;
         }
         // Rounded down, so a node is never skipped for entering just past a closer hit.
@@ -302,10 +312,10 @@ impl Bvh {
 
     fn traverse(&self, o: Vec3, d: Vec3, mut tmax: f32, any: bool, filter: &dyn Fn(u32) -> bool) -> Option<Hit> {
         let root = self.nodes.first().filter(|_| !self.tris.is_empty())?;
-        let (oa, da) = (Vec3A::from(o), Vec3A::from(d));
+        let ray = Self::slab_ray(o, d);
         let mut best = None;
         let mut stack = Stack::default();
-        stack.push((0, Self::slab(root.lo, root.hi, oa, da, tmax)?));
+        stack.push((0, Self::slab(root.lo, root.hi, ray, tmax)?));
         // Entries carry their entry distance: nodes behind a closer hit are skipped unopened.
         while let Some((ni, tn)) = stack.pop() {
             let Some(n) = self.nodes.get(ni as usize).filter(|_| tn <= tmax) else { continue };
@@ -327,8 +337,8 @@ impl Bvh {
             } else {
                 // Visit the nearer child first.
                 let (l, r) = (n.first, n.first + 1);
-                let dl = self.nodes.get(l as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, da, tmax));
-                let dr = self.nodes.get(r as usize).and_then(|c| Self::slab(c.lo, c.hi, oa, da, tmax));
+                let dl = self.nodes.get(l as usize).and_then(|c| Self::slab(c.lo, c.hi, ray, tmax));
+                let dr = self.nodes.get(r as usize).and_then(|c| Self::slab(c.lo, c.hi, ray, tmax));
                 match (dl, dr) {
                     (Some(a), Some(b)) if a <= b => {
                         stack.push((r, b));
@@ -630,12 +640,24 @@ mod tests {
     fn slab_entry_rounds_down() {
         let lo = Vec3A::new(1.0, 0.0, 0.0);
         let hi = Vec3A::new(1.0, 1.0, 1.0);
-        let o = Vec3A::new(0.0, 0.25, 0.25);
-        let d = Vec3A::new(3.0, 0.0, 0.0);
-        let entry = Bvh::slab(lo, hi, o, d, 1.0).unwrap();
+        let ray = Bvh::slab_ray(Vec3::new(0.0, 0.25, 0.25), Vec3::new(3.0, 0.0, 0.0));
+        let entry = Bvh::slab(lo, hi, ray, 1.0).unwrap();
         assert!(f64::from(entry) <= 1.0 / 3.0);
         assert!(f64::from(entry.next_up()) > 1.0 / 3.0);
-        assert!(Bvh::slab(lo, hi, o, d, entry).is_none());
+        assert!(Bvh::slab(lo, hi, ray, entry).is_none());
+    }
+
+    #[test]
+    fn slab_keeps_a_ray_whose_entry_meets_its_exit() {
+        // The ray enters x = 273 and leaves y = 3 at exactly t = 3; 273 * (1 / 91) rounds above 3.
+        let ray = Bvh::slab_ray(Vec3::ZERO, Vec3::new(91.0, 1.0, 0.0));
+        assert!(Bvh::slab(Vec3A::new(273.0, -1.0, -1.0), Vec3A::new(274.0, 3.0, 1.0), ray, 10.0).is_some());
+    }
+
+    #[test]
+    fn slab_misses_a_parallel_ray_outside_it() {
+        let ray = Bvh::slab_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::X);
+        assert!(Bvh::slab(Vec3A::new(1.0, -1.0, -1.0), Vec3A::new(2.0, 1.0, 1.0), ray, 10.0).is_none());
     }
 
     #[test]

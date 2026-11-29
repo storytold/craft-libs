@@ -286,7 +286,7 @@ impl Mesh {
     /// Rewrite the tangents of the vertices `triangles` use from per-corner tangents, splitting a
     /// vertex whose corners disagree in handedness. Other vertices keep their tangents.
     fn generate_tangents_for(&mut self, triangles: &[usize]) {
-        let corners = self.corner_tangents();
+        let corners = self.corner_tangents(triangles);
         // Per vertex: (vertex holding this handedness, w, summed tangent), in first-seen order
         let mut variants: std::collections::HashMap<u32, Vec<(u32, f32, Vec3)>> = std::collections::HashMap::new();
         for &t in triangles {
@@ -319,15 +319,115 @@ impl Mesh {
         }
     }
 
-    /// One tangent per index (face corner): MikkTSpace's when it can run, else the per-vertex
-    /// tangents of [`Mesh::simple_tangents`].
-    fn corner_tangents(&self) -> Vec<Vec4> {
+    /// One tangent per index (face corner) of `triangles`: MikkTSpace's when it can run, else the
+    /// per-vertex tangents of [`Mesh::simple_tangents`]. MikkTSpace runs over each of `triangles`
+    /// once and over the other triangles that touch one of their positions, so tangents still
+    /// smooth across a seam with matching attributes. Corners of other triangles may hold any
+    /// tangent. If any included triangle has zero or non-finite UV area or squared position
+    /// area, MikkTSpace runs over the whole mesh.
+    fn corner_tangents(&self, triangles: &[usize]) -> Vec<Vec4> {
+        let mut faces = if triangles.iter().copied().eq(0..self.triangle_count()) {
+            std::borrow::Cow::Borrowed(triangles)
+        } else {
+            let mut faces = triangles.to_vec();
+            faces.sort_unstable();
+            faces.dedup();
+            std::borrow::Cow::Owned(faces)
+        };
+        if faces.len() < self.triangle_count() {
+            let faces = faces.to_mut();
+            let corner = |t: usize, j: usize| t.checked_mul(3).and_then(|k| k.checked_add(j)).and_then(|k| self.indices.get(k));
+            let key = |v: &u32| self.positions.get(*v as usize).map(|p| (*p + Vec3::ZERO).to_array().map(f32::to_bits));
+            let touched: std::collections::HashSet<[u32; 3]> =
+                faces.iter().flat_map(|&t| (0..3).filter_map(move |j| corner(t, j))).filter_map(key).collect();
+            let mut listed = vec![false; self.triangle_count()];
+            for &t in faces.iter() {
+                if let Some(l) = listed.get_mut(t) {
+                    *l = true;
+                }
+            }
+            for (t, l) in listed.iter().enumerate() {
+                if !l && (0..3).filter_map(|j| corner(t, j)).filter_map(key).any(|k| touched.contains(&k)) {
+                    faces.push(t);
+                }
+            }
+            // In mesh order, as a run over the whole mesh sees them.
+            faces.sort_unstable();
+            let collapsed = faces.len() < self.triangle_count()
+                && faces.iter().any(|&t| {
+                    let Some([a, b, c]) = self.tri(t) else { return true };
+                    let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { return true };
+                    let position_area_squared = (*pb - *pa).cross(*pc - *pa).length_squared();
+                    let (Some(a), Some(b), Some(c)) = (self.uvs.get(a), self.uvs.get(b), self.uvs.get(c)) else { return true };
+                    let [a, b, c] = [a, b, c].map(|uv| Vec2::new(uv.x, 1.0 - uv.y));
+                    let (ab, ac) = (b - a, c - a);
+                    let area = ab.x * ac.y - ab.y * ac.x;
+                    let (d1, d2) = (*pb - *pa, *pc - *pa);
+                    let os = ac.y * d1 - ab.y * d2;
+                    let ot = -ac.x * d1 + ab.x * d2;
+                    let (len_os, len_ot) = (os.length(), ot.length());
+                    let not_zero = |value: f32| value.is_finite() && value.abs() > f32::MIN_POSITIVE;
+                    !not_zero(area)
+                        || !not_zero(len_os)
+                        || !not_zero(len_ot)
+                        || !not_zero(len_os / area.abs())
+                        || !not_zero(len_ot / area.abs())
+                        || position_area_squared == 0.0
+                        || !position_area_squared.is_finite()
+                });
+            let non_manifold = faces.len() < self.triangle_count() && !collapsed && {
+                let edges = |t| {
+                    let [a, b, c] = [key(corner(t, 0)?)?, key(corner(t, 1)?)?, key(corner(t, 2)?)?];
+                    Some([(a.min(b), a.max(b)), (b.min(c), b.max(c)), (c.min(a), c.max(a))])
+                };
+                let mut incidence: std::collections::HashMap<EdgePositions, usize> = std::collections::HashMap::new();
+                for &t in faces.iter() {
+                    if let Some(edges) = edges(t) {
+                        for edge in edges {
+                            incidence.entry(edge).or_default();
+                        }
+                    }
+                }
+                (0..self.triangle_count()).any(|t| {
+                    let Some(edges) = edges(t) else { return false };
+                    for (i, edge) in edges.iter().enumerate() {
+                        if edges[..i].contains(edge) {
+                            continue;
+                        }
+                        if let Some(count) = incidence.get_mut(edge) {
+                            *count += 1;
+                            if *count > 2 {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                })
+            };
+            if collapsed || non_manifold {
+                faces.clear();
+                faces.extend(0..self.triangle_count());
+            }
+        }
         // mikktspace crashes (out-of-bounds) when every triangle is degenerate, and non-finite
         // input breaks its comparisons; skip it then.
         let finite =
             self.positions.iter().all(|p| p.is_finite()) && self.normals.iter().all(|n| n.is_finite()) && self.uvs.iter().all(|uv| uv.is_finite());
-        if self.validate_indices().is_ok() && finite && !crate::unwrap::all_triangles_degenerate(self) {
-            let mut g = Mikk { mesh: self, corners: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); self.indices.len()] };
+        let p = |k: usize| self.indices.get(k).and_then(|&v| self.positions.get(v as usize));
+        let degenerate = |t: &usize| {
+            let k = t.saturating_mul(3);
+            let (a, b, c) = (p(k), p(k.saturating_add(1)), p(k.saturating_add(2)));
+            a.is_none() || a == b || a == c || b == c
+        };
+        let mut all_degenerate = faces.iter().all(degenerate);
+        if all_degenerate && faces.len() < self.triangle_count() {
+            faces.to_mut().clear();
+            faces.to_mut().extend(0..self.triangle_count());
+            all_degenerate = faces.iter().all(degenerate);
+        }
+        let triangles = &faces[..];
+        if self.validate_indices().is_ok() && finite && !triangles.is_empty() && !all_degenerate {
+            let mut g = Mikk { mesh: self, faces: triangles, corners: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); self.indices.len()] };
             if mikktspace::generate_tangents(&mut g) {
                 return g.corners;
             }
@@ -603,19 +703,28 @@ impl Mesh {
 
 struct Mikk<'a> {
     mesh: &'a Mesh,
-    /// The tangent of each index (face corner)
+    /// The mesh triangles MikkTSpace sees, in order: its face `f` is triangle `faces[f]`.
+    faces: &'a [usize],
+    /// The tangent of each index (face corner) of the mesh
     corners: Vec<Vec4>,
 }
 
 impl Mikk<'_> {
+    /// The mesh index position of corner `vert` of MikkTSpace face `face`.
+    fn corner(&self, face: usize, vert: usize) -> Option<usize> {
+        self.faces.get(face)?.checked_mul(3)?.checked_add(vert)
+    }
+
     fn vi(&self, face: usize, vert: usize) -> usize {
-        self.mesh.indices.get(face * 3 + vert).copied().unwrap_or(0) as usize
+        self.corner(face, vert).and_then(|k| self.mesh.indices.get(k)).copied().unwrap_or(0) as usize
     }
 }
 
 impl mikktspace::Geometry for Mikk<'_> {
     fn num_faces(&self) -> usize {
-        self.mesh.indices.len() / 3
+        #[cfg(test)]
+        tests::MIKK_FACES.with(|seen| seen.set(seen.get().max(self.faces.len())));
+        self.faces.len()
     }
     fn num_vertices_of_face(&self, _face: usize) -> usize {
         3
@@ -633,7 +742,7 @@ impl mikktspace::Geometry for Mikk<'_> {
         [uv.x, 1.0 - uv.y]
     }
     fn set_tangent_encoded(&mut self, tangent: [f32; 4], face: usize, vert: usize) {
-        if let Some(t) = face.checked_mul(3).and_then(|k| k.checked_add(vert)).and_then(|k| self.corners.get_mut(k)) {
+        if let Some(t) = self.corner(face, vert).and_then(|k| self.corners.get_mut(k)) {
             *t = Vec4::from_array(tangent);
         }
     }
@@ -982,5 +1091,204 @@ mod tests {
         let u = |t: usize| m.tri(t).unwrap().map(|v| m.uvs[v].x);
         assert_eq!(u(0), [0.25, 0.5, 0.5]);
         assert_eq!(u(1), [0.6, 0.85, 0.6]);
+    }
+
+    thread_local! {
+        /// The most faces one MikkTSpace run was given on this thread.
+        pub(super) static MIKK_FACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn material_uv_remap_runs_mikktspace_over_that_material_only() {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z * 5.0, Vec3::Z * 5.0 + Vec3::X, Vec3::Z * 5.0 + Vec3::Y];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::X, Vec2::Y];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 3, 4, 5], "a").unwrap();
+        m.materials.push("b".into());
+        m.submeshes[0].count = 3;
+        m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 3 });
+        m.compute_tangents();
+        let other = m.tangents[3..].to_vec();
+        MIKK_FACES.with(|seen| seen.set(0));
+        m.map_material_uvs_with(0, |_, uv| uv * 0.5);
+        assert_eq!(MIKK_FACES.with(|seen| seen.get()), 1);
+        m.validate().unwrap();
+        assert_eq!(m.tangents[3..6], other[..]);
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_smoothed_across_the_seam() {
+        // Two triangles of two materials on one edge with matching attributes, and different UV
+        // gradients, so MikkTSpace averages the tangents of the shared corners. The second mesh
+        // stores both shared positions with negative zeros, which compare equal.
+        for (s0, s1) in [(Vec3::ZERO, Vec3::Y), (Vec3::splat(-0.0), Vec3::new(-0.0, 1.0, -0.0))] {
+            let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, s0, s1, Vec3::new(-1.0, 1.0, 0.0)];
+            let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::Y, Vec2::new(-1.0, 3.0)];
+            let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 3, 4, 5], "a").unwrap();
+            m.materials.push("b".into());
+            m.submeshes[0].count = 3;
+            m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 3 });
+            m.compute_tangents();
+            let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+            let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+            m.map_material_uvs_with(0, |_, uv| uv);
+            for (k, b) in before.iter().enumerate() {
+                assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "{s0}, corner {k}: {} vs {b}", corner(&m, k));
+            }
+        }
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_with_collapsed_uvs() {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y, Vec3::Y * 2.0, Vec3::X + Vec3::Y * 2.0];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::X * 2.0, Vec2::X * 3.0, Vec2::X * 4.0, Vec2::Y];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5], "a").unwrap();
+        m.materials.push("b".into());
+        m.submeshes[0].count = 3;
+        m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 9 });
+        m.compute_tangents();
+        let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+        let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+        MIKK_FACES.with(|seen| seen.set(0));
+        m.map_material_uvs_with(0, |_, uv| uv);
+        assert_eq!(MIKK_FACES.with(|seen| seen.get()), m.triangle_count());
+        for (k, b) in before.iter().enumerate() {
+            assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "corner {k}: {} vs {b}", corner(&m, k));
+        }
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_with_collinear_neighbor_positions() {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X * 2.0 - Vec3::Y, Vec3::Y * 2.0, Vec3::X + Vec3::Y * 2.0];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::new(2.0, 1.0), Vec2::Y * 2.0, Vec2::X + Vec2::Y * 2.0];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5], "a").unwrap();
+        m.materials.push("b".into());
+        m.submeshes[0].count = 3;
+        m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 9 });
+        m.compute_tangents();
+        let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+        let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+        MIKK_FACES.with(|seen| seen.set(0));
+        m.map_material_uvs_with(0, |_, uv| uv);
+        assert_eq!(MIKK_FACES.with(|seen| seen.get()), m.triangle_count());
+        for (k, b) in before.iter().enumerate() {
+            assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "corner {k}: {} vs {b}", corner(&m, k));
+        }
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_with_non_manifold_neighbor_edges() {
+        for zero in [0.0, -0.0] {
+            let p = vec![
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                Vec3::X + Vec3::Y,
+                Vec3::Y * 2.0,
+                Vec3::new(zero, 2.0, zero),
+                Vec3::new(1.0, 1.0, zero),
+                Vec3::X + Vec3::Y * 2.0,
+                Vec3::new(1.0, 1.0, zero),
+                Vec3::new(zero, 2.0, zero),
+                Vec3::new(2.0, 2.0, 0.0),
+            ];
+            let uvs = vec![
+                Vec2::ZERO,
+                Vec2::X,
+                Vec2::Y,
+                Vec2::ONE,
+                Vec2::Y * 2.0,
+                Vec2::Y * 2.0,
+                Vec2::ONE,
+                Vec2::new(1.0, 3.0),
+                Vec2::ONE,
+                Vec2::Y * 2.0,
+                Vec2::new(3.0, 2.0),
+            ];
+            let normals = Some(vec![Vec3::Z; p.len()]);
+            let mut m = Mesh::from_parts(p, normals, uvs, vec![0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10], "a").unwrap();
+            m.materials.push("b".into());
+            m.submeshes[0].count = 3;
+            m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 9 });
+            m.compute_tangents();
+            let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+            let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+            MIKK_FACES.with(|seen| seen.set(0));
+            m.map_material_uvs_with(0, |_, uv| uv);
+            assert_eq!(MIKK_FACES.with(|seen| seen.get()), m.triangle_count());
+            for (k, b) in before.iter().enumerate() {
+                assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "zero {zero}, corner {k}: {} vs {b}", corner(&m, k));
+            }
+        }
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_with_underflowing_neighbor_derivatives() {
+        for (ub, uc) in [(Vec2::new(1e-16, 0.0), Vec2::Y), (Vec2::Y, Vec2::new(1e-16, 0.0))] {
+            let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1e-12, 0.0, 0.0), Vec3::new(0.0, 1e-8, 0.0), Vec3::X + Vec3::Y * 2.0];
+            let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::Y, ub, uc, Vec2::X + Vec2::Y * 2.0];
+            let (d1, d2) = (p[3] - p[0], p[4] - p[0]);
+            let position_area_squared = d1.cross(d2).length_squared();
+            assert!(position_area_squared > 0.0 && position_area_squared.is_finite());
+            let [a, b, c] = [uvs[0], uvs[3], uvs[4]].map(|uv| Vec2::new(uv.x, 1.0 - uv.y));
+            let (ab, ac) = (b - a, c - a);
+            let area = ab.x * ac.y - ab.y * ac.x;
+            assert!(area.abs() > f32::MIN_POSITIVE && area.is_finite());
+            let os = ac.y * d1 - ab.y * d2;
+            let ot = -ac.x * d1 + ab.x * d2;
+            assert!(os != Vec3::ZERO && ot != Vec3::ZERO);
+            assert!(os.length() == 0.0 || ot.length() == 0.0);
+            let normals = Some(vec![Vec3::Z; p.len()]);
+            let mut m = Mesh::from_parts(p, normals, uvs, vec![0, 1, 2, 0, 3, 4, 3, 5, 4], "a").unwrap();
+            m.materials.push("b".into());
+            m.submeshes[0].count = 3;
+            m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 6 });
+            m.compute_tangents();
+            let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+            let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+            MIKK_FACES.with(|seen| seen.set(0));
+            m.map_material_uvs_with(0, |_, uv| uv);
+            assert_eq!(MIKK_FACES.with(|seen| seen.get()), m.triangle_count());
+            for (k, b) in before.iter().enumerate() {
+                assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "UVs {ub}, {uc}, corner {k}: {} vs {b}", corner(&m, k));
+            }
+        }
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_when_flipped_uvs_collapse() {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y, Vec3::Y * 2.0, Vec3::X + Vec3::Y * 2.0];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::new(2.0, 1e-8), Vec2::X * 3.0, Vec2::X * 4.0, Vec2::Y];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5], "a").unwrap();
+        m.materials.push("b".into());
+        m.submeshes[0].count = 3;
+        m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 9 });
+        m.compute_tangents();
+        let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+        let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+        MIKK_FACES.with(|seen| seen.set(0));
+        m.map_material_uvs_with(0, |_, uv| uv);
+        assert_eq!(MIKK_FACES.with(|seen| seen.get()), m.triangle_count());
+        for (k, b) in before.iter().enumerate() {
+            assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "corner {k}: {} vs {b}", corner(&m, k));
+        }
+    }
+
+    #[test]
+    fn identity_material_uv_remap_keeps_tangents_with_degenerate_material_geometry() {
+        let p = vec![Vec3::ZERO, Vec3::ZERO, Vec3::Y, Vec3::Z * 5.0, Vec3::Z * 5.0 + Vec3::X, Vec3::Z * 5.0 + Vec3::Y];
+        let uvs = vec![Vec2::ZERO, Vec2::Y, Vec2::X, Vec2::ZERO, Vec2::X, Vec2::Y];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 3, 4, 5], "a").unwrap();
+        m.materials.push("b".into());
+        m.submeshes[0].count = 3;
+        m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 3, count: 3 });
+        m.compute_tangents();
+        let corner = |m: &Mesh, k: usize| m.tangents[m.indices[k] as usize];
+        let before: Vec<Vec4> = (0..3).map(|k| corner(&m, k)).collect();
+        MIKK_FACES.with(|seen| seen.set(0));
+        m.map_material_uvs_with(0, |_, uv| uv);
+        assert_eq!(MIKK_FACES.with(|seen| seen.get()), m.triangle_count());
+        for (k, b) in before.iter().enumerate() {
+            assert!(corner(&m, k).abs_diff_eq(*b, 1e-5), "corner {k}: {} vs {b}", corner(&m, k));
+        }
     }
 }
