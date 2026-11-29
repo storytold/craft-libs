@@ -6,7 +6,7 @@ use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::memory::{self, MemoryStage};
 use craft_behavior::{MotionKind, Playback};
 use craft_theme::Motion;
-use egui::{Context, Id, Pos2, Rect, Vec2};
+use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 use std::hash::Hash;
 
 /// Which token of `MotionTokens` gives a spec its duration and curve.
@@ -319,9 +319,10 @@ fn advance_tween<T: Interpolate>(policy: &MotionPolicy, tween: &mut Tween<T>, ta
     tween.step(now, spec.motion(policy), spec.curve);
 }
 
-/// The slot of the keyed presence `name` of the component `base`.
-fn keyed_slot_of(base: Id, name: &'static str) -> Id {
-    memory::sub(base, ("presence_keyed", name))
+/// The slot of the keyed presence `name` of the component `base` in the window being drawn: each window drives its
+/// own keys, as each keeps its own `anim_slot`.
+fn keyed_slot_of(ctx: &Context, base: Id, name: &'static str) -> Id {
+    memory::sub(base, ("presence_keyed", name, pass::current_viewport(ctx)))
 }
 
 /// The keys of the keyed presence `name` of the component `base` that are not among `listed`, closing from where
@@ -336,7 +337,7 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
     spec: MotionSpec,
     listed: &[Id],
 ) -> Vec<(Presence, P)> {
-    let Some(keyed) = store::peek_clone::<Keyed<P>>(ctx, keyed_slot_of(base, name)) else { return Vec::new() };
+    let Some(keyed) = store::peek_clone::<Keyed<P>>(ctx, keyed_slot_of(ctx, base, name)) else { return Vec::new() };
     let now = frame::clock(ctx);
     keyed
         .entries
@@ -350,9 +351,10 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
         .collect()
 }
 
-/// The hover, press and on tweens of one component.
-#[derive(Clone)]
-pub(crate) struct StateTweens([Tween<f32>; 3]);
+/// The hover, press and on tweens of one component, per window it is drawn in: one id shown in two windows is
+/// hovered in each on its own.
+#[derive(Clone, Default)]
+pub(crate) struct StateTweens(Vec<(ViewportId, [Tween<f32>; 3])>);
 
 /// Everything an `Animate` call needs from the context type that makes it.
 pub(crate) struct Driver<'a> {
@@ -372,14 +374,23 @@ impl Driver<'_> {
     }
 
     /// The pipeline's state values (`hover`, `press`, `on`), stepped in `tweens`, which the component's `Shown`
-    /// record keeps; `None` the first pass, which starts at the targets. A sizing pass's stage keeps nothing, so it
+    /// record keeps, one set per window; a window's first pass starts at the targets. A sizing pass's stage keeps nothing, so it
     /// steps a copy.
     pub(crate) fn state_anims(&self, tweens: &mut Option<StateTweens>, targets: [bool; 3], specs: [MotionSpec; 3]) -> [f32; 3] {
         let ctx = self.stage.ctx();
         let now = frame::clock(ctx);
-        let tweens = tweens.get_or_insert_with(|| StateTweens(targets.map(|on| Tween::at(f32::from(u8::from(on))))));
+        let viewport = pass::current_viewport(ctx);
+        let windows = &mut tweens.get_or_insert_default().0;
+        let at = match windows.iter().position(|(id, _)| *id == viewport) {
+            Some(at) => at,
+            None => {
+                windows.push((viewport, targets.map(|on| Tween::at(f32::from(u8::from(on))))));
+                windows.len() - 1
+            }
+        };
+        let tweens = &mut windows[at].1;
         let mut shown = [0.0; 3];
-        for (at, tween) in tweens.0.iter_mut().enumerate() {
+        for (at, tween) in tweens.iter_mut().enumerate() {
             let target = f32::from(u8::from(targets[at]));
             if self.policy.mode.playback(specs[at].kind) == Playback::Run {
                 if tween.target() != target {
@@ -391,7 +402,7 @@ impl Driver<'_> {
             }
             shown[at] = tween.shown();
         }
-        if !self.stage.is_peek() && tweens.0.iter().any(|tween| !tween.is_settled()) {
+        if !self.stage.is_peek() && tweens.iter().any(|tween| !tween.is_settled()) {
             note_unsettled(ctx);
         }
         shown
@@ -449,7 +460,7 @@ impl Driver<'_> {
 
     /// The slot of a component's keyed presence `name`.
     fn keyed_slot(&self, name: &'static str) -> Id {
-        keyed_slot_of(self.base, name)
+        keyed_slot_of(self.stage.ctx(), self.base, name)
     }
 
     /// The frame the running pass belongs to; both passes of one frame share it.

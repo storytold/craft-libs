@@ -218,3 +218,24 @@ fn a_component_in_two_windows_animates_in_each_on_its_own() {
         assert_eq!((root.get(), child.get()), (0.0, 100.0), "each window shows its own target");
     }
 }
+
+/// The same component in two windows under one id, hovered in one of them only: the hover fade runs to its end there
+/// and the other window's copy stays at rest, rather than both retargeting one shared tween each pass.
+#[trial]
+fn a_component_hovered_in_one_of_two_windows_eases_there_only() {
+    use craft_ui::contract::Props as _;
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let (root, child) = (Cell::new(f32::NAN), Cell::new(f32::NAN));
+    let mut show = |ui: &mut egui::Ui| {
+        Hovered { common: Common::new(), seen: &root }.id(egui::Id::unique("strip")).show(ui);
+        ui.ctx().show_viewport_immediate(egui::ViewportId::from_hash_of("child"), egui::ViewportBuilder::default(), |cui, _| {
+            Hovered { common: Common::new(), seen: &child }.id(egui::Id::unique("strip")).show(cui);
+        });
+    };
+    windows.frame(vec![], vec![], &mut show);
+    windows.frame(vec![moved(Pos2::new(10.0, 10.0))], vec![], &mut show);
+    for _ in 0..60 {
+        windows.frame(vec![], vec![], &mut show);
+    }
+    assert_eq!((root.get(), child.get()), (ON, 0.0), "the hovered window reached full hover, the other stayed at rest");
+}
