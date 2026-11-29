@@ -411,7 +411,8 @@ impl StackDialog for MarkerDialog {
                     keyed(TextField::new(words.comment.clone(), Bind::bound(&mut draft.comment)).lines(COMMENT_ROWS), fields.comment.clone())
                         .show(ui);
                 });
-                if review {
+                // Only a Web Link marker has an address to edit and open.
+                if review && draft.kind == MarkerKind::WebLink {
                     let address = link_rule.as_ref().and_then(|rule| rule(draft.url.as_str()));
                     let invalid = address.is_none() && !draft.url.trim().is_empty();
                     let mut url = Field::new(words.url.clone());

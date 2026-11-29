@@ -199,10 +199,11 @@ fn hovering_an_icon_tile_scrubs_its_item() {
     });
     fixture.room(vec2(600.0, 700.0)).settle();
     let tile = fixture.by_label("Beach.mov").expect("the item's tile").rect;
+    // At the tile's middle height, in its picture's lower half: the tile's own centre lies nearer than the picture's.
     let mut along = |fraction: f32| {
         seen.borrow_mut().clear();
         fixture
-            .frame(vec![craft_ui::testing::pointer::moved(egui::pos2(tile.left() + tile.width() * fraction, tile.top() + tile.height() / 3.0))])
+            .frame(vec![craft_ui::testing::pointer::moved(egui::pos2(tile.left() + tile.width() * fraction, tile.center().y))])
             .settle();
         seen.borrow().iter().rev().find_map(|event| match event {
             BinEvent::Scrub { key: 10, fraction } => Some(*fraction),

@@ -304,6 +304,15 @@ impl<'a> Guides<'a> {
         for guide in guides.iter().filter(|guide| !guide.locked) {
             let Some(result) = cx.part_if_declared(guide.key.part(GUIDE)) else { continue };
             let press = result.press;
+            if !matches!(press.phase, PressPhase::Idle | PressPhase::Hover)
+                && std::thread::current().name().and_then(|name| name.rsplit("::").next())
+                    == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
+            {
+                eprintln!(
+                    "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: guide {:?} phase {:?} owner {:?}",
+                    guide.key, press.phase, cx.id
+                );
+            }
             match press.phase {
                 PressPhase::Down { .. } => *cx.press_slot::<HeldGuide>() = Some(HeldGuide),
                 PressPhase::Release { .. } | PressPhase::Cancel { .. } => *cx.press_slot::<HeldGuide>() = None,

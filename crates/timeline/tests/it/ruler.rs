@@ -466,6 +466,28 @@ fn dragging_a_marker_end_sets_its_length_and_keeps_its_start() {
     assert!(span.duration > secs(3.0), "the length grew: {:?}", span.duration);
 }
 
+/// A right-click on a marker's end opens the marker's menu, as one on its flag does.
+#[trial]
+fn a_right_click_on_a_marker_end_opens_its_markers_menu() {
+    let markers = vec![Marker { id: MarkerId(4), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() }];
+    let contexts = Rc::new(RefCell::new(Vec::new()));
+    let seen = contexts.clone();
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.context);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.tree().find_key("markers.markerEnd.4");
+    let at = fixture.tree().bounds_of(end[0]).expect("the end's bounds").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(contexts.borrow().last().copied(), Some(MarkerId(4)), "the end's right-click asks for its marker's menu");
+}
+
 #[trial]
 fn a_secondary_press_reports_its_marker_on_each_held_pass() {
     let marker = Marker { id: MarkerId(9), start: secs(3.0), name: "Marker".into(), ..Marker::default() };
@@ -618,17 +640,25 @@ fn a_review_dialog_saves_a_point_when_range_is_off_and_gives_the_duration_back_w
 }
 
 /// Open Link asks for the address the link rule gives, once per click even when the frame runs a second pass; where
-/// the rule gives none it asks for nothing, and a non-empty URL it refuses shows the invalid-address line.
+/// the rule gives none it asks for nothing, and a non-empty URL it refuses shows the invalid-address line. Only a Web
+/// Link marker shows the URL and Open Link.
 #[trial]
 fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_open_once() {
     let format = TimeFormat::timecode(FrameRate::FPS_30);
     let point = Marker { id: MarkerId(3), start: secs(1.0), ..Marker::default() };
-    let with_url = |url: &str| {
-        let draft = MarkerDraft { url: url.into(), ..MarkerDialog::new(&point, format).draft_value().clone() };
+    let of_kind = |kind: MarkerKind, url: &str| {
+        let draft = MarkerDraft { kind, url: url.into(), ..MarkerDialog::new(&point, format).draft_value().clone() };
         dialog(review(&point, format).draft(draft))
     };
+    let with_url = |url: &str| of_kind(MarkerKind::WebLink, url);
 
     let url = "https://example.com/notes";
+    let words = MarkerWords::default();
+    for kind in [MarkerKind::Comment, MarkerKind::Chapter] {
+        let other = of_kind(kind, url);
+        assert!(other.fixture.by_label(words.open_link.as_str()).is_none(), "a {kind:?} marker shows no link fields");
+    }
+
     let mut valid = with_url(url);
     assert!(!valid.says_invalid(), "an address the rule takes is valid");
     valid.rerun.set(true);
