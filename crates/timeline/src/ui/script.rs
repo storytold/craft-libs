@@ -137,6 +137,7 @@ impl<'a> ScriptRowInfo<'a> {
 
 /// A mark on a row of a take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScriptMarkInfo {
     /// The caller's stable id.
     pub id: u64,
@@ -436,6 +437,7 @@ impl<'a> ScriptEditor<'a> {
 #[non_exhaustive]
 pub enum ScriptEvent {
     /// A primary press on a row selected from `anchor` to `focus`: Shift at the press keeps the selection's anchor.
+    #[non_exhaustive]
     SelectRows {
         /// The row the selection extends from.
         anchor: usize,
@@ -445,6 +447,7 @@ pub enum ScriptEvent {
     /// A click on the body that no part took.
     ClearRows,
     /// A click on a take's candle at `row`; `extend` is Shift at the press.
+    #[non_exhaustive]
     ClickTake {
         /// The take.
         take: u64,
@@ -454,6 +457,7 @@ pub enum ScriptEvent {
         extend: bool,
     },
     /// A double click on a take's candle without Shift.
+    #[non_exhaustive]
     OpenTake {
         /// The take.
         take: u64,
@@ -461,6 +465,7 @@ pub enum ScriptEvent {
         row: usize,
     },
     /// A click on an end of a take's candle.
+    #[non_exhaustive]
     ClickEdge {
         /// The take.
         take: u64,
@@ -470,6 +475,7 @@ pub enum ScriptEvent {
         extend: bool,
     },
     /// A click on a mark.
+    #[non_exhaustive]
     ClickMark {
         /// The mark's take.
         take: u64,
@@ -479,6 +485,7 @@ pub enum ScriptEvent {
         extend: bool,
     },
     /// A double click on a mark.
+    #[non_exhaustive]
     OpenMark {
         /// The mark's take.
         take: u64,
@@ -486,21 +493,25 @@ pub enum ScriptEvent {
         mark: u64,
     },
     /// A click on a setup's thumbnail.
+    #[non_exhaustive]
     ClickSetup {
         /// The setup.
         setup: u64,
     },
     /// A double click on a setup's thumbnail without Shift.
+    #[non_exhaustive]
     OpenSetup {
         /// The setup.
         setup: u64,
     },
     /// A double click on a row: edit its text.
+    #[non_exhaustive]
     EditRow {
         /// The row.
         row: usize,
     },
     /// A double click on a row's scene or page label: edit it.
+    #[non_exhaustive]
     EditLabel {
         /// The row.
         row: usize,
@@ -508,6 +519,7 @@ pub enum ScriptEvent {
         field: ScriptField,
     },
     /// An Alt drag swept rows `first ..= last` and the setups whose thumbnails or candles it crossed.
+    #[non_exhaustive]
     Lasso {
         /// The first row swept.
         first: usize,
@@ -517,6 +529,7 @@ pub enum ScriptEvent {
         setups: Vec<u64>,
     },
     /// A Cmd drag of an end of a take's candle, or Alt with Up or Down, moved that end to `row`, never past the other.
+    #[non_exhaustive]
     Edge {
         /// The take.
         take: u64,
@@ -526,6 +539,7 @@ pub enum ScriptEvent {
         row: usize,
     },
     /// A Cmd drag moved a mark to `row`, inside its take's rows.
+    #[non_exhaustive]
     Mark {
         /// The mark's take.
         take: u64,
@@ -536,6 +550,7 @@ pub enum ScriptEvent {
     },
     /// A drag moved a setup's thumbnail to sit above `row`, its centre at `x` (a share of the width, not clamped);
     /// `group` (Cmd at the press) moves its takes by as many rows, so that none leaves the rows.
+    #[non_exhaustive]
     Setup {
         /// The setup.
         setup: u64,
@@ -557,6 +572,7 @@ pub enum ScriptTarget {
     /// A row.
     Row(usize),
     /// A take's candle at a row.
+    #[non_exhaustive]
     Take {
         /// The take.
         take: u64,
@@ -564,6 +580,7 @@ pub enum ScriptTarget {
         row: usize,
     },
     /// A mark.
+    #[non_exhaustive]
     Mark {
         /// The mark's take.
         take: u64,
@@ -715,6 +732,9 @@ struct Pass {
     menu: Option<ScriptMenu>,
 }
 
+/// The host's painter of a setup's picture: the setup's id, the painter context and the picture rect.
+type Pictures<'a> = &'a dyn Fn(u64, &ContentPainterCx<'_>, Rect);
+
 /// The candle part index of `take` at `row`; `None` for a row past [`ROW_BOUND`] or an index past `u64`.
 fn pair(take: u64, row: usize) -> Option<u64> {
     let row = u64::try_from(row).ok().filter(|row| *row < ROW_BOUND)?;
@@ -806,11 +826,22 @@ pub struct LinedScript<'a> {
     // PLAN: the sheet names no home for the rows' scroll; a leaf's parts read only its bound value and its press slot,
     // so the rows' scroll is the component's own kept view binding, as a canvas view is bound.
     rows_scroll: Bind<'a, f32>,
+    /// The user's view settings.
+    #[prop]
     view: ScriptView,
+    /// The caller's content version: the rows are measured again when it changes.
+    #[prop]
     revision: u64,
+    /// The editor open over a row, if any.
+    #[prop(optional)]
     editor: Option<ScriptEditor<'a>>,
+    /// Scrolls `row` into the middle of the view in this pass; set it for one pass.
+    #[prop(optional)]
     reveal: Option<usize>,
-    pictures: Option<&'a dyn Fn(u64, &ContentPainterCx<'_>, Rect)>,
+    /// Paints a setup's picture (`setup id`) into its thumbnail's picture rect; without it the thumbnail is an empty
+    /// sunken well.
+    #[prop]
+    pictures: Option<Pictures<'a>>,
     pass: Pass,
 }
 
@@ -841,42 +872,6 @@ impl<'a> LinedScript<'a> {
         .label(label)
         .sizing(Sizing::Fill)
         .ltr_axis()
-    }
-
-    /// The user's view settings.
-    #[must_use]
-    pub fn view(mut self, view: ScriptView) -> Self {
-        self.view = view;
-        self
-    }
-
-    /// The caller's content version: the rows are measured again when it changes.
-    #[must_use]
-    pub fn revision(mut self, revision: u64) -> Self {
-        self.revision = revision;
-        self
-    }
-
-    /// The editor open over a row, if any.
-    #[must_use]
-    pub fn editor(mut self, editor: Option<ScriptEditor<'a>>) -> Self {
-        self.editor = editor;
-        self
-    }
-
-    /// Scrolls `row` into the middle of the view in this pass; set it for one pass.
-    #[must_use]
-    pub fn reveal(mut self, row: Option<usize>) -> Self {
-        self.reveal = row;
-        self
-    }
-
-    /// Paints a setup's picture (`setup id`) into its thumbnail's picture rect; without it the thumbnail is an empty
-    /// sunken well.
-    #[must_use]
-    pub fn pictures(mut self, paint: &'a dyn Fn(u64, &ContentPainterCx<'_>, Rect)) -> Self {
-        self.pictures = Some(paint);
-        self
     }
 
     /// The pass's geometry, from the press the parts follow (`held`).
@@ -1052,7 +1047,7 @@ impl<'a> LinedScript<'a> {
     }
 
     /// A release within slop. An Alt click is a lasso that swept nothing, and changes nothing.
-    fn clicked(&self, held: &Held, rows: usize, events: &mut Vec<ScriptEvent>) {
+    fn released_in_slop(&self, held: &Held, rows: usize, events: &mut Vec<ScriptEvent>) {
         if held.mods.alt {
             return;
         }
@@ -1138,9 +1133,9 @@ impl<'a> LinedScript<'a> {
             (Grab::Setup { setup, grab, group, .. }, _) => self.setup_grab(setup, grab, group, moved, pos, geometry).unwrap_or_default(),
             (Grab::Pending, Kind::Margin { left }) => {
                 let from = if left { geometry.margins.inset } else { geometry.margins.wrap };
-                Grab::Margin { left, from, value: geometry.margins.dragged(left, from, moved.x) }
+                Grab::Margin { left, from, value: geometry.margins.moved_to(left, from, moved.x) }
             }
-            (Grab::Margin { left, from, .. }, _) => Grab::Margin { left, from, value: geometry.margins.dragged(left, from, moved.x) },
+            (Grab::Margin { left, from, .. }, _) => Grab::Margin { left, from, value: geometry.margins.moved_to(left, from, moved.x) },
             (grab, _) => grab,
         };
     }
@@ -1216,13 +1211,13 @@ impl<'a> LinedScript<'a> {
                     held = Some(pressed);
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                    let held = held.get_or_insert_with(|| Held { part: Some(*part), kind: *kind, mods: press.mods, origin: start.origin, grab: Grab::Pending });
+                    let held = held.get_or_insert(Held { part: Some(*part), kind: *kind, mods: press.mods, origin: start.origin, grab: Grab::Pending });
                     self.follow(held, pos, geometry);
                 }
                 PressPhase::Release { pos, click, .. } => {
                     if let Some(mut done) = held.take() {
                         if click {
-                            self.clicked(&done, rows, events);
+                            self.released_in_slop(&done, rows, events);
                         } else if !matches!(done.grab, Grab::Pending) {
                             // A release no drag moved (a press on a drag-only part that stayed within slop) reports
                             // nothing; after a drag the release's own point decides, over the rows as they are in

@@ -180,7 +180,7 @@ impl Margins {
     }
 
     /// The margin a drag of `left` (the inset) or of the wrap margin moves to: `from` moved by `by`, inside its range.
-    pub(super) fn dragged(&self, left: bool, from: f32, by: f32) -> f32 {
+    pub(super) fn moved_to(&self, left: bool, from: f32, by: f32) -> f32 {
         within(from + by, if left { self.inset_range } else { self.wrap_range })
     }
 }

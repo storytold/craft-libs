@@ -143,16 +143,17 @@ impl Shown {
         if editing.focus && response.response.has_focus() {
             editing.focus = false;
         }
-        if response.submitted || response.escaped || response.text_lost_focus {
-            if let Some(editing) = self.editor.take().filter(|_| !response.escaped)
-                && let Some(line) = self.lines.get_mut(editing.row)
-            {
-                let label = (!editing.text.is_empty()).then(|| editing.text.clone());
-                match editing.field {
-                    ScriptField::Text => line.text = editing.text,
-                    ScriptField::Scene => line.scene = label,
-                    ScriptField::Page => line.page = label,
-                }
+        if !(response.submitted || response.escaped || response.text_lost_focus) {
+            return;
+        }
+        if let Some(editing) = self.editor.take().filter(|_| !response.escaped)
+            && let Some(line) = self.lines.get_mut(editing.row)
+        {
+            let label = (!editing.text.is_empty()).then(|| editing.text.clone());
+            match editing.field {
+                ScriptField::Text => line.text = editing.text,
+                ScriptField::Scene => line.scene = label,
+                ScriptField::Page => line.page = label,
             }
         }
     }
