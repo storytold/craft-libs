@@ -135,7 +135,9 @@ pub struct SliderField<'a> {
     /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
     /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
     /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
-    /// `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only.
+    /// `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only. A `number_codec` reads and
+    /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
+    /// amount is in `lengths.stored`.
     #[prop]
     lengths: Option<LengthUnits>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
@@ -414,9 +416,14 @@ impl Look {
         if let Some(lengths) = self.lengths {
             // The decimals below are in the stored unit; a length field keeps the shown unit's own. A set step is in the
             // stored unit, so the field steps by it in the shown unit and snaps typed values to it; without one the field
-            // keeps the shown unit's own step.
-            let field =
-                NumberField::length(name.clone(), bind, lengths).range(typed_range).scrub_by_label().pointer_modifiers(self.pointer_modifiers);
+            // keeps the shown unit's own step. The key policy's amount is in the stored unit too, and the field's
+            // accessibility step is in the shown one; a pair with no scale shows the stored value, as the field does.
+            let access_step = self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0) * length_scale.unwrap_or(1.0);
+            let field = NumberField::length(name.clone(), bind, lengths)
+                .range(typed_range)
+                .scrub_by_label()
+                .pointer_modifiers(self.pointer_modifiers)
+                .scalar_access_step(access_step);
             let field = match (self.set_step(), length_scale) {
                 (Some(step), Some(scale)) => field.step(step * scale).snap_typed(self.typed_decimals.is_none()),
                 _ => field,
