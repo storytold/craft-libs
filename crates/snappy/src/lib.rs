@@ -16,6 +16,9 @@ pub enum Error {
     /// The stream declares another length than the caller expects.
     #[error("Snappy data expands to {found} bytes, expected {expected}")]
     Length { found: u64, expected: usize },
+    /// There isn't room in memory for the `expected` bytes.
+    #[error("Snappy data expands to {expected} bytes, more than there is memory for")]
+    TooLarge { expected: usize },
 }
 
 /// Decompress `src`, which must expand to exactly `expected` bytes. The length in the preamble is
@@ -39,7 +42,10 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
     if len != expected as u64 {
         return Err(Error::Length { found: len, expected });
     }
-    let mut out: Vec<u8> = Vec::with_capacity(expected);
+    // A failed reservation is an error, where `with_capacity` would panic past `isize::MAX`
+    // (2 GiB on a 32-bit target) or abort when the allocation fails.
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact(expected).map_err(|_| Error::TooLarge { expected })?;
     while pos < src.len() {
         let tag = src[pos];
         pos += 1;
@@ -254,6 +260,9 @@ mod tests {
         assert!(decompress(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 0).is_err());
         // A literal length of 2^32 - 1 in four extra bytes, the most a 32-bit `usize` holds.
         assert!(decompress(&[0, 0xFC, 0xFF, 0xFF, 0xFF, 0xFF], 0).is_err());
+        // A declared 2 GiB, more than a 32-bit target can reserve.
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(decompress(&[0x80, 0x80, 0x80, 0x80, 0x08], 1 << 31), Err(Error::TooLarge { expected: 1 << 31 }));
         // Output past the stated length.
         assert!(decompress(&[2, 0x0C, b'a', b'b', b'c', b'd'], 2).is_err());
         // Too short.
