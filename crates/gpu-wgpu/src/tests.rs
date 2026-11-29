@@ -489,6 +489,23 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_read_waiting_with_out_of_memory_and_a_validation_error_fails_with_the_validation_error() {
+        for oom_first in [true, false] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+            let request = ctx.request_read(handle).expect("request_read");
+            let faults = [Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()), Fault::Error("Validation Error".into())];
+            for index in if oom_first { [0, 1] } else { [1, 0] } {
+                opened.health.mark(faults[index].clone());
+            }
+            assert_eq!(ctx.wait_between_reads(request), Some(GpuFault::Operation("Validation Error".into())));
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            assert!(d.pending.iter().all(|p| p.request != request), "the failed read is dropped");
+        }
+    }
+
+    #[test]
     fn a_staging_context_has_no_health() {
         let ctx = WgpuContext::with_caps(WorkerKind::Main, craft_gpu::DeviceCaps::default());
         assert!(ctx.health().is_none());
