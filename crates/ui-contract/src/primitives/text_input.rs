@@ -57,10 +57,13 @@ type WholePaste = dyn Fn(&str) -> bool;
 pub struct TextOptions {
     /// Shown while the text is empty.
     pub placeholder: Option<Label>,
-    /// The field's look: a quiet one's placeholder takes the muted text colour instead of the faint one.
+    /// The field's look: a quiet or inline one's placeholder takes the muted text colour instead of the faint one.
     pub look: crate::style::FieldLook,
     /// Lines: 1 is a single-line field.
     pub lines: Option<usize>,
+    /// The text is multi-line at any number of lines: it wraps at the part's width and Enter breaks the line, from one
+    /// line up (a paragraph edited in place).
+    pub wraps: bool,
     /// The most characters a draft holds.
     pub limit: Option<usize>,
     /// Characters show as dots.
@@ -173,6 +176,7 @@ impl Default for TextOptions {
             placeholder: None,
             look: crate::style::FieldLook::Normal,
             lines: None,
+            wraps: false,
             limit: None,
             mask: false,
             live: false,
@@ -219,7 +223,7 @@ impl TextOptions {
 
     #[doc(hidden)]
     pub fn multiline(&self) -> bool {
-        self.lines.is_some_and(|lines| lines > 1)
+        self.wraps || self.lines.is_some_and(|lines| lines > 1)
     }
 }
 
@@ -227,6 +231,7 @@ impl std::fmt::Debug for TextOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextOptions")
             .field("lines", &self.lines)
+            .field("wraps", &self.wraps)
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)

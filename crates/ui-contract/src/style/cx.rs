@@ -550,6 +550,21 @@ impl<'a> StyleCx<'a> {
         look
     }
 
+    /// The look of a field set in running text ([`FieldLook::Inline`](crate::style::FieldLook::Inline)): no fill and
+    /// no edge at rest, so its text reads as the text around it; the hover fill under the pointer; the field fill and
+    /// the field's focus and invalid edges while it holds focus or its value is invalid. No well bevel.
+    pub fn inline_field(&self) -> SurfaceLook {
+        let mut look = self.field();
+        let clear = self.color(Rgba::TRANSPARENT);
+        let (hover, fill) = (self.color(self.tokens.color.state.hover), look.fill.off.rest);
+        look.kind = None;
+        look.fill = Stateful::new(clear).off(States::new(clear, hover, hover, clear)).when(Flags::FOCUSED, fill);
+        if let Some(edge) = &mut look.border {
+            edge.off = States::new(clear, clear, clear, clear);
+        }
+        look
+    }
+
     /// The look of the closed box of a dropdown picker: the field, filled with the hover fill under the pointer and
     /// while its list is open.
     pub fn dropdown(&self) -> SurfaceLook {
