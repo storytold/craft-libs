@@ -102,7 +102,7 @@ mod native {
         Some(
             SHARED
                 .get_or_init(|| {
-                    let mut desc = descriptor_with_backends(backends);
+                    let mut desc = craft_gpu_device::native_descriptor();
                     if let Some(backends) = wgpu::Backends::from_env() {
                         desc.backends = backends;
                     }
@@ -110,14 +110,6 @@ mod native {
                 })
                 .clone(),
         )
-    }
-
-    pub(crate) fn descriptor_with_backends(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
-        let mut desc = craft_gpu_device::native_descriptor();
-        if backends.contains(wgpu::Backends::GL) && !backends.intersects(wgpu::Backends::PRIMARY) {
-            desc.backends |= wgpu::Backends::GL;
-        }
-        desc
     }
 
     /// Open a real device on `instance` with `craft-gpu-device`'s choice for
@@ -438,7 +430,14 @@ impl GpuContext for WgpuContext {
     #[cfg_attr(not(all(not(target_arch = "wasm32"), feature = "adapter-probe")), allow(unused_variables))]
     fn upload_buffer(&mut self, label: &str, bytes: &[u8]) -> Result<HandleId, GpuFault> {
         if let Some(fault) = self.take_work_fault() {
-            return Err(fault);
+            #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+            if !matches!(fault, GpuFault::DeviceLost(_))
+                && let Backing::Device(d) = &self.backing
+                && let Err(loss @ GpuFault::DeviceLost(_)) = d.check_device_valid()
+            {
+                return Err(loss);
+            }
+            return Err(self.take_work_fault().unwrap_or(fault));
         }
         match &mut self.backing {
             Backing::Staging(buffers) => {
@@ -527,7 +526,14 @@ impl GpuContext for WgpuContext {
 
     fn request_read(&mut self, handle: HandleId) -> Result<ReadRequest, GpuFault> {
         if let Some(fault) = self.take_work_fault() {
-            return Err(fault);
+            #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+            if !matches!(fault, GpuFault::DeviceLost(_))
+                && let Backing::Device(d) = &self.backing
+                && let Err(loss @ GpuFault::DeviceLost(_)) = d.check_device_valid()
+            {
+                return Err(loss);
+            }
+            return Err(self.take_work_fault().unwrap_or(fault));
         }
         match &mut self.backing {
             Backing::Staging(buffers) => {
