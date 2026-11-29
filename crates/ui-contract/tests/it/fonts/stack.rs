@@ -360,8 +360,13 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
     let empty_glyph_group_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph1"/></svg>"#;
     let empty_glyph_group_svg =
         super::synthetic_svg_ttf("EmptyGlyphGroupSvg", '🚀', 14, u32::try_from(empty_glyph_group_doc.len()).expect("len"), empty_glyph_group_doc);
+    let transparent_doc =
+        br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph1" d="M0 0 L10 0 L10 10 Z" fill-opacity="0" stroke="black" stroke-opacity="0"/></svg>"#;
+    let transparent_svg = super::synthetic_svg_ttf("TransparentSvg", '🚀', 14, u32::try_from(transparent_doc.len()).expect("len"), transparent_doc);
     let valid_svg_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph1" d="M0 0 L10 0 L10 10 Z"/></svg>"#;
     let valid_svg = super::synthetic_svg_ttf("ValidSvg", '🚀', 14, u32::try_from(valid_svg_doc.len()).expect("len"), valid_svg_doc);
+    let stroked_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph1" d="M0 0 L10 0 L10 10" fill="none" stroke="black"/></svg>"#;
+    let stroked_svg = super::synthetic_svg_ttf("StrokedSvg", '⚡', 14, u32::try_from(stroked_doc.len()).expect("len"), stroked_doc);
     let root_svg_doc = br#"<svg xmlns="http://www.w3.org/2000/svg" id="glyph1"><rect width="10" height="10"/></svg>"#;
     let root_svg = super::synthetic_svg_ttf("RootSvg", '🌟', 14, u32::try_from(root_svg_doc.len()).expect("len"), root_svg_doc);
 
@@ -372,7 +377,9 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
     faces.insert("EmptySvg", FontData::from_owned(empty_svg));
     faces.insert("WrongGlyphSvg", FontData::from_owned(wrong_glyph_svg));
     faces.insert("EmptyGlyphGroupSvg", FontData::from_owned(empty_glyph_group_svg));
+    faces.insert("TransparentSvg", FontData::from_owned(transparent_svg));
     faces.insert("ValidSvg", FontData::from_owned(valid_svg));
+    faces.insert("StrokedSvg", FontData::from_owned(stroked_svg));
     faces.insert("RootSvg", FontData::from_owned(root_svg));
 
     faces.set_chain(
@@ -385,13 +392,16 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
             "EmptySvg".into(),
             "WrongGlyphSvg".into(),
             "EmptyGlyphGroupSvg".into(),
+            "TransparentSvg".into(),
             "ValidSvg".into(),
+            "StrokedSvg".into(),
             "RootSvg".into(),
         ],
     );
     let face = |cluster| faces.font_for(&FallbackRequest { cluster, family: &FontFamily::Proportional }).map(|insert| insert.name);
     assert_eq!(face("😀").as_deref(), Some("GoodColr"));
     assert_eq!(face("🚀").as_deref(), Some("ValidSvg"));
+    assert_eq!(face("⚡").as_deref(), Some("StrokedSvg"));
     assert_eq!(face("🌟").as_deref(), Some("RootSvg"));
 }
 

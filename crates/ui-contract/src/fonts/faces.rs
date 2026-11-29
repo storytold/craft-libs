@@ -330,7 +330,10 @@ fn svg_group_has_drawable(group: &craft_svg::tree::usvg::Group) -> bool {
 fn svg_node_has_drawable(node: &craft_svg::tree::usvg::Node) -> bool {
     match node {
         craft_svg::tree::usvg::Node::Group(group) => svg_group_has_drawable(group),
-        craft_svg::tree::usvg::Node::Path(path) => path.is_visible() && (path.fill().is_some() || path.stroke().is_some()),
+        craft_svg::tree::usvg::Node::Path(path) => {
+            path.is_visible()
+                && (path.fill().is_some_and(|fill| fill.opacity().get() > 0.0) || path.stroke().is_some_and(|stroke| stroke.opacity().get() > 0.0))
+        }
         craft_svg::tree::usvg::Node::Image(image) => image.is_visible(),
         craft_svg::tree::usvg::Node::Text(text) => svg_group_has_drawable(text.flattened()),
     }

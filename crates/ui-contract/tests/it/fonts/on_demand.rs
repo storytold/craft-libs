@@ -193,13 +193,13 @@ fn a_collection_face_is_chosen_by_coverage_and_a_malformed_one_is_skipped() {
 }
 
 /// `n` copies of the CJK test face under different names: readable, and none maps Arabic.
-fn non_covering(n: usize) -> Vec<PathBuf> {
-    (0..n).map(|i| write(&format!("other-{i}.otf"), CJK)).collect()
+fn non_covering(prefix: &str, n: usize) -> Vec<PathBuf> {
+    (0..n).map(|i| write(&format!("{prefix}-other-{i}.otf"), CJK)).collect()
 }
 
 #[trial]
 fn at_most_the_read_bound_of_candidates_is_read_per_script_and_symbols_read_none() {
-    let files = Files::new(vec![("Arab", non_covering(MAX_SCRIPT_READS + 4))]);
+    let files = Files::new(vec![("Arab", non_covering("read-bound", MAX_SCRIPT_READS + 4))]);
     let mut frames = Frames::new();
     install(&frames, &files);
 
@@ -425,7 +425,7 @@ fn unregistered_sibling_faces_in_a_collection_are_selected_while_preserving_read
     let col = write("siblings.ttc", &collection(&[&face0, &face1]));
     let third = write("sibling-third.ttf", &super::synthetic_ttf("Sibling2", &[('پ', true)], false));
     let mut candidates = vec![col.clone()];
-    candidates.extend(non_covering(MAX_SCRIPT_READS - 3));
+    candidates.extend(non_covering("siblings", MAX_SCRIPT_READS - 3));
     candidates.push(third.clone());
     let files = Files::new(vec![("Arab", candidates)]);
     let mut frames = Frames::new();
