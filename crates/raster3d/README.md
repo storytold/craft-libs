@@ -98,17 +98,19 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   `AuxPlanes`: three planes at the color's size, row-major from the top row, that describe one
   surface per pixel. `depth` is the surface's camera depth (`f32`, the units of `Scene::view`),
   infinity where empty. `normal` is its unit normal in view space, `[0, 0, 0]` where empty: the
-  vertex normal interpolated in `f64` (one of length 1e-20 or less is read as `[0, 0, −1]`),
+  vertex normal interpolated in `f64`, with exact sums for cancellation (one of length 1e-20 or less is read as `[0, 0, −1]`),
   reversed on a back face, turned by the inverse transpose of the upper-left 3 × 3 of `Scene::view` and
   normalized, so it stays perpendicular to the surface when the view scales axes unequally or
   shears; normal textures are not applied. `part_id` is the `Scene::part_ids` entry of the
   surface's triangle (`u32`), or `NO_PART` (`u32::MAX`) where empty; a triangle cut by clipping keeps its ID. Only a fragment that
   adds alpha above 0 can be the surface: the nearest opaque surface drawn at the pixel, including
   the one found under a discarded fragment, or a nearer transparent fragment; of several such
-  fragments the nearest is kept. `depth` therefore differs from `Target::depth`, which holds opaque surfaces only. The
+  fragments the nearest is kept, with equal `f32` camera depths compared in `f64` during rendering.
+  `depth` therefore differs from `Target::depth`, which holds opaque surfaces only. The
   resolve copies the depth, normal and part ID of one subsample of each block, the one with the
   smallest depth (the first in row-major order on ties), so it does not average depths across
-  surfaces or mix IDs; a pixel holds one ID, not every surface that covers part of it.
+  surfaces or mix IDs; a pixel holds one ID, not every surface that covers part of it. The auxiliary
+  resolve does not allocate a mean-depth buffer.
   `try_render_with_aux` and `try_render_cpu_with_aux` need one part ID per triangle, none of them
   `NO_PART`, and, for a scene with a triangle, a view whose upper-left 3 × 3 is invertible.
   `try_resolve_aux` takes no scene: it needs a factor that divides both sides, as `try_resolve`
@@ -142,10 +144,13 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   pixel that is not finite, an alpha below 0 or above 1 (beyond 1e-4 of rounding), or a color whose
   division by alpha overflows, and changes no pixel then; the error names the first such pixel. The renderer holds 40 bytes per raster
   pixel (color, depth and visibility) and up to seven clipped triangles of about 140 bytes per
-  scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 45 bytes per pixel
-  (a discard flag and a candidate fragment with its triangle and weights) while its opaque pixels
-  are shaded. With auxiliary outputs the renderer holds 20 bytes more per raster pixel, and
-  `try_render_cpu_with_aux` also 40 bytes per output pixel for the resolve; the sum must fit
+  scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 29 bytes per pixel
+  (a discard flag and a candidate fragment) while its opaque pixels are shaded. With auxiliary
+  outputs, each active band holds 8 bytes per pixel for depth comparisons and another 16 bytes
+  per pixel during fallback shading for triangle indices and weights. The auxiliary planes hold
+  20 bytes more per raster pixel, and `try_render_cpu_with_aux` also holds 36 bytes per output pixel
+  for the resolve. The byte check reserves the 24 band bytes for every raster pixel, for a total
+  of 84 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
   `isize::MAX` bytes, or the call returns `TooLarge` before it allocates. `try_render_with_aux`
   returns `BadPartIdCount`, `ReservedPartId` or `BadTransform` for the part IDs and view above, and
   `BadPixel` when an auxiliary depth overflows `f32`; `try_resolve_aux` returns `BadDataLength` for

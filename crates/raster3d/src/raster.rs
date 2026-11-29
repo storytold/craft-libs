@@ -37,15 +37,16 @@ pub struct Target {
 ///
 /// The surface of a pixel is the nearest opaque surface drawn there (after an alpha test or a
 /// single-sided back face hands the pixel to the next surface), or a transparent fragment that
-/// adds alpha above 0 and is nearer in camera depth than the surface before it. All three planes
-/// name the same surface.
+/// adds alpha above 0 and is nearer in camera depth than the surface before it. Equal `f32`
+/// depths are compared in `f64` without the view translation. All three planes name the same surface.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AuxPlanes {
     /// Camera-space depth of the surface (the third row of [`Scene::view`]), ∞ where empty. For
     /// a transparent surface this differs from [`Target::depth`], which holds opaque surfaces only.
     pub depth: Vec<f32>,
     /// Unit normal of the surface in view space, `[0, 0, 0]` where empty: the vertex normal
-    /// interpolated in `f64` (a vector of length 1e-20 or less is read as `[0, 0, −1]`), reversed on a back face,
+    /// interpolated in `f64`, with exact sums for cancellation (a vector of length 1e-20 or less is
+    /// read as `[0, 0, −1]`), reversed on a back face,
     /// turned by the inverse transpose of the upper-left 3 × 3 of [`Scene::view`] and normalized,
     /// so it stays perpendicular to the surface under a non-uniform scale or a shear. Normal
     /// textures are not applied.
@@ -64,23 +65,25 @@ pub struct AuxTarget {
 /// One band's rows of the auxiliary planes.
 struct AuxRow<'a> {
     depth: &'a mut [f32],
+    precise_depth: Vec<f64>,
     normal: &'a mut [[f32; 3]],
     part: &'a mut [u32],
 }
 
 impl AuxRow<'_> {
     /// Make (camera depth `z`, normal `n` and `part`) the surface of pixel `i`.
-    fn set(&mut self, i: usize, z: f32, n: [f32; 3], part: u32) {
+    fn set(&mut self, i: usize, z: f32, precise_z: f64, n: [f32; 3], part: u32) {
         self.depth[i] = z;
+        self.precise_depth[i] = precise_z;
         self.normal[i] = n;
         self.part[i] = part;
     }
 
     /// Make the surface of pixel `i` the given one when its camera depth `z` is nearer than the
-    /// pixel's (a NaN depth always replaces it, so the render reports it, and is never replaced).
-    fn offer(&mut self, i: usize, z: f32, n: impl FnOnce() -> [f32; 3], part: u32) {
-        if !self.depth[i].is_nan() && (z.is_nan() || z < self.depth[i]) {
-            self.set(i, z, n(), part);
+    /// pixel's, using `precise_z` to break `f32` ties. A NaN depth always replaces it and is never replaced.
+    fn offer(&mut self, i: usize, z: f32, precise_z: f64, n: impl FnOnce() -> [f32; 3], part: u32) {
+        if !self.depth[i].is_nan() && (z.is_nan() || z < self.depth[i] || (z == self.depth[i] && precise_z < self.precise_depth[i])) {
+            self.set(i, z, precise_z, n(), part);
         }
     }
 }
@@ -482,9 +485,12 @@ struct FallbackFragment {
     ndc_z: f32,
     color: [f32; 4],
     camera_depth: f32,
-    /// The screen triangle and its weights at the pixel.
-    tri: u32,
-    l: [f32; 3],
+}
+
+/// The fallback fragments and, for auxiliary renders, their screen triangles and weights.
+struct Fallback {
+    fragments: Vec<Option<FallbackFragment>>,
+    aux: Option<Vec<(u32, [f32; 3])>>,
 }
 
 /// The visibility depth of a pixel with no opaque surface: below the far plane's 0, so a
@@ -510,6 +516,12 @@ impl Band<'_> {
         if z.is_finite() { z } else { f32::NAN }
     }
 
+    /// The untranslated camera-depth dot product in `f64` for auxiliary surface comparisons.
+    fn depth_tie_key(&self, p: [f32; 3]) -> f64 {
+        let row = self.s.view[2].map(f64::from);
+        row[0] * f64::from(p[0]) + row[1] * f64::from(p[1]) + row[2] * f64::from(p[2])
+    }
+
     /// The unit view-space normal for [`AuxPlanes::normal`] of screen triangle `t` at
     /// screen-corner weights `l`. The vertex normals are interpolated, normalized and turned in
     /// `f64`, so finite normals near the top of the `f32` range do not overflow.
@@ -529,13 +541,9 @@ impl Band<'_> {
                 wv[k] += l[c] * t.w[c][k];
             }
         }
-        let mut sum = [0.0f64; 3];
-        for (k, &x) in wv.iter().enumerate() {
-            let vn = s.vertices[s.indices[base + k] as usize].normal;
-            for i in 0..3 {
-                sum[i] += f64::from(vn[i]) * f64::from(x);
-            }
-        }
+        let interpolation: [[(f64, f64); 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|k| (f64::from(s.vertices[s.indices[base + k] as usize].normal[i]), f64::from(wv[k]))));
+        let sum = interpolation.map(crate::scene::sum_of_products);
         // The interpolated normal is turned as it is and normalized after, so its components keep
         // their exact ratios through the transform.
         let mut n = if unit(sum, 1e-20).is_some() { sum } else { [0.0, 0.0, -1.0] };
@@ -623,7 +631,7 @@ impl Band<'_> {
                     if let Some(a) = aux
                         && c[3] > 0.0
                     {
-                        a.set(i, drow[i], self.view_normal(t, l), self.part(t));
+                        a.set(i, drow[i], self.depth_tie_key(f.pos), self.view_normal(t, l), self.part(t));
                     }
                 }
                 None => discarded[i] = true,
@@ -632,7 +640,8 @@ impl Band<'_> {
         if !discarded.contains(&true) {
             return Ok(());
         }
-        for (i, best) in self.fallback(opaque, vis, &discarded)?.into_iter().enumerate() {
+        let fallback = self.fallback(opaque, vis, &discarded, aux.is_some())?;
+        for (i, best) in fallback.fragments.into_iter().enumerate() {
             if !discarded[i] {
                 continue;
             }
@@ -643,9 +652,11 @@ impl Band<'_> {
                     vis[i].1 = f.ndc_z;
                     if let Some(a) = aux
                         && f.color[3] > 0.0
+                        && let Some(surface) = &fallback.aux
                     {
-                        let t = &opaque.tris[f.tri as usize];
-                        a.set(i, f.camera_depth, self.view_normal(t, f.l), self.part(t));
+                        let (ti, l) = surface[i];
+                        let t = &opaque.tris[ti as usize];
+                        a.set(i, f.camera_depth, self.depth_tie_key(frag(s, t, l).pos), self.view_normal(t, l), self.part(t));
                     }
                 }
                 None => vis[i].1 = EMPTY,
@@ -658,10 +669,12 @@ impl Band<'_> {
     /// triangle other than the pixel's visible one, inside the depth range as in
     /// [`Band::visibility`]. Triangles are
     /// visited in index order over their bounding boxes, and among fragments at equal depth the
-    /// first triangle's is kept. Coverage tests count toward [`Limits::max_work`].
-    fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<FallbackFragment>>, RenderError> {
+    /// first triangle's is kept. Triangle indices and weights are stored only when `aux` is true.
+    /// Coverage tests count toward [`Limits::max_work`].
+    fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool], aux: bool) -> Result<Fallback, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
         let mut best: Vec<Option<FallbackFragment>> = vec![None; rows * w];
+        let mut surface = aux.then(|| vec![(u32::MAX, [0.0; 3]); rows * w]);
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
             let mut tests = 0u64;
@@ -678,7 +691,10 @@ impl Band<'_> {
                     {
                         let f2 = frag(s, t2, l2);
                         if let Some(c) = shade(s, &f2) {
-                            best[i] = Some(FallbackFragment { ndc_z: z, color: c, camera_depth: self.cam_z(f2.pos), tri: tj, l: l2 });
+                            best[i] = Some(FallbackFragment { ndc_z: z, color: c, camera_depth: self.cam_z(f2.pos) });
+                            if let Some(surface) = &mut surface {
+                                surface[i] = (tj, l2);
+                            }
                         }
                     }
                 }
@@ -688,7 +704,7 @@ impl Band<'_> {
                 return Err(RenderError::TooMuchWork { needed, limit: self.limit });
             }
         }
-        Ok(best)
+        Ok(Fallback { fragments: best, aux: surface })
     }
 
     /// Transparent fragments in order, blended over the opaque result where they are nearer.
@@ -713,7 +729,7 @@ impl Band<'_> {
                         if let Some(a) = aux
                             && c[3] > 0.0
                         {
-                            a.offer(i, self.cam_z(f.pos), || self.view_normal(t, l), self.part(t));
+                            a.offer(i, self.cam_z(f.pos), self.depth_tie_key(f.pos), || self.view_normal(t, l), self.part(t));
                         }
                     }
                 }
@@ -755,7 +771,10 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, aux: bool, 
             .zip(planes.normal.par_chunks_mut(band_rows))
             .zip(planes.part_id.par_chunks_mut(band_rows))
             .enumerate()
-            .try_for_each(|(band, ((((crow, drow), depth), normal), part))| render(band, crow, drow, Some(AuxRow { depth, normal, part })))?;
+            .try_for_each(|(band, ((((crow, drow), depth), normal), part))| {
+                let precise_depth = vec![f64::INFINITY; depth.len()];
+                render(band, crow, drow, Some(AuxRow { depth, precise_depth, normal, part }))
+            })?;
     } else {
         color
             .par_chunks_mut(band_rows)
@@ -810,8 +829,10 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 /// Besides the checks of [`try_render`], [`Scene::part_ids`] must hold one ID per triangle and
 /// none may be [`NO_PART`], and, when the scene has a triangle, the upper-left 3 × 3 of
 /// [`Scene::view`] must be invertible. The
-/// render holds 20 more bytes per raster pixel than [`try_render`], and their sum with the
-/// target's must fit `isize::MAX` bytes.
+/// output holds 20 more bytes per raster pixel than [`try_render`]. Each active band also holds
+/// 8 bytes per pixel for depth comparisons and, during fallback shading, 16 bytes per pixel for
+/// triangle indices and weights. The byte check reserves all 24 band bytes per raster pixel,
+/// for a total of 84 bytes per raster pixel that must fit `isize::MAX` bytes.
 pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, RenderError> {
     let (pixels, opaque, trans, work) = prepare(s, limits, true)?;
     let (target, aux) = raster(s, &opaque, &trans, pixels, true, work, limits.max_work)?;
@@ -824,7 +845,7 @@ pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, Rend
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicU64, Band, STri, cover, f32_crossing, fan, project};
+    use super::{AtomicU64, AuxRow, Band, FallbackFragment, Pass, STri, cover, f32_crossing, fan, project};
     use crate::scene::{Scene, Vertex};
 
     #[test]
@@ -908,6 +929,119 @@ mod tests {
         assert_eq!(b.view_normal(&t, l), [1.0, 0.0, 0.0]);
         let back = STri { front: false, ..t };
         assert_eq!(b.view_normal(&back, l), [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_interpolated_auxiliary_normal_preserves_small_components_after_cancellation() {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let vertices = [2f32.powi(99), 1.0, -2f32.powi(100)].map(|x| Vertex { normal: [x, 0.0, 0.0], ..Vertex::default() });
+        let s = Scene { vertices: vertices.to_vec(), indices: vec![0, 1, 2], view, ..Scene::default() };
+        let t = STri {
+            p: [[0.0; 2]; 3],
+            z: [0.0; 3],
+            inv_w: [1.0; 3],
+            wide: false,
+            w: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tri: 0,
+            front: true,
+            bbox: [0; 4],
+        };
+        let spent = AtomicU64::new(0);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        assert_eq!(b.view_normal(&t, [0.5, 0.25, 0.25]), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_view_scale_preserves_a_small_interpolated_normal_component_after_cancellation() {
+        let view = [[2f32.powi(-61), 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let vertices = [2f32.powi(62), 1.0, -2f32.powi(62)].map(|x| Vertex { normal: [x, 2f32.powi(60), 0.0], ..Vertex::default() });
+        let s = Scene { vertices: vertices.to_vec(), indices: vec![0, 1, 2], view, ..Scene::default() };
+        let t = STri {
+            p: [[0.0; 2]; 3],
+            z: [0.0; 3],
+            inv_w: [1.0; 3],
+            wide: false,
+            w: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tri: 0,
+            front: true,
+            bbox: [0; 4],
+        };
+        let spent = AtomicU64::new(0);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let n = b.view_normal(&t, [0.25, 0.5, 0.25]);
+        assert!(n.iter().all(|x| x.is_finite()));
+        assert!(n[0] > 0.0);
+        assert_eq!(n[0], n[1]);
+        assert_eq!(n[2], 0.0);
+        assert!((n[0] * n[0] + n[1] * n[1] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_non_auxiliary_fallback_keeps_only_the_baseline_fragment_buffer() {
+        type BaselineFragment = (f32, [f32; 4], f32);
+        assert_eq!(std::mem::size_of::<FallbackFragment>(), std::mem::size_of::<BaselineFragment>());
+        assert_eq!(std::mem::size_of::<Option<FallbackFragment>>(), std::mem::size_of::<Option<BaselineFragment>>());
+        let s = Scene::default();
+        let spent = AtomicU64::new(0);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 2, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let pass = Pass { tris: &[], bins: &[] };
+        let vis = vec![(u32::MAX, super::EMPTY, [0.0; 3]); 2];
+        let baseline = b.fallback(pass, &vis, &[true; 2], false).unwrap();
+        assert_eq!(baseline.fragments.len(), 2);
+        assert!(baseline.aux.is_none());
+        let auxiliary = b.fallback(pass, &vis, &[true; 2], true).unwrap();
+        assert_eq!(auxiliary.aux.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn auxiliary_depth_ties_keep_the_nearer_surface_in_f64() {
+        let mut s = Scene::default();
+        s.view[2] = [1.0, 0.0, 1.0, 0.0];
+        let spent = AtomicU64::new(0);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let (far, near) = ([2f32.powi(-25), 0.0, 1.0], [0.0, 0.0, 1.0]);
+        assert_eq!(b.cam_z(far), b.cam_z(near));
+        assert!(b.depth_tie_key(near) < b.depth_tie_key(far));
+        let mut depth = [f32::INFINITY];
+        let mut normal = [[0.0; 3]];
+        let mut part = [super::NO_PART];
+        let mut row = AuxRow { depth: &mut depth, precise_depth: vec![f64::INFINITY], normal: &mut normal, part: &mut part };
+        let n = [1.0, 0.0, 0.0];
+        row.offer(0, b.cam_z(far), b.depth_tie_key(far), || n, 10);
+        row.offer(0, b.cam_z(near), b.depth_tie_key(near), || n, 20);
+        assert_eq!(row.part[0], 20);
+        row.offer(0, b.cam_z(far), b.depth_tie_key(far), || panic!("farther surface replaced the nearer one"), 10);
+        assert_eq!(row.part[0], 20);
+        row.set(0, b.cam_z(far), b.depth_tie_key(far), n, 30);
+        row.offer(0, b.cam_z(near), b.depth_tie_key(near), || n, 20);
+        assert_eq!(row.part[0], 20);
+        row.offer(0, f32::NAN, f64::NAN, || n, 40);
+        row.offer(0, b.cam_z(near), b.depth_tie_key(near), || panic!("NaN surface was replaced"), 20);
+        assert_eq!(row.part[0], 40);
+        assert!(row.depth[0].is_nan());
+    }
+
+    #[test]
+    fn auxiliary_depth_ties_ignore_large_camera_translations() {
+        let mut s = Scene::default();
+        s.view[2] = [0.0, 0.0, 1.0, 2f32.powi(60)];
+        let spent = AtomicU64::new(0);
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let (near, far) = ([0.0, 0.0, 0.25], [0.0, 0.0, 0.5]);
+        assert_eq!(b.cam_z(near), b.cam_z(far));
+        let mut depth = [f32::INFINITY];
+        let mut normal = [[0.0; 3]];
+        let mut part = [super::NO_PART];
+        let mut row = AuxRow { depth: &mut depth, precise_depth: vec![f64::INFINITY], normal: &mut normal, part: &mut part };
+        let n = [1.0, 0.0, 0.0];
+        row.set(0, b.cam_z(far), b.depth_tie_key(far), n, 10);
+        row.offer(0, b.cam_z(near), b.depth_tie_key(near), || n, 20);
+        assert_eq!(row.part[0], 20);
+        assert_eq!(row.depth[0], b.cam_z(near));
+        row.offer(0, b.cam_z(far), b.depth_tie_key(far), || panic!("farther surface replaced the nearer one"), 10);
+        assert_eq!(row.part[0], 20);
+        row.offer(0, b.cam_z(near), b.depth_tie_key(near), || panic!("equal depth replaced the surface"), 30);
+        assert_eq!(row.part[0], 20);
     }
 
     #[test]
