@@ -266,14 +266,55 @@ pub(crate) struct Outcome {
     xf: Option<LayerMap>,
 }
 
+/// A real run reuses its buffer; a replay borrows the immutable registration it
+/// recorded. Swapping current and previous lists keeps the same lifecycle as an
+/// ordinary registration without copying each part on every stationary replay.
+struct Registrations<T> {
+    owned: Vec<T>,
+    retained: Option<Arc<[T]>>,
+}
+
+impl<T> Default for Registrations<T> {
+    fn default() -> Self {
+        Self { owned: Vec::new(), retained: None }
+    }
+}
+
+impl<T> std::ops::Deref for Registrations<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        self.retained.as_deref().unwrap_or(&self.owned)
+    }
+}
+
+impl<T> Registrations<T> {
+    fn clear(&mut self) {
+        self.retained = None;
+        self.owned.clear();
+    }
+
+    fn retain(&mut self, values: &Arc<[T]>) {
+        self.owned.clear();
+        self.retained = Some(Arc::clone(values));
+    }
+}
+
+impl<T: Clone> Registrations<T> {
+    fn copy_from(&mut self, values: &[T]) {
+        self.clear();
+        self.owned.extend_from_slice(values);
+    }
+}
+
 #[derive(Default)]
 struct ArenaState {
     /// The pass the registration lists below belong to.
     pass: u64,
     members: Vec<MemberDecl>,
     previous: Vec<MemberDecl>,
-    own: Vec<PartDecl>,
-    previous_own: Vec<PartDecl>,
+    own: Registrations<PartDecl>,
+    previous_own: Registrations<PartDecl>,
     /// The stack position of the root's own `over` parts: above the members its body showed and below the ones
     /// `paint_over` shows (`place_over_widgets`). Above everything until the owner has placed them.
     own_over_at: u32,
@@ -288,8 +329,6 @@ struct ArenaState {
     /// The pass whose outcome `sense_early` stepped before the root's step 8.
     early: u64,
     root: Option<RootInfo>,
-    /// The egui widgets of the root: the root's, the transform forwarder and the edge widgets.
-    widgets: Vec<Id>,
     machine: PressMachine<Hit>,
     outcome: Option<Outcome>,
     /// The host asked to end the open press (`cancel_press_of`): the arena's next lifecycle run ends it.
@@ -552,29 +591,27 @@ impl crate::runtime::Shift for RootRegistration {
 #[derive(Clone, Debug, PartialEq)]
 struct RootRegistration {
     info: RootInfo,
-    own: Vec<PartDecl>,
-    widgets: Vec<Id>,
+    own: Arc<[PartDecl]>,
     layer: Layer,
 }
 
 /// Notes a root's step-8 registration in the open records.
-fn journal_root(ctx: &Context, arena: ArenaId, info: RootInfo, own: &[PartDecl], widgets: &[Id], layer: Layer) {
+fn journal_root(ctx: &Context, arena: ArenaId, info: RootInfo, own: &[PartDecl], layer: Layer) {
     crate::runtime::replay::journal(
         ctx,
-        || (arena, RootRegistration { info, own: own.to_vec(), widgets: widgets.to_vec(), layer }),
-        |ctx, (arena, registration)| register_root_again(ctx, *arena, registration.clone()),
+        || (arena, RootRegistration { info, own: Arc::from(own), layer }),
+        |ctx, (arena, registration)| register_root_again(ctx, *arena, registration),
     );
 }
 
 /// A replayed root's step-8 registration: its own parts, rect, widgets and layer, with no press run.
-fn register_root_again(ctx: &Context, arena: ArenaId, registration: RootRegistration) {
-    journal_root(ctx, arena, registration.info, &registration.own, &registration.widgets, registration.layer);
+fn register_root_again(ctx: &Context, arena: ArenaId, registration: &RootRegistration) {
+    journal_root(ctx, arena, registration.info, &registration.own, registration.layer);
     let pass_nr = pass::pass_nr(ctx, pass::current_viewport(ctx));
     with_arena(ctx, arena, pass_nr, |state| {
         rotate(state, pass_nr);
-        state.own = registration.own;
+        state.own.retain(&registration.own);
         state.root = Some(registration.info);
-        state.widgets = registration.widgets;
         state.last_layer = Some(registration.layer);
     });
 }
@@ -776,15 +813,13 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     let background = background_shape(spec.id, spec.rect, spec.own_sense | Sense::HOVER);
     pointer::record_widgets_in(ctx, read.viewport, layer, spec.id, &widgets, sense.contains(Sense::CLICK));
     let info = RootInfo { id: spec.id, rect: spec.rect };
-    journal_root(ctx, arena, info, spec.own, &widgets, layer);
+    journal_root(ctx, arena, info, spec.own, layer);
     // The parts last pass registered, which this pass's results read.
     let known = with_arena_in(ctx, read.viewport, arena, read.pass_nr, |state| {
         rotate(state, read.pass_nr);
         state.widens = spec.enabled;
-        state.own.clear();
-        state.own.extend_from_slice(spec.own);
+        state.own.copy_from(spec.own);
         state.root = Some(info);
-        state.widgets = widgets;
         state.last_layer = Some(layer);
         // A root that stepped early while it was not yet known to be inert: an open press ends as the disabled root's
         // would, by stepping again with the cancel.

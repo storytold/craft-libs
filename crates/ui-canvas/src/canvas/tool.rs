@@ -461,6 +461,13 @@ impl<'a> ToolContext<'a> {
         self.snap.map_or(point, |snap| snap.point(point, self.mods, super::GestureSnap::default().kinds(kinds)).0)
     }
 
+    /// Whether the canvas snaps to the document bounds now: snapping on and not suspended by its key, with View > Snap
+    /// To > Document Bounds on. A tool's own rule about the bounds follows it (a Perspective Crop box pressed beyond a
+    /// document corner starts at that corner).
+    pub fn snaps_to_document_bounds(&self) -> bool {
+        self.snap.is_some_and(|snap| snap.options().document_bounds && snap.reach(self.mods, false).is_some())
+    }
+
     /// The coordinate `position` across a guide that would run along `along`, snapped as [`snap`](Self::snap) does:
     /// an x coordinate is across `Axis::Y`.
     pub fn snap_along(&self, along: Axis, position: f64) -> f64 {
