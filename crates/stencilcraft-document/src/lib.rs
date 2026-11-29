@@ -318,7 +318,7 @@ pub struct Document {
     /// Production operations, in pass order: the pass order is the operations order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Operation>,
-    /// All shapes, stored once; layers reference them by id.
+    /// All shapes, stored once; layers and operations reference them by id.
     #[serde(default)]
     pub shapes: Vec<Shape>,
     /// Next free shape id; maintained by whoever mutates the document.
@@ -467,8 +467,8 @@ impl Document {
     }
 
     /// Removes a layer and its memberships, keeping every shape's geometry in `shapes`
-    /// (MODEL-07): former members become unassigned. Removing the last layer is allowed;
-    /// the model has no minimum-layer invariant.
+    /// and leaving operation memberships intact (MODEL-07). Removing the last layer is
+    /// allowed; the model has no minimum-layer invariant.
     pub fn remove_layer(&mut self, layer_index: usize) -> Result<Layer, DocError> {
         if layer_index >= self.layers.len() {
             return Err(DocError::Model(format!("layer {layer_index}: no such layer (document has {})", self.layers.len())));
@@ -757,9 +757,9 @@ mod tests {
         let back = Document::load_json(&doc.save_json().unwrap()).unwrap();
         assert_eq!(doc, back);
         // A minimal hand-written text object fills in the defaults.
-        let json =
-            plain.replace("\"id\": 1", "\"id\": 1, \"text\": {\"text\": \"A\", \"font\": {\"family\": \"X\"}, \"size\": 12, \"x\": 0, \"y\": 0}");
-        let spec = Document::load_json(&json).unwrap().shapes[0].text.clone().unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&plain).unwrap();
+        value["shapes"][0]["text"] = serde_json::json!({"text": "A", "font": {"family": "X"}, "size": 12, "x": 0, "y": 0});
+        let spec = Document::load_json(&serde_json::to_string(&value).unwrap()).unwrap().shapes[0].text.clone().unwrap();
         assert_eq!(spec.line_spacing, 100.0);
         assert!(spec.kerning && spec.flow.is_straight());
         assert_eq!(spec.font.style, "Regular");
@@ -986,6 +986,7 @@ mod tests {
             Box::new(|d| d.guides[0].position_mm = f64::INFINITY),
             Box::new(|d| d.grid.subdivisions = 0),
             Box::new(|d| d.operations[0].color = Some("red".to_string())),
+            Box::new(|d| d.operations[0].icon = Some("x".repeat(canvas::MAX_NAME_BYTES + 1))),
             Box::new(|d| d.meta.notes = "x".repeat(canvas::MAX_NOTES_BYTES + 1)),
             Box::new(|d| d.snap.tolerance_mm = f64::NAN),
         ];

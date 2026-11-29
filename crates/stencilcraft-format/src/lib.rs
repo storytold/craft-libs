@@ -425,6 +425,17 @@ mod tests {
     }
 
     #[test]
+    fn operations_field_round_trips_and_stays_omitted_when_default() -> Result<(), Error> {
+        let mut with_operations = fields();
+        with_operations.operations = Some(json!([{"id": 1, "name": "cut", "kind": "cut"}]));
+        let text = File::new(with_operations.clone()).to_json_pretty()?;
+        assert!(text.contains("\"operations\""));
+        assert_eq!(File::read(&text)?.document.operations, with_operations.operations);
+        assert!(!File::new(fields()).to_json_pretty()?.contains("\"operations\""));
+        Ok(())
+    }
+
+    #[test]
     fn refuses_missing_or_mismatched_headers() {
         for text in [
             r#"{"board":{},"kerf":{},"layers":[]}"#,
