@@ -27,7 +27,8 @@ use std::sync::Arc;
 pub struct Activation {
     /// By `Intent::Activate` (Enter, Space or an AccessKit click) rather than a primary click.
     pub by_key: bool,
-    /// The modifiers held at the activation: with the click for a pointer activation, in the pass for a key or AccessKit one.
+    /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
+    /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
 }
 
@@ -172,8 +173,6 @@ pub struct CxCore<'a> {
     pub(crate) reset_part: Option<PartRef>,
     /// The sense the root's egui widget carries, for the forwarding widget of a transformed body.
     pub(crate) root_sense: Sense,
-    /// The member of the container's roving group Tab arrives at, set by the group's pick.
-    pub(crate) roving_arrival: Option<Id>,
     /// The member of the container's roving group that moves start from, set by `Cx::roving_lead`.
     pub(crate) roving_lead: Option<Id>,
     /// The component joined the roving group of the body it is shown in this pass (`Cx::join_roving`).
@@ -321,9 +320,10 @@ impl<C: Component> Cx<'_, C> {
     }
 
     /// Names the member of this container's roving group (`ContainerProps.roving`) that Tab arrives at; the
-    /// first member when none is named.
+    /// first member when none is named. Called from `finish`, once the body's members have registered, so the arrival
+    /// is one of this run's members and the run's own record holds it.
     pub fn roving_arrival(&mut self, member: Id) {
-        self.core.roving_arrival = Some(member);
+        focus::name_group_arrival(&self.core.ctx, crate::contract::steps::body_group(self.core.id), (member, None));
     }
 
     /// Names the member of this container's roving group that the next move starts from, in place of the focused one:
