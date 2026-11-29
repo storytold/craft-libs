@@ -683,14 +683,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn negative_or_nan_box_sizes_do_not_panic() {
-        assert!(cube(-1.0).is_err());
-        assert!(cube(f32::NAN).is_err());
-        assert!(rounded_box(Vec3::new(1.0, f32::NAN, 1.0), 0.2).is_err());
-        assert!(rounded_box(Vec3::ONE, f32::NAN).is_err());
-    }
-
-    #[test]
     fn invalid_cube_dimensions_do_not_panic() {
         for size in [-1.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let result = std::panic::catch_unwind(|| cube(size));
