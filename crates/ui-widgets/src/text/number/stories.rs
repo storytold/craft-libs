@@ -142,6 +142,18 @@ fn number_field_presets(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("presets", Some(SIZE))).presets(&presets).show(ui).edit.into()
 }
 
+/// A font size box: a click on the number opens the presets list (`PresetClick::OpensList`).
+#[story(NumberField<'static>, covers = [], drive = Drive::Never)]
+fn number_field_presets_open_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let presets = [Entry::new(NumberPick::Number(8.0), "8"), Entry::new(NumberPick::Number(12.0), "12"), Entry::new(NumberPick::Number(18.0), "18")];
+    NumberField::new("Font size", data.bind("presets_click", Some(SIZE)))
+        .presets(&presets)
+        .preset_click(super::PresetClick::OpensList)
+        .show(ui)
+        .edit
+        .into()
+}
+
 #[story(NumberField<'static>, covers = [Open], drive = Drive::Custom(open_popup))]
 fn number_field_popup_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     NumberField::new("Size", data.bind("slider", Some(SIZE))).range(RANGE).popup_slider(RANGE).show(ui).edit.into()

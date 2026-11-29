@@ -72,6 +72,17 @@ pub enum StepArrows {
     Trailing,
 }
 
+/// What a click on the text of a number field with presets does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PresetClick {
+    /// Places the caret, as in any text field; the chevron and Alt+Down open the list.
+    #[default]
+    Caret,
+    /// A click while the list is closed opens it and selects the number, so typing replaces it: a font size box.
+    OpensList,
+}
+
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
 /// the centred number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -196,6 +207,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
     #[prop]
     presets: Option<&'a [Entry<NumberPick>]>,
+    /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
+    #[prop]
+    preset_click: PresetClick,
     /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
@@ -314,6 +328,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
             presets: None,
+            preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
@@ -932,6 +947,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // A drag from the slider's chevron is one gesture with the slider it opened: its release closes the slider.
         if cx.part_if_declared(SLIDER).is_some_and(|part| matches!(part.press.phase, PressPhase::Release { click: false, .. })) {
             cx.popup("slider").close(cx);
+        }
+        if self.presets.is_some() && self.preset_click == PresetClick::OpensList {
+            // A click on a field not in edit reaches the field (its scrub takes the press), an access Click the field's
+            // node; a click inside the text in edit reaches the text part.
+            let list = cx.popup("presets");
+            let clicked =
+                cx.activation().is_some_and(|activation| !activation.by_key) || cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.clicked);
+            if !list.is_open(cx) && clicked {
+                cx.select_all_text();
+                list.open(cx);
+            }
         }
         let rule = self.rule();
         let fine_shows = self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS);
