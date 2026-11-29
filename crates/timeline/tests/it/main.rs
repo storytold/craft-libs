@@ -15,6 +15,7 @@ pub(crate) mod panel;
 pub(crate) mod property_rows;
 pub(crate) mod render_queue;
 pub(crate) mod ruler;
+pub(crate) mod script;
 #[cfg(all(feature = "xml", feature = "otio"))]
 pub(crate) mod slip;
 mod support;
