@@ -386,9 +386,11 @@ mod tests {
     #[test]
     fn deep_or_long_input_is_refused_without_overflowing() {
         let reader = Reader::new();
-        for text in ["(".repeat(100_000), format!("{}1", "-".repeat(100_000)), "9".repeat(400)] {
+        for text in ["(".repeat(100_000), "9".repeat(400)] {
             assert_eq!(reader.read(&text, None), Err(NotAValue));
         }
+        // A run of signs is read without recursing: an even count of minus signs leaves the number positive.
+        assert_eq!(reader.read(&format!("{}1", "-".repeat(100_000)), None), Ok(1.0));
     }
 
     #[test]
