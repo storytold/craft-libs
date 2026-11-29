@@ -199,6 +199,14 @@ impl Component for IconButton<'_> {
             (face.surface, face.glyph)
         };
         let marker = MarkerStyle::of(cx);
+        let (mut surface, mut glyph) = (face.surface, face.glyph);
+        // On a side menu's brand surface the glyph reads in the menu's ink and its bands lie over the brand colour, as a
+        // `Button` row's do.
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::SideMenu {
+            let (ink, fill) = super::button::side_menu_ink(cx);
+            glyph.color = ink;
+            surface.fill = fill;
+        }
         IconButtonStyle {
             surface,
             metrics: face.metrics,

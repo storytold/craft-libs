@@ -8,6 +8,12 @@ use super::svg_tree;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
+// The trials of the catalogue's drawings: beside the generated `svg`, `stroke_width` and `DIRECTIONAL`, whose routing
+// they read without a public accessor. The module is `pub(crate)` so the crate's `registry!()` reaches its trials by
+// path.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod inspector_trials;
+
 /// An app's own icon set: SVG documents drawn beside the built-in catalog in every `IconSet`.
 /// Unclassed parts take the ink, `accent` parts take the accent ink, and `fixed` parts keep their colours, in document
 /// order; `on` and `off` parts paint only in the enabled and disabled look, respectively.

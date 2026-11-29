@@ -14,7 +14,8 @@
 //! when the node is gone ([`gone`]).
 //!
 //! Held input: `hold: true` on `ui.click` leaves its last press down and on `ui.key` its key, until `ui.release`; a
-//! `ui.move` while a button is held drags. Each request names the modifiers held during it; a move or wheel leaves
+//! `ui.move` while a button is held drags. `ui.drag` is the whole gesture in one request: a press, moves in even steps
+//! and the release, queued together, so its reply waits for the release. Each request names the modifiers held during it; a move or wheel leaves
 //! them held (a hover with modifiers across a screenshot), a click or key that holds nothing lets them go.
 //!
 //! Points are screen points (egui points), or document points with `coordinates: "document"`, which the application
@@ -24,9 +25,13 @@
 //!
 //! A node of the access tree (`id` or `label`, [`NodeTarget`]) is clicked or focused through the node's own action
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
+<<<<<<< HEAD
 //! missing, ambiguous, disabled or undeclared node is refused before anything is queued. `ui.move` to a node goes to the
 //! centre of its rect ([`access::node_rect`]). `ui.drag` is a held press, moves and a release in one request; a drag
 //! with modifiers or a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
+=======
+//! missing, ambiguous, disabled or undeclared node is refused before anything is queued.
+>>>>>>> 07a8c471ed
 
 use std::path::PathBuf;
 
@@ -45,6 +50,12 @@ pub const MAX_CLICKS: u64 = 256;
 /// Largest coordinate of a point, either space, and of a document point's place on the screen: far beyond any
 /// display, yet small enough that egui's pointer delta between two such points stays finite.
 pub const MAX_SCREEN_POINT: f64 = 1e6;
+
+/// Most moves one `ui.drag` may ask for (`steps`).
+pub const MAX_DRAG_STEPS: u64 = 200;
+
+/// The moves a `ui.drag` makes when its request names no `steps`.
+pub const DRAG_STEPS: u64 = 12;
 
 /// The longest hover rest one `ui.move` may ask for (`rest`, seconds).
 pub const MAX_REST: f64 = 10.0;
@@ -319,6 +330,7 @@ impl Move {
     }
 }
 
+<<<<<<< HEAD
 /// The most moves one `ui.drag` may ask for (`steps`).
 pub const MAX_DRAG_STEPS: u64 = 120;
 
@@ -365,6 +377,69 @@ impl Drag {
             host.inject_move(viewport, from.lerp(to, step as f32 / self.steps as f32), Mods::default(), 0.0);
         }
         host.inject_release(viewport, Some(to), Released::Button(self.button));
+=======
+/// A validated `ui.drag`: a press at one point, moves in even steps to another with the button down, and the release
+/// there.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Drag {
+    /// Where the button goes down.
+    pub from: At,
+    /// Where the button comes up.
+    pub to: At,
+    /// The button pressed.
+    pub button: PointerButton,
+    /// Moves from `from` to `to`; the last one lands on `to`.
+    pub steps: u64,
+    /// Modifiers held from the press to the release.
+    pub mods: Mods,
+}
+
+impl Drag {
+    /// `{from, to, button?, steps?, modifiers…}`, no other fields. `from` and `to` are each a point object
+    /// `{x?, y?, coordinates?, page?, control?}` in its own space, as `ui.click` reads its point; a missing one is
+    /// ``"missing `from`"``, and the errors inside one name it (``"from.x must be a finite number"``). `button`
+    /// defaults to `left`. `steps` is an unsigned integer from 1 to [`MAX_DRAG_STEPS`], default [`DRAG_STEPS`];
+    /// outside that range is ``"`steps` must be between 1 and 200 (got {steps})"``.
+    pub fn from_params(params: &Value) -> Result<Self, String> {
+        let p = Params(params).only(None, &["from", "to", "button", "steps", "modifiers", "shift", "alt", "command", "ctrl"])?;
+        let p = Params(&p);
+        let point = |name: &str| -> Result<At, String> {
+            let Some(point) = p.0.get(name) else { return Err(format!("missing `{name}`")) };
+            let point = Params(point).only(Some(name), &POINT)?;
+            At::from_params(&Params(&point)).map_err(|error| format!("{name}.{error}"))
+        };
+        let steps = p.uint_field("steps")?.unwrap_or(DRAG_STEPS);
+        if !(1..=MAX_DRAG_STEPS).contains(&steps) {
+            return Err(format!("`steps` must be between 1 and {MAX_DRAG_STEPS} (got {steps})"));
+        }
+        Ok(Self {
+            from: point("from")?,
+            to: point("to")?,
+            button: button(&p)?.unwrap_or(PointerButton::Primary),
+            steps,
+            mods: p.modifiers(&KEY_MODIFIERS)?,
+        })
+    }
+
+    /// Queues a move to `from` and a press there, `steps` moves in even steps to `to` with the button held, and the
+    /// release at `to`, in `viewport`; the modifiers are then let go unless other input stays held, as after a click.
+    /// Both points are placed before anything is queued (a control point against the access tree the host kept for
+    /// `viewport`), so a point that cannot be placed leaves no press down. When the host withdraws the rest of the
+    /// gesture after its press ran, the button stays down until `ui.release`, as any held input does.
+    pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
+        let (from, to) = (self.from.place(host, viewport, map)?, self.to.place(host, viewport, map)?);
+        let steps = u16::try_from(self.steps).unwrap_or(u16::MAX);
+        host.inject_click(viewport, from, self.button, 1, self.mods, true);
+        for step in 1..=steps {
+            let at = if step == steps { to } else { from.lerp(to, f32::from(step) / f32::from(steps)) };
+            host.inject_move(viewport, at, self.mods, 0.0);
+        }
+        host.inject_release(viewport, Some(to), Released::Button(self.button));
+        // A click of no presses at the pointer's place queues no event: it only lets the modifiers go when nothing
+        // stays held.
+        host.inject_click(viewport, to, self.button, 0, self.mods, false);
+>>>>>>> 07a8c471ed
         Ok(())
     }
 }
