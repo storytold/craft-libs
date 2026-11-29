@@ -29,7 +29,8 @@
 //!
 //! The program found is run once with its version argument. [`Oracle::version`] is the first
 //! non-blank line of its standard output, or of its standard error when standard output is blank.
-//! The exit status is not checked. The run is bounded by [`ProbeLimits`]: each output stream may
+//! A failed exit with no non-blank version line returns [`OracleError::Failed`]. A failed exit
+//! that prints a version is accepted. The run is bounded by [`ProbeLimits`]: each output stream may
 //! hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or
 //! the byte limit. On Unix the child runs in its own process group, and the whole group is killed,
 //! so a process it started that holds the output pipes ends too. On Windows the child and its
@@ -115,8 +116,21 @@ impl Oracle {
     }
 
     /// A new [`Command`] for the program's path. The caller adds the arguments.
+    /// On Windows, if the path no longer passes the candidate check, the returned command
+    /// fails to start with [`io::ErrorKind::InvalidInput`]. This includes a `.com`, `.bat` or
+    /// `.cmd` path beside which an entry with `.exe` appended has appeared. The check runs when
+    /// `command` is called, not when the command starts.
     pub fn command(&self) -> Command {
-        Command::new(&self.path)
+        self.checked_command().unwrap_or_else(|_| Command::new("\0"))
+    }
+
+    /// A new [`Command`] for the program's path, or an [`io::ErrorKind::InvalidInput`] error when,
+    /// on Windows, the path no longer passes the candidate check.
+    fn checked_command(&self) -> io::Result<Command> {
+        if cfg!(windows) && !startable(&self.path, true) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the path no longer passes the Windows candidate check"));
+        }
+        Ok(Command::new(&self.path))
     }
 }
 
@@ -144,7 +158,8 @@ pub enum OracleError {
     OutputLimit { path: PathBuf, limit: usize },
     /// The program's output or exit status could not be read.
     Read { path: PathBuf, source: io::Error },
-    /// The program exited with a failure status where success was required.
+    /// The program exited with a failure status without a non-blank version line, or a format
+    /// listing exited with a failure status.
     Failed { path: PathBuf, status: ExitStatus },
 }
 
@@ -274,7 +289,10 @@ pub fn ffprobe() -> Result<Oracle, OracleError> {
 /// comma-separated name such as `mov,mp4,m4a` matches each of its parts. A run that cannot start,
 /// passes `limits` or exits with a failure status is an error, not an unsupported format.
 pub fn ffmpeg_supports_format(ff: &Oracle, format_name: &str, limits: ProbeLimits) -> Result<bool, OracleError> {
-    let mut cmd = ff.command();
+    if Instant::now().checked_add(limits.timeout).is_none() {
+        return Err(OracleError::InvalidTimeout { timeout: limits.timeout });
+    }
+    let mut cmd = ff.checked_command().map_err(|source| OracleError::Start { path: ff.path().to_path_buf(), source })?;
     cmd.args(["-hide_banner", "-formats"]);
     let out = probe(cmd, ff.path(), limits)?;
     if !out.status.success() {
@@ -489,7 +507,11 @@ fn lookup(s: &Search<'_>, version_arg: &str, limits: ProbeLimits) -> Result<Orac
         let mut cmd = Command::new(path);
         cmd.arg(version_arg);
         let out = probe(cmd, path, limits)?;
-        Ok(Oracle { program: s.program.to_owned(), path: path.to_owned(), version: version_line(&out.stdout, &out.stderr) })
+        let version = version_line(&out.stdout, &out.stderr);
+        if !out.status.success() && version.is_empty() {
+            return Err(OracleError::Failed { path: path.to_owned(), status: out.status });
+        }
+        Ok(Oracle { program: s.program.to_owned(), path: path.to_owned(), version })
     })
 }
 
@@ -1090,7 +1112,15 @@ mod tests {
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
         for mode in [0o601, 0o610] {
             std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(mode)).unwrap();
-            let can_start = Command::new(&candidate).output().is_ok();
+            let mut busy = 0;
+            let can_start = loop {
+                match Command::new(&candidate).output() {
+                    Ok(_) => break true,
+                    Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && busy < 1000 => busy += 1,
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => break false,
+                    Err(error) => panic!("could not start {}: {error}", candidate.display()),
+                }
+            };
             let found = find_in("qpdf", "--version", None, Some(&path), &[], ProbeLimits::default()).unwrap();
             assert_eq!(found.path(), if can_start { candidate.as_path() } else { usable.as_path() });
             let explicit = locate(&search("qpdf", Some(candidate.as_os_str()), None, &[]));
@@ -1149,6 +1179,19 @@ mod tests {
         assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })), "tool.cmd beside a tool.cmd.exe folder was accepted");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_command_rejects_an_exe_sibling_added_after_discovery() {
+        let d = Scratch::new("winshadow-command");
+        let tool = d.path().join("tool.cmd");
+        std::fs::write(&tool, "@echo tool 1.0\r\n").unwrap();
+        let oracle = find_in("tool", "--version", Some(tool.as_os_str()), None, &[], ProbeLimits::VERSION).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), exe_sibling(&tool)).unwrap();
+        assert_eq!(oracle.command().arg("--list").output().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let got = ffmpeg_supports_format(&oracle, "mov", ProbeLimits::LISTING);
+        assert!(matches!(got, Err(OracleError::Start { ref source, .. }) if source.kind() == io::ErrorKind::InvalidInput), "{got:?}");
+    }
+
     #[test]
     fn format_matches_name_column_only() {
         let listing = "File formats:\n D. = Demuxing supported\n .E = Muxing supported\n --\n D  mov,mp4,m4a,3gp QuickTime / MOV\n D  wrap            holds apv inside\n D d lavfi           Libavfilter virtual input device\n";
@@ -1197,6 +1240,28 @@ mod tests {
         assert!(find_on(d.path(), "tool", "-v", ProbeLimits::VERSION).unwrap_err().is_missing());
         script(d.path(), "tool", "echo tool 1.0");
         assert_eq!(find_on(d.path(), "tool", "-v", ProbeLimits::VERSION).unwrap().version(), "tool 1.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_version_probe_without_a_version_is_not_cached() {
+        for output in ["", "printf ' \\n'; printf '\\t\\n' >&2;"] {
+            let d = Scratch::new("failed-version");
+            let tool = script(d.path(), "tool", &format!("if [ ! -e \"$0.ready\" ]; then : > \"$0.ready\"; {output} exit 3; fi\necho 'tool 1.0'"));
+            let got = find_on(d.path(), "tool", "-v", ProbeLimits::VERSION);
+            assert!(matches!(got, Err(OracleError::Failed { ref path, status }) if *path == tool && status.code() == Some(3)), "{got:?}");
+            assert_eq!(find_on(d.path(), "tool", "-v", ProbeLimits::VERSION).unwrap().version(), "tool 1.0");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_version_probe_with_a_version_is_accepted() {
+        for stream in ["", ">&2"] {
+            let d = Scratch::new("nonzero-version");
+            script(d.path(), "tool", &format!("echo 'tool 1.0' {stream}; exit 3"));
+            assert_eq!(find_on(d.path(), "tool", "-v", ProbeLimits::VERSION).unwrap().version(), "tool 1.0");
+        }
     }
 
     #[cfg(unix)]
