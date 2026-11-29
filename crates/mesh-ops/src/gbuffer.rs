@@ -77,15 +77,94 @@ struct BoundaryHit {
 }
 
 impl BoundaryHit {
-    /// Two hits overlap when their wedges do, or when their finite triangles intersect with
-    /// positive area by the exact test. Corner hits at one shared corner are decided by their
-    /// wedges alone.
     fn overlaps(self, other: Self) -> bool {
-        if wedges_overlap(self.wedge, other.wedge) {
+        #[cfg(test)]
+        BOUNDARY_WORK.with(|work| work.set(work.get() + 1));
+        let shared_corner = self.corner && other.corner && self.triangle[0] == other.triangle[0];
+        if shared_corner { wedges_overlap(self.wedge, other.wedge) } else { triangles_intersect(&self.triangle, &other.triangle) }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BOUNDARY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Copy)]
+struct Direction(DVec2);
+
+impl PartialEq for Direction {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Direction {}
+
+impl PartialOrd for Direction {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Direction {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let half = |v: DVec2| v.y < 0.0 || (v.y == 0.0 && v.x < 0.0);
+        half(self.0).cmp(&half(other.0)).then_with(|| {
+            let sign = orientation(DVec2::ZERO, self.0, other.0);
+            if sign > 0.0 {
+                std::cmp::Ordering::Less
+            } else if sign < 0.0 {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+struct BoundaryHits {
+    first: Option<BoundaryHit>,
+    corners: std::collections::HashMap<[u64; 2], std::collections::BTreeMap<Direction, BoundaryHit>>,
+    edges: Vec<BoundaryHit>,
+}
+
+impl BoundaryHits {
+    fn insert(&mut self, hit: BoundaryHit) -> bool {
+        if let Some(first) = self.first.take() {
+            self.store(first);
+        } else if self.corners.is_empty() && self.edges.is_empty() {
+            self.first = Some(hit);
+            return false;
+        }
+        let key = (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits);
+        for (corner, wedges) in &self.corners {
+            if hit.corner && *corner == key {
+                let start = Direction(hit.wedge.0);
+                let before = wedges.range(..=start).next_back().or_else(|| wedges.last_key_value());
+                let after = wedges.range(start..).next().or_else(|| wedges.first_key_value());
+                if before.into_iter().chain(after).any(|(_, earlier)| earlier.overlaps(hit)) {
+                    return true;
+                }
+            } else if wedges.values().any(|earlier| earlier.overlaps(hit)) {
+                return true;
+            }
+        }
+        if self.edges.iter().any(|earlier| earlier.overlaps(hit)) {
             return true;
         }
-        let shared_corner = self.corner && other.corner && self.triangle[0] == other.triangle[0];
-        !shared_corner && triangles_intersect(&self.triangle, &other.triangle)
+        self.store(hit);
+        false
+    }
+
+    fn store(&mut self, hit: BoundaryHit) {
+        if hit.corner {
+            let key = (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits);
+            self.corners.entry(key).or_default().insert(Direction(hit.wedge.0), hit);
+        } else {
+            self.edges.push(hit);
+        }
     }
 }
 
@@ -281,7 +360,7 @@ impl UvGBuffer {
                 // test's tolerance.
                 let mut contact: Vec<Contact> = vec![Contact::Interior; tri.len()];
                 // Per texel, the wedges and edge lines of its boundary hits.
-                let mut wedges: std::collections::HashMap<usize, Vec<BoundaryHit>> = std::collections::HashMap::new();
+                let mut wedges: std::collections::HashMap<usize, BoundaryHits> = std::collections::HashMap::new();
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
                 let band = match (start.get(bi), start.get(bi + 1)) {
@@ -338,23 +417,20 @@ impl UvGBuffer {
                                 if first {
                                     *seen = match hit {
                                         Some(wedge) => {
-                                            wedges.insert(i, vec![wedge]);
+                                            wedges.entry(i).or_default().insert(wedge);
                                             Contact::Boundary
                                         }
                                         None => Contact::Interior,
                                     };
                                 } else if *seen != Contact::Counted {
-                                    let earlier = wedges.get(&i).map_or(&[][..], Vec::as_slice);
                                     let conflict = match hit {
                                         None => true,
-                                        Some(wedge) => *seen == Contact::Interior || earlier.iter().any(|e| e.overlaps(wedge)),
+                                        Some(wedge) => *seen == Contact::Interior || wedges.entry(i).or_default().insert(wedge),
                                     };
                                     if conflict {
                                         overlaps += 1;
                                         *seen = Contact::Counted;
                                         wedges.remove(&i);
-                                    } else if let Some(wedge) = hit {
-                                        wedges.entry(i).or_default().push(wedge);
                                     }
                                 }
                                 // A triangle that holds the center keeps the texel.
@@ -524,6 +600,86 @@ mod tests {
         // An edge whose rounded difference is collinear with the point.
         let (a, b) = (DVec2::new(-1.0, 1.0 - 2.0f64.powi(-53)), DVec2::new(1.0, -1.0));
         assert_eq!(orientation(a, b, DVec2::ZERO), 1.0);
+    }
+
+    #[test]
+    fn sloped_edges_across_a_narrow_gap_do_not_overlap() {
+        let d = 2.0f32.powi(-24);
+        let uv = vec![
+            Vec2::new(0.0, 0.5),
+            Vec2::new(1.0, 0.5),
+            Vec2::new(0.5, 1.0),
+            Vec2::new(0.0, 0.5 - 2.0 * d),
+            Vec2::new(1.0, 0.5 - d),
+            Vec2::new(0.5, 0.0),
+        ];
+        for indices in [vec![0, 1, 2, 3, 4, 5], vec![3, 4, 5, 0, 1, 2], vec![2, 1, 0, 5, 4, 3]] {
+            for triangle in indices.as_chunks::<3>().0 {
+                let single = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), triangle.to_vec(), "m").unwrap();
+                assert_eq!(UvGBuffer::new(&single, 0, 1, 1).unwrap().covered_count(), 1);
+            }
+            let mesh = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
+            assert_eq!(UvGBuffer::new(&mesh, 0, 1, 1).unwrap().overlaps, 0);
+        }
+    }
+
+    #[test]
+    fn first_boundary_hit_stays_inline() {
+        let center = DVec2::splat(0.5);
+        for first in [corner_wedge(center, center + DVec2::X, center + DVec2::Y), edge_wedge(center, center + DVec2::X, center + DVec2::Y)] {
+            let mut hits = BoundaryHits::default();
+            assert!(!hits.insert(first));
+            assert!(hits.first.is_some());
+            assert_eq!(hits.corners.capacity(), 0);
+            assert_eq!(hits.edges.capacity(), 0);
+            assert!(hits.insert(first));
+            assert!(hits.first.is_none());
+        }
+    }
+
+    #[test]
+    fn shared_corner_fan_checks_only_neighboring_wedges() {
+        let side = 1024;
+        let mut rim = Vec::new();
+        for i in 0..side {
+            let x = -1.0 + 2.0 * f64::from(i) / f64::from(side);
+            rim.push(DVec2::new(x, -1.0));
+        }
+        for i in 0..side {
+            let y = -1.0 + 2.0 * f64::from(i) / f64::from(side);
+            rim.push(DVec2::new(1.0, y));
+        }
+        for i in 0..side {
+            let x = 1.0 - 2.0 * f64::from(i) / f64::from(side);
+            rim.push(DVec2::new(x, 1.0));
+        }
+        for i in 0..side {
+            let y = 1.0 - 2.0 * f64::from(i) / f64::from(side);
+            rim.push(DVec2::new(-1.0, y));
+        }
+        let center = DVec2::splat(0.5);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        for reverse in [false, true] {
+            let mut mesh = Mesh {
+                uvs: std::iter::once(center.as_vec2()).chain(rim.iter().map(|p| (center + *p * 0.25).as_vec2())).collect(),
+                submeshes: vec![crate::SubMesh { name: "fan".into(), material: 0, start: 0, count: (rim.len() * 3) as u32 }],
+                ..Mesh::default()
+            };
+            for k in (0..rim.len()).step_by(2).chain((1..rim.len()).step_by(2)) {
+                let i = if reverse { rim.len() - 1 - k } else { k };
+                mesh.indices.extend([0, (i + 1) as u32, ((i + 1) % rim.len() + 1) as u32]);
+            }
+            let (g, work) = pool.install(|| {
+                BOUNDARY_WORK.with(|work| work.set(0));
+                let g = UvGBuffer::new(&mesh, 0, 1, 1).unwrap();
+                (g, BOUNDARY_WORK.with(std::cell::Cell::get))
+            });
+            assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+            assert!(work <= 2 * rim.len(), "{work} comparisons for {} wedges", rim.len());
+            mesh.indices.extend([0, 1, 2]);
+            mesh.submeshes[0].count += 3;
+            assert_eq!(UvGBuffer::new(&mesh, 0, 1, 1).unwrap().overlaps, 1);
+        }
     }
 
     #[test]
