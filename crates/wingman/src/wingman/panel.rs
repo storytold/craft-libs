@@ -1,5 +1,5 @@
 use super::{AgentKey, Approval, Host, Mode, Wingman, compact, math_preview, mermaid, message_math, provider, transcript};
-use egui::{Key, RichText, Ui};
+use egui::{RichText, Ui};
 
 pub(super) fn option<T: PartialEq>(ui: &mut Ui, selected: &mut T, value: T, label: impl Into<egui::WidgetText>) -> egui::Response {
     let response = ui.selectable_value(selected, value, label.into());
@@ -9,7 +9,7 @@ pub(super) fn option<T: PartialEq>(ui: &mut Ui, selected: &mut T, value: T, labe
     response
 }
 
-fn literal(ui: &mut Ui, text: &str, refs: &[&str]) {
+pub(super) fn reference_layout(ui: &Ui, text: &str, refs: &[&str]) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font = egui::TextStyle::Body.resolve(ui.style());
     let normal = ui.visuals().text_color();
@@ -28,7 +28,10 @@ fn literal(ui: &mut Ui, text: &str, refs: &[&str]) {
         job.append(&text[i..at], 0., egui::TextFormat::simple(font.clone(), link));
     }
     job.append(&text[at..], 0., egui::TextFormat::simple(font, normal));
-    ui.add(egui::Label::new(job).wrap().selectable(true));
+    job
+}
+fn literal(ui: &mut Ui, text: &str, refs: &[&str]) {
+    ui.add(egui::Label::new(reference_layout(ui, text, refs)).wrap().selectable(true));
 }
 fn prose(ui: &mut Ui, text: &str, refs: &[&str]) {
     if text.is_empty() {
@@ -391,77 +394,7 @@ impl Wingman {
             });
             return;
         }
-        let mut send = false;
-        let mut complete = false;
-        let composer_id = ui.make_persistent_id("wingman_draft");
-        self.composer_id = Some(composer_id);
-        if self.focus_draft {
-            ui.memory_mut(|m| m.request_focus(composer_id));
-            self.focus_draft = false;
-        }
-        if ctx.memory(|m| m.has_focus(composer_id)) {
-            let was_composing = self.ime_active;
-            let ime_event = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
-            ui.input(|i| {
-                for event in &i.events {
-                    if let egui::Event::Ime(ime) = event {
-                        match ime {
-                            egui::ImeEvent::Preedit { text, .. } => self.ime_active = !text.is_empty(),
-                            egui::ImeEvent::Commit(_) => self.ime_active = false,
-                            _ => {}
-                        }
-                    }
-                }
-            });
-            if let Some(range) = egui::TextEdit::load_state(&ctx, composer_id).and_then(|s| s.cursor.char_range()).filter(|r| r.is_empty()) {
-                let cursor = self.draft.char_indices().nth(range.primary.index.into()).map_or(self.draft.len(), |(b, _)| b);
-                complete = completions(&self.draft, cursor, refs).is_some() && plain_key(ui, Key::Tab);
-            }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O)) {
-                self.show_tools = !self.show_tools;
-            }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::T)) {
-                self.show_thinking = !self.show_thinking;
-            }
-            if idle && !was_composing && !ime_event && !self.ime_active && plain_key(ui, Key::Enter) {
-                send = true;
-            }
-        }
-        let mut output = egui::TextEdit::multiline(&mut self.draft)
-            .id(composer_id)
-            .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter)))
-            .char_limit(256 * 1024)
-            .desired_width(f32::INFINITY)
-            .desired_rows(2)
-            .hint_text("Message Wingman · @ to attach context")
-            .show(ui);
-        ctx.accesskit_node_builder(output.response.id, |node| node.set_label("Wingman message"));
-        if let Some(range) = output.cursor_range.filter(|r| r.is_empty())
-            && output.response.has_focus()
-        {
-            let cursor = self.draft.char_indices().nth(range.primary.index.into()).map_or(self.draft.len(), |(b, _)| b);
-            if let Some((start, choices)) = completions(&self.draft, cursor, refs) {
-                let mut pick = None;
-                ui.horizontal_wrapped(|ui| {
-                    for &v in &choices {
-                        if ui.small_button(if v.starts_with('/') { v.to_owned() } else { format!("@{}", v.trim_start_matches('@')) }).clicked() {
-                            pick = Some(v);
-                        }
-                    }
-                });
-                if complete {
-                    pick = choices.first().copied();
-                }
-                if let Some(v) = pick {
-                    let token = if v.starts_with('/') { format!("{v} ") } else { format!("@{} ", v.trim_start_matches('@')) };
-                    self.draft.replace_range(start..cursor, &token);
-                    let cc = egui::text::CCursor::new(self.draft[..start + token.len()].chars().count());
-                    output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cc)));
-                    output.state.store(&ctx, composer_id);
-                    output.response.request_focus();
-                }
-            }
-        }
+        let mut send = self.composer(ui, refs);
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(idle && !self.draft.trim().is_empty(), egui::Button::new("Send")).clicked() {
                 send = true;
@@ -477,48 +410,11 @@ impl Wingman {
         }
     }
 }
-// egui shortcut matching intentionally ignores some extra modifiers; editing must not.
-fn plain_key(ui: &Ui, key: Key) -> bool {
-    ui.input_mut(|input| {
-        let mut first = false;
-        input.events.retain(|e| {
-            if let egui::Event::Key { key: k, pressed: true, modifiers, repeat, .. } = e
-                && *k == key
-                && modifiers.is_none()
-            {
-                first |= !repeat;
-                false
-            } else {
-                true
-            }
-        });
-        first
-    })
-}
-
 fn picker(ui: &mut Ui, label: &str, selected: &str, contents: impl FnOnce(&mut Ui)) {
     let caption = ui.label(label);
     egui::containers::menu::MenuButton::from_button(egui::Button::new(format!("{selected} ▾")).truncate()).ui(ui, contents).0.labelled_by(caption.id);
 }
 
-fn completions<'a>(text: &str, cursor: usize, refs: &'a [&str]) -> Option<(usize, Vec<&'a str>)> {
-    let before = text.get(..cursor)?;
-    if before.starts_with('/') {
-        const COMMANDS: &[&str] = &["/help", "/new", "/clear", "/compact", "/settings", "/mode chat", "/mode read", "/mode write", "/mode mcp"];
-        let choices: Vec<_> = COMMANDS.iter().copied().filter(|v| v.starts_with(before)).collect();
-        return (!choices.is_empty()).then_some((0, choices));
-    }
-    let start = before.rfind('@')?;
-    if before[..start].chars().next_back().is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[')) {
-        return None;
-    }
-    let prefix = &before[start + 1..];
-    if prefix.chars().any(|c| !c.is_alphanumeric() && c != '_' && c != '-') {
-        return None;
-    }
-    let choices: Vec<_> = refs.iter().copied().filter(|r| r.trim_start_matches('@').starts_with(prefix)).take(12).collect();
-    (!choices.is_empty()).then_some((start, choices))
-}
 fn meter(ui: &mut Ui, used: usize, total: usize, window: u32) {
     let frac = if total == 0 { 0. } else { (used as f32 / total as f32).min(1.) };
     ui.horizontal(|ui| {

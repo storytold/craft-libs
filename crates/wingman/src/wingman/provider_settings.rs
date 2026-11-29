@@ -605,7 +605,7 @@ mod tests {
                 None
             }
             fn references(&self) -> &'static [&'static str] {
-                &[]
+                &["document", "selection"]
             }
             fn tools(&self) -> Vec<Tool> {
                 vec![]
@@ -672,12 +672,21 @@ mod tests {
         };
         frame(&mut pane, vec![]);
         assert!(pane.composer_focused(&ctx));
-        frame(&mut pane, vec![egui::Event::Text("Hello editor".into())]);
-        assert_eq!(pane.draft, "Hello editor");
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        frame(&mut pane, vec![egui::Event::Text("@".into())]);
+        frame(&mut pane, vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)]);
+        assert!(pane.picker.row.is_some_and(|row| ctx.memory(|m| m.has_focus(row))));
+        frame(&mut pane, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(pane.draft, "@selection ", "Enter on a suggestion accepts it without sending a request");
+        assert!(pane.composer_focused(&ctx) && pane.turn.is_none());
         frame(
             &mut pane,
-            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }],
         );
+        frame(&mut pane, vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
+        frame(&mut pane, vec![egui::Event::Text("Hello editor".into())]);
+        assert_eq!(pane.draft, "Hello editor");
+        frame(&mut pane, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
         assert!(pane.draft.is_empty(), "Enter must send the typed draft");
         while pane.turn.is_some() && Instant::now() < deadline {
             frame(&mut pane, vec![]);

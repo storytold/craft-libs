@@ -1,4 +1,5 @@
 pub mod compact;
+mod composer;
 mod equation;
 #[cfg(test)]
 mod host_tests;
@@ -227,6 +228,7 @@ pub struct Wingman {
     turn: Option<Turn>,
     draft: String,
     composer_id: Option<egui::Id>,
+    picker: composer::CompletionPicker,
     focus_draft: bool,
     ime_active: bool,
     guide_filter: String,
@@ -238,12 +240,13 @@ pub struct Wingman {
 impl Wingman {
     /// Hosts that dispatch editor shortcuts before painting must leave the draft's keys alone.
     pub fn composer_focused(&self, ctx: &egui::Context) -> bool {
-        self.composer_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+        [self.composer_id, self.picker.row].into_iter().flatten().any(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
     /// Close transports and release one-turn permissions without undoing completed user edits.
     pub fn close(&mut self) {
         self.composer_id = None;
+        self.picker = Default::default();
         self.focus_draft = true;
         self.ime_active = false;
         self.stop();
