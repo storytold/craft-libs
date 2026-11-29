@@ -5,9 +5,9 @@ use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::menu::{Menu, MenuItem, ValueMark};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -340,6 +340,50 @@ fn lit_fill(highlight: Option<CommandHighlight>) -> egui::Color32 {
 fn a_root_command_highlight_changes_the_active_rows_fill() {
     assert_eq!(lit_fill(Some(CommandHighlight::Accent)), lit_fill(None), "the accent is the default");
     assert_ne!(lit_fill(Some(CommandHighlight::Hover)), lit_fill(None), "the hover highlight is not the accent");
+}
+
+/// An open value menu of "Fit" and the current "100%" under the value mark `mark`: the fixture, and each row's rect.
+fn value_menu(mark: ValueMark) -> (Fixture, Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(mark);
+            },
+            |ui| {
+                let entries = [Entry::new(0u8, "Fit"), Entry::new(1u8, "100%").checked(true)];
+                let opener = Button::new("Zoom").show(ui);
+                let _ = Menu::new("Zoom").values().opened_by(&opener, Trigger::Click).pick(ui, &entries);
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Zoom").expect("the opener");
+    fixture.click(&opener).settle();
+    let fit = fixture.by_label("Fit").expect("the menu is open").rect;
+    let current = fixture.by_label("100%").expect("the current row").rect;
+    (fixture, fit, current)
+}
+
+/// Whether `shapes` paint a circle: a radio row's ring or dot.
+fn paints_circle(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(_)))
+}
+
+/// A value menu under `ValueMark::Fill` marks its current row with a fill and draws no radio circles; the default
+/// keeps the radio rows, with no fill on the current row.
+#[trial]
+fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
+    let (mut fixture, _, current) = value_menu(ValueMark::Radio);
+    let shapes = fixture.frame_shapes();
+    assert!(paints_circle(&shapes), "the default value menu paints radio marks");
+    assert!(fills_in(&shapes, current).is_empty(), "the default value menu paints no fill on its current row");
+
+    let (mut fixture, fit, current) = value_menu(ValueMark::Fill);
+    let shapes = fixture.frame_shapes();
+    assert!(!paints_circle(&shapes), "a filled value menu paints no radio marks");
+    assert_eq!(fills_in(&shapes, current).len(), 1, "the current row paints the selection fill");
+    assert!(fills_in(&shapes, fit).is_empty(), "another row paints no fill");
 }
 
 /// A label long enough that a menu of it is wider than a popup's least width, so a sample column shows in the width.
