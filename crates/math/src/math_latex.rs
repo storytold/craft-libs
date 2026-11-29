@@ -104,8 +104,8 @@ pub fn parse_latex(s: &str) -> Arg {
 }
 
 /// Parse LaTeX math into nodes, or name the first input the tree can't carry: an unknown
-/// command, a text size command (`\large`), a script style (`\scriptstyle`), a link (`\href`)
-/// or a colour that is unknown or translucent. The name is a sentence subject ("The link
+/// command or environment, a text size command (`\large`), a script style (`\scriptstyle`),
+/// a link (`\href`) or a colour that is unknown or translucent. The name is a sentence subject ("The link
 /// \href"), for the caller's message. [`parse_latex`] reads the same input and keeps going.
 pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
     match parse(s) {
@@ -674,6 +674,15 @@ impl Lp {
 
     fn environment(&mut self, env: &str) -> Arg {
         let base = env.trim_end_matches('*');
+        // Keep the permissive equation-array fallback, but do not claim it represents an unknown environment.
+        if !matches!(
+            base,
+            "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "smallmatrix" | "array" | "tabular"
+                | "cases" | "dcases" | "rcases" | "aligned" | "align" | "gathered" | "gather" | "equation" | "split" | "multline"
+                | "flalign" | "eqnarray" | "displaymath" | "math"
+        ) {
+            self.lose(format!("The environment {env}"));
+        }
         let mut col_jc = Vec::new();
         if base == "array" || base == "tabular" {
             let _ = self.opt();
@@ -1529,6 +1538,22 @@ mod tests {
         assert!(matches!(parse_latex(r"\text{\large x}").as_slice(), [MNode::Run(r)] if r.text == "large x"));
         let escaped = parse_latex_checked(r"\text{\alpha\& \% \_ \backslash{}\ a\~b}").unwrap();
         assert!(matches!(escaped.as_slice(), [MNode::Run(r)] if r.text == "α& % _ \\ a~b"));
+    }
+
+    #[test]
+    fn checked_reader_reports_unsupported_environments() {
+        let src = r"\begin{CD} A @>f>> B \end{CD}";
+        assert_eq!(parse_latex_checked(src), Err("The environment CD".into()));
+        assert!(matches!(parse_latex(src).as_slice(), [MNode::EqArr { .. }]));
+
+        for supported in [
+            r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
+            r"\begin{cases}x&x>0\\0&x\le 0\end{cases}",
+            r"\begin{aligned}[t]x&=1\\y&=2\end{aligned}",
+            r"\begin{equation*}x=1\end{equation*}",
+        ] {
+            assert_eq!(parse_latex_checked(supported), Ok(parse_latex(supported)), "{supported}");
+        }
     }
 
     /// An operator name with a script still applies to its argument when the LaTeX is read back.
