@@ -495,7 +495,7 @@ fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
                 let field =
                     SliderField::new(words.hardness.clone(), Bind::given(value * 100.0), 0.0..=100.0).step(1.0).unit_kind(UnitKind::Percent).show(ui);
                 edits.hardness = field.edit.events.map(|percent| (percent / 100.0).clamp(0.0, 1.0));
-                edits.out_of_range = field.out_of_range.or(edits.out_of_range);
+                edits.out_of_range = field.out_of_range.or(edits.out_of_range.take());
             }
         });
     });
