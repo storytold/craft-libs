@@ -11,7 +11,7 @@ use craft_ui::display::Badge;
 use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, SubmitKey, TextRun, Wrap};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::style::{ComponentStyle, DataColor, Ink, StyleColor, StyleCx, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, TypeRole, UiTokens};
 use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
 
@@ -40,9 +40,8 @@ pub(crate) struct CommentRowStyle {
     /// The author's face on an inline card, and its initials.
     face: StyleColor,
     face_ink: StyleColor,
-    /// The soft fill, selected fill and corners of an inline card's surface.
-    tile: StyleColor,
-    tile_selected: StyleColor,
+    /// The fill of an inline card's surface, the selection fill while selected, and its corners.
+    tile: Stateful<StyleColor>,
     corners: CornerRadius,
     /// The line that joins a card's avatars.
     thread_line: StyleColor,
@@ -931,8 +930,7 @@ impl Component for CommentRow<'_> {
             avatar_ink: cx.color(color.text.normal),
             face: cx.color(color.accent.strong),
             face_ink: cx.color(color.text.on_strong),
-            tile: cx.color(color.surface.chrome),
-            tile_selected: cx.color(color.state.selected),
+            tile: Stateful::new(cx.color(color.surface.chrome)).when(Flags::SELECTED, cx.color(color.state.selected)),
             corners: UiTokens::corner(cx.tokens.shape.radius.surface),
             thread_line: cx.color(color.line.divider),
             kind_icon: cx.tokens.size.icon.sm,
@@ -1000,7 +998,9 @@ impl Component for CommentRow<'_> {
         // fill, outlined in the accent.
         if self.actions == CardActions::Inline && self.thread.is_some() {
             let surface = PaintShape::Rect(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - st.gap)), st.corners);
-            ui.draw().fill(&surface, if self.selected { st.tile_selected } else { st.tile });
+            let mut flags = Flags::empty();
+            flags.set(Flags::SELECTED, self.selected);
+            ui.draw().fill(&surface, StateSet::new(State::Rest, flags, StateMix::default()).resolve(&st.tile));
             if self.selected {
                 ui.draw().stroke(&surface, StrokeWidth::Medium, st.bar);
             }

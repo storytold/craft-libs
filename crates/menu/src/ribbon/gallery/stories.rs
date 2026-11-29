@@ -1,7 +1,7 @@
 //! Stories of the in-ribbon gallery.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Show as _, clicked};
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::textures::Revision;
 use craft_ui::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
@@ -31,7 +31,7 @@ fn gallery_more_body(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Gallery::new("Styles", &items, Some(&current))
         .tiles(6, 3)
         .more(GalleryMore::Body(&mut |ui, cx| {
-            if Button::new("Apply style").show(ui).clicked() {
+            if clicked(&Button::new("Apply style").show(ui)) {
                 cx.request_close();
             }
         }))

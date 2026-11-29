@@ -5,7 +5,7 @@ use crate::contract::Show as _;
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use egui::{Color32, ColorImage, Ui, vec2};
+use egui::{Color32, ColorImage, Ui, Vec2, vec2};
 
 /// A diagonal gradient, so a fitted or stretched picture shows.
 fn gradient() -> ColorImage {
@@ -113,23 +113,26 @@ fn picture_fill(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Picture::painter("Preview", ThumbAspect::new(4, 1), |cx, rect| cx.checker(rect)).extent(PictureSize::Fill).show(ui).into()
 }
 
+/// The short, wide room the fitted portrait previews stand in.
+const FIT_ROOM: Vec2 = vec2(300.0, 120.0);
+
 /// A portrait preview remains inside a short, wide room at its own aspect, aligned at its start.
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_fit(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    ui.allocate_ui(vec2(300.0, 120.0), |ui| {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_size(FIT_ROOM);
         Picture::painter("Fitted preview", ThumbAspect::new(3, 4), |cx, rect| cx.checker(rect)).extent(PictureSize::Fit).show(ui)
     })
-    .inner
     .into()
 }
 
 /// A portrait preview in the middle of a short, wide room at its own aspect: a slide a window centres in its body.
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_fit_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    ui.allocate_ui(vec2(300.0, 120.0), |ui| {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_size(FIT_ROOM);
         Picture::painter("Centred preview", ThumbAspect::new(3, 4), |cx, rect| cx.checker(rect)).extent(PictureSize::FitCentred).show(ui)
     })
-    .inner
     .into()
 }
 
