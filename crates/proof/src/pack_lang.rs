@@ -352,12 +352,12 @@ pub(crate) fn dutch_elision(word: &str) -> bool {
 fn check_word(d: &AffixDict, original: &str, word: &str, language: &str) -> bool {
     let known = |w: &str| d.check(w) || crate::in_user_dictionary(&w.to_lowercase());
     let dutch = language == "nl" && dutch_elision(word);
+    let known_elision = || known(&format!("’{word}")) || known(&format!("'{word}"));
     if dutch {
-        let full = format!("'{word}");
         if original.starts_with('’') {
-            return known(&full);
+            return known_elision();
         }
-        if original.starts_with('\'') && known(&full) {
+        if original.starts_with('\'') && known_elision() {
             return true;
         }
     }
@@ -367,7 +367,7 @@ fn check_word(d: &AffixDict, original: &str, word: &str, language: &str) -> bool
     if matches!(language, "ca" | "nl") && d.explicitly_forbidden(word) {
         return false;
     }
-    if dutch && !original.starts_with('\'') && known(&format!("'{word}")) {
+    if dutch && !original.starts_with('\'') && known_elision() {
         return false;
     }
     word.contains('-') && word.split('-').all(|part| part.chars().count() <= 1 || known(part))
@@ -412,46 +412,45 @@ fn dutch_suggestions(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     if !dutch_elision(body) || max == 0 || body.len() > crate::affix::MAX_WORD_BYTES {
         return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
     }
-    let full = format!("'{body}");
-    let mut found = if apostrophe.is_none() {
-        let mut ordinary = crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
-        if d.can_suggest(&full) {
-            let displayed = d.output(&full).into_owned();
+    let mut full_forms = [format!("'{body}"), format!("’{body}")];
+    if apostrophe == Some('’') {
+        full_forms.swap(0, 1);
+    }
+    let mut found = Vec::new();
+    if apostrophe.is_none() {
+        found = crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
+        if let Some(full) = full_forms.iter().find(|full| d.can_suggest(full)) {
+            let displayed = d.output(full).into_owned();
             if displayed != word {
-                ordinary.retain(|suggestion| suggestion != &displayed);
-                ordinary.insert(0, displayed);
-                ordinary.truncate(max);
+                found.retain(|suggestion| suggestion != &displayed);
+                found.insert(0, displayed);
+                found.truncate(max);
             }
         }
-        if ordinary.len() < max {
-            for restored in crate::affix_suggest::suggest_in(d, &full, max - ordinary.len(), &Tuning::DEFAULT) {
-                if !ordinary.contains(&restored) {
-                    ordinary.push(restored);
+    }
+    for full in &full_forms {
+        for mut suggestion in crate::affix_suggest::suggest_in(d, full, max - found.len(), &Tuning::DEFAULT) {
+            if let Some(apostrophe) = apostrophe {
+                if let Some(suffix) = suggestion.strip_prefix(['\'', '’']) {
+                    suggestion = format!("{apostrophe}{suffix}");
+                } else if apostrophe == '\'' {
+                    suggestion.insert(0, apostrophe);
                 }
             }
-        }
-        ordinary
-    } else {
-        crate::affix_suggest::suggest_in(d, &full, max, &Tuning::DEFAULT)
-    };
-    if let Some(apostrophe) = apostrophe {
-        let mut seen = std::collections::HashSet::new();
-        for suggestion in &mut found {
-            if let Some(body) = suggestion.strip_prefix(['\'', '’']) {
-                *suggestion = format!("{apostrophe}{body}");
-            } else if apostrophe == '\'' {
-                suggestion.insert(0, apostrophe);
+            if suggestion != word && !found.contains(&suggestion) {
+                found.push(suggestion);
             }
         }
-        found.retain(|suggestion| suggestion != word && seen.insert(suggestion.clone()));
     }
-    if apostrophe == Some('\'') && found.len() < max {
-        // The range includes the user's straight quote. Keep it when the word inside
-        // the quotation, rather than the elision, needs correcting.
+    if let Some(apostrophe) = apostrophe {
+        // A straight quote can enclose an ordinary word. A curly apostrophe stays only
+        // when the restored elision is eligible as a dictionary suggestion.
         for bare in crate::affix_suggest::suggest_in(d, body, max - found.len(), &Tuning::DEFAULT) {
-            let quoted = format!("'{bare}");
-            if !found.contains(&quoted) {
-                found.push(quoted);
+            let suffix = bare.strip_prefix(['\'', '’']).unwrap_or(&bare);
+            let restored = format!("{apostrophe}{suffix}");
+            let suggestion = if apostrophe == '\'' || d.can_suggest(&restored) || d.can_suggest(&format!("'{suffix}")) { restored } else { bare };
+            if suggestion != word && !found.contains(&suggestion) {
+                found.push(suggestion);
             }
         }
     }
@@ -499,6 +498,26 @@ mod tests {
         assert!(quoted.contains(&"'t-shirt".into()));
         assert!(quoted.iter().all(|word| word.starts_with('\'')));
         assert!(dutch_suggestions(&nl, "’t-shrit", 5).contains(&"t-shirt".into()));
+    }
+
+    #[test]
+    fn dutch_spelling_accepts_dictionary_entries_with_curly_apostrophes() {
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "2\n’s-Hertogenbosch\nHertogenbosch\n", &[]).unwrap();
+        assert!(check_word(&d, "’s-Hertogenbosch", "s-Hertogenbosch", "nl"));
+        assert!(check_word(&d, "'s-Hertogenbosch", "s-Hertogenbosch", "nl"));
+        assert!(!check_word(&d, "s-Hertogenbosch", "s-Hertogenbosch", "nl"));
+        assert_eq!(dutch_suggestions(&d, "s-Hertogenbosch", 1), ["’s-Hertogenbosch"]);
+    }
+
+    #[test]
+    fn dutch_suggestions_correct_the_body_of_a_curly_elision() {
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nt-shirt\n", &[]).unwrap();
+        assert_eq!(dutch_suggestions(&d, "’t-shrit", 1), ["t-shirt"]);
+        assert!(!check_word(&d, "’t-shirt", "t-shirt", "nl"));
+
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "2\nt-shirt\n’t-shirt\n", &[]).unwrap();
+        assert_eq!(dutch_suggestions(&d, "’t-shrit", 1), ["’t-shirt"]);
+        assert!(check_word(&d, "’t-shirt", "t-shirt", "nl"));
     }
 
     #[test]
