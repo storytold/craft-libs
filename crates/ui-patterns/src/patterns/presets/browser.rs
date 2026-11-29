@@ -361,6 +361,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     drops: Vec<PresetDrop<'a, K>>,
     /// The host's payloads a preset drag carries beside its `ListDrag<K>`.
     payloads: Vec<DragPayload>,
+    /// The version of what the host's closures read ([`host_version`](Self::host_version)).
+    host_version: Option<u64>,
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
     search_first: bool,
@@ -417,6 +419,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tip: None,
             drops: Vec::new(),
             payloads: Vec::new(),
+            host_version: None,
             search_first: false,
             footer: None,
             max_rows: None,
@@ -436,6 +439,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// the `ListDrag<K>` the browser's own targets take. Presets the map gives a payload for drag without `drags`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
         self.payloads.push(DragPayload::new(move |drag: &ListDrag<BrowserKey<K>>| map(&app_drag(drag)?)));
+        self
+    }
+
+    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's rows (`row_items`),
+    /// the drop rules (`takes_drop`) and the payload maps (`drag_payload`). The host gives a new version whenever one
+    /// of them would answer differently. While the version holds and nothing reaches the presets, their view repaints
+    /// its last run; without a version a browser with any of those closures runs its view in every pass.
+    pub fn host_version(mut self, version: u64) -> Self {
+        self.host_version = Some(version);
         self
     }
 
@@ -756,6 +768,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tip: tip_painter,
             drops,
             payloads,
+            host_version,
             search_first,
             footer,
             max_rows,
@@ -857,11 +870,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 row_menu,
                 drags,
                 group_heads,
-                host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| HostFns {
-                    tip: tip_painter.as_ref(),
-                    row_items: row_items.as_ref(),
-                    drops: &drops,
-                    payloads: &payloads,
+                host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
+                    let fns = HostFns { tip: tip_painter.as_ref(), row_items: row_items.as_ref(), drops: &drops, payloads: &payloads };
+                    match host_version {
+                        Some(version) => Host::Versioned { version, fns },
+                        None => Host::EveryPass(fns),
+                    }
                 }),
                 empty: empty_text.clone(),
                 sent: Outbox::new(&mut sent),
@@ -932,6 +946,26 @@ struct HostFns<'p, 'a, K> {
     payloads: &'p [DragPayload],
 }
 
+/// The host's closures as the presets view keys them: by the version the host gives for what they read
+/// ([`PresetBrowser::host_version`]), else in every pass.
+#[derive(crate::contract::MemoProps)]
+enum Host<'p, 'a, K> {
+    Versioned {
+        version: u64,
+        #[memo_props(covered_by = "version", reason = "the host's version stands for everything its closures read")]
+        fns: HostFns<'p, 'a, K>,
+    },
+    EveryPass(HostFns<'p, 'a, K>),
+}
+
+impl<'p, 'a, K> Host<'p, 'a, K> {
+    fn fns(&self) -> &HostFns<'p, 'a, K> {
+        match self {
+            Host::Versioned { fns, .. } | Host::EveryPass(fns) => fns,
+        }
+    }
+}
+
 /// Every input of the browser's presets view: the source, the state the toolbar left (the open groups, the search,
 /// the view and the zoom), the host's selection, the row menu's target, the browser's plain settings and the host's
 /// closures, and an outbox for what a run reports.
@@ -961,7 +995,7 @@ struct ListProps<'p, 'a, K: 'static> {
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
-    host: Option<HostFns<'p, 'a, K>>,
+    host: Option<Host<'p, 'a, K>>,
     empty: Option<Label>,
     sent: Outbox<'p, ListRun<K>>,
 }
@@ -1007,7 +1041,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let label = label.clone();
     let actions = props.actions;
     let (tip_painter, row_items, drops, payloads) =
-        props.host.as_ref().map_or((None, None, &[][..], &[][..]), |host| (host.tip, host.row_items, host.drops, host.payloads));
+        props.host.as_ref().map(Host::fns).map_or((None, None, &[][..], &[][..]), |host| (host.tip, host.row_items, host.drops, host.payloads));
     let reveal = props.reveal.clone();
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
