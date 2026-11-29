@@ -74,18 +74,28 @@ pub(super) fn query_queues() -> Result<Vec<Printer>, Error> {
 }
 
 pub(super) fn capabilities(name: &str) -> Option<crate::query::Capabilities> {
+    let _com = winsafe::CoInitializeEx(winsafe::co::COINIT::MULTITHREADED).ok()?;
     let _provider = print_ticket_provider();
     let devices = PrinterDevice::all().ok()?;
     let device = devices.iter().find(|d| d.name() == name)?;
-    let xml = PrintCapabilities::fetch_xml_for_ticket(device, None).ok()?;
-    let two_sided = ticket::two_sided(std::str::from_utf8(&xml).ok()?);
-    let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(xml).ok()? };
-    let papers = papers_from_capabilities(&capabilities);
+    let xml = PrintCapabilities::fetch_xml_for_ticket(device, None).ok();
     let settings = crate::rgb::default_settings(name).ok();
     let default_paper = settings
         .as_ref()
         .and_then(|s| crate::rgb::page(name, Some(s)).ok())
         .map(|page| crate::query::PaperSize { width_pt: page.paper.0, height_pt: page.paper.1 });
+    metadata_from_capabilities(xml, default_paper)
+}
+
+fn metadata_from_capabilities(xml: Option<Vec<u8>>, default_paper: Option<crate::query::PaperSize>) -> Option<crate::query::Capabilities> {
+    let two_sided = xml.as_deref().and_then(|xml| std::str::from_utf8(xml).ok()).and_then(ticket::two_sided);
+    let papers = xml
+        .and_then(|xml| PrintCapabilitiesDocument::parse_from_bytes(xml).ok())
+        .map(|document| papers_from_capabilities(&PrintCapabilities { document }))
+        .unwrap_or_default();
+    if two_sided.is_none() && papers.is_empty() && default_paper.is_none() {
+        return None;
+    }
     Some(crate::query::Capabilities { two_sided, papers, default_paper })
 }
 
@@ -486,6 +496,18 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    #[trial]
+    fn unavailable_capabilities_do_not_discard_a_readable_default_paper() {
+        let default = crate::query::PaperSize { width_pt: 612.0, height_pt: 792.0 };
+        for xml in [None, Some(b"not XML".to_vec())] {
+            let caps = metadata_from_capabilities(xml.clone(), Some(default.clone())).unwrap();
+            assert_eq!(caps.default_paper, Some(default.clone()));
+            assert_eq!(caps.two_sided, None);
+            assert!(caps.papers.is_empty());
+            assert!(metadata_from_capabilities(xml, None).is_none(), "no readable metadata remains unavailable");
+        }
+    }
 
     #[trial]
     fn driver_papers_keep_narrow_labels_and_reject_invalid_dimensions() {
