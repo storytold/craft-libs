@@ -681,7 +681,9 @@ pub(crate) fn run<C: Component>(
     }
     if resolved.submitted && part.options.leave_on_submit && out.focused {
         // Enter ended the edit: the field lets the focus go once the scopes have run, so the next keys are the app's.
+        // The visit ends in this pass too, so a focus that comes back in the next records its own value.
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
+        state.at_focus = None;
     }
     if resolved.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field

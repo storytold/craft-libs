@@ -170,3 +170,20 @@ fn a_visit_that_ends_with_tab_forgets_its_value_even_when_shift_tab_comes_back_a
     key(&mut fixture, Key::Escape);
     assert_eq!(*value.borrow(), 40.0, "Escape puts back the value of this visit, not of the one before");
 }
+
+#[trial]
+fn a_visit_that_ends_with_enter_forgets_its_value_even_when_tab_comes_back_at_once() {
+    let (mut fixture, value) = bar(10.0, Some(NumberKeys::Bar));
+    focus(&mut fixture, "Feather");
+    typed(&mut fixture, "40");
+    // Enter commits 40 and leaves; Tab, to the first field, comes back in the very next frame: the new visit started
+    // at 40.
+    fixture.frame(vec![key_event(Key::Enter, true, Modifiers::NONE)]);
+    fixture.frame(vec![key_event(Key::Enter, false, Modifiers::NONE), key_event(Key::Tab, true, Modifiers::NONE)]);
+    fixture.frame(vec![key_event(Key::Tab, false, Modifiers::NONE)]).settle();
+    assert_eq!(*value.borrow(), 40.0, "Enter commits");
+    key(&mut fixture, Key::ArrowUp);
+    assert_eq!(*value.borrow(), 41.0, "Tab is back on the field");
+    key(&mut fixture, Key::Escape);
+    assert_eq!(*value.borrow(), 40.0, "Escape puts back the value of this visit, not of the one before");
+}
