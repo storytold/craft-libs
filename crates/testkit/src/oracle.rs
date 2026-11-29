@@ -282,7 +282,11 @@ pub fn ffmpeg_version(ff: &Oracle) -> Option<String> {
 
 fn ffmpeg_version_in(output: &str) -> Option<String> {
     let first = output.lines().next()?;
-    let rest = first.strip_prefix("ffmpeg version")?.trim_start();
+    let rest = first.strip_prefix("ffmpeg version")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim_start();
     let version: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
     if version.is_empty() { None } else { Some(version) }
 }
@@ -881,6 +885,7 @@ mod tests {
         assert_eq!(ffmpeg_version_in(""), None);
         assert_eq!(ffmpeg_version_in("ffprobe version 6.1"), None);
         assert_eq!(ffmpeg_version_in("ffmpeg version "), None);
+        assert_eq!(ffmpeg_version_in("ffmpeg versioning unavailable"), None);
     }
 
     /// A stand-in ffmpeg answers the format query the way its listing says.

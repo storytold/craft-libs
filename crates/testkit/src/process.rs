@@ -7,10 +7,12 @@
 //! On Unix, readers still blocked after that stop and close their ends of the pipes.
 //!
 //! On Unix the child leads its own process group, and the whole group is killed, so a process it
-//! started that still holds the output pipes ends too. A successful run waits for the child alone
-//! and leaves the other members of its group running. On Windows the child and its descendants run
-//! in a Job Object: a failed run terminates the job, and every run closes it when `run` returns,
-//! which ends any process still in it. A successful run waits for the child alone, not for every
+//! started that still holds the output pipes ends too. A successful run waits until both output
+//! pipes close and then for the direct child's exit status, so a descendant that keeps a pipe open
+//! holds the run until the timeout. It leaves the other members of the child's group running. On
+//! Windows the child and its descendants run in a Job Object: a failed run terminates the job, and
+//! every run closes it when `run` returns, which ends any process still in it. A successful run
+//! waits until both output pipes close and then for the direct child's exit status, not for every
 //! process in the job.
 
 use std::fmt;
@@ -58,7 +60,9 @@ impl fmt::Display for Stream {
 /// Why a run failed. For every variant after `Start`, the child has been killed and reaped.
 #[derive(Debug)]
 pub(crate) enum RunError {
-    /// The timeout is too long to add to the current time. Nothing was started.
+    /// The timeout is too long to add to the current time. When `run` finds this before it starts
+    /// the program, nothing was started. When it finds it just after the start, the child has been
+    /// killed and reaped and may already have run for a moment.
     InvalidTimeout(Duration),
     /// The program could not be started.
     Start(io::Error),
@@ -257,6 +261,9 @@ fn spawn_reader(pipe: Option<PipeOf>, stream: Stream, cap: usize, tx: Sender<Str
         let mut pipe = pipe;
         #[cfg(not(unix))]
         let got = read_capped_with(cap, |buf| Ok(pipe.read(buf)?));
+        // Close this end before reporting, so a runner that sees every reader stop knows the
+        // pipe is released.
+        drop(pipe);
         let _ = tx.send((stream, got));
     })?;
     Ok(())
@@ -400,7 +407,9 @@ fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitSta
 }
 
 /// The deadline is checked before each look at the child, so the child is never signaled after it
-/// was reaped, and an exit first seen after the deadline is a timeout.
+/// was reaped. An exit seen after a clock sample that was still before the deadline is a success,
+/// even when the deadline passes between that sample and the look; an exit first looked for after
+/// a sample past the deadline is a timeout.
 fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut now: impl FnMut() -> Instant) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {

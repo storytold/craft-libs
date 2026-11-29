@@ -230,7 +230,10 @@ mod tests {
             return;
         };
         match case.to_str() {
-            Some("skip-without-tail") => assert!(!skip("probe absent", REQUIRED_VAR)),
+            Some("skip-without-tail") => {
+                assert!(!skip("probe absent", REQUIRED_VAR));
+                println!("returned from skip");
+            }
             Some("skip") => {
                 assert!(!skip("probe absent", REQUIRED_VAR));
                 eprintln!("returned from skip");
@@ -405,7 +408,9 @@ mod tests {
             .stderr(full)
             .output()
             .unwrap();
-        assert!(output.status.success(), "optional skip failed: {:?}, stdout={}", output.status, String::from_utf8_lossy(&output.stdout));
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "optional skip failed: {:?}, stdout={out}", output.status);
+        assert!(out.contains("returned from skip\n"), "the child case did not run: stdout={out}");
     }
 
     #[test]
