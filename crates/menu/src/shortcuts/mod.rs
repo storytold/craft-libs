@@ -616,8 +616,11 @@ const READ_ONLY_HEIGHT: f32 = 480.0;
 enum Act {
     Undo,
     Redo,
-    /// [`UndoButtons::Toggle`]'s one button: Undo or Redo, as the last change stands.
-    Toggle,
+    /// [`UndoButtons::Toggle`]'s one button, reading Redo when `redoes`, else Undo. A footer label is fixed for its
+    /// pass, so the button acts only while the last change still steps the way it reads.
+    Toggle {
+        redoes: bool,
+    },
     ResetAll,
     Summarize,
     Ok,
@@ -644,8 +647,8 @@ fn footer(env: &Env<'_>, state: &DialogState) -> (Vec<FooterButton>, Vec<Act>) {
     }
     if editable {
         match env.options.undo {
-            UndoButtons::Toggle if state.toggle_redoes() => add(Act::Toggle, word!(env, redo), DialogRole::Other, true),
-            UndoButtons::Toggle => add(Act::Toggle, word!(env, undo), DialogRole::Other, true),
+            UndoButtons::Toggle if state.toggle_redoes() => add(Act::Toggle { redoes: true }, word!(env, redo), DialogRole::Other, true),
+            UndoButtons::Toggle => add(Act::Toggle { redoes: false }, word!(env, undo), DialogRole::Other, true),
             UndoButtons::History => {
                 add(Act::Undo, word!(env, undo), DialogRole::Other, true);
                 add(Act::Redo, word!(env, redo), DialogRole::Other, true);
@@ -707,7 +710,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
                 button.set_enabled(match act {
                     Act::Undo => idle && state.can_undo(),
                     Act::Redo => idle && state.can_redo(),
-                    Act::Toggle => idle && state.can_toggle(),
+                    Act::Toggle { redoes } => idle && state.can_toggle() && state.toggle_redoes() == *redoes,
                     Act::ResetAll => idle && !env.keymap.overrides().is_empty(),
                     Act::Ok | Act::Close => idle,
                     Act::Cancel => idle,
@@ -723,18 +726,25 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
         .show(ui, |ui, cx| {
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
+            let redoes = state.toggle_redoes();
             loop {
                 // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
                 let (undo, redo) = match env.options.undo {
                     UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
                     UndoButtons::History => (state.can_undo(), state.can_redo()),
                 };
-                let Some(step) = cx.take_step(!state.modal() && undo, !state.modal() && redo) else { break };
+                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let Some(step) = cx.take_step(undo, redo) else { break };
+                // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {
-                    Step::Undo => state.undo(env),
-                    Step::Redo => state.redo(env),
+                    Step::Undo if undo => state.undo(env),
+                    Step::Redo if redo => state.redo(env),
                     _ => {}
                 }
+            }
+            // The toggling button's label was fixed before the keys flipped it: show the new one on the next pass.
+            if state.toggle_redoes() != redoes {
+                cx.wake_at(cx.now());
             }
             view::body(ui, cx, env, state);
             if state.change_pending() {
@@ -746,7 +756,8 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     match picked.and_then(|at| acts.get(at)) {
         Some(Act::Undo) => state.undo(env),
         Some(Act::Redo) => state.redo(env),
-        Some(Act::Toggle) => state.toggle(env),
+        Some(Act::Toggle { redoes }) if state.toggle_redoes() == *redoes => state.toggle(env),
+        Some(Act::Toggle { .. }) => {}
         Some(Act::ResetAll) => state.ask_reset_all(),
         Some(Act::Summarize) => state.summarize(env),
         Some(Act::Ok | Act::Close) => state.ok(env),
