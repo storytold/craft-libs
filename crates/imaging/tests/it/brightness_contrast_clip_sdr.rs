@@ -8,6 +8,7 @@ use craft_behavior::Mixed;
 use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::access::name;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers};
 
@@ -39,12 +40,17 @@ fn untick(fixture: &mut Fixture) {
     assert!(!ticked(fixture), "Clip to SDR is off after a click");
 }
 
-/// Replaces the Brightness field's text with `text` and leaves it with Tab.
-fn type_brightness(fixture: &mut Fixture, text: &str) {
+/// Replaces the Brightness field's text with `text`, still in the field.
+fn enter_brightness(fixture: &mut Fixture, text: &str) {
     let found = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Brightness"));
     let target = found.expect("the Brightness field");
     fixture.click(&target).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+}
+
+/// Replaces the Brightness field's text with `text` and leaves it with Tab.
+fn type_brightness(fixture: &mut Fixture, text: &str) {
+    enter_brightness(fixture, text);
     fixture.key(Key::Tab, Modifiers::NONE).settle();
 }
 
@@ -80,4 +86,22 @@ fn unticking_holds_a_brightness_below_minus_100_in_the_unclipped_range() {
     let now = *value.borrow();
     assert!(now.brightness >= -100.0, "Brightness {} is inside −100..150", now.brightness);
     assert_eq!((now.contrast, now.legacy), (30.0, false), "Contrast and Use Legacy are untouched");
+}
+
+#[trial]
+fn unticking_in_the_pass_that_commits_a_typed_brightness_keeps_it() {
+    use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+
+    let (mut fixture, value) = editor(BrightnessContrast::new(-140.0, 0.0, false), true);
+    enter_brightness(&mut fixture, "-50");
+    let clip = clip_box(&fixture).expect("the Clip to SDR check box");
+    let click = egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(clip.node.raw()),
+        data: None,
+    });
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), click]).settle();
+    assert!(!ticked(&fixture), "Clip to SDR is off");
+    assert_eq!(value.borrow().brightness, -50.0, "the Brightness committed in the same pass stays");
 }

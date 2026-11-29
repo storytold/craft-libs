@@ -110,10 +110,12 @@ impl<'a> BrightnessContrastEditor<'a> {
                 let clip = Checkbox::new(Bind::given(!unclipped)).label(words.clip_to_sdr.clone()).show(ui);
                 if let Some(&clipped) = clip.events.value() {
                     cx.memory::<BrightnessMemory>().unclipped = !clipped;
-                    // Turning Clip to SDR off puts a Brightness below the unclipped range back in it.
-                    let held = now.brightness.max(UNCLIPPED_BRIGHTNESS_MIN);
-                    if !clipped && !now.legacy {
-                        run.set(cx, &words.clip_to_sdr, BrightnessContrast { brightness: held, ..now });
+                    // Turning Clip to SDR off puts a Brightness below the unclipped range back in it, from the value a
+                    // field committed earlier in this pass.
+                    let landed = run.landed();
+                    let held = landed.brightness.max(UNCLIPPED_BRIGHTNESS_MIN);
+                    if !clipped && !landed.legacy {
+                        run.set(cx, &words.clip_to_sdr, BrightnessContrast { brightness: held, ..landed });
                     }
                 }
             }
