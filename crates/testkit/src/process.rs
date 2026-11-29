@@ -10,9 +10,10 @@
 //!
 //! On Unix the child leads its own process group, and the whole group is killed, so a process it
 //! started that still holds the output pipes ends too. Where the runner can see the child's exit
-//! without reaping it (with `waitid`; not on OpenBSD, Redox, Cygwin or Fuchsia), this also holds
-//! when that exit is first seen after the deadline. A successful run waits for the child alone and
-//! leaves the other members of its group running. On Windows the child and its descendants run in
+//! without reaping it (with `waitid`; not on OpenBSD, Redox, Cygwin or Fuchsia, and not where a
+//! sandbox refuses `waitid`), this also holds when that exit is first seen after the deadline. On
+//! ESP-IDF, Horizon and Vita the standard library cannot start a process, so every run fails with
+//! [`RunError::Start`]. A successful run waits for the child alone and leaves the other members of its group running. On Windows the child and its descendants run in
 //! a Job Object: a failed run terminates the job, and every run closes it when `run` returns,
 //! which ends any process still in it. A successful run waits for the child alone, not for every
 //! process in the job.
@@ -285,7 +286,7 @@ fn spawn_reader_in<P: Read + Send + 'static>(
 /// the child's job object is terminated, including descendants. The child must not have been
 /// reaped yet: on Unix its process id, and with it the group id, can be reused after that.
 fn kill_and_reap(child: &mut Child) {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "espidf")))]
     let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(child), rustix::process::Signal::KILL);
     let _ = child.kill();
     let _ = child.wait();
@@ -353,7 +354,18 @@ enum Exited {
 
 /// Whether the child has exited, without reaping it where `waitid` works. When `waitid` fails, as
 /// in a sandbox that refuses it, this falls back to `try_wait`, which reaps the child.
-#[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "cygwin",
+        target_os = "fuchsia",
+        target_os = "espidf",
+        target_os = "horizon",
+        target_os = "vita"
+    ))
+))]
 fn child_exited(child: &mut Child) -> io::Result<Option<Exited>> {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
@@ -364,7 +376,21 @@ fn child_exited(child: &mut Child) -> io::Result<Option<Exited>> {
 }
 
 /// Whether the child has exited. Without `waitid` this reaps it.
-#[cfg(not(any(windows, all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))))]
+#[cfg(not(any(
+    windows,
+    all(
+        unix,
+        not(any(
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "fuchsia",
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "vita"
+        ))
+    )
+)))]
 fn child_exited(child: &mut Child) -> io::Result<Option<Exited>> {
     Ok(child.try_wait()?.map(|_| Exited::Reaped))
 }
@@ -453,13 +479,35 @@ mod tests {
     }
 
     /// A child of `sh -c 'exit 0'` that has exited and is not reaped yet.
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "fuchsia",
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "vita"
+        ))
+    ))]
     fn exited_child() -> Child {
         wait_until_exited(spawn(sh("exit 0")).unwrap())
     }
 
     /// `child`, once it has exited, not reaped.
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "fuchsia",
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "vita"
+        ))
+    ))]
     fn wait_until_exited(child: Child) -> Child {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
         waitid(WaitId::Pid(Pid::from_child(&child)), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT).unwrap();
@@ -471,7 +519,18 @@ mod tests {
     /// descendant is the only process left holding standard error. Once the test closes standard
     /// input, a descendant that survived writes to standard error and exits, and one that was
     /// killed has closed the stream without writing.
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "fuchsia",
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "vita"
+        ))
+    ))]
     #[test]
     fn an_exit_seen_after_the_deadline_ends_the_childs_group() {
         // The descendant waits for the test to close standard input, then writes to standard error.
@@ -529,7 +588,18 @@ mod tests {
         assert_eq!(LIVE.load(Ordering::Acquire), 0, "the reader slot must be given back");
     }
 
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "fuchsia",
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "vita"
+        ))
+    ))]
     #[test]
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
@@ -541,7 +611,18 @@ mod tests {
 
     /// The clock passes the deadline between the check before the look at the child and the exit
     /// it sees, so the exit is a timeout.
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "fuchsia",
+            target_os = "espidf",
+            target_os = "horizon",
+            target_os = "vita"
+        ))
+    ))]
     #[test]
     fn an_exit_seen_after_the_clock_passes_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
@@ -793,7 +874,8 @@ $output.Flush()
         command.env("CRAFT_TEST_ORACLE_READY", &ready);
         command.env("CRAFT_TEST_ORACLE_POWERSHELL", &powershell);
         let mut seen = Observed::default();
-        let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(5)) };
+        // The timeout only bounds a broken run; the output limit ends a working one.
+        let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
         let got = run(command, limits, &mut seen);
         let mut held = rx.try_recv().expect("the descendant connected before the output limit");
         let _ = held.write_all(&[1]);
@@ -841,8 +923,6 @@ $output.Flush()
     const TREE_LOCK: &str = "CRAFT_TESTKIT_PROCESS_TREE_LOCK";
     /// The loopback port the grandchild connects to once its test body runs.
     const TREE_READY: &str = "CRAFT_TESTKIT_PROCESS_TREE_READY";
-    /// The loopback port whose connection the grandchild holds until it ends.
-    const TREE_EXIT: &str = "CRAFT_TESTKIT_PROCESS_TREE_EXIT";
 
     /// This test binary run on `process::tests::tree_member` alone, with its output inherited.
     fn tree_member_command(role: &str, marker: &std::path::Path, lock: &std::path::Path) -> Command {
@@ -867,7 +947,7 @@ $output.Flush()
         };
         let (marker, lock) = (std::path::PathBuf::from(marker), std::path::PathBuf::from(lock));
         if role == "grandchild" {
-            let exit_port: u16 = std::env::var(TREE_EXIT).unwrap().parse().unwrap();
+            let exit_port: u16 = std::fs::read_to_string(marker.with_extension("exit-port")).unwrap().trim().parse().unwrap();
             let mut ended = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, exit_port)).unwrap();
             // The test writes a byte once it has accepted this connection.
             io::Read::read_exact(&mut ended, &mut [0]).unwrap();
@@ -937,12 +1017,9 @@ $output.Flush()
         let mut seen = Observed::default();
         // The timeout only bounds a broken run; the output limit ends a working one.
         let limits = RunLimits { max_output_bytes: 64 * 1024, timeout: Some(Duration::from_secs(60)) };
-        let command = {
-            let mut command = tree_member_command("parent", &marker, &lock_path);
-            command.env(TREE_EXIT, port.to_string());
-            command
-        };
-        let got = run(command, limits, &mut seen);
+        // The grandchild reads the port of the connection it holds until it ends from this file.
+        std::fs::write(marker.with_extension("exit-port"), port.to_string()).unwrap();
+        let got = run(tree_member_command("parent", &marker, &lock_path), limits, &mut seen);
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         let pid: u32 = std::fs::read_to_string(&marker).expect("the parent wrote no marker").trim().parse().unwrap();
         let _end = EndOnDrop(pid);

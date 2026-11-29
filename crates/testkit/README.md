@@ -264,7 +264,7 @@ Changes from `craft-media-testkit`'s `hammer`:
 
 `find(program, version_arg)` takes a bare file name: a name that is empty, `.` or `..`, or contains `/`, `\`, `:` or NUL returns `OracleError::InvalidName`. It looks in this order:
 
-1. The file that `CRAFT_<PROGRAM>` names, for example `CRAFT_FFMPEG`. `find_with` takes the variable name from the caller, such as `FILMCRAFT_FFMPEG` or `CRAFT_MEDIA_FFMPEG`. An empty value counts as unset. When the value fails the candidate check described in step 2, or the OS refuses to start it for lack of execute permission, the lookup returns `OracleError::InvalidExplicitPath`. Any other failure to start it, such as a missing script interpreter, returns `OracleError::Start`. Neither error leads to a search of `PATH` or the install folders.
+1. The file that `CRAFT_<PROGRAM>` names, for example `CRAFT_FFMPEG`. `find_with` takes the variable name from the caller, such as `FILMCRAFT_FFMPEG` or `CRAFT_MEDIA_FFMPEG`. An empty value counts as unset. When the value fails the candidate check described in step 2, or on Unix the OS refuses to start it for lack of execute permission, the lookup returns `OracleError::InvalidExplicitPath`. Any other failure to start it, such as a missing script interpreter, returns `OracleError::Start`. Neither error leads to a search of `PATH` or the install folders.
 2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is resolved against the current directory at the time of the lookup. On Windows the search tries `<name>.exe`, then each `.com`, `.bat` or `.cmd` suffix that `PATHEXT` lists. Elsewhere it tries the bare name, then `<name>.exe`. A file the OS cannot start is skipped: on Windows a file whose extension is not `.com`, `.exe`, `.bat` or `.cmd` (in any case), and on Unix a file the current process does not have permission to execute. On Windows a `.com`, `.bat` or `.cmd` file is also skipped, and an explicit path to one returns `InvalidExplicitPath`, when a file, folder or link named with `.exe` appended to its whole name (such as `tool.com.exe`) is beside it.
 3. The install folders `known_dirs()` returns: `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/opt/local/bin` and `/snap/bin`, or on Windows `C:\ffmpeg\bin`, `C:\Program Files\ffmpeg\bin` and `C:\ProgramData\chocolatey\bin`.
 
@@ -277,7 +277,11 @@ result. A failed probe can be retried by a waiting or later lookup.
 If a Unix permission query is unavailable, the lookup attempts to start the candidate. An execution
 permission denial continues the search, or rejects an explicit path. Other failures to start return
 `OracleError::Start`. Unix process-group
-cleanup sends a signal directly. An exit observed after the probe deadline returns a timeout.
+cleanup sends a signal directly. An exit observed after the probe deadline returns a timeout, and
+the process group is signaled before the child is reaped when the runner can see the exit
+without reaping the child through `waitid`. That is not possible on OpenBSD, Redox, Cygwin and
+Fuchsia, or where a sandbox refuses `waitid`. On ESP-IDF, Horizon and Vita the standard library
+cannot start a process, so every probe returns `OracleError::Start`.
 `find_in` takes the explicit path, the `PATH` list and the install folders as arguments, so a test can search folders it made without changing the process environment.
 
 `ffmpeg_supports_format(ff, name, limits)` runs `ffmpeg -hide_banner -formats` and looks for `name` in the name column only. A run that fails to start, passes `limits` or exits with a failure status returns an error. `ffmpeg_version(ff)` reads the version from ffmpeg's banner line.

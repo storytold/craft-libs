@@ -4,8 +4,8 @@
 //!
 //! 1. The file that an explicit-path variable names: `CRAFT_<PROGRAM>` for [`find`] (for example
 //!    `CRAFT_FFMPEG`), or the variable the caller passes to [`find_with`]. An empty value counts as
-//!    unset. When the value fails the candidate check below, or the OS refuses to start it for lack
-//!    of execute permission, the lookup returns [`OracleError::InvalidExplicitPath`]. Any other
+//!    unset. When the value fails the candidate check below, or on Unix the OS refuses to start it
+//!    for lack of execute permission, the lookup returns [`OracleError::InvalidExplicitPath`]. Any other
 //!    failure to start it, such as a missing script interpreter, returns [`OracleError::Start`].
 //!    Neither error leads to a search of `PATH` or the install folders.
 //! 2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is
