@@ -26,6 +26,29 @@ pub struct JsonRpcRequest {
     pub params: Option<serde_json::Value>,
 }
 
+/// Distinguishes an omitted JSON-RPC `id` (notification) from an explicit `"id": null` (request).
+#[derive(Clone, Debug, Default)]
+enum RequestId {
+    #[default]
+    Missing,
+    Present(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for RequestId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_json::Value::deserialize(deserializer).map(Self::Present)
+    }
+}
+
+#[derive(Deserialize)]
+struct IncomingJsonRpcRequest {
+    jsonrpc: String,
+    #[serde(default)]
+    id: RequestId,
+    method: String,
+    params: Option<serde_json::Value>,
+}
+
 /// Standard JSON-RPC 2.0 Response returned to the AI Agent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JsonRpcResponse {
@@ -97,10 +120,43 @@ impl AgentBridgeServer {
         Ok(())
     }
 
+    fn matches_json_type(val: &serde_json::Value, expected: &str) -> bool {
+        match expected {
+            "string" => val.is_string(),
+            "boolean" => val.is_boolean(),
+            "number" => val.is_number(),
+            "integer" => val.as_i64().is_some() || val.as_u64().is_some(),
+            "array" => val.is_array(),
+            "object" => val.is_object(),
+            "null" => val.is_null(),
+            _ => true,
+        }
+    }
+
+    fn matches_schema_type(val: &serde_json::Value, type_spec: &serde_json::Value) -> bool {
+        if let Some(expected) = type_spec.as_str() {
+            return Self::matches_json_type(val, expected);
+        }
+        if let Some(allowed) = type_spec.as_array() {
+            return allowed.iter().filter_map(|v| v.as_str()).any(|expected| Self::matches_json_type(val, expected));
+        }
+        true
+    }
+
     fn validate_tool_call(&self, tool_name: &str, arguments: &serde_json::Value) -> Option<JsonRpcError> {
         let Some(tool) = self.tools.get(tool_name) else {
             return Some(JsonRpcError { code: -32602, message: format!("Unknown tool: {tool_name}"), data: None });
         };
+        if !arguments.is_null()
+            && let Some(top_type) = tool.input_schema.get("type")
+            && !Self::matches_schema_type(arguments, top_type)
+        {
+            return Some(JsonRpcError {
+                code: -32602,
+                message: format!("Invalid arguments for tool '{tool_name}': expected {top_type}"),
+                data: None,
+            });
+        }
         if let Some(required) = tool.input_schema.get("required").and_then(|v| v.as_array()) {
             let obj = arguments.as_object();
             for key in required.iter().filter_map(|v| v.as_str()) {
@@ -114,12 +170,28 @@ impl AgentBridgeServer {
                 }
             }
         }
+        if let Some(props) = tool.input_schema.get("properties").and_then(|v| v.as_object())
+            && let Some(obj) = arguments.as_object()
+        {
+            for (key, val) in obj {
+                if let Some(prop_schema) = props.get(key)
+                    && let Some(type_spec) = prop_schema.get("type")
+                    && !Self::matches_schema_type(val, type_spec)
+                {
+                    return Some(JsonRpcError {
+                        code: -32602,
+                        message: format!("Invalid type for argument '{key}' in tool '{tool_name}': expected {type_spec}"),
+                        data: None,
+                    });
+                }
+            }
+        }
         None
     }
 
     /// Handles a single incoming line from an AI agent over stdio / JSON-RPC.
     pub fn handle_rpc_message(&self, input: &str) -> Option<String> {
-        let req: JsonRpcRequest = match serde_json::from_str(input) {
+        let req: IncomingJsonRpcRequest = match serde_json::from_str(input) {
             Ok(r) => r,
             Err(e) => {
                 let err_resp = JsonRpcResponse {
@@ -132,13 +204,18 @@ impl AgentBridgeServer {
             }
         };
 
-        // JSON-RPC 2.0 notifications omit `id` and must not receive a response.
-        req.id.as_ref()?;
+        let _ = &req.jsonrpc;
+        // JSON-RPC 2.0 notifications omit `id` and must not receive a response, whereas an explicit
+        // `"id": null` request requires a response echoing `null`.
+        let id = match req.id {
+            RequestId::Missing => return None,
+            RequestId::Present(val) => Some(val),
+        };
 
         let response = match req.method.as_str() {
             "initialize" => JsonRpcResponse {
                 jsonrpc: "2.0".into(),
-                id: req.id,
+                id,
                 result: Some(serde_json::json!({
                     "protocolVersion": "2024-11-05",
                     "capabilities": {
@@ -151,10 +228,10 @@ impl AgentBridgeServer {
                 })),
                 error: None,
             },
-            "ping" => JsonRpcResponse { jsonrpc: "2.0".into(), id: req.id, result: Some(serde_json::json!({})), error: None },
+            "ping" => JsonRpcResponse { jsonrpc: "2.0".into(), id, result: Some(serde_json::json!({})), error: None },
             "tools/list" => {
                 let tool_list: Vec<&McpTool> = self.tools.values().collect();
-                JsonRpcResponse { jsonrpc: "2.0".into(), id: req.id, result: Some(serde_json::json!({ "tools": tool_list })), error: None }
+                JsonRpcResponse { jsonrpc: "2.0".into(), id, result: Some(serde_json::json!({ "tools": tool_list })), error: None }
             }
             "tools/call" => {
                 let params = req.params.unwrap_or(serde_json::Value::Null);
@@ -162,14 +239,14 @@ impl AgentBridgeServer {
                 let arguments = params.get("arguments").cloned().unwrap_or(serde_json::Value::Null);
 
                 if let Some(error) = self.validate_tool_call(tool_name, &arguments) {
-                    let response = JsonRpcResponse { jsonrpc: "2.0".into(), id: req.id, result: None, error: Some(error) };
+                    let response = JsonRpcResponse { jsonrpc: "2.0".into(), id, result: None, error: Some(error) };
                     return serde_json::to_string(&response).ok();
                 }
 
                 match self.handler.execute_action(tool_name, arguments) {
                     Ok(val) => JsonRpcResponse {
                         jsonrpc: "2.0".into(),
-                        id: req.id,
+                        id,
                         result: Some(serde_json::json!({
                             "content": [
                                 {
@@ -182,7 +259,7 @@ impl AgentBridgeServer {
                     },
                     Err(err_msg) => JsonRpcResponse {
                         jsonrpc: "2.0".into(),
-                        id: req.id,
+                        id,
                         result: Some(serde_json::json!({
                             "content": [
                                 { "type": "text", "text": format!("Execution error: {err_msg}") }
@@ -195,7 +272,7 @@ impl AgentBridgeServer {
             }
             _ => JsonRpcResponse {
                 jsonrpc: "2.0".into(),
-                id: req.id,
+                id,
                 result: None,
                 error: Some(JsonRpcError { code: -32601, message: format!("Method not found: {}", req.method), data: None }),
             },
@@ -345,6 +422,11 @@ mod protocol_tests {
             "notifications without id must not emit a response"
         );
 
+        let null_id_raw = server.handle_rpc_message(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#).expect("explicit null id must emit response");
+        let null_id_parsed: serde_json::Value = serde_json::from_str(&null_id_raw).expect("valid json");
+        assert!(null_id_parsed.get("id").is_some_and(serde_json::Value::is_null), "expected explicit null id in {null_id_parsed}");
+        assert_eq!(null_id_parsed["result"], serde_json::json!({}));
+
         let raw = server.handle_rpc_message(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).expect("ping response");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
         assert_eq!(parsed["id"], 7);
@@ -353,8 +435,28 @@ mod protocol_tests {
     }
 
     #[test]
-    fn tools_call_validates_tool_name_and_required_arguments() {
-        let server = AgentBridgeServer::new(Box::new(EchoHandler));
+    fn tools_call_validates_tool_name_required_and_typed_arguments() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingHandler(Arc<AtomicUsize>);
+        impl AppActionHandler for CountingHandler {
+            fn app_id(&self) -> &str {
+                "testcraft"
+            }
+
+            fn list_tools(&self) -> Vec<McpTool> {
+                EchoHandler.list_tools()
+            }
+
+            fn execute_action(&self, tool_name: &str, arguments: serde_json::Value) -> Result<serde_json::Value, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                EchoHandler.execute_action(tool_name, arguments)
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = AgentBridgeServer::new(Box::new(CountingHandler(Arc::clone(&calls))));
 
         let unknown: serde_json::Value = serde_json::from_str(
             &server
@@ -372,6 +474,15 @@ mod protocol_tests {
         .expect("json");
         assert_eq!(missing_req["error"]["code"], -32602);
 
+        let wrong_type: serde_json::Value = serde_json::from_str(
+            &server
+                .handle_rpc_message(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"open_doc","arguments":{"path":123}}}"#)
+                .expect("invalid type response"),
+        )
+        .expect("json");
+        assert_eq!(wrong_type["error"]["code"], -32602);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "invalid calls must not invoke execute_action");
+
         let valid: serde_json::Value = serde_json::from_str(
             &server
                 .handle_rpc_message(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"open_doc","arguments":{"path":"doc.docx"}}}"#)
@@ -380,6 +491,7 @@ mod protocol_tests {
         .expect("json");
         let valid_text = valid["result"]["content"][0]["text"].as_str().expect("text payload");
         assert!(valid_text.contains("open_doc"), "unexpected payload: {valid_text}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

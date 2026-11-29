@@ -771,5 +771,6 @@ mod tests {
         assert!(director.plan_shot_across_apps("zoom in", 0.0).is_none());
         assert!(director.plan_shot_across_apps("zoom in", f32::NAN).is_none());
         assert!(director.plan_shot_across_apps("zoom in", f32::INFINITY).is_none());
+        assert!(director.active_project.as_ref().expect("active project").timeline.is_empty());
     }
 }
