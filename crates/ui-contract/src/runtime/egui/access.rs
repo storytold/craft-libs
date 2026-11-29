@@ -387,6 +387,15 @@ pub(crate) fn offers_context_menu(ctx: &Context, id: Id) -> bool {
     with_emitted(ctx, |emitted| emitted.context.contains(&id))
 }
 
+/// The move an AccessKit increment (forward) or decrement (back) asks of a numeric part; `None` for any other action.
+pub(crate) fn step_move(action: accesskit::Action) -> Option<craft_behavior::NavMove> {
+    match action {
+        accesskit::Action::Increment => Some(craft_behavior::NavMove::Forward),
+        accesskit::Action::Decrement => Some(craft_behavior::NavMove::Back),
+        _ => None,
+    }
+}
+
 /// Turns AccessKit output on, so every viewport's pass settles an update ([`settle_output`]) that automation reads
 /// ([`kept_tree`]).
 pub(crate) fn keep_trees(ctx: &Context) {

@@ -890,7 +890,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         };
         let mut ui = Ui::new(
             ctx.clone(),
-            egui::Id::unique("craft_ui::container_measure"),
+            crate::runtime::egui::memory::unique("craft_ui::container_measure"),
             egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)).invisible(),
         );
         crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body))
