@@ -12,15 +12,17 @@ use egui::{Pos2, Vec2, vec2};
 const RING: f32 = 13.0;
 const DOT: f32 = 2.0;
 const ARROWS: [[[f32; 2]; 3]; 2] = [[[-4.0, -6.0], [4.0, -6.0], [0.0, -10.0]], [[-4.0, 6.0], [4.0, 6.0], [0.0, 10.0]]];
+const SIDE_ARROWS: [[[f32; 2]; 3]; 2] = [[[-6.0, 4.0], [-6.0, -4.0], [-10.0, 0.0]], [[6.0, -4.0], [6.0, 4.0], [10.0, 0.0]]];
 
-/// Paints the autoscroll mark at `at`: a ring filled with `fill` and outlined in `ink`, with an `ink` dot and arrows up
-/// and down.
-pub(crate) fn paint_mark(draw: &Draw<'_>, at: Pos2, fill: StyleColor, ink: StyleColor) {
+/// Paints the autoscroll mark at `at`: a ring, a dot and vertical arrows, with side arrows when sideways scrolling is
+/// available.
+pub(crate) fn paint_mark(draw: &Draw<'_>, at: Pos2, fill: StyleColor, ink: StyleColor, sideways: bool) {
     let ring = PaintShape::Circle(at, RING);
     draw.fill(&ring, fill);
     draw.stroke(&ring, StrokeWidth::Thin, ink);
     draw.fill(&PaintShape::Circle(at, DOT), ink);
-    for arrow in ARROWS {
+    let side_arrows = if sideways { SIDE_ARROWS.as_slice() } else { &[] };
+    for arrow in ARROWS.iter().chain(side_arrows) {
         draw.fill(&PaintShape::Polygon(arrow.iter().map(|&[x, y]| at + vec2(x, y)).collect()), ink);
     }
 }
@@ -31,8 +33,7 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, at: Pos2, fill: StyleColor, ink: Style
 /// The press starts it. A click leaves it running until the next press; a drag while the button is held scrolls the
 /// same way, and letting go after a drag ends it.
 ///
-/// It scrolls up and down only, as a document reader's middle click does: the mark shows two vertical arrows, and a
-/// sideways pointer offset would scroll a page that fits its width into the pasteboard edge for nothing.
+/// It scrolls up and down by default. With sideways scrolling enabled, each axis has its own dead zone and speed.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MiddleAutoscroll {
     origin: Option<Pos2>,
@@ -102,16 +103,18 @@ impl MiddleAutoscroll {
     /// toward the pointer, zero inside the dead zone, while stopped and in the first pass after the press. Later passes
     /// of one frame share the clock, so they step zero.
     ///
-    /// Under [`MiddleAutoscrollFeel::Reader`] the speed is the pointer's whole vertical distance from the mark raised to
-    /// the power 2.2, times 0.04, in points per second, and a held press resting past the dead zone counts its stepped
-    /// passes for [`release`](Self::release).
-    pub(crate) fn step(&mut self, pointer: Pos2, clock: f64, feel: MiddleAutoscrollFeel) -> Vec2 {
+    /// Under [`MiddleAutoscrollFeel::Reader`] the speed on each axis uses the pointer's whole distance on that axis,
+    /// raised to the power 2.2, times 0.04, in points per second. A held press resting past either enabled axis's
+    /// dead zone counts its stepped passes for [`release`](Self::release).
+    pub(crate) fn step(&mut self, pointer: Pos2, clock: f64, feel: MiddleAutoscrollFeel, sideways: bool) -> Vec2 {
         let Some(origin) = self.origin else { return Vec2::ZERO };
         let dt = self.last.map_or(0.0, |last| frame_step(clock - last));
         if clock.is_finite() {
             self.last = Some(clock);
         }
-        let past = Self::past(origin, pointer);
+        let dx = if sideways { pointer.x - origin.x } else { 0.0 };
+        let dy = pointer.y - origin.y;
+        let past = vec2(Self::past(dx), Self::past(dy));
         match feel {
             MiddleAutoscrollFeel::Reader => {
                 if past == Vec2::ZERO || dt <= 0.0 {
@@ -121,22 +124,26 @@ impl MiddleAutoscroll {
                 if self.held {
                     self.held_passes = self.held_passes.saturating_add(1);
                 }
-                let dy = pointer.y - origin.y;
-                let speed = dy.abs().min(Self::READER_MAX_DISTANCE).powf(Self::READER_EXPONENT) * Self::READER_GAIN;
-                let step = dy.signum() * speed * dt as f32;
-                if step.is_finite() { Vec2::new(0.0, step) } else { Vec2::ZERO }
+                let axis = |distance: f32, past: f32| {
+                    if past == 0.0 {
+                        return 0.0;
+                    }
+                    let speed = distance.abs().min(Self::READER_MAX_DISTANCE).powf(Self::READER_EXPONENT) * Self::READER_GAIN;
+                    let step = distance.signum() * speed * dt as f32;
+                    if step.is_finite() { step } else { 0.0 }
+                };
+                vec2(axis(dx, past.x), axis(dy, past.y))
             }
             _ => Autoscroll::step(past, dt as f32),
         }
     }
 
-    /// The pointer's vertical offset from `origin` beyond the dead zone; zero inside it.
-    fn past(origin: Pos2, pointer: Pos2) -> Vec2 {
-        let dy = pointer.y - origin.y;
-        if !dy.is_finite() || dy.abs() <= Self::DEAD_ZONE {
-            return Vec2::ZERO;
+    /// One axis's offset beyond the dead zone.
+    fn past(distance: f32) -> f32 {
+        if !distance.is_finite() || distance.abs() <= Self::DEAD_ZONE {
+            return 0.0;
         }
-        Vec2::new(0.0, dy - dy.signum() * Self::DEAD_ZONE)
+        distance - distance.signum() * Self::DEAD_ZONE
     }
 
     /// Ends the autoscroll.
@@ -169,16 +176,15 @@ impl MiddleAutoscroll {
         self.origin
     }
 
-    /// The cursor for the pointer at `pointer`: the up-down arrow in the dead zone (or with no pointer), otherwise the
-    /// arrow toward the scroll.
-    pub(crate) fn cursor(&self, pointer: Option<Pos2>) -> CursorIcon {
-        let past = match (self.origin, pointer) {
-            (Some(origin), Some(pointer)) => Self::past(origin, pointer),
-            _ => Vec2::ZERO,
-        };
-        if past.y < 0.0 {
+    /// The four-way cursor when sideways scrolling is available, otherwise the arrow toward the vertical scroll.
+    pub(crate) fn cursor(&self, pointer: Pos2, sideways: bool) -> CursorIcon {
+        if sideways {
+            return CursorIcon::AllScroll;
+        }
+        let past = self.origin.map_or(0.0, |origin| Self::past(pointer.y - origin.y));
+        if past < 0.0 {
             CursorIcon::ResizeNorth
-        } else if past.y > 0.0 {
+        } else if past > 0.0 {
             CursorIcon::ResizeSouth
         } else {
             CursorIcon::ResizeVertical

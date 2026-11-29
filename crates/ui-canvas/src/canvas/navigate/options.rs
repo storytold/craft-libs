@@ -49,6 +49,8 @@ pub struct NavigationOptions {
     pub invert_middle: bool,
     /// How a middle-button autoscroll feels under [`MiddleButton::AutoScroll`]. [`MiddleAutoscrollFeel::Edge`].
     pub middle_autoscroll: MiddleAutoscrollFeel,
+    /// Allow middle-button autoscroll to move sideways when the document is wider than the canvas. Off.
+    pub middle_autoscroll_horizontal: bool,
 }
 
 /// How a middle-button autoscroll runs: its speed, what its release does and what ends it.
@@ -108,6 +110,7 @@ impl Default for NavigationOptions {
             middle_button: craft_behavior::MiddleButton::default(),
             invert_middle: false,
             middle_autoscroll: MiddleAutoscrollFeel::Edge,
+            middle_autoscroll_horizontal: false,
         }
     }
 }
