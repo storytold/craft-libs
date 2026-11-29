@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::IconId;
 use craft_menu::ribbon::{BackLook, BackstageCommands, BackstageEntry, BackstageEvent, BackstageView};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Role, Show as _};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::commands::CommandSet as _;
 use craft_ui::runtime::egui::access::NodeKey;
 use craft_ui::runtime::env::WindowKey;

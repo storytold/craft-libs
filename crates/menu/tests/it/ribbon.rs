@@ -566,7 +566,7 @@ fn a_tab_keeps_its_own_group_row_scroll_offset_when_it_is_picked_again() {
     let discard = rerun.clone();
     let forward_name = Rc::new(RefCell::new(Label::Empty));
     let name = forward_name.clone();
-    let id = Id::new("ribbon.scroll_trial");
+    let id = Id::unique("ribbon.scroll_trial");
     let mut fixture = Fixture::new(move |ui| {
         if discard.take() {
             ui.ctx().request_discard("the ribbon input frame runs twice");
