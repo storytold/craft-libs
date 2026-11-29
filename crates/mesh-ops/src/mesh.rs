@@ -61,9 +61,9 @@ const SAFE_MAGNITUDE: f32 = 1e6;
 pub const MAX_MIKKTSPACE_VALENCE: usize = 2_048;
 
 /// Most comparisons MikkTSpace may make welding corners, for which tangents come from it. It
-/// compares each corner with the corners before it at the same position until one has the same
-/// normal and UV, so `k` corners at one position can cost about `k²` comparisons; the sum of `k²`
-/// over the positions stays within this. This crate's own value: the 6,144 corners at the pole of
+/// compares corners pairwise in buckets that its f32 midpoint cannot split, so `k` corners in
+/// one bucket can cost about `k²` comparisons; the sum of `k²` over the buckets stays within
+/// this. This crate's own value: the 6,144 corners at the pole of
 /// a sphere with 2,048 segments take about 3.8e7.
 pub const MAX_MIKKTSPACE_WELD_WORK: u64 = 1 << 27;
 
@@ -395,6 +395,7 @@ impl Mesh {
             faces: if usable { Mikk::noncollapsed_faces(&self.positions, &self.indices) } else { None },
         };
         let affordable = usable && g.face_count() != 0 && g.affordable();
+        let face_count = g.face_count();
         let mut fallback_faces: Vec<usize> = if affordable {
             (0..g.face_count())
                 .map(|face| g.original_face(face))
@@ -411,7 +412,7 @@ impl Mesh {
             faces.retain(|face| fallback_faces.binary_search(face).is_err());
             g.faces = Some(faces);
         }
-        if !(affordable && g.face_count() != 0 && mikktspace::generate_tangents(&mut g)) {
+        if !(affordable && g.face_count() != 0 && (g.face_count() == face_count || g.affordable()) && mikktspace::generate_tangents(&mut g)) {
             fill_simple_tangents(&self.positions, &normals, &self.uvs, &self.indices, g.corners);
             if self.indices.iter().all(|&index| (index as usize) < n) {
                 g.fill_collapsed_corners();
@@ -701,9 +702,47 @@ fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: 
     corners
 }
 
+fn wide_uv_origin(uvs: [Vec2; 3]) -> (usize, f64) {
+    let [a, b, c] = uvs.map(|uv| uv.as_dvec2());
+    let products = [a.x * b.y, -a.y * b.x, b.x * c.y, -b.y * c.x, c.x * a.y, -c.y * a.x];
+    let mut expansion = [0.0; 6];
+    let mut length = 0;
+    for mut product in products {
+        let mut next = 0;
+        for index in 0..length {
+            let term = expansion[index];
+            let sum = product + term;
+            let rounded_term = sum - product;
+            let error = (product - (sum - rounded_term)) + (term - rounded_term);
+            if error != 0.0 {
+                expansion[next] = error;
+                next += 1;
+            }
+            product = sum;
+        }
+        expansion[next] = product;
+        length = next + 1;
+    }
+    let determinant: f64 = expansion[..length].iter().sum();
+    let (mut origin, mut conditioning) = (0, -1.0);
+    for corner in 0..3 {
+        let a = uvs[(corner + 1) % 3].as_dvec2() - uvs[corner].as_dvec2();
+        let b = uvs[(corner + 2) % 3].as_dvec2() - uvs[corner].as_dvec2();
+        let scale = (a.x * b.y).abs() + (a.y * b.x).abs();
+        let quality = if scale > 0.0 { determinant.abs() / scale } else { 0.0 };
+        if quality > conditioning {
+            (origin, conditioning) = (corner, quality);
+        }
+    }
+    (origin, determinant)
+}
+
 fn fallback_gradients(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Option<(DVec3, DVec3, DVec3, f64)> {
     let &[a, b, c] = indices else { return None };
     let (a, b, c) = (a as usize, b as usize, c as usize);
+    let (origin, determinant) = wide_uv_origin([*uvs.get(a)?, *uvs.get(b)?, *uvs.get(c)?]);
+    let vertices = [a, b, c];
+    let (a, b, c) = (vertices[origin], vertices[(origin + 1) % 3], vertices[(origin + 2) % 3]);
     let (pa, pb, pc) = (positions.get(a)?, positions.get(b)?, positions.get(c)?);
     if pa == pb || pa == pc || pb == pc {
         return None;
@@ -711,7 +750,6 @@ fn fallback_gradients(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Opti
     let (ua, ub, uc) = (uvs.get(a)?, uvs.get(b)?, uvs.get(c)?);
     let (e1, e2) = (pb.as_dvec3() - pa.as_dvec3(), pc.as_dvec3() - pa.as_dvec3());
     let (d1, d2) = (ub.as_dvec2() - ua.as_dvec2(), uc.as_dvec2() - ua.as_dvec2());
-    let determinant = d1.perp_dot(d2);
     if !determinant.is_finite() || determinant == 0.0 {
         return None;
     }
@@ -765,13 +803,15 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
     let mut sums = std::collections::HashMap::<usize, DVec3>::new();
     for (slot, &face) in valid_faces.iter().enumerate() {
         if let Some((tangent, ..)) = fallback_gradients(positions, uvs, &indices[face * 3..face * 3 + 3]) {
-            let direction = tangent.try_normalize().unwrap_or(DVec3::X);
             let triangle = &indices[face * 3..face * 3 + 3];
             for corner in 0..3 {
+                let normal = normals.get(triangle[corner] as usize).copied().unwrap_or(Vec3::Y).as_dvec3();
+                let project = |v: DVec3| v - normal * normal.dot(v);
+                let direction = project(tangent).try_normalize().unwrap_or(DVec3::ZERO);
                 let origin = positions[triangle[corner] as usize].as_dvec3();
-                let a = (positions[triangle[(corner + 1) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
-                let b = (positions[triangle[(corner + 2) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
-                let weight = a.cross(b).length().atan2(a.dot(b));
+                let a = project(positions[triangle[(corner + 1) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
+                let b = project(positions[triangle[(corner + 2) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
+                let weight = if a == DVec3::ZERO || b == DVec3::ZERO { std::f64::consts::FRAC_PI_2 } else { a.cross(b).length().atan2(a.dot(b)) };
                 *sums.entry(root(&mut parents, slot * 3 + corner)).or_default() += direction * weight;
             }
         }
@@ -783,6 +823,9 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             let corner = &mut corners[index];
             if let Some(tangent) = sums.get(&root(&mut parents, slot * 3 + local)).and_then(|sum| sum.try_normalize()) {
                 let normal = normals.get(indices[index] as usize).copied().unwrap_or(Vec3::Y).as_dvec3();
+                let tangent = (tangent - normal * normal.dot(tangent)).normalize_or_zero();
+                let gradient = gradient - normal * normal.dot(gradient);
+                let bitangent = bitangent - normal * normal.dot(bitangent);
                 if tangent.dot(gradient) > 0.0 && (normal.cross(tangent) * f64::from(corner.w)).dot(bitangent) > 0.0 {
                     *corner = tangent.as_vec3().extend(corner.w);
                 }
@@ -795,13 +838,11 @@ fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let [a, b, c] = indices else { return false };
     let (a, b, c) = (*a as usize, *b as usize, *c as usize);
     let (d1, d2) = (uvs[b] - uvs[a], uvs[c] - uvs[a]);
-    let wide1 = uvs[b].as_dvec2() - uvs[a].as_dvec2();
-    let wide2 = uvs[c].as_dvec2() - uvs[a].as_dvec2();
-    let wide_determinant = wide1.perp_dot(wide2);
-    if wide_determinant == 0.0 {
-        return true;
-    }
+    let (_, wide_determinant) = wide_uv_origin([uvs[a], uvs[b], uvs[c]]);
     let determinant = d1.perp_dot(d2);
+    if wide_determinant == 0.0 {
+        return determinant == 0.0;
+    }
     if determinant.abs() <= f32::MIN_POSITIVE
         || !determinant.is_finite()
         || !determinant.recip().is_finite()
@@ -944,25 +985,68 @@ impl Mikk<'_> {
     }
 
     /// The most triangles that share one vertex as MikkTSpace sees it, and the sum of the squared
-    /// corner counts of its positions. It welds corners whose position, normal and UV, as this
+    /// corner counts of its unsplit buckets. It welds corners whose position, normal and UV, as this
     /// type passes them, are equal (0 and -0 alike).
     fn welding(&self) -> (usize, u64) {
         use mikktspace::Geometry;
         let bits = |x: f32| if x == 0.0 { 0 } else { x.to_bits() };
         let mut count: std::collections::HashMap<[u32; 8], usize> = std::collections::HashMap::new();
-        let mut at_position: std::collections::HashMap<[u32; 3], u64> = std::collections::HashMap::new();
-        let (mut most, mut work) = (0, 0u64);
+        let mut positions = Vec::with_capacity(self.num_faces() * 3);
+        let mut most = 0;
         for face in 0..self.num_faces() {
             for vert in 0..3 {
                 let ([px, py, pz], [nx, ny, nz], [u, v]) = (self.position(face, vert), self.normal(face, vert), self.tex_coord(face, vert));
                 let c = count.entry([px, py, pz, nx, ny, nz, u, v].map(bits)).or_insert(0);
                 *c += 1;
                 most = most.max(*c);
-                // k² grows by 2k + 1 with the (k + 1)th corner.
-                let k = at_position.entry([px, py, pz].map(bits)).or_insert(0);
-                work = work.saturating_add(k.saturating_mul(2).saturating_add(1));
-                *k += 1;
+                positions.push((0usize, Vec3::new(px, py, pz)));
             }
+        }
+        fn bounds(positions: &[(usize, Vec3)]) -> (Vec3, Vec3, usize) {
+            let (lo, hi) = positions.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), &(_, p)| (lo.min(p), hi.max(p)));
+            let d = hi - lo;
+            let axis = if d.y > d.x && d.y > d.z {
+                1
+            } else if d.z > d.x {
+                2
+            } else {
+                0
+            };
+            (lo, hi, axis)
+        }
+        fn bucket_work(positions: &mut [(usize, Vec3)], depth: usize) -> u64 {
+            if positions.len() < 2 {
+                return positions.len() as u64;
+            }
+            let (lo, hi, axis) = bounds(positions);
+            let midpoint = 0.5 * (hi[axis] + lo[axis]);
+            // Remaining buckets at the depth limit count every possible pair.
+            if depth == 64 || midpoint <= lo[axis] || midpoint >= hi[axis] {
+                let k = positions.len() as u64;
+                return k.saturating_mul(k);
+            }
+            let mut split = 0;
+            for next in 0..positions.len() {
+                if positions[next].1[axis] < midpoint {
+                    positions.swap(split, next);
+                    split += 1;
+                }
+            }
+            let (left, right) = positions.split_at_mut(split);
+            bucket_work(left, depth + 1).saturating_add(bucket_work(right, depth + 1))
+        }
+        let (lo, hi, axis) = bounds(&positions);
+        for (cell, position) in &mut positions {
+            *cell = ((2048.0 * ((position[axis] - lo[axis]) / (hi[axis] - lo[axis]))) as usize).min(2047);
+        }
+        positions.sort_unstable_by_key(|&(cell, _)| cell);
+        let mut remaining = positions.as_mut_slice();
+        let mut work = 0u64;
+        while let Some(&(cell, _)) = remaining.first() {
+            let end = remaining.partition_point(|&(next, _)| next == cell);
+            let (bucket, rest) = remaining.split_at_mut(end);
+            work = work.saturating_add(bucket_work(bucket, 0));
+            remaining = rest;
         }
         (most, work)
     }
@@ -996,6 +1080,186 @@ impl mikktspace::Geometry for Mikk<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removing_unsafe_uv_faces_rechecks_weld_work() {
+        let next = f32::from_bits(1.0f32.to_bits() + 1);
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X * 2.0, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![Vec2::ZERO; 3],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        for corner in 0..12_000 {
+            mesh.indices.push(mesh.positions.len() as u32);
+            mesh.positions.push(Vec3::new(if corner % 2 == 0 { 1.0 } else { next }, corner as f32 * 1e-12, 0.0));
+            mesh.normals.push(Vec3::Z);
+            mesh.uvs.push(Vec2::ZERO);
+        }
+        let probe = mesh.vertex_count() as u32;
+        let probe_corner = mesh.indices.len();
+        mesh.positions.extend([Vec3::new(0.5, 0.25, 0.0), Vec3::new(0.5, 0.25, 1.0), Vec3::new(0.75, 0.5, 0.0), Vec3::new(0.25, 0.25, 0.0)]);
+        mesh.normals.extend([Vec3::Z; 4]);
+        mesh.uvs.extend([Vec2::ZERO, Vec2::ONE, Vec2::X, -Vec2::X]);
+        mesh.indices.extend([probe, probe + 1, probe + 2, probe + 1, probe, probe + 3]);
+        let base = mesh.vertex_count() as u32;
+        mesh.positions.extend([Vec3::X * (2.0 * next), Vec3::new(2.0, 0.5, 0.0), Vec3::new(2.0, 1.0, 0.0)]);
+        mesh.normals.extend([Vec3::Z; 3]);
+        mesh.uvs.extend([Vec2::ZERO, Vec2::X, Vec2::Y * 1e-30]);
+        mesh.indices.extend([base, base + 1, base + 2]);
+        let mut corners = vec![Vec4::ZERO; mesh.indices.len()];
+        let mut g =
+            Mikk { positions: &mesh.positions, normals: &mesh.normals, uvs: &mesh.uvs, indices: &mesh.indices, corners: &mut corners, faces: None };
+        assert!(g.affordable());
+        let unsafe_face = mesh.triangle_count() - 1;
+        assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices[unsafe_face * 3..]));
+        g.faces = Some((0..unsafe_face).collect());
+        assert!(!g.affordable());
+        let indices = mesh.indices.clone();
+        let vertex_count = mesh.vertex_count();
+        let actual = mesh.corner_tangents();
+        assert!(actual[probe_corner + 4].truncate().dot(Vec3::X) > 0.99999, "the final weld budget must select fallback for the whole mesh");
+        assert_eq!(mesh.indices, indices);
+        assert_eq!(mesh.vertex_count(), vertex_count);
+    }
+
+    #[test]
+    fn exactly_collinear_uvs_stay_degenerate_under_cyclic_permutations() {
+        let s = 5.0 * 2.0f32.powi(-56);
+        let uvs = [Vec2::ZERO, Vec2::new(1.0, 3.0), Vec2::new(s, 3.0 * s)];
+        for indices in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+            let rotated = indices.map(|index| uvs[index as usize]);
+            assert_eq!(wide_uv_origin(rotated).1, 0.0, "exactly collinear stored UVs must have zero orientation");
+            assert!(fallback_gradients(&[Vec3::ZERO, Vec3::X, Vec3::Y], &uvs, &indices).is_none());
+            let mut perturbed = rotated;
+            let corner = indices.iter().position(|&index| index == 2).unwrap();
+            perturbed[corner].y = f32::from_bits(perturbed[corner].y.to_bits() + 1);
+            assert!(wide_uv_origin(perturbed).1 > 0.0);
+        }
+    }
+
+    #[test]
+    fn exactly_collinear_uvs_with_rounded_orientation_use_fallback() {
+        let scales = [5.0 * 2.0f32.powi(-23), 1.0, 2.0f32.powi(-73)];
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: scales.map(|scale| Vec2::new(scale, 3.0 * scale)).to_vec(),
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        assert_eq!(wide_uv_origin([mesh.uvs[0], mesh.uvs[1], mesh.uvs[2]]).1, 0.0);
+        assert!((mesh.uvs[1] - mesh.uvs[0]).perp_dot(mesh.uvs[2] - mesh.uvs[0]) < 0.0);
+        assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices), "rounded orientation must reject exactly collinear UVs");
+        let indices = mesh.indices.clone();
+        let vertex_count = mesh.vertex_count();
+        mesh.compute_tangents();
+        assert!(
+            mesh.tangents.iter().all(|&tangent| tangent == Vec4::new(1.0, 0.0, 0.0, -1.0)),
+            "degenerate UVs keep the default frame: {:?}",
+            mesh.tangents
+        );
+        assert_eq!(mesh.indices, indices);
+        assert_eq!(mesh.vertex_count(), vertex_count);
+    }
+
+    #[test]
+    fn zero_projected_incident_edges_receive_right_angle_weight() {
+        let positions = [Vec3::ZERO, Vec3::Z, Vec3::new(1.0, 1.0, 0.0), -Vec3::X];
+        let normals = [Vec3::Z; 4];
+        let uvs = [Vec2::ZERO, Vec2::ONE, Vec2::X, -Vec2::X];
+        let corners = simple_tangents(&positions, &normals, &uvs, &[0, 1, 2, 1, 0, 3]);
+        let expected = (Vec3::new(1.0, 1.0, 0.0).normalize() + Vec3::X).normalize();
+        assert!(corners[0].truncate().dot(expected) > 0.99999, "a vanished projected edge must contribute a right-angle weight");
+    }
+
+    #[test]
+    fn fallback_smoothing_projects_gradients_and_corner_edges() {
+        let mut reference = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Y, Vec3::new(1.0, 0.0, 4.0), Vec3::new(-1.0, -2.0, -1.0)],
+            normals: vec![-Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::Y, Vec2::X, -Vec2::X],
+            indices: vec![0, 1, 2, 1, 0, 3],
+            ..Mesh::default()
+        };
+        let mut translated = reference.clone();
+        for position in &mut translated.positions {
+            position.x += 2_000_000.0;
+        }
+        let (expected, actual) = (reference.corner_tangents(), translated.corner_tangents());
+        for corner in 0..6 {
+            assert!(expected[corner].truncate().dot(actual[corner].truncate()) > 0.99999, "{corner}: {:?} {:?}", expected[corner], actual[corner]);
+        }
+        translated.compute_tangents();
+        assert_eq!(translated.indices, reference.indices);
+        assert_eq!(translated.vertex_count(), reference.vertex_count());
+    }
+
+    #[test]
+    fn fallback_smoothing_does_not_reverse_a_projected_gradient() {
+        let positions = vec![Vec3::ZERO, Vec3::new(-10.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 100.0), Vec3::new(1.0, -1.0, -10.0)];
+        let normals = vec![Vec3::Z; 4];
+        let uvs = vec![Vec2::ZERO, Vec2::Y, Vec2::X, -Vec2::X];
+        let corners = simple_tangents(&positions, &normals, &uvs, &[0, 2, 1, 0, 1, 3]);
+        assert!(corners[0].truncate().dot(Vec3::X) > 0.0);
+    }
+
+    #[test]
+    fn tiny_uv_edges_keep_their_frame_under_cyclic_permutations() {
+        for indices in [vec![0, 1, 2], vec![1, 2, 0], vec![2, 0, 1]] {
+            let mut mesh = Mesh {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                normals: vec![Vec3::Z; 3],
+                uvs: vec![Vec2::ZERO, Vec2::ONE, Vec2::new(-1e-20, 0.0)],
+                indices,
+                ..Mesh::default()
+            };
+            assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices));
+            let corners = simple_tangents(&mesh.positions, &mesh.normals, &mesh.uvs, &mesh.indices);
+            for tangent in corners {
+                assert!(tangent.truncate().dot(-Vec3::Y) > 0.999, "{:?}: {tangent:?}", mesh.indices);
+                assert!(tangent.w > 0.0);
+            }
+            let indices = mesh.indices.clone();
+            mesh.compute_tangents();
+            for tangent in &mesh.tangents {
+                assert!(tangent.truncate().dot(-Vec3::Y) > 0.999, "{indices:?}: {tangent:?}");
+            }
+            assert_eq!(mesh.indices, indices);
+            assert_eq!(mesh.vertex_count(), 3);
+        }
+    }
+
+    #[test]
+    fn unsplittable_distinct_positions_exceed_the_weld_work_bound() {
+        let mut cluster = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X * 2.0, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![Vec2::ZERO; 3],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let next = f32::from_bits(1.0f32.to_bits() + 1);
+        for corner in 0..12_000 {
+            cluster.indices.push(cluster.positions.len() as u32);
+            cluster.positions.push(Vec3::new(if corner % 2 == 0 { 1.0 } else { next }, corner as f32 * 1e-12, 0.0));
+            cluster.normals.push(Vec3::Z);
+            cluster.uvs.push(Vec2::ZERO);
+        }
+        for (mesh, affordable) in [(quad(), true), (cluster, false)] {
+            let mut corners = vec![Vec4::ZERO; mesh.indices.len()];
+            let g = Mikk {
+                positions: &mesh.positions,
+                normals: &mesh.normals,
+                uvs: &mesh.uvs,
+                indices: &mesh.indices,
+                corners: &mut corners,
+                faces: Mikk::noncollapsed_faces(&mesh.positions, &mesh.indices),
+            };
+            assert_eq!(g.affordable(), affordable);
+        }
+    }
+
     #[test]
     fn fallback_smoothing_is_invariant_to_gradient_magnitude() {
         let mut reference = Mesh {
