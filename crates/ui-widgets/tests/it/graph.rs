@@ -532,7 +532,7 @@ fn space_and_tab(leaves: bool) -> (Vec<String>, bool) {
     let def =
         |id: &'static str, chord: &str| CommandDef::new(id, id, scope.clone()).with_default(Binding::parse(chord).expect("the trial's chord parses"));
     let catalog = AppCatalog::new(vec![def(ON_SPACE, "Space"), def(ON_TAB, "Tab")], 1).expect("the trial's catalog is taken");
-    let kinds = vec![Kind::new("A", ["A in", "A out"])];
+    let kinds = [Kind::new("A", ["A in", "A out"])];
     let rects = vec![Rect::from_min_size(Pos2::new(40.0, 40.0), CARD)];
     let mut fixture = Fixture::new(move |ui| {
         let shown: Vec<&dyn NodeKind> = kinds.iter().map(|kind| kind as &dyn NodeKind).collect();
