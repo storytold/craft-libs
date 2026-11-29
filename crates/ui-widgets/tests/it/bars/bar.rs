@@ -5,7 +5,7 @@
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_theme::variant::Tone;
-use craft_ui::bars::{Bar, BarKind, BarLook, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
+use craft_ui::bars::{Bar, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues, path_crumbs};
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -40,7 +40,7 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
         Bar::new("Chrome tools", BarKind::Tool).show(ui, |ui, _| {
             Button::new("Chrome action").show(ui);
         });
-        let bar = Bar::new("Picture tools", BarKind::Tool).look(BarLook::OverPicture).show(ui, |ui, _| {
+        let bar = Bar::new("Picture tools", BarKind::Tool).over_picture().show(ui, |ui, _| {
             Button::new("Picture action").show(ui);
         });
         let env = Env::of(ui);
@@ -71,7 +71,7 @@ fn an_over_picture_bars_members_read_on_its_scrim() {
     use craft_ui::testing::style::tokens;
 
     let mut fixture = Fixture::new(|ui| {
-        Bar::new("Picture tools", BarKind::Tool).look(BarLook::OverPicture).show(ui, |ui, _| {
+        Bar::new("Picture tools", BarKind::Tool).over_picture().show(ui, |ui, _| {
             IconButton::new(IconId::new("chevron_left")).label("Previous").show(ui);
             ToggleButton::new("Pen", Bind::given(false)).icon(IconId::new("pencil")).icon_only().show(ui);
             ToggleButton::new("Black", Bind::given(false)).show(ui);

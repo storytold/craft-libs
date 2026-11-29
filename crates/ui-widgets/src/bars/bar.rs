@@ -117,18 +117,21 @@ impl Outcome for BarOutput {
 /// The bar is a plain container; its members are the host's. A host memoizes them with a `MemoView` inside the body
 /// closure, over props that hold what the members read (`BarItem`, `StatusMessage`, `StatusProgress` and the other
 /// member types derive `MemoProps`), and sends the members' events through an `Outbox`.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Bar<'a> {
     #[common]
     common: Common,
-    #[container]
+    // The bar writes its container props itself (`surface` keeps the over-picture scrim): no builder is forwarded.
+    #[container()]
     props: ContainerProps,
     kind: BarKind,
     /// The surface and member placement of the bar.
     #[style_key]
     look: BarLook,
     chrome_surface: SurfaceKind,
+    /// Whether empty bar space owns background presses through drag and release.
+    #[prop]
     background_press: BarBackgroundPress,
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
@@ -137,15 +140,11 @@ pub struct Bar<'a> {
 }
 
 impl<'a> Bar<'a> {
-    /// Chooses whether empty bar space owns background presses through drag and release.
-    pub fn background_press(mut self, policy: BarBackgroundPress) -> Self {
-        self.background_press = policy;
-        self
-    }
-
-    /// Sets a chrome or over-picture surface with the same member arrangement.
-    pub fn look(mut self, look: BarLook) -> Self {
-        self.look = look;
+    /// Stands the bar over a picture ([`BarLook::OverPicture`]): a pill scrim with ghost members in place of the
+    /// chrome surface, with the same member arrangement.
+    #[must_use]
+    pub fn over_picture(mut self) -> Self {
+        self.look = BarLook::OverPicture;
         self.apply_surface();
         self
     }
