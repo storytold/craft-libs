@@ -149,6 +149,23 @@ pub enum BoxLook {
     DocumentEditing,
 }
 
+impl BoxLook {
+    /// The handle look of this box look, for the points a host draws beside the box in the same look (a line's ends,
+    /// a connector's sites, edit points): the document looks rim them as their frame.
+    pub fn handle_look(self, cx: &StyleCx<'_>) -> HandleLook {
+        let mut look = cx.handle();
+        if self != BoxLook::Standard {
+            look.stroke = document_ink(cx);
+        }
+        look
+    }
+}
+
+/// The frame, handle rims and rotate handle of the document looks.
+fn document_ink(cx: &StyleCx<'_>) -> StyleColor {
+    cx.color(cx.tokens.color.line.mark)
+}
+
 impl RotateZone {
     /// The zone within `points` screen points of the box's sides.
     pub const fn border(points: f32) -> Self {
@@ -1384,7 +1401,7 @@ fn transform_style(cx: &StyleCx<'_>) -> TransformBoxStyle {
         handle: cx.handle(),
         line: cx.color(overlay.line),
         halo: cx.color(overlay.halo),
-        neutral: cx.color(cx.tokens.color.line.mark),
+        neutral: document_ink(cx),
         handle_reach: handle.md * HANDLE_REACH_IN_HANDLES,
         side_band: handle.md * SIDE_BAND_IN_HANDLES,
         hit: handle.md * HIT_IN_HANDLES,
