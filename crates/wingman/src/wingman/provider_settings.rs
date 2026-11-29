@@ -655,14 +655,32 @@ mod tests {
         });
         let config = json!({"language_models":{"openai_compatible":{"fixture":{"api_url":origin,"api_key_env":"WINGMAN_TEST_UNUSED_KEY",
             "available_models":[{"name":"fixture","supports_tools":false}]}}}});
-        let mut pane = Wingman::default();
+        let mut pane = Wingman { loaded: true, ..Wingman::default() };
         pane.catalog(build_catalog(serde_json::from_value(config).unwrap()).unwrap().declared);
-        pane.draft = "Hello editor".into();
         let ctx = egui::Context::default();
         let mut doc = Document;
-        pane.submit(&doc, &ctx).unwrap();
+        let mut frame = |pane: &mut Wingman, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960., 680.))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                egui::Panel::right("wingman").default_size(330.).show(ui, |ui| assert!(!pane.show(ui, &mut doc)));
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut pane, vec![]);
+        assert!(pane.composer_focused(&ctx));
+        frame(&mut pane, vec![egui::Event::Text("Hello editor".into())]);
+        assert_eq!(pane.draft, "Hello editor");
+        frame(
+            &mut pane,
+            vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(pane.draft.is_empty(), "Enter must send the typed draft");
         while pane.turn.is_some() && Instant::now() < deadline {
-            pane.tick(&mut doc, &ctx);
+            frame(&mut pane, vec![]);
             std::thread::sleep(Duration::from_millis(2));
         }
         worker.join().unwrap();
