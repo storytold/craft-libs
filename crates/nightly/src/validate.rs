@@ -432,10 +432,18 @@ fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::M
         return Ok(false);
     }
     // AF_UNIX sockets on NTFS are non-filesystem reparse points: opening them without
-    // FILE_FLAG_OPEN_REPARSE_POINT fails with ERROR_CANT_ACCESS_FILE (1920).
+    // FILE_FLAG_OPEN_REPARSE_POINT fails with ERROR_CANT_ACCESS_FILE (1920), and
+    // Winsock's afunix.sys verifies IO_REPARSE_TAG_AF_UNIX (returning Ok for a live
+    // listener or ConnectionRefused for a stale socket, and rejecting other reparse
+    // tags such as IO_REPARSE_TAG_APPEXECLINK).
     match OpenOptions::new().read(true).open(path) {
         Err(err) if err.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) => {}
         _ => return Ok(false),
+    }
+    match uds_windows::UnixStream::connect(path) {
+        Ok(stream) => drop(stream),
+        Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {}
+        Err(_) => return Ok(false),
     }
     let info = windows_reparse_file_info(path)?;
     if !info.dwFileAttributes.has(winsafe::co::FILE_ATTRIBUTE::REPARSE_POINT) || info.dwFileAttributes.has(winsafe::co::FILE_ATTRIBUTE::DIRECTORY) {

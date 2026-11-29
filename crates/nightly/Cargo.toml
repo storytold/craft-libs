@@ -10,10 +10,8 @@ repository.workspace = true
 [dependencies]
 
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
-
-[target.'cfg(windows)'.dev-dependencies]
 uds_windows = "1.2.1"
+winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
 
 [lints]
 workspace = true
