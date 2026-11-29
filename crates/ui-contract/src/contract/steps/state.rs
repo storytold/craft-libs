@@ -117,7 +117,8 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
         let core = p.core();
         *core.memory.shown::<Hover>(super::ShownState::hover_slot(core.id)) = report;
     }
-    let t = ease(p, [hovered, pressed, flags.intersects(Flags::ON)]);
+    // An open control (`Flags::OPEN`) shows the press it counts as.
+    let t = ease(p, [hovered, pressed || state == State::Pressed, flags.intersects(Flags::ON)]);
     let core = p.core();
     core.state = StateSet::new(state, flags, t);
     core.ink = surface_ink(style.surface(), &core.state, inherited);
