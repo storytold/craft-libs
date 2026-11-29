@@ -1089,7 +1089,14 @@ mod tests {
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
         for mode in [0o601, 0o610] {
             std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(mode)).unwrap();
-            let can_start = Command::new(&candidate).output().is_ok();
+            let can_start = loop {
+                match Command::new(&candidate).output() {
+                    Ok(_) => break true,
+                    Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => break false,
+                    Err(error) => panic!("could not start {}: {error}", candidate.display()),
+                }
+            };
             let found = find_in("qpdf", "--version", None, Some(&path), &[], ProbeLimits::default()).unwrap();
             assert_eq!(found.path(), if can_start { candidate.as_path() } else { usable.as_path() });
             let explicit = find_in("qpdf", "--version", Some(candidate.as_os_str()), None, &[], ProbeLimits::default());

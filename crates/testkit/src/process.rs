@@ -451,6 +451,53 @@ mod tests {
         command
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn held_descendant() {
+        use std::os::unix::net::UnixStream;
+
+        let Some(control) = std::env::var_os("CRAFT_TEST_PROCESS_CONTROL") else { return };
+        let mut stream = UnixStream::connect(control).unwrap();
+        let setup: Result<(), rustix::io::Errno> = if std::env::var_os("CRAFT_TEST_PROCESS_SESSION").is_some() {
+            #[cfg(target_os = "linux")]
+            {
+                rustix::process::setsid().map(|_| ())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                unreachable!()
+            }
+        } else {
+            Ok(())
+        };
+        let ready = std::path::PathBuf::from(std::env::var_os("CRAFT_TEST_PROCESS_READY").unwrap());
+        let status = match setup {
+            Ok(()) => "ready\n".to_owned(),
+            Err(error) => format!("setsid failed: {error}\n"),
+        };
+        std::fs::write(ready.with_extension("tmp"), status).unwrap();
+        std::fs::rename(ready.with_extension("tmp"), ready).unwrap();
+        if setup.is_ok() {
+            let mut release = [0];
+            let _ = stream.read(&mut release);
+        }
+    }
+
+    #[cfg(unix)]
+    fn held_descendant_command(directory: &std::path::Path, script: &str) -> (Command, std::os::unix::net::UnixListener) {
+        use std::os::unix::net::UnixListener;
+
+        let control = directory.join("control");
+        let listener = UnixListener::bind(&control).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut command = sh(script);
+        command.arg("sh").arg(std::env::current_exe().unwrap());
+        command.current_dir(directory);
+        command.env("CRAFT_TEST_PROCESS_CONTROL", control);
+        command.env("CRAFT_TEST_PROCESS_READY", directory.join("ready"));
+        (command, listener)
+    }
+
     /// Whether a process with this id still exists, reaped or not. An unreaped child stays visible.
     #[cfg(unix)]
     fn process_exists(pid: u32) -> bool {
@@ -546,32 +593,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_descendant_without_the_pipes_does_not_hold_up_a_successful_run() {
-        use std::io::Write;
-
         let directory = tempfile::tempdir().unwrap();
-        let mut command = sh("mkfifo ready release done || exit 1; \
-             (printf 'ready\\n' > ready; read release < release; printf 'done\\n' > done) </dev/null >/dev/null 2>&1 & \
-             descendant=$!; read ready < ready; echo \"$descendant\"");
-        command.current_dir(directory.path());
+        let (command, held) = held_descendant_command(
+            directory.path(),
+            "(\"$1\" --exact process::tests::held_descendant --nocapture; \
+             [ -f ready ] || printf 'helper failed\\n' > ready) </dev/null >/dev/null 2>&1 & \
+             while [ ! -f ready ]; do :; done; \
+             read ready < ready; [ \"$ready\" = ready ] || exit 2; printf 'ready\\n'",
+        );
         let mut seen = Observed::default();
         let limits = RunLimits { max_output_bytes: 1024, timeout: None };
         let got = run(command, limits, &mut seen);
-        let pid = seen.pid.unwrap();
-        let running = got.as_ref().ok().filter(|out| out.status.success()).map(|out| {
-            let descendant = std::str::from_utf8(&out.stdout).unwrap().trim().parse().unwrap();
-            let running = process_exists(descendant);
-            if running {
-                std::fs::File::create(directory.path().join("release")).unwrap().write_all(b"release\n").unwrap();
-                let mut done = String::new();
-                std::fs::File::open(directory.path().join("done")).unwrap().read_to_string(&mut done).unwrap();
-                assert_eq!(done, "done\n");
-            }
-            running
-        });
-        let _ = Command::new("/bin/sh").args(["-c", &format!("kill -s KILL -- -{pid}")]).status();
+        let (mut held, _) = held.accept().expect("the descendant connected before the child exited");
+        held.set_nonblocking(true).unwrap();
+        let running = matches!(held.read(&mut [0]), Err(error) if error.kind() == io::ErrorKind::WouldBlock);
+        drop(held);
         let out = got.unwrap();
         assert!(out.status.success());
-        assert_eq!(running, Some(true), "the descendant must still be running when run returns");
+        assert_eq!(out.stdout, b"ready\n");
+        assert!(running, "the descendant must still be running when run returns");
     }
 
     /// On Windows, a successful run waits for the child alone. A descendant that holds neither
@@ -597,40 +637,74 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_successful_run_ends_the_descendants_left_in_the_job() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
         use std::path::PathBuf;
 
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let directory = std::env::temp_dir().join(format!("craft-testkit-process-windows-job-close-{}-{nanos:x}", std::process::id()));
-        std::fs::create_dir(&directory).unwrap();
-        let ready = directory.join("ready");
+        let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        // The child starts the descendant, waits until it has written the ready file, prints its
-        // process id and exits while the descendant sleeps.
         let script = r#"
+$ErrorActionPreference = 'Stop'
 $descendant = @'
+$ErrorActionPreference = 'Stop'
+$client = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CRAFT_TEST_PROCESS_PORT)
+$stream = $client.GetStream()
+$writer = [IO.StreamWriter]::new($stream)
+$writer.AutoFlush = $true
+$writer.WriteLine($PID)
+if ($stream.ReadByte() -ne 1) { exit 42 }
 [IO.File]::WriteAllText($env:CRAFT_TEST_PROCESS_READY, 'ready')
-Start-Sleep -Seconds 1000
+$null = $stream.ReadByte()
+exit 42
 '@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($descendant))
 $started = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded -WindowStyle Hidden -PassThru
-while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) { [Threading.Thread]::Yield() | Out-Null }
-$started.Id
+while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
+    if ($started.HasExited) { exit 3 }
+    [Threading.Thread]::Yield() | Out-Null
+}
+'started'
 "#;
         let mut command = Command::new(&powershell);
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
         command.env("CRAFT_TEST_PROCESS_READY", &ready);
+        command.env("CRAFT_TEST_PROCESS_PORT", port.to_string());
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
-        let got = run(command, LIMITS, &mut Observed::default());
-        let _ = std::fs::remove_dir_all(&directory);
+        let running = std::thread::spawn(move || run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut Observed::default()));
+        let (mut held, _) = loop {
+            match listener.accept() {
+                Ok(connection) => break connection,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if running.is_finished() {
+                        panic!("the child exited before connecting: {:?}", running.join().unwrap());
+                    }
+                    std::thread::yield_now();
+                }
+                Err(error) => panic!("could not accept the descendant: {error}"),
+            }
+        };
+        let mut pid = String::new();
+        BufReader::new(&held).read_line(&mut pid).unwrap();
+        let pid: u32 = pid.trim().parse().unwrap();
+        let check = format!(
+            "$ErrorActionPreference = 'Stop'; $p = [Diagnostics.Process]::GetProcessById({pid}); $null = $p.Handle; 'ready'; $p.WaitForExit(); if ($null -eq $p.ExitCode -or $p.ExitCode -eq 42) {{ exit 1 }}; exit 0"
+        );
+        let mut watcher =
+            Command::new(&powershell).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &check]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut ready = String::new();
+        BufReader::new(watcher.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim(), "ready");
+        held.write_all(&[1]).unwrap();
+        let got = running.join().unwrap();
+        drop(held);
+        let gone = watcher.wait().unwrap();
         let out = got.unwrap();
         assert!(out.status.success(), "{out:?}");
-        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        // The process's exit, or its absence, ends the wait. A descendant still running after 60
-        // seconds is stopped here and fails the test.
-        let check = format!(
-            "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -eq $p -or $p.WaitForExit(60000)) {{ exit 0 }}; Stop-Process -Id {pid} -Force; exit 1"
-        );
-        let gone = Command::new(&powershell).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &check]).status().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
         assert!(gone.success(), "descendant {pid} was still running after the successful run returned");
     }
 
@@ -718,23 +792,18 @@ $output.Flush()
     #[cfg(target_os = "linux")]
     #[test]
     fn readers_stop_when_a_process_in_another_session_holds_the_pipes() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-        let ready = std::env::temp_dir().join(format!("craft-testkit-process-session-{}-{nanos:x}", std::process::id()));
-        // The process in the new session writes its id once it has left the child's group, and the
-        // child starts writing past the output limit only after that.
-        let script = "setsid sh -c 'echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && exec sleep 1000' sh \"$READY\" &\n\
-                      while [ ! -s \"$READY\" ]; do :; done\nexec yes";
-        let mut command = sh(script);
-        command.env("READY", &ready);
+        let directory = tempfile::tempdir().unwrap();
+        let (mut command, held) = held_descendant_command(
+            directory.path(),
+            "(\"$1\" --exact process::tests::held_descendant --nocapture; \
+             [ -f ready ] || printf 'helper failed\\n' > ready) & \
+             while [ ! -f ready ]; do :; done; \
+             read ready < ready; [ \"$ready\" = ready ] || { printf '%s\\n' \"$ready\" >&2; exit 2; }; exec yes",
+        );
+        command.env("CRAFT_TEST_PROCESS_SESSION", "1");
         let mut seen = Observed::default();
         let got = run(command, LIMITS, &mut seen);
-        let held = std::fs::read_to_string(&ready).unwrap_or_default();
-        if let Ok(pid) = held.trim().parse::<i32>()
-            && let Some(pid) = rustix::process::Pid::from_raw(pid)
-        {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        }
-        let _ = std::fs::remove_file(&ready);
+        drop(held.accept().expect("the descendant connected before the output limit"));
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         assert!(!seen.pipes_closed, "the process in another session should still hold the pipes");
         assert!(seen.readers_stopped, "a pipe reader stayed blocked after the grace period");
