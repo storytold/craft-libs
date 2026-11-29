@@ -385,7 +385,10 @@ fn shadow_factor(m: &ShadowMap, texels: &[f32], p: [f32; 3], ng: [f32; 3], n_l: 
             let z = if z.is_finite() {
                 f64::from(z)
             } else {
-                f64::from(w[2][0]) * f64::from(p[0]) + f64::from(w[2][1]) * f64::from(p[1]) + f64::from(w[2][2]) * f64::from(p[2]) + f64::from(w[2][3])
+                f64::from(w[2][0]) * f64::from(p[0])
+                    + f64::from(w[2][1]) * f64::from(p[1])
+                    + f64::from(w[2][2]) * f64::from(p[2])
+                    + f64::from(w[2][3])
             };
             let focal = f64::from(m.focal);
             let texel = if m.ortho { 1.0 / focal } else { z.abs() / focal };
