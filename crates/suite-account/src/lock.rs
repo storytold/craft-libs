@@ -17,7 +17,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::Error;
 
@@ -28,23 +28,28 @@ use crate::error::Error;
 /// (another app signing in many accounts) keeps waiting.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// Every hold sets the lock file's length to the next value in `1..=HOLDS`, so a waiter can see
-/// that the lock changed hands between two polls.
+/// Every hold sets the lock file's length to the next value in `1..=HOLDS`, which also moves its
+/// modification time, so a waiter can see that the lock changed hands between two polls. The length
+/// repeats every `HOLDS` holds; the modification time tells apart two holds that left the same length.
 const HOLDS: u64 = 64;
+
+/// What a waiter reads from the lock file: its length and, when the file system reports one, its
+/// modification time.
+type HoldMark = (u64, Option<SystemTime>);
 
 /// A waiter's view of the holds it has waited through.
 struct Wait {
     since: Instant,
-    hold: Option<u64>,
+    hold: Option<HoldMark>,
 }
 
 impl Wait {
-    fn new(now: Instant, hold: Option<u64>) -> Self {
+    fn new(now: Instant, hold: Option<HoldMark>) -> Self {
         Wait { since: now, hold }
     }
 
-    /// Whether to give up, seeing `hold` (the lock file's length, when it could be read) at `now`.
-    fn expired(&mut self, now: Instant, hold: Option<u64>) -> bool {
+    /// Whether to give up, seeing `hold` (the lock file's mark, when it could be read) at `now`.
+    fn expired(&mut self, now: Instant, hold: Option<HoldMark>) -> bool {
         if hold.is_some() && hold != self.hold {
             self.hold = hold;
             self.since = now;
@@ -54,8 +59,8 @@ impl Wait {
     }
 }
 
-fn hold_mark(lock: &File) -> Option<u64> {
-    lock.metadata().ok().map(|m| m.len())
+fn hold_mark(lock: &File) -> Option<HoldMark> {
+    lock.metadata().ok().map(|m| (m.len(), m.modified().ok()))
 }
 
 fn lock_path(path: &Path) -> PathBuf {
@@ -98,7 +103,7 @@ pub(crate) fn with_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) ->
         }
     }
     // A failure here only costs waiters the restart of their timeout for this hold.
-    if let Some(n) = hold_mark(&lock) {
+    if let Some((n, _)) = hold_mark(&lock) {
         let _ = lock.set_len(n % HOLDS + 1);
     }
     let result = f();
@@ -127,20 +132,45 @@ mod tests {
     fn a_waiter_behind_many_short_holds_keeps_waiting() {
         let t0 = Instant::now();
         let step = Duration::from_secs(1);
-        let mut wait = Wait::new(t0, Some(1));
+        let mut wait = Wait::new(t0, Some((1, None)));
         // Sixty seconds of holds that each last one second: far past `LOCK_TIMEOUT` in all.
         for i in 1..=60u32 {
-            let hold = Some(u64::from(i) % HOLDS + 1);
+            let hold = Some((u64::from(i) % HOLDS + 1, None));
             assert!(!wait.expired(t0 + step * i, hold), "gave up after {i} s behind holds that kept changing");
         }
     }
 
     #[test]
+    fn a_waiter_that_misses_a_whole_cycle_of_lengths_keeps_waiting() {
+        let t0 = Instant::now();
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let mut wait = Wait::new(t0, Some((1, Some(first))));
+        // `HOLDS` holds of 80 ms each went by between two polls and the last one left the length at
+        // 1 again; only the modification time shows that the lock changed hands.
+        let later = first + Duration::from_millis(80) * 64;
+        assert!(!wait.expired(t0 + Duration::from_millis(5_070), Some((1, Some(later)))));
+    }
+
+    #[test]
+    fn the_mark_tells_apart_two_holds_that_leave_the_same_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        with_lock(&path, || Ok(())).unwrap();
+        let lock = open_lock_file(&path).unwrap();
+        let before = hold_mark(&lock).unwrap();
+        let Some(modified) = before.1 else { return };
+        lock.set_modified(modified + Duration::from_secs(1)).unwrap();
+        let after = hold_mark(&lock).unwrap();
+        assert_eq!(before.0, after.0);
+        assert_ne!(before, after, "a new hold that leaves the same length must still change the mark");
+    }
+
+    #[test]
     fn a_waiter_gives_up_on_one_hold_that_lasts_past_the_timeout() {
         let t0 = Instant::now();
-        let mut wait = Wait::new(t0, Some(3));
-        assert!(!wait.expired(t0 + LOCK_TIMEOUT, Some(3)));
-        assert!(wait.expired(t0 + LOCK_TIMEOUT + Duration::from_millis(1), Some(3)));
+        let mut wait = Wait::new(t0, Some((3, None)));
+        assert!(!wait.expired(t0 + LOCK_TIMEOUT, Some((3, None))));
+        assert!(wait.expired(t0 + LOCK_TIMEOUT + Duration::from_millis(1), Some((3, None))));
         // Without a readable length the timeout counts from the start of the wait.
         let mut blind = Wait::new(t0, None);
         assert!(!blind.expired(t0 + LOCK_TIMEOUT, None));
