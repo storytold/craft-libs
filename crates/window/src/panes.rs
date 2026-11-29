@@ -914,14 +914,15 @@ mod tests {
         let page = node(&mut w, "Page");
         w.frame(vec![focus(page)]);
         assert_eq!(keyboard(&w), Owner::Window, "a focus on the page's button gives the window the keyboard");
-        w.frame(vec![focus(NodeId(u64::MAX))]);
-        assert_eq!(keyboard(&w), Owner::Window, "a focus on an unknown node leaves the keyboard where it is");
-        let off = node(&mut w, "Off");
-        w.frame(vec![focus(off)]);
-        assert_eq!(keyboard(&w), Owner::Window, "a focus on a disabled button leaves the keyboard where it is");
         let title = node(&mut w, "Title");
         w.frame(vec![focus(title)]);
-        assert_ne!(keyboard(&w), Owner::Window, "a focus on the title's button gives it the keyboard");
+        let on_title = keyboard(&w);
+        assert_ne!(on_title, Owner::Window, "a focus on the title's button gives it the keyboard");
+        w.frame(vec![focus(NodeId(u64::MAX))]);
+        assert_eq!(keyboard(&w), on_title, "a focus on an unknown node leaves the keyboard where it is");
+        let off = node(&mut w, "Off");
+        w.frame(vec![focus(off)]);
+        assert_eq!(keyboard(&w), on_title, "a focus on a disabled button leaves the keyboard where it is");
     }
 
     #[test]
