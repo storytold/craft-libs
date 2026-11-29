@@ -167,7 +167,7 @@ impl CylinderValues {
             }
         }
         // A corner keeps both arcs' depth in document units (photocraft#12513): in half-axis units each depth grows as
-        // the half axis shrinks (200 → 189.75 px takes 0.5 to 0.527).
+        // the half axis shrinks (200 → 189.75 px takes 0.5 to 0.527), up to the half axis like the other handles.
         if matches!(handle, CylinderHandle::TopRight | CylinderHandle::BottomLeft) {
             let k = a / ((v.right - v.left) / 2.0).max(MIN_SIDE / 2.0);
             v.top_depth = depth_scaled(self.top_depth, k);
