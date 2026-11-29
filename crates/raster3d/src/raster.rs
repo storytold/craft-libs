@@ -508,21 +508,27 @@ impl Band<'_> {
     /// triangle other than the pixel's visible one, inside the depth range as in
     /// [`Band::visibility`]. Triangles are
     /// visited in index order over their bounding boxes, and among fragments at equal depth the
-    /// first triangle's is kept. Coverage tests count toward [`Limits::max_work`].
+    /// first triangle's is kept. Each coverage test counts toward [`Limits::max_work`] next to the
+    /// work `setup` charged. A triangle's candidate pixels are gathered in batches of 256, and each
+    /// batch is charged before its tests run, so a band stops with [`RenderError::TooMuchWork`]
+    /// without testing a batch that passes the limit. A band also stops after any triangle once the
+    /// total of all bands is over the limit. The error reports `needed` as `limit + 1`, so it does
+    /// not depend on the order the bands run in.
     fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<FallbackFragment>>, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
+        let over = || RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit };
         let mut best: Vec<Option<FallbackFragment>> = vec![None; rows * w];
+        let mut batch = [(0usize, 0i32, 0i32); 256];
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
-            let mut tests = 0u64;
-            for y in t2.bbox[1].max(y0)..t2.bbox[3].min(y0 + rows as i32) {
-                let r = (y - y0) as usize * w;
-                for x in t2.bbox[0]..t2.bbox[2] {
-                    let i = r + x as usize;
-                    if !discarded[i] || vis[i].0 == tj {
-                        continue;
-                    }
-                    tests += 1;
+            let mut test = |entries: &[(usize, i32, i32)]| -> Result<(), RenderError> {
+                let tests = entries.len() as u64;
+                if self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests) > self.limit {
+                    return Err(over());
+                }
+                #[cfg(test)]
+                tests::FALLBACK_TESTS.fetch_add(tests, Ordering::Relaxed);
+                for &(i, x, y) in entries {
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
                         && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
                     {
@@ -532,10 +538,29 @@ impl Band<'_> {
                         }
                     }
                 }
+                Ok(())
+            };
+            let mut len = 0;
+            for y in t2.bbox[1].max(y0)..t2.bbox[3].min(y0 + rows as i32) {
+                let r = (y - y0) as usize * w;
+                for x in t2.bbox[0]..t2.bbox[2] {
+                    let i = r + x as usize;
+                    if !discarded[i] || vis[i].0 == tj {
+                        continue;
+                    }
+                    batch[len] = (i, x, y);
+                    len += 1;
+                    if len == batch.len() {
+                        test(&batch)?;
+                        len = 0;
+                    }
+                }
             }
-            let needed = self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests);
-            if needed > self.limit {
-                return Err(RenderError::TooMuchWork { needed, limit: self.limit });
+            if len != 0 {
+                test(&batch[..len])?;
+            }
+            if self.spent.load(Ordering::Relaxed) > self.limit {
+                return Err(over());
             }
         }
         Ok(best)
@@ -606,8 +631,44 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cover, f32_crossing, fan, project};
-    use crate::scene::Scene;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{cover, f32_crossing, fan, project, try_render};
+    use crate::scene::{Material, Scene, Vertex};
+    use crate::{Limits, RenderError};
+
+    /// The coverage tests the search under discarded pixels has run.
+    pub(super) static FALLBACK_TESTS: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn the_search_under_discarded_pixels_runs_no_batch_past_the_work_limit() {
+        // One band of 32 × 16 pixels covered by a far quad and, nearer, a masked quad whose every
+        // fragment is discarded. Setup charges 4 × (512 + 1); the search tests each pixel three
+        // times (once for each far triangle and once for the near triangle that does not hold it).
+        let (w, h) = (32u32, 16u32);
+        let mut s = Scene { width: w, height: h, ssaa: 1, linear_io: true, ortho: true, cam_fwd: [0.0, 0.0, 1.0], ..Scene::default() };
+        s.clip = [[2.0 / w as f32, 0.0, 0.0, -1.0], [0.0, -2.0 / h as f32, 0.0, 1.0], [0.0, 0.0, -0.001, 1.0], [0.0, 0.0, 0.0, 1.0]];
+        s.view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        s.materials = vec![
+            Material { unlit: true, double_sided: true, ..Material::default() },
+            Material { base: [1.0, 1.0, 1.0, 0.0], alpha_mode: 1, unlit: true, double_sided: true, ..Material::default() },
+        ];
+        for (m, z) in [(0, 100.0), (1, 50.0)] {
+            let b = s.vertices.len() as u32;
+            for (x, y) in [(0.0, 0.0), (w as f32, 0.0), (w as f32, h as f32), (0.0, h as f32)] {
+                s.vertices.push(Vertex { pos: [x, y, z], normal: [0.0, 0.0, -1.0], uv: [0.0; 2], tangent: [1.0, 0.0, 0.0, 1.0], material: m });
+            }
+            s.indices.extend([b, b + 2, b + 1, b, b + 3, b + 2]);
+        }
+        s.opaque_count = 12;
+        let full = 4 * (32 * 16 + 1) + 3 * 32 * 16;
+        let limit = |max_work| Limits { max_work, ..Limits::default() };
+        assert!(try_render(&s, &limit(full)).is_ok());
+        FALLBACK_TESTS.store(0, Ordering::Relaxed);
+        assert!(matches!(try_render(&s, &limit(full - 1)), Err(RenderError::TooMuchWork { .. })));
+        let ran = FALLBACK_TESTS.load(Ordering::Relaxed);
+        assert!(ran < 3 * 32 * 16, "{ran}");
+    }
 
     #[test]
     fn wide_projection_preserves_subnormal_weights_on_an_included_edge() {
