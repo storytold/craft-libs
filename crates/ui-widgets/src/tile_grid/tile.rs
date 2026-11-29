@@ -21,12 +21,13 @@ use crate::primitives::{ContentPainterCx, HAlign, IconSpec, PaintShape, StrokeWi
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
-    ComponentStyle, Corners, DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle, TextLook, UiTokens,
+    ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle,
+    TextLook, UiTokens,
 };
 use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -243,6 +244,8 @@ pub struct TileStyle {
     surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The name.
     #[style(text)]
     name: TextLook,
@@ -840,6 +843,10 @@ impl Component for Tile<'_> {
             // A page card lies flat on the surface under it.
             let (rest, hover, pressed) = (c(clear), c(state.hover), c(state.pressed));
             Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
+        } else if key.card && key.card_text == CardText::PageTile {
+            // A page card on a tile: a veil of the scrim darkens the surface under it at rest.
+            let (rest, hover, pressed) = (c(colors.surface.scrim.faded(Opacity::TINT)), c(state.hover), c(state.pressed));
+            Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
         } else if key.card {
             let raised = colors.surface.raised;
             let (rest, hover, pressed) = (c(raised), c(over(state.hover, raised)), c(over(state.pressed, raised)));
@@ -872,7 +879,7 @@ impl Component for Tile<'_> {
         };
         let radius = UiTokens::corner(tokens.shape.radius.control);
         let mut surface = SurfaceLook::new(fill).radius(radius);
-        let page_card = key.card && key.card_text == CardText::Page;
+        let page_card = key.card && key.card_text.page();
         if key.action_place == TileActionPlace::Band || page_card {
             // A band tile or a page card has no ring round its picture: the selected tile is outlined as a whole.
             let (line, accent) = (c(clear), c(colors.accent.solid));
@@ -896,6 +903,7 @@ impl Component for Tile<'_> {
                     sizes.inset,
                 ))
                 .gap(sizes.tight),
+            focus: cx.focus_look(),
             name: if key.card {
                 TextLook::new(key.card_text.name_role(), ink(c(text.normal)))
             } else {
