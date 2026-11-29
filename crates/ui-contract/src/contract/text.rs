@@ -271,7 +271,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                 }
                 (Ended::Rejected, _) => {
                     typing.cancel(&mut run);
-                    state.access_edits = None;
+                    state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Blur));
                 }
                 _ => {}
@@ -340,6 +340,9 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
     let mut reported = None;
     let mut source_report: Option<Arc<text_access::Report>> = None;
     while let Some((request, place, report)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+        if report.as_ref().is_some_and(|report| report.edit_target != decl.options.edit_target) {
+            continue;
+        }
         let before =
             report.as_ref().map(|report| report.text.as_str()).or_else(|| state.rows.as_ref().map(|rows| rows.reported_text())).map(str::to_owned);
         let same_report = match (&source_report, &report) {
@@ -354,15 +357,15 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         }
         let edits = edits.get_or_insert_with(|| {
             let now = displayed(state, &decl.shown);
-            if let Some(saved) = &state.access_edits
-                && saved.matches(report.as_ref(), before.as_deref())
-            {
+            if let Some(saved) = state.access_edits.as_ref().and_then(|saved| saved.find(report.as_ref(), before.as_deref())) {
                 let mut edits = saved.splices.clone();
                 edits.extend(Splice::diff(&saved.current, &now));
                 return edits;
             }
             before.as_deref().map_or_else(Vec::new, |before| Splice::diff(before, &now))
         });
+        let previous = displayed(state, &decl.shown);
+        let change_start = edits.len();
         if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request, report.as_deref()) {
             if !read_only {
                 apply_ime_before(&ctx, state, widget, &decl.shown, place, false, edits);
@@ -389,54 +392,70 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         } else if let Some(text) = text_access::requested_insert(&request)
             && !read_only
         {
-            end_composition(&ctx, state, widget, &decl.shown, place, edits);
-            let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
-            if let Some(limit) = decl.options.limit {
-                // The resolver drops the characters the codec rejects, so they take no room under the limit. The
-                // selection moves with the characters the cleanup keeps.
-                let base = state.draft.as_deref().unwrap_or(&decl.shown);
-                let rejects = !base.chars().all(|c| (decl.filter)(c));
-                if base.chars().nth(limit).is_some() || rejects {
-                    // A rejected character the replacement removes with the selection is no refusal, as in typing.
-                    let end = base.chars().count();
-                    let (caret, anchor) = adapter::selection(&ctx, widget).unwrap_or((end, end));
-                    let replaced = caret.min(anchor)..caret.max(anchor);
-                    if base.chars().enumerate().any(|(at, c)| !(decl.filter)(c) && !replaced.contains(&at)) {
-                        crate::runtime::frame::refuse(&ctx);
-                    }
-                    let (limited, cleanup) = Splice::cleanup(base, |c| (decl.filter)(c), limit);
-                    if let Some((caret, anchor)) = adapter::selection(&ctx, widget) {
-                        let (anchor, caret) = Splice::selection(&cleanup, anchor, caret);
-                        adapter::select(&ctx, widget, anchor, caret);
-                    }
-                    edits.extend(cleanup);
-                    state.draft = Some(limited);
-                }
-            }
-            let base = state.draft.as_deref().unwrap_or(&decl.shown);
-            let end = base.chars().count();
-            let (caret, anchor) = adapter::selection(&ctx, widget).unwrap_or((end, end));
-            let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
-            let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
-            let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
-            if filtered != insert {
-                crate::runtime::frame::refuse(&ctx);
-            }
-            let insert: String = filtered.chars().take(room).collect();
-            edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
-            state.draft = Some(adapter::replace_selected(&ctx, widget, base, &insert));
-            state.dirty = true;
-            state.end = Some(End::Blur);
+            insert_access(&ctx, state, widget, decl, place, edits, text);
             selected = true;
         }
-        state.access_edits =
-            Some(AccessEdits { report: report.clone(), reported: before, current: displayed(state, &decl.shown), splices: edits.clone() });
+        let current = displayed(state, &decl.shown);
+        let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
+        saved.advance(&previous, &current, &edits[change_start..]);
+        saved.sources.retain(|saved| !saved.matches(report.as_ref(), before.as_deref()));
+        saved.sources.push(AccessSource { report: report.as_ref().map(Arc::downgrade), reported: before, current, splices: edits.clone() });
+        state.access_edits = Some(Arc::new(saved));
     }
     // A selection kept for the edit menu gives way to the one a request set, which focus coming back then restores.
     if selected && state.held_selection.is_some() {
         state.held_selection = adapter::selection(&ctx, widget);
     }
     selected
+}
+
+fn insert_access(
+    ctx: &egui::Context,
+    state: &mut TextState,
+    widget: egui::Id,
+    decl: &TextPart,
+    place: Option<usize>,
+    edits: &mut Vec<Splice>,
+    text: String,
+) {
+    end_composition(ctx, state, widget, &decl.shown, place, edits);
+    let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
+    if let Some(limit) = decl.options.limit {
+        // The resolver drops the characters the codec rejects, so they take no room under the limit. The
+        // selection moves with the characters the cleanup keeps.
+        let base = state.draft.as_deref().unwrap_or(&decl.shown);
+        let rejects = !base.chars().all(|c| (decl.filter)(c));
+        if base.chars().nth(limit).is_some() || rejects {
+            // A rejected character the replacement removes with the selection is no refusal, as in typing.
+            let end = base.chars().count();
+            let (caret, anchor) = adapter::selection(ctx, widget).unwrap_or((end, end));
+            let replaced = caret.min(anchor)..caret.max(anchor);
+            if base.chars().enumerate().any(|(at, c)| !(decl.filter)(c) && !replaced.contains(&at)) {
+                crate::runtime::frame::refuse(ctx);
+            }
+            let (limited, cleanup) = Splice::cleanup(base, |c| (decl.filter)(c), limit);
+            if let Some((caret, anchor)) = adapter::selection(ctx, widget) {
+                let (anchor, caret) = Splice::selection(&cleanup, anchor, caret);
+                adapter::select(ctx, widget, anchor, caret);
+            }
+            edits.extend(cleanup);
+            state.draft = Some(limited);
+        }
+    }
+    let base = state.draft.as_deref().unwrap_or(&decl.shown);
+    let end = base.chars().count();
+    let (caret, anchor) = adapter::selection(ctx, widget).unwrap_or((end, end));
+    let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
+    let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
+    let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
+    if filtered != insert {
+        crate::runtime::frame::refuse(ctx);
+    }
+    let insert: String = filtered.chars().take(room).collect();
+    edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
+    state.draft = Some(adapter::replace_selected(ctx, widget, base, &insert));
+    state.dirty = true;
+    state.end = Some(End::Blur);
 }
 
 /// Character `at` of the text the part shows, composing text included, in the draft: a position inside the composing
@@ -468,18 +487,66 @@ pub(crate) struct Splice {
     inserted: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct AccessEdits {
-    report: Option<Arc<text_access::Report>>,
+    sources: Vec<AccessSource>,
+}
+
+#[derive(Clone)]
+struct AccessSource {
+    report: Option<std::sync::Weak<text_access::Report>>,
     reported: Option<String>,
     current: String,
     splices: Vec<Splice>,
 }
 
 impl AccessEdits {
+    /// Adds the widget's own typed `changes` (characters) to the mapping from the reported text; does nothing while a
+    /// composition is open.
+    pub(crate) fn record_widget(
+        ctx: &egui::Context,
+        owner: egui::Id,
+        state: &mut TextState,
+        before: &str,
+        after: &str,
+        changes: &[(usize, usize, usize)],
+    ) {
+        if changes.is_empty() || state.preedit.is_some() {
+            return;
+        }
+        let Some(report) = text_access::reported(ctx, owner.accesskit_id().0) else { return };
+        let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
+        if saved.find(Some(&report), Some(&report.text)).is_none() {
+            saved.sources.push(AccessSource {
+                report: Some(Arc::downgrade(&report)),
+                reported: Some(report.text.clone()),
+                current: report.text.clone(),
+                splices: Vec::new(),
+            });
+        }
+        let changes: Vec<_> = changes.iter().map(|&(start, removed, inserted)| Splice { start, removed, inserted }).collect();
+        saved.advance(before, after, &changes);
+        state.access_edits = Some(Arc::new(saved));
+    }
+
+    fn find(&self, report: Option<&Arc<text_access::Report>>, text: Option<&str>) -> Option<&AccessSource> {
+        self.sources.iter().find(|saved| saved.matches(report, text))
+    }
+
+    fn advance(&mut self, before: &str, after: &str, changes: &[Splice]) {
+        self.sources.retain(|saved| saved.report.as_ref().is_some_and(|report| report.strong_count() > 0));
+        for saved in &mut self.sources {
+            saved.splices.extend(Splice::diff(&saved.current, before));
+            saved.splices.extend_from_slice(changes);
+            saved.current = after.to_owned();
+        }
+    }
+}
+
+impl AccessSource {
     fn matches(&self, report: Option<&Arc<text_access::Report>>, text: Option<&str>) -> bool {
         match (&self.report, report) {
-            (Some(saved), Some(report)) => Arc::ptr_eq(saved, report),
+            (Some(saved), Some(report)) => saved.ptr_eq(&Arc::downgrade(report)),
             (None, None) => self.reported.as_deref() == text,
             _ => false,
         }
@@ -746,8 +813,17 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
     let rows = adapter::Rows::of(&out.layout, out.layout.full(), rect.min);
     let text = out.layout.full().to_owned();
     let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
-    *core.text_access.borrow_mut() =
-        Some(text_access::TextFacts { widget, text, masked, editable: !read_only, disabled: !enabled, lines: rows.lines.clone(), selection });
+    *core.text_access.borrow_mut() = Some(text_access::TextFacts {
+        edit_target: state.edit_target,
+        editor: false,
+        widget,
+        text,
+        masked,
+        editable: !read_only,
+        disabled: !enabled,
+        lines: rows.lines.clone(),
+        selection,
+    });
     state.rows = Some(rows);
 }
 
@@ -1025,6 +1101,9 @@ pub(crate) fn run<C: Component>(
     }
     state.edit_target = part.options.edit_target;
     (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
+    if state.start.is_none() {
+        state.access_start = state.access_edits.clone();
+    }
     let text = prepare(cx.core, ui, part, &mut state, AdapterSettings { keys, rtl, ink, underline }, step.commit_now);
     let PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open, left_for_part } = text;
     if part.options.complete.is_some() {

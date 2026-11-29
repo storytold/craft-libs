@@ -38,6 +38,9 @@ pub(crate) struct Line {
 /// What a text component tells AccessKit about its text this pass.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextFacts {
+    pub edit_target: Option<egui::IdSalt>,
+    /// Whether the text belongs to a multi-line editor rather than a field.
+    pub editor: bool,
     /// The egui widget that holds the text and key focus; its node folds into the owner's.
     pub widget: Id,
     /// The whole text, for the node's value (not exposed while masked).
@@ -71,7 +74,9 @@ struct Tables {
 /// The text and run positions AccessKit read before an input event arrived.
 pub(crate) struct Report {
     pub owner: u64,
+    pub edit_target: Option<egui::IdSalt>,
     pub text: String,
+    pub editor: bool,
     entries: Vec<Entry>,
 }
 
@@ -204,7 +209,8 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
             for entry in &entries {
                 tables.owners.insert(entry.node, owner);
             }
-            tables.reports.insert(owner, Arc::new(Report { owner, text: facts.text.clone(), entries }));
+            let report = Report { owner, edit_target: facts.edit_target, text: facts.text.clone(), editor: facts.editor, entries };
+            tables.reports.insert(owner, Arc::new(report));
         }
     });
 }

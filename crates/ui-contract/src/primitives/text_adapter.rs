@@ -83,7 +83,9 @@ pub(crate) struct TextState {
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
-    pub access_edits: Option<crate::contract::text::AccessEdits>,
+    pub access_edits: Option<Arc<crate::contract::text::AccessEdits>>,
+    /// `access_edits` as it was when the current edit run started, restored when the run is rejected.
+    pub access_start: Option<Arc<crate::contract::text::AccessEdits>>,
     pub caret: Option<usize>,
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
@@ -347,7 +349,8 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
 
 /// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
 fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize {
-    let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
+    let len = text.chars().count();
+    let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
     text.replace_range(start..end, insert);
     lo + insert.chars().count()
@@ -614,6 +617,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         let text_env = super::text::TextEnv { tokens: &env.tokens, direction: env.direction, ink: input.ink, fonts: crate::fonts::stack_facts(ctx) };
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
+    let before_widget = display.clone();
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -650,6 +654,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
     let shown = text_edit::show(input.ui, &env, edit);
+    crate::contract::text::AccessEdits::record_widget(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     if let Some((caret, anchor)) = kept
         && selection(ctx, widget).is_some_and(|(at, _)| (caret.min(anchor)..=caret.max(anchor)).contains(&at))

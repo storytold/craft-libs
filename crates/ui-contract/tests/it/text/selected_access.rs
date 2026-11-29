@@ -144,8 +144,16 @@ impl Component for Editor {
         let inputs: Vec<_> = cx.editor_input().collect();
         if let Some(value) = &self.value {
             for input in &inputs {
-                if let EditorInput::Text(text) = input {
-                    value.borrow_mut().insert_str(0, text);
+                match input {
+                    EditorInput::Text(text) => value.borrow_mut().insert_str(0, text),
+                    EditorInput::Select { anchor, focus, .. } => {
+                        let text = value.borrow();
+                        for position in [anchor, focus] {
+                            assert_eq!(position.line, 0);
+                            assert!(text.get(..position.byte).is_some(), "the selection must be on a current UTF-8 boundary: {position:?}");
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -469,6 +477,420 @@ fn a_rejected_replacement_does_not_shift_a_selection_held_after_tab() {
 }
 
 #[trial]
+fn a_rejected_replacement_keeps_the_mapping_of_an_earlier_committed_insertion() {
+    let values = [Rc::new(RefCell::new(String::from("1111"))), Rc::new(RefCell::new(String::from("5678")))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec { numeric: true, ..FieldCodec::default() },
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let first = ids[0].get();
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, first, 0, 0);
+    fixture.frame(events).settle();
+    let mut events = request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("1"));
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.extend(request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("x")));
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.extend(select(&fixture, first, 1, 2));
+    events.extend(request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("9")));
+    fixture.frame(events).settle();
+    assert_eq!(&*values[0].borrow(), "11911", "the original second 1 stays after the committed insertion when the invalid edit is rolled back");
+    assert_eq!(&*values[1].borrow(), "5678");
+}
+
+#[trial]
+fn an_editor_selection_after_an_edit_uses_the_updated_utf8_boundaries() {
+    for ime in [false, true] {
+        let value = Rc::new(RefCell::new(String::from("AB")));
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let (held, kept, seen) = (value.clone(), inputs.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = Editor { common: Common::new(), inputs: kept.clone(), value: Some(held.clone()) }.label("Source").show(ui);
+            seen.set(out.id);
+        });
+        fixture.settle();
+        let id = id.get();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        inputs.borrow_mut().clear();
+        let mut events = if ime {
+            vec![Event::Ime(egui::ImeEvent::Commit("\u{e9}".into()))]
+        } else {
+            request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{e9}"))
+        };
+        events.extend(select(&fixture, id, 1, 2));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), "\u{e9}AB");
+        let selections: Vec<_> = inputs.borrow().iter().filter(|input| matches!(input, EditorInput::Select { .. })).cloned().collect();
+        assert_eq!(selections, vec![EditorInput::select(TextPos::new(0, 3), TextPos::new(0, 4))], "IME: {ime}");
+    }
+}
+
+#[trial]
+fn typing_before_an_access_selection_applies_at_the_preceding_caret() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 0, 0);
+    fixture.frame(events).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X"));
+    events.push(Event::Text("Z".into()));
+    events.extend(select(&fixture, id, 2, 3));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "XZBeYore", "Z types after X before the original f is selected and replaced");
+}
+
+#[trial]
+fn a_deferred_request_to_a_removed_run_does_not_edit_a_new_target() {
+    let values = [Rc::new(RefCell::new(String::from("A\nB"))), Rc::new(RefCell::new(String::from("New")))];
+    let target = Rc::new(Cell::new(0));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, active, seen) = (values.clone(), target.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let at = active.get();
+        let mut value = held[at].borrow_mut();
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut *value),
+            options: TextOptions { lines: Some(2), edit_target: Some(egui::IdSalt::new(at)), ..TextOptions::default() },
+            codec: FieldCodec::default(),
+            debug: None,
+        }
+        .label("Name")
+        .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let id = id.get();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let owner = node(&fixture, id.accesskit_id()).expect("the field");
+    let runs: Vec<_> =
+        owner.children().iter().copied().filter(|child| node(&fixture, *child).is_some_and(|run| run.role() == accesskit::Role::TextRun)).collect();
+    assert_eq!(runs.len(), 2);
+    target.set(1);
+    let mut events = vec![Event::Text("X".into())];
+    events.extend(request(runs[1], AccessAction::SetValue, text("Wrong")));
+    fixture.frame(events);
+    assert!(!node(&fixture, id.accesskit_id()).expect("the new target").children().contains(&runs[1]));
+    let expected = values[1].borrow().clone();
+    fixture.settle();
+    assert_eq!(&*values[1].borrow(), &expected);
+    assert_eq!(&*values[0].borrow(), "A\nB");
+}
+
+#[trial]
+fn a_removed_run_request_is_rejected_when_the_binding_changes_before_delivery() {
+    let values = [Rc::new(RefCell::new(String::from("A\nB"))), Rc::new(RefCell::new(String::from("New")))];
+    let target = Rc::new(Cell::new(0));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, active, seen) = (values.clone(), target.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let at = active.get();
+        let mut value = held[at].borrow_mut();
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut *value),
+            options: TextOptions { lines: Some(2), edit_target: Some(egui::IdSalt::new(at)), ..TextOptions::default() },
+            codec: FieldCodec::default(),
+            debug: None,
+        }
+        .label("Name")
+        .show(ui);
+        seen.set(out.response.id);
+    });
+    fixture.settle();
+    let id = id.get();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let owner = node(&fixture, id.accesskit_id()).expect("the field");
+    let runs: Vec<_> =
+        owner.children().iter().copied().filter(|child| node(&fixture, *child).is_some_and(|run| run.role() == accesskit::Role::TextRun)).collect();
+    assert_eq!(runs.len(), 2);
+    let selection = accesskit::TextSelection {
+        anchor: accesskit::TextPosition { node: runs[0], character_index: 1 },
+        focus: accesskit::TextPosition { node: runs[1], character_index: 1 },
+    };
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetTextSelection, Some(AccessData::SetTextSelection(selection)))).settle();
+    let mut events = vec![Event::Text("X".into())];
+    events.extend(request(runs[1], AccessAction::SetValue, text("Wrong")));
+    fixture.frame(events);
+    assert_eq!(&*values[0].borrow(), "AX");
+    assert!(!node(&fixture, id.accesskit_id()).expect("the edited field").children().contains(&runs[1]));
+    target.set(1);
+    fixture.settle();
+    assert_eq!(&*values[1].borrow(), "New");
+    assert_eq!(&*values[0].borrow(), "AX");
+}
+
+#[trial]
+fn an_editor_selection_after_a_replacement_applies_before_a_later_focus_request() {
+    let value = Rc::new(RefCell::new(String::from("AB")));
+    let inputs = Rc::new(RefCell::new(Vec::new()));
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, kept, seen) = (value.clone(), inputs.clone(), ids.clone());
+    let mut other = String::from("Other");
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Editor { common: Common::new(), inputs: kept.clone(), value: Some(held.clone()) }.label("Source").show(ui);
+        seen[0].set(out.id);
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut other),
+            options: TextOptions::default(),
+            codec: FieldCodec::default(),
+            debug: None,
+        }
+        .label("Name")
+        .show(ui);
+        seen[1].set(out.response.id);
+    });
+    fixture.settle();
+    let (editor, field) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(editor.accesskit_id(), AccessAction::Focus, None)).settle();
+    inputs.borrow_mut().clear();
+    let mut events = request(editor.accesskit_id(), AccessAction::ReplaceSelectedText, text("X"));
+    events.extend(select(&fixture, editor, 1, 2));
+    events.extend(request(field.accesskit_id(), AccessAction::Focus, None));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "XAB");
+    let selections: Vec<_> = inputs.borrow().iter().filter(|input| matches!(input, EditorInput::Select { .. })).cloned().collect();
+    assert_eq!(selections, vec![EditorInput::select(TextPos::new(0, 2), TextPos::new(0, 3))]);
+    assert_eq!(fixture.tree().focused_key().raw(), field.accesskit_id().0);
+}
+
+#[trial]
+fn typing_a_repeated_character_preserves_a_deferred_selection_range() {
+    for initial in ["aaaa", "\u{e9}\u{e9}\u{e9}\u{e9}"] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = initial.to_owned();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 0, 0);
+        fixture.frame(events).settle();
+        let inserted: String = initial.chars().take(1).collect();
+        let mut events = vec![Event::Text(inserted.clone())];
+        events.extend(select(&fixture, id, 1, 2));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+        fixture.frame(events).settle();
+        let expected = format!("{inserted}{inserted}X{}", initial.chars().skip(2).collect::<String>());
+        assert_eq!(&*value.borrow(), &expected);
+    }
+}
+
+#[trial]
+fn repeated_typing_keeps_the_mapping_for_both_queued_selections() {
+    for initial in ["aaaa", "\u{e9}\u{e9}\u{e9}\u{e9}"] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = initial.to_owned();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 0, 0);
+        fixture.frame(events).settle();
+        let inserted: String = initial.chars().take(1).collect();
+        let mut events = vec![Event::Text(inserted.clone())];
+        events.extend(select(&fixture, id, 0, 0));
+        events.push(Event::Text(inserted.clone()));
+        events.extend(select(&fixture, id, 1, 2));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+        fixture.frame(events).settle();
+        let expected = format!("{inserted}{inserted}{inserted}X{}", initial.chars().skip(2).collect::<String>());
+        assert_eq!(&*value.borrow(), &expected);
+    }
+}
+
+#[trial]
+fn a_deferred_text_request_to_a_removed_run_uses_its_live_owner() {
+    for action in [AccessAction::ReplaceSelectedText, AccessAction::SetValue, AccessAction::SetTextSelection] {
+        let (mut fixture, value, id) = field(TextOptions { lines: Some(2), ..TextOptions::default() }, false);
+        *value.borrow_mut() = String::from("A\nB");
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let owner = node(&fixture, id.accesskit_id()).expect("the field");
+        let runs: Vec<_> = owner
+            .children()
+            .iter()
+            .copied()
+            .filter(|child| node(&fixture, *child).is_some_and(|run| run.role() == accesskit::Role::TextRun))
+            .collect();
+        assert_eq!(runs.len(), 2);
+        let selection = accesskit::TextSelection {
+            anchor: accesskit::TextPosition { node: runs[0], character_index: 1 },
+            focus: accesskit::TextPosition { node: runs[1], character_index: 1 },
+        };
+        fixture.frame(request(id.accesskit_id(), AccessAction::SetTextSelection, Some(AccessData::SetTextSelection(selection)))).settle();
+        let data = if action == AccessAction::SetTextSelection {
+            Some(AccessData::SetTextSelection(accesskit::TextSelection {
+                anchor: accesskit::TextPosition { node: runs[0], character_index: 0 },
+                focus: accesskit::TextPosition { node: runs[0], character_index: 1 },
+            }))
+        } else {
+            text("Y")
+        };
+        let mut events = vec![Event::Text("X".into())];
+        events.extend(request(runs[1], action, data));
+        fixture.frame(events);
+        assert_eq!(&*value.borrow(), "AX");
+        assert!(!node(&fixture, id.accesskit_id()).expect("the live owner").children().contains(&runs[1]));
+        fixture.settle();
+        if action == AccessAction::SetTextSelection {
+            assert_eq!(fixture.tree().text_selection(id).map(|((_, a), (_, f))| (a, f)), Some((0, 1)));
+        } else {
+            let expected = if action == AccessAction::SetValue { "Y" } else { "AXY" };
+            assert_eq!(&*value.borrow(), expected, "{action:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_selection_on_a_removed_run_preserves_the_focus_moved_by_tab() {
+    let values = [Rc::new(RefCell::new(String::from("A\nB"))), Rc::new(RefCell::new(String::from("Other")))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions { lines: Some(2), ..TextOptions::default() },
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let first = ids[0].get();
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let owner = node(&fixture, first.accesskit_id()).expect("the first field");
+    let runs: Vec<_> =
+        owner.children().iter().copied().filter(|child| node(&fixture, *child).is_some_and(|run| run.role() == accesskit::Role::TextRun)).collect();
+    assert_eq!(runs.len(), 2);
+    let selection = accesskit::TextSelection {
+        anchor: accesskit::TextPosition { node: runs[0], character_index: 1 },
+        focus: accesskit::TextPosition { node: runs[1], character_index: 1 },
+    };
+    fixture.frame(request(first.accesskit_id(), AccessAction::SetTextSelection, Some(AccessData::SetTextSelection(selection)))).settle();
+    let selection = accesskit::TextSelection {
+        anchor: accesskit::TextPosition { node: runs[0], character_index: 0 },
+        focus: accesskit::TextPosition { node: runs[0], character_index: 1 },
+    };
+    let mut events = vec![Event::Text("X".into()), key_press(egui::Key::Tab, egui::Modifiers::NONE)];
+    events.extend(request(runs[1], AccessAction::SetTextSelection, Some(AccessData::SetTextSelection(selection))));
+    fixture.frame(events);
+    assert_eq!(&*values[0].borrow(), "AX");
+    assert!(!node(&fixture, first.accesskit_id()).expect("the edited field").children().contains(&runs[1]));
+    fixture.settle();
+    assert_eq!(fixture.tree().focused_key().raw(), ids[1].get().accesskit_id().0);
+    assert_eq!(fixture.tree().text_selection(first).map(|((_, a), (_, f))| (a, f)), Some((1, 1)));
+    fixture.frame(request(runs[0], AccessAction::SetTextSelection, Some(AccessData::SetTextSelection(selection)))).settle();
+    assert_eq!(fixture.tree().focused_key().raw(), ids[1].get().accesskit_id().0);
+    assert_eq!(fixture.tree().text_selection(first).map(|((_, a), (_, f))| (a, f)), Some((1, 1)));
+    fixture.frame(vec![Event::Text("Z".into())]).settle();
+    assert_eq!(&*values[0].borrow(), "AX");
+    assert_eq!(&*values[1].borrow(), "OtherZ");
+}
+
+#[trial]
+fn tab_after_a_deferred_selection_moves_focus_on_the_first_press() {
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let values = ["First", "Middle", "Last"].map(|text| Rc::new(RefCell::new(text.to_owned())));
+        let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+        let (held, seen) = (values.clone(), ids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Middle", "Last"]) {
+                let mut text = value.borrow_mut();
+                let out = Field {
+                    common: Common::new(),
+                    value: Bind::bound(&mut *text),
+                    options: TextOptions::default(),
+                    codec: FieldCodec::default(),
+                    debug: None,
+                }
+                .label(label)
+                .show(ui);
+                id.set(out.response.id);
+            }
+        });
+        fixture.settle();
+        let middle = ids[1].get();
+        fixture.frame(request(middle.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = vec![Event::Text("X".into())];
+        events.extend(select(&fixture, middle, 1, 3));
+        events.push(key_press(egui::Key::Tab, modifiers));
+        fixture.frame(events).settle();
+        let next = if modifiers.shift { 0 } else { 2 };
+        assert_eq!(fixture.tree().focused_key().raw(), ids[next].get().accesskit_id().0);
+        fixture.frame(vec![Event::Text("Y".into())]).settle();
+        let expected = if modifiers.shift { "FirstY" } else { "LastY" };
+        assert_eq!(&*values[next].borrow(), expected);
+        assert_eq!(&*values[1].borrow(), "MiddleX");
+    }
+}
+
+#[trial]
+fn a_child_editor_defers_selection_until_after_its_ime_commit() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let child = egui::ViewportId::from_hash_of("selected_access_child");
+    windows.root_info(egui::ViewportInfo { focused: Some(false), ..egui::ViewportInfo::default() });
+    windows.focus(child);
+    let value = Rc::new(RefCell::new(LINE.to_owned()));
+    let inputs = Rc::new(RefCell::new(Vec::new()));
+    let id = Cell::new(Id::NULL);
+    let frame = |events| {
+        windows.frame(vec![], events, |ui| {
+            ui.ctx().show_viewport_immediate(child, egui::ViewportBuilder::default(), |ui, _| {
+                let out = Editor { common: Common::new(), inputs: inputs.clone(), value: Some(value.clone()) }.label("Source").show(ui);
+                id.set(out.id);
+            });
+        })
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    frame(request(id.get().accesskit_id(), AccessAction::Focus, None));
+    let out = frame(vec![]);
+    let tree = &out.trees.iter().rev().find(|(viewport, _)| *viewport == child).expect("the child tree").1;
+    let owner = tree.update().nodes.iter().find(|(node, _)| *node == id.get().accesskit_id()).expect("the editor node");
+    let run = owner
+        .1
+        .children()
+        .iter()
+        .copied()
+        .find(|node| tree.update().nodes.iter().any(|(at, node_data)| at == node && node_data.role() == accesskit::Role::TextRun))
+        .expect("the editor text run");
+    let selection = accesskit::TextSelection {
+        anchor: accesskit::TextPosition { node: run, character_index: 1 },
+        focus: accesskit::TextPosition { node: run, character_index: 2 },
+    };
+    inputs.borrow_mut().clear();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("\u{e9}".into()))];
+    events.extend(request(id.get().accesskit_id(), AccessAction::SetTextSelection, Some(AccessData::SetTextSelection(selection))));
+    frame(events);
+    assert_eq!(&*value.borrow(), "\u{e9}fn main");
+    assert!(inputs.borrow().iter().all(|input| !matches!(input, EditorInput::Select { .. })));
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let selections: Vec<EditorInput> = inputs.borrow().iter().filter(|input| matches!(input, EditorInput::Select { .. })).cloned().collect();
+    assert_eq!(selections, vec![EditorInput::select(TextPos::new(0, 3), TextPos::new(0, 4))]);
+}
+
+#[trial]
 fn an_editor_selection_held_after_tab_uses_current_character_boundaries() {
     let value = Rc::new(RefCell::new(LINE.to_owned()));
     let inputs = Rc::new(RefCell::new(Vec::new()));
@@ -750,16 +1172,32 @@ fn a_selection_requested_while_the_edit_menu_is_open_stays_when_focus_returns() 
 
 #[trial]
 fn an_ime_commit_past_a_shortened_value_maps_a_later_selection_after_it() {
+    for (shortened, committed, expected) in [("B", "x", "BxY"), ("\u{e9}", "\u{1f600}", "\u{e9}\u{1f600}Y")] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 6, 6);
+        fixture.frame(events).settle();
+        let mut events = request(id.accesskit_id(), AccessAction::SetValue, text(shortened));
+        events.push(Event::Ime(egui::ImeEvent::Commit(committed.into())));
+        events.extend(select(&fixture, id, 6, 6));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), expected, "the reported end follows the committed {committed}");
+    }
+}
+
+#[trial]
+fn an_ime_commit_past_a_shortened_draft_keeps_its_caret_clamped_when_the_draft_grows() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);
     fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
     let events = select(&fixture, id, 6, 6);
     fixture.frame(events).settle();
-    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("B"));
-    events.push(Event::Ime(egui::ImeEvent::Commit("x".into())));
-    events.extend(select(&fixture, id, 6, 6));
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("\u{e9}"));
+    events.push(Event::Ime(egui::ImeEvent::Commit("\u{1f600}".into())));
+    events.extend(request(id.accesskit_id(), AccessAction::SetValue, text("\u{e9}\u{1f600}abcd")));
     events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
     fixture.frame(events).settle();
-    assert_eq!(&*value.borrow(), "BxY", "the reported end follows the committed x");
+    assert_eq!(&*value.borrow(), "\u{e9}\u{1f600}Yabcd", "the caret stays after the committed character when the draft grows");
 }
 
 #[trial]
@@ -785,13 +1223,41 @@ fn canceling_preedit_past_a_shortened_value_keeps_the_reported_end_before_later_
 
 #[trial]
 fn a_replacement_removes_rejected_draft_characters_before_sizing_its_room() {
-    let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(3), ..TextOptions::default() }, false, true);
+    for (limit, draft, insert, expected) in [(3, "!Be", "X", "BeX"), (3, "!B", "XY", "BXY"), (8, "!Be", "X", "BeX")] {
+        let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(limit), ..TextOptions::default() }, false, true);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = request(id.accesskit_id(), AccessAction::SetValue, text(draft));
+        events.extend(select(&fixture, id, 6, 6));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text(insert)));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), expected, "the rejected ! takes no room, limit: {limit}, draft: {draft}");
+    }
+}
+
+#[trial]
+fn a_replacement_preserves_an_accepted_draft_under_the_limit() {
+    let (mut fixture, value, id) = field(TextOptions { limit: Some(8), ..TextOptions::default() }, false);
     fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
-    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("!Be"));
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("abc"));
     events.extend(select(&fixture, id, 6, 6));
     events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
     fixture.frame(events).settle();
-    assert_eq!(&*value.borrow(), "BeX", "the rejected ! takes no room, so X fits");
+    assert_eq!(&*value.borrow(), "abcX");
+}
+
+#[trial]
+fn selecting_composing_text_past_a_shortened_draft_collapses_at_its_clamped_place() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 6, 6);
+    fixture.frame(events).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "x".into(), active_range_chars: None })]).settle();
+    let mut events = select(&fixture, id, 6, 7);
+    events.extend(request(id.accesskit_id(), AccessAction::SetValue, text("Bcd")));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    *value.borrow_mut() = String::from("B");
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BYcd", "the composing x selects no draft character after its place is clamped to the shortened end");
 }
 
 #[trial]
