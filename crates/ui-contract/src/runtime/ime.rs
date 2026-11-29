@@ -19,7 +19,6 @@ struct Engine {
     /// Events taken from raw input, delivered at the begin hook, each with its place among the frame's other events
     /// (`os::take_events`).
     queue: Vec<(os::Raw, usize)>,
-    host_fence_answers: Vec<(os::Raw, usize)>,
     owner: Option<Id>,
     /// The egui fork's input-method context tracker of this viewport: each end hook observes the owner once, and the
     /// tracker gives the output its context generation, its bounded surrounding text and the cause of a change.
@@ -203,7 +202,6 @@ impl Engine {
         self.composing = false;
         self.preedit.clear();
         self.stale = true;
-        self.reset = None;
         self.interrupt = Some(owner);
         self.discard = true;
     }
@@ -218,25 +216,36 @@ impl Engine {
         }
     }
 
-    /// Records an answer to the app's reset requests and returns the fence answer for ordered replay.
-    fn host_answered(&mut self, event: &Event) -> Option<os::Raw> {
-        let (Event::ImeResetCompleted { request_id: id } | Event::ImeResetRetired { request_id: id }) = event else { return None };
+    /// Notes an answer to one of the app's own reset requests. A completion answers that request and every older one,
+    /// as completions arrive in request order, and ends the fence when it waits for one of them; a retirement answers
+    /// only its own request and, when the fence waits for it, leaves the end hook to ask again. While a framework editor
+    /// owns the IME, a completion that ends the fence goes into the queue at its place among the events this hook
+    /// queued from `start` on, so the begin hook still drops the interrupted composition's events that arrived before
+    /// it. `place` counts the events left in egui's input before the completion. With no framework editor, the fence
+    /// ends here, before the hook follows the app's editor.
+    fn host_answered(&mut self, event: &Event, start: usize, place: usize) {
+        let (Event::ImeResetCompleted { request_id: id } | Event::ImeResetRetired { request_id: id }) = event else { return };
         if self.host_answers.contains(id) {
             self.host_answers.retain(|own| own != id);
             self.host_answered_now.push(*id);
         }
-        let Some(at) = self.host_resets.iter().position(|own| own == id) else {
-            return (self.reset == Some(*id)).then(|| os::read(event)).flatten();
-        };
+        let Some(at) = self.host_resets.iter().position(|own| own == id) else { return };
         let answered: Vec<_> = match event {
             Event::ImeResetCompleted { .. } => self.host_resets.drain(..=at).collect(),
             _ => vec![self.host_resets.remove(at)],
         };
         self.host_answered_now.extend(answered.iter().copied());
-        self.reset.filter(|reset| answered.contains(reset)).map(|reset| match event {
-            Event::ImeResetCompleted { .. } => os::Raw::ResetCompleted(reset),
-            _ => os::Raw::ResetRetired(reset),
-        })
+        let Some(reset) = self.reset.filter(|reset| answered.contains(reset)) else { return };
+        if !matches!(event, Event::ImeResetCompleted { .. }) {
+            self.reset = None;
+        } else if self.owner.is_none() {
+            self.reset = None;
+            self.stale = false;
+        } else {
+            let start = start.min(self.queue.len());
+            let at = start + self.queue[start..].partition_point(|(_, queued)| *queued <= place);
+            self.queue.insert(at, (os::Raw::ResetCompleted(reset), place));
+        }
     }
 
     /// Follows the composition of the app's own editor through the IME events left to it in egui's input, and
@@ -309,12 +318,11 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
         };
         let taken = os::take_events(events, |event| take && !host_answer(event), |event| guarded && ends_composition(event));
+        let start = engine.queue.len();
         engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(&arrived.event).map(|raw| (raw, *place))));
         engine.guard = engine.guard.saturating_sub(1);
         for (place, arrived) in events.iter().chain(after.iter().flatten()).enumerate() {
-            if let Some(answer) = engine.host_answered(&arrived.event) {
-                engine.host_fence_answers.push((answer, place));
-            }
+            engine.host_answered(&arrived.event, start, place);
         }
         if engine.owner.is_none() {
             match &mut after {
@@ -331,8 +339,21 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
 /// Returns extracted IME events after the key stage's split to the held input in arrival order.
 pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, taken: Vec<(Arrived, usize)>, later: &mut Vec<Arrived>) {
     with(ctx, viewport, |engine| {
-        engine.queue.retain(|(_, place)| *place <= split);
-        engine.host_fence_answers.retain(|(_, place)| *place < split);
+        let mut held = Vec::new();
+        engine.queue.retain(|(raw, place)| {
+            let keep = *place <= split;
+            if let (false, os::Raw::ResetCompleted(id)) = (keep, raw) {
+                held.push(*id);
+            }
+            keep
+        });
+        // A completion of the app's own request that ended the fence and is held for the next frame is the fence's
+        // answer there again.
+        for id in held.into_iter().rev() {
+            if engine.host_answered_now.contains(&id) && !engine.host_resets.contains(&id) {
+                engine.host_resets.insert(0, id);
+            }
+        }
     });
     let mut inserted = 0;
     for (arrived, place) in taken {
@@ -369,8 +390,6 @@ pub(crate) fn take_discard(ctx: &Context, viewport: ViewportId) -> bool {
 pub(crate) fn begin(ctx: &Context, owner: Option<Id>) {
     current(ctx, |engine| {
         engine.set_owner(owner);
-        engine.queue.append(&mut engine.host_fence_answers);
-        engine.queue.sort_by_key(|(_, place)| *place);
         for (raw, place) in std::mem::take(&mut engine.queue) {
             match raw {
                 // A completion of an earlier request is stale: the latest request still fences.

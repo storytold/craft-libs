@@ -644,6 +644,32 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later press in the main window closes it");
 }
 
+/// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own
+/// viewport, not a layer above it.
+#[trial]
+fn a_scroll_region_in_a_tool_window_takes_the_wheel() {
+    use craft_behavior::WheelTaker;
+    use craft_ui::testing::wheel::{register, take};
+    let windows = Windows::new();
+    let view = egui::Id::unique("tool_window_view");
+    let taken = Cell::new(None);
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
+                if let Some(scroll) = take(ui.ctx(), view) {
+                    taken.set(Some(scroll));
+                }
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    frame(vec![wheel(-30.0)]);
+    assert!(taken.get().is_some(), "the region in the tool window takes the wheel");
+}
+
 /// A window that a modal in another window blocks takes no wheel, as it takes no press or key: what is under the
 /// pointer there does not scroll.
 #[trial]
