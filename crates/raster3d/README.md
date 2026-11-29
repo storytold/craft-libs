@@ -98,14 +98,18 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   `AuxPlanes`: three planes at the color's size, row-major from the top row, that describe one
   surface per pixel. `depth` is the surface's camera depth (`f32`, the units of `Scene::view`),
   infinity where empty. `normal` is its unit normal in view space, `[0, 0, 0]` where empty: the
-  vertex normal interpolated in `f64`, with exact sums for cancellation (one of length 1e-20 or less is read as `[0, 0, −1]`),
+  vertex normal interpolated in `f64`, with exact expansion terms through the transform on cancellation
+  (one of length 1e-20 or less is read as `[0, 0, −1]`),
   reversed on a back face, turned by the inverse transpose of the upper-left 3 × 3 of `Scene::view` and
   normalized, so it stays perpendicular to the surface when the view scales axes unequally or
   shears; normal textures are not applied. `part_id` is the `Scene::part_ids` entry of the
   surface's triangle (`u32`), or `NO_PART` (`u32::MAX`) where empty; a triangle cut by clipping keeps its ID. Only a fragment that
   adds alpha above 0 can be the surface: the nearest opaque surface drawn at the pixel, including
   the one found under a discarded fragment, or a nearer transparent fragment; of several such
-  fragments the nearest is kept, with equal `f32` camera depths compared in `f64` during rendering.
+  fragments the nearest is kept. Equal `f32` camera depths are compared in `f64` with a rounding
+  bound and an exact expansion fallback. Normalized depths are compared by cross-multiplying
+  their total original-vertex weights, without the view translation during rendering.
+  Equal normalized depths keep the earlier surface.
   `depth` therefore differs from `Target::depth`, which holds opaque surfaces only. The
   resolve copies the depth, normal and part ID of one subsample of each block, the one with the
   smallest depth (the first in row-major order on ties), so it does not average depths across
@@ -146,11 +150,12 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   pixel (color, depth and visibility) and up to seven clipped triangles of about 140 bytes per
   scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 29 bytes per pixel
   (a discard flag and a candidate fragment) while its opaque pixels are shaded. With auxiliary
-  outputs, each active band holds 8 bytes per pixel for depth comparisons and another 16 bytes
-  per pixel during fallback shading for triangle indices and weights. The auxiliary planes hold
+  outputs, each active band holds `size_of::<Option<AuxSurface>>()` bytes per pixel for depth
+  comparisons (currently 56) and another 16 bytes per pixel during fallback shading for triangle
+  indices and weights. The auxiliary planes hold
   20 bytes more per raster pixel, and `try_render_cpu_with_aux` also holds 36 bytes per output pixel
-  for the resolve. The byte check reserves the 24 band bytes for every raster pixel, for a total
-  of 84 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
+  for the resolve. The byte check reserves the 72 band bytes for every raster pixel, for a total
+  of 136 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
   `isize::MAX` bytes, or the call returns `TooLarge` before it allocates. `try_render_with_aux`
   returns `BadPartIdCount`, `ReservedPartId` or `BadTransform` for the part IDs and view above, and
   `BadPixel` when an auxiliary depth overflows `f32`; `try_resolve_aux` returns `BadDataLength` for
@@ -206,8 +211,7 @@ Changes from those files:
   same order over their bounding boxes. EffectCraft searched every triangle of the pixel's band of
   16 rows for each such pixel, which the work limit could not bound. The search takes only
   fragments inside the depth range, as the visibility pass does; EffectCraft also took a fragment
-  whose interpolated depth rounded past 1. A clipped corner whose clip-space z equals its w is
-  projected to a depth of exactly 1, also where `w * (1 / w)` rounds below 1.
+  whose interpolated depth rounded past 1.
 - A shadows-only material that does not receive shadows draws nothing. EffectCraft drew the
   shadows on it.
 - A triangle in the opaque range whose material is shadows-only and visible is an error.

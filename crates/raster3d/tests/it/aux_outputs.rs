@@ -328,6 +328,19 @@ fn a_transparent_fragment_that_adds_alpha_is_the_surface() {
 }
 
 #[test]
+fn transparent_depth_ties_use_original_positions_before_f32_interpolation() {
+    let (near, far) = (5.0f32, f32::from_bits(5.0f32.to_bits() + 1));
+    for (first, second, ids) in [(far, near, vec![10, 10, 20, 20]), (near, far, vec![20, 20, 10, 10])] {
+        let mut s = quad_scene(3, 3, &[([0.0, 0.0, 3.0, 3.0], first, [1.0, 0.0, 0.0, 0.5]), ([0.0, 0.0, 3.0, 3.0], second, [0.0, 0.0, 1.0, 0.5])]);
+        s.part_ids = ids;
+        let a = try_render_with_aux(&s, &Limits::default()).unwrap();
+        let pixel = 3;
+        assert!(a.target.color[pixel][0] > 0.0 && a.target.color[pixel][2] > 0.0);
+        assert_eq!(a.aux.part_id[pixel], 20);
+    }
+}
+
+#[test]
 fn of_several_transparent_layers_the_nearest_is_the_surface() {
     // Drawn back to front, and also in the wrong order: the nearer layer is the surface either way.
     for (first, second) in [(100.0, 50.0), (50.0, 100.0)] {
@@ -474,12 +487,12 @@ fn a_view_that_cannot_turn_normals_is_rejected() {
 
 #[test]
 fn the_byte_check_counts_the_auxiliary_planes() {
-    // The base target's 40 bytes per pixel fit `isize::MAX`, and the auxiliary render's 84 do not.
+    // The base target's 40 bytes per pixel fit `isize::MAX`, and the auxiliary render's 136 do not.
     let l = limits(|l| l.max_pixels = u64::MAX);
     #[cfg(target_pointer_width = "64")]
-    let (w, h, resolve_h) = (1 << 30, 150_000_000, 80_000_000);
+    let (w, h, resolve_h) = (1 << 30, 150_000_000, 60_000_000);
     #[cfg(target_pointer_width = "32")]
-    let (w, h, resolve_h) = (1 << 20, 40, 20);
+    let (w, h, resolve_h) = (1 << 20, 40, 12);
     assert!(l.check(w, h).is_ok());
     let s = Scene { width: w, height: h, ..Scene::default() };
     assert_eq!(try_render_with_aux(&s, &l), Err(RenderError::TooLarge(w, h)));

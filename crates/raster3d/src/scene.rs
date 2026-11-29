@@ -247,29 +247,97 @@ pub(crate) fn validate_aux(s: &Scene) -> Result<(), RenderError> {
     Ok(())
 }
 
-/// Sums at most six products using an exact expansion, barring overflow and underflow.
+/// Sums products using an exact expansion, barring overflow and underflow.
 pub(crate) fn sum_of_products<const N: usize>(terms: [(f64, f64); N]) -> f64 {
-    const { assert!(N <= 6) };
+    product_expansion(terms).sum()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProductExpansion<const N: usize> {
+    storage: [[f64; 2]; N],
+    len: usize,
+}
+
+impl<const N: usize> ProductExpansion<N> {
+    pub(crate) fn terms(&self) -> &[f64] {
+        &self.storage.as_flattened()[..self.len]
+    }
+
+    pub(crate) fn sum(&self) -> f64 {
+        self.terms().iter().fold(0.0, |sum, &x| sum + x)
+    }
+
+    pub(crate) fn negated(mut self) -> Self {
+        for x in &mut self.storage.as_flattened_mut()[..self.len] {
+            *x = -*x;
+        }
+        self
+    }
+}
+
+/// The exact expansion terms of a sum of products, barring overflow and underflow.
+pub(crate) fn product_expansion<const N: usize>(terms: [(f64, f64); N]) -> ProductExpansion<N> {
     let mut storage = [[0.0f64; 2]; N];
     let e = storage.as_flattened_mut();
     let mut len = 0;
     for (x, y) in terms {
+        if x == 0.0 || y == 0.0 {
+            continue;
+        }
         let hi = x * y;
         for part in [hi, x.mul_add(y, -hi)] {
-            // Grow the expansion by `part` with exact two-sums, keeping every rounding error.
-            let mut q = part;
-            for c in &mut e[..len] {
-                let sum = q + *c;
-                let bv = sum - q;
-                let err = (q - (sum - bv)) + (*c - bv);
-                (*c, q) = (err, sum);
+            if part == 0.0 {
+                continue;
             }
-            e[len] = q;
-            len += 1;
+            let (used, q) = grow_expansion(&mut e[..len], part);
+            len = used;
+            if q != 0.0 {
+                e[len] = q;
+                len += 1;
+            }
         }
     }
     // The components do not overlap and grow in magnitude.
-    e[..len].iter().sum()
+    ProductExpansion { storage, len }
+}
+
+/// Adds a nonzero component with exact two-sums, returning the nonzero prefix and final component.
+fn grow_expansion(e: &mut [f64], mut q: f64) -> (usize, f64) {
+    let mut len = 0;
+    for i in 0..e.len() {
+        let c = e[i];
+        let sum = q + c;
+        let bv = sum - q;
+        let err = (q - (sum - bv)) + (c - bv);
+        if err != 0.0 {
+            e[len] = err;
+            len += 1;
+        }
+        q = sum;
+    }
+    (len, q)
+}
+
+/// The sign of an exact sum of products, barring overflow and underflow. Zero terms are omitted.
+pub(crate) fn product_expansion_sign(terms: impl IntoIterator<Item = (f64, f64)>) -> f64 {
+    let mut e = Vec::new();
+    for (x, y) in terms {
+        if x == 0.0 || y == 0.0 {
+            continue;
+        }
+        let hi = x * y;
+        for part in [hi, x.mul_add(y, -hi)] {
+            if part == 0.0 {
+                continue;
+            }
+            let (len, q) = grow_expansion(&mut e, part);
+            e.truncate(len);
+            if q != 0.0 {
+                e.push(q);
+            }
+        }
+    }
+    e.last().map_or(0.0, |x| x.signum())
 }
 
 /// The sign of the determinant of the upper-left 3 × 3 of `m` (1 or −1), or `None` when the
