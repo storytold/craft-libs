@@ -25,6 +25,8 @@ pub(crate) struct AltCodeEntry {
     swallow_text: bool,
     /// What the last code typed, for the character a platform composes itself and sends after it.
     echo: Option<Echo>,
+    /// The key of the press that carries the platform's composed character, whose release is left out with it.
+    carrier: Option<Key>,
 }
 
 /// The character an Alt code typed, kept until the next key or pointer press.
@@ -33,6 +35,26 @@ struct Echo {
     /// The code names a byte of the code pages (1–255): the platform's own character for it wins over ours, since it
     /// knows the system's code pages (double-byte ones too) better than the app's locale guess.
     byte_code: bool,
+    /// The keys egui names the platform's character by, for the press that can carry it on Windows: the key of our
+    /// character, and for a code above 255 the key of the character of the byte Windows reduces it to.
+    carriers: Vec<Key>,
+}
+
+impl Echo {
+    /// The echo of `typed`, the character `code` names in `pages`.
+    fn new(typed: char, code: &str, pages: AltCodePages) -> Self {
+        let value = code.trim_start_matches('0').parse::<u32>().ok();
+        let byte_code = value.is_some_and(|value| value <= 255);
+        let mut carriers: Vec<Key> = Key::from_name(&typed.to_string()).into_iter().collect();
+        if let Some(value) = value.filter(|value| *value > 255) {
+            let byte = value % 256;
+            let byte_digits = if code.starts_with('0') { format!("0{byte}") } else { byte.to_string() };
+            if let Some(key) = craft_codepage::alt_code_char(&byte_digits, pages.ansi, pages.oem).and_then(|c| Key::from_name(&c.to_string())) {
+                carriers.push(key);
+            }
+        }
+        Echo { typed: typed.to_string(), byte_code, carriers }
+    }
 }
 
 /// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`. `os` is the platform the events
@@ -49,6 +71,20 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
     let mut out = Vec::with_capacity(events.len() + 1);
     for event in events.drain(..) {
         match &event {
+            // On Windows the composed character can come on a press of its own after the Alt release, with no
+            // physical key and the key egui names the character by (`\` is `Key::Backslash`). It is no key the user
+            // pressed: the press and its release are left out, and the text that follows meets the echo. A press of
+            // another key with no physical key (one egui does not map, such as a JIS key) is the user's.
+            Event::Key { key, physical_key: None, pressed: true, repeat: false, .. }
+                if composes && entry.echo.as_ref().is_some_and(|echo| echo.carriers.contains(key)) =>
+            {
+                entry.carrier = Some(*key);
+                continue;
+            }
+            Event::Key { key, physical_key: None, pressed: false, .. } if entry.carrier == Some(*key) => {
+                entry.carrier = None;
+                continue;
+            }
             Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                 entry.swallow_text = false;
                 entry.echo = None;
@@ -103,6 +139,7 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
             Event::WindowFocused(false) => {
                 entry.code.clear();
                 entry.swallow_text = false;
+                entry.carrier = None;
             }
             _ => {}
         }
@@ -117,8 +154,7 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
             // composed character or what is typed next. A digit that sent no text must not cost the next one.
             entry.swallow_text = false;
             if let Some(c) = craft_codepage::alt_code_char(&code, pages.ansi, pages.oem) {
-                let byte_code = code.trim_start_matches('0').parse::<u32>().is_ok_and(|value| value <= 255);
-                entry.echo = Some(Echo { typed: c.to_string(), byte_code });
+                entry.echo = Some(Echo::new(c, &code, pages));
                 out.push(Event::Text(c.to_string()));
             }
         }
