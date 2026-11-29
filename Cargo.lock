@@ -3504,6 +3504,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-nightly"
+version = "0.1.0"
+
+[[package]]
 name = "craft-odf"
 version = "0.1.0"
 dependencies = [
