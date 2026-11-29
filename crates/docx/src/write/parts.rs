@@ -70,6 +70,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     (wr.z, wr.zmap) = super::stacking(doc);
     wr.assign_media();
     wr.embeds.reserve_media(wr.media_files.values());
+    crate::custom_xml::sync_on_write(doc, &mut wr.embeds);
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut overrides: Vec<(String, String)> = Vec::new();
     let mut rels = PartRels::default();
@@ -176,7 +177,6 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         }
     }
 
-    crate::custom_xml::sync_on_write(doc, &mut wr.embeds);
     wr.embeds.custom_xml_rels("D", &mut rels);
     wr.embeds.custom_xml_rels("P", &mut root);
     wr.embeds.unmodelled_rels("D", &mut rels);
