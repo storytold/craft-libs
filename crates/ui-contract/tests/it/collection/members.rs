@@ -105,9 +105,7 @@ fn show(ui: &mut Ui, axis: Axis) -> Id {
     Members { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), items: CollectionProps::new() }
         .label("Members")
         .id_salt("members")
-        .show_items(ui, &Count(1), &mut |_, _| {
-            Leaf { common: Common::new(), axis, inert: false, nested: None, numeric: false }.label("Member")
-        })
+        .show_items(ui, &Count(1), &mut |_, _| Leaf { common: Common::new(), axis, inert: false, nested: None, numeric: false }.label("Member"))
         .response
         .id
 }
@@ -171,15 +169,11 @@ fn member_measurements_keep_nested_inert_faces_and_children_empty() {
     let mut frames = Frames::new();
     let nested = Rc::new(Cell::new(None));
     frames.idle(3, |ui| {
-        Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
-            .id_salt("nested member")
-            .show_items(ui, &Count(1), &mut |_, _| Leaf {
-                common: Common::new(),
-                axis: Axis::Y,
-                inert: true,
-                nested: Some(nested.clone()),
-                numeric: false,
-            });
+        Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }.id_salt("nested member").show_items(
+            ui,
+            &Count(1),
+            &mut |_, _| Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: Some(nested.clone()), numeric: false },
+        );
     });
     assert_eq!(nested.get(), Some([Vec2::ZERO, Vec2::ZERO]));
 }
@@ -266,9 +260,7 @@ fn numeric_members_preserve_read_only_without_overriding_collection_selection() 
             owner = Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
                 .id_salt("numeric member")
                 .show_items(ui, &Count(1), &mut |_, _| {
-                    Leaf { common: Common::new(), axis: Axis::X, inert: false, nested: None, numeric: true }
-                        .read_only(read_only)
-                        .selected(true)
+                    Leaf { common: Common::new(), axis: Axis::X, inert: false, nested: None, numeric: true }.read_only(read_only).selected(true)
                 })
                 .response
                 .id;

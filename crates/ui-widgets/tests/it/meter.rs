@@ -572,8 +572,7 @@ fn coincident_rms_and_held_peak_marks_both_remain_visible() {
                 },
                 |ui| LevelMeter::new("Coincident marks", size).orientation(orientation).rms_db(rms_db).hold_db(hold_db).show(ui),
             );
-            let line = craft_ui::meter::inset_mark(&MeterScale::default(), response.rect, orientation, rms_db, 2.0, output.pixels_per_point)
-                .unwrap();
+            let line = craft_ui::meter::inset_mark(&MeterScale::default(), response.rect, orientation, rms_db, 2.0, output.pixels_per_point).unwrap();
             for (fraction, expected) in [(0.1, Color32::BLACK), (0.5, Color32::WHITE), (0.9, Color32::BLACK)] {
                 let point = line[0].lerp(line[1], fraction);
                 let mut color = None;
