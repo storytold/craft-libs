@@ -841,7 +841,7 @@ impl Board {
         let resolved = ResolvedCommand {
             label: shown
                 .and_then(|s| s.title_ref().cloned())
-                .unwrap_or_else(|| def.map_or_else(|| Arc::from(command.id.as_str()), |def| translated(ctx, &def.label))),
+                .unwrap_or_else(|| def.map_or_else(|| Arc::from(command.id.as_str()), |def| translated(ctx, &command.id, &def.label))),
             catalog_label: def.map(|def| Arc::from(def.label.as_str())),
             icon: shown.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
             chord,
@@ -1476,11 +1476,16 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
     })
 }
 
-/// A command set's `label`, the English key, in the language of the running viewport's host; English without the
-/// host's catalogs or a row for it.
-fn translated(ctx: &Context, label: &str) -> Arc<str> {
-    let host = Env::host_of(ctx);
-    Arc::from(host.as_deref().and_then(|host| Some(host.i18n()?.t(host.lang(), label))).unwrap_or(label))
+/// Command `id`'s set `label`, the English key, in the language of the running viewport's host: the host's command
+/// words (`Host::commands`, as the shortcuts dialog reads them), else its catalogs' `@id` row for `id`, then the
+/// plain row for `label`; English without a host or a row for it.
+fn translated(ctx: &Context, id: &str, label: &str) -> Arc<str> {
+    let Some(host) = Env::host_of(ctx) else { return Arc::from(label) };
+    let said = host.commands().label(id, label);
+    if said != label {
+        return Arc::from(said);
+    }
+    Arc::from(host.i18n().map_or(label, |i18n| i18n.tid(host.lang(), id, label)))
 }
 
 /// `command` as seen by `instance` (`None` for the app) from `from` (`None`: the key focus of the running pass), with
