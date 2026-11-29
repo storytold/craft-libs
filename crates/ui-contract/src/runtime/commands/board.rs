@@ -1548,6 +1548,8 @@ pub(crate) fn resolve_bound(ctx: &Context, chain: &CommandChain, command: &Comma
 /// `command` as `reader` is shown it, noted as its read: the kept resolution while its inputs are unchanged, else a new
 /// one, kept.
 fn read(ctx: &Context, reader: Reader, command: &CommandRef) -> Arc<ResolvedCommand> {
+    #[cfg(feature = "testing")]
+    measure::count_command_read(ctx);
     // The resolved command carries the chord the keymap shows, kept or made now.
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
     let viewport = pass::current_viewport(ctx);

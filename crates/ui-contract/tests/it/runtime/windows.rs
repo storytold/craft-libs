@@ -644,6 +644,32 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later press in the main window closes it");
 }
 
+/// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own
+/// viewport, not a layer above it.
+#[trial]
+fn a_scroll_region_in_a_tool_window_takes_the_wheel() {
+    use craft_behavior::WheelTaker;
+    use craft_ui::testing::wheel::{register, take};
+    let windows = Windows::new();
+    let view = egui::Id::unique("tool_window_view");
+    let taken = Cell::new(None);
+    let frame = |child: Vec<Event>| {
+        windows.frame(vec![], child, |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
+                if let Some(scroll) = take(ui.ctx(), view) {
+                    taken.set(Some(scroll));
+                }
+            });
+        })
+    };
+    for _ in 0..4 {
+        frame(vec![moved(Pos2::new(20.0, 20.0))]);
+    }
+    frame(vec![wheel(-30.0)]);
+    assert!(taken.get().is_some(), "the region in the tool window takes the wheel");
+}
+
 /// A window that a modal in another window blocks takes no wheel, as it takes no press or key: what is under the
 /// pointer there does not scroll.
 #[trial]
@@ -1804,4 +1830,34 @@ fn dropped_window_input_leaves_a_hosted_window_only_injected_input() {
         }
         assert!(seen.get().primary, "{policy:?}: the injected click reaches the window: {:?}", seen.get());
     }
+}
+
+/// A child window that one pass of a frame leaves out and the next shows again, as a popup that closes and opens
+/// again within a frame, while its OS window stays open: egui drops the viewport and counts its passes from zero again.
+/// A component that the window shows before it closes, and again from its third pass after it opens, runs once in
+/// each of its passes, as it would in a window opened for the first time.
+#[trial]
+fn a_child_window_shown_again_in_a_later_pass_of_its_frame_runs_its_component_once_a_pass() {
+    let windows = Windows::new();
+    let seen = RefCell::new(Seen::default());
+    // The window's passes in each frame: 0, 1 and 2 with the component; it opens again as pass 0 in the second pass
+    // of frame 3, then 1 without the component and 2 and 3 with it.
+    let frames = [(false, true), (false, true), (false, true), (true, false), (false, false), (false, true), (false, true)];
+    for (frame, (reopens, shows)) in frames.into_iter().enumerate() {
+        let mut passes = 0;
+        windows.frame(vec![], vec![], |ui| {
+            passes += 1;
+            if reopens && passes == 1 {
+                ui.ctx().request_discard("the child window opens again in the next pass");
+                return;
+            }
+            ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                if shows {
+                    Probe::new(&seen).label("Kid").id_salt("kid").show(cui);
+                }
+            });
+        });
+        assert_eq!(passes, if reopens { 2 } else { 1 }, "frame {frame}");
+    }
+    assert!(seen.borrow().id.is_some(), "the child window ran its component");
 }

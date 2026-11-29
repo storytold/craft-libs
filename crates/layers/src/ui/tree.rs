@@ -38,7 +38,8 @@ use super::panel::MenuTarget;
 /// The panel calls [`info`](Self::info) only for the rows it draws (the rows in view and one
 /// above and below), so a tree of 10,000 layers costs what its visible rows cost.
 /// [`children`](Self::children) and [`is_open`](Self::is_open) are walked to build the display order, and only when the
-/// tracked revision, the filter or a reveal's opens changed.
+/// tracked revision (or the [`order_revision`](Self::order_revision) the app gives), the filter or a reveal's opens
+/// changed.
 pub trait LayerTree: PlainData {
     /// The app's layer id: the key of a row, of its thumbnails and of every event. It is plain model data
     /// (`#[derive(PlainData)]`), so the panel keys it by its `Hash`, including in the memo key of the display order
@@ -60,6 +61,18 @@ pub trait LayerTree: PlainData {
 
     /// Whether a layer shows its effects and Smart Filter rows (one flag for both, PhotoCraft).
     fn effects_open(&self, id: &Self::Id) -> bool;
+
+    /// A number that changes whenever an answer the display order is built from changes: [`children`](Self::children),
+    /// [`is_open`](Self::is_open), [`effects_open`](Self::effects_open) and the number of each layer's
+    /// [`sub_rows`](Self::sub_rows). With it, the panel builds the display order again only when this number, the filter
+    /// or a reveal's opens change, and keeps it when only the selection, a name or a toggle changed. While the filter is
+    /// [`active`](LayerFilter::active) the order also follows the tracked revision, as [`listed`](Self::listed) reads
+    /// the rows' contents. The order also follows the [`Tracked`](craft_ui::contract::Tracked) the tree is held in, so an
+    /// app that lists its tree again writes the new value into the same `Tracked` instead of making a new one.
+    /// `None`, the default, keys the order by the tracked revision, which every edit moves.
+    fn order_revision(&self) -> Option<u64> {
+        None
+    }
 
     /// What the row of `id` shows. Cheap: called only for rows in view.
     fn info(&self, id: &Self::Id) -> LayerInfo;
