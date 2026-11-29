@@ -445,12 +445,6 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let hover = hover_at.map(|at| (at, hover_targets, find_under(ctx, viewport, at, hover_targets, false)));
     let captured = press_captured(ctx);
     let hover_widgets = hover_at.and_then(|at| ctx.widgets_at(viewport, at));
-    if std::thread::current().name().and_then(|name| name.rsplit("::").next()) == Some("icon_view_hover_scrub_sets_in_and_out") {
-        eprintln!(
-            "DIAG icon_view_hover_scrub_sets_in_and_out: pass {pass_nr} hover {hover:?} layer {:?}",
-            hover_at.and_then(|at| ctx.layer_id_at(at))
-        );
-    }
     PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
         shapes.hover = hover;
         shapes.hover_widgets = hover_widgets;
@@ -1351,24 +1345,6 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
             let kept: Vec<usize> = (0..entry.shapes.len())
                 .filter(|&index| (members || entry.shapes[index].owner == root) && entry.shapes[index].hits(point) && shows(index))
                 .collect();
-            if std::thread::current().name().and_then(|name| name.rsplit("::").next()) == Some("icon_view_hover_scrub_sets_in_and_out")
-                && format!("{root:?}").ends_with("\"media-bin-icon\")")
-            {
-                let others: Vec<usize> = (0..entry.shapes.len()).filter(|&index| entry.shapes[index].owner != root).collect();
-                let near: Vec<_> = others
-                    .iter()
-                    .filter(|&&index| entry.shapes[index].shape.bounds().expand(40.0).contains(point))
-                    .map(|&index| {
-                        (entry.shapes[index].shape.bounds(), entry.placed[index].clip, entry.shapes[index].hits(point), entry.shapes[index].part)
-                    })
-                    .take(4)
-                    .collect();
-                eprintln!(
-                    "DIAG icon_view_hover_scrub_sets_in_and_out: under at {point:?} shown {shown} members {members} shapes {} member shapes {} kept {kept:?} near {near:?}",
-                    entry.shapes.len(),
-                    others.len()
-                );
-            }
             if kept.is_empty() {
                 continue;
             }

@@ -391,8 +391,9 @@ pub struct Winner<O> {
     pub drag_to_root: bool,
 }
 
-/// The winner among `shapes` at `point`: stack position first, then level, sub-level, stacking order, the nearest
-/// centre, the last registered. A press considers only shapes that sense a click or a drag.
+/// The winner among `shapes` at `point`: stack position first, then level, sub-level, stacking order, a part over its
+/// owner's own shape, the nearest centre, the last registered. A press considers only shapes that sense a click or a
+/// drag.
 pub fn resolve<O: Copy>(shapes: &[Shape<O>], point: Pos2, what: ResolveFor) -> Option<Winner<O>> {
     resolve_mapped(shapes, point, what, |_| point)
 }
@@ -407,8 +408,10 @@ pub fn resolve_mapped<O: Copy>(shapes: &[Shape<O>], point: Pos2, what: ResolveFo
         .filter(|(_, shape)| what == ResolveFor::Hover || shape.sense.takes_press())
         .filter(|(_, shape)| shape.hits(at(shape)))
         .max_by(|(ia, a), (ib, b)| {
-            (a.position, a.priority.level, a.priority.sub, a.stacking)
-                .cmp(&(b.position, b.priority.level, b.priority.sub, b.stacking))
+            // A part lies on its owner's own shape at the same rank (a member's rect): the part wins wherever both
+            // contain the point, whichever centre is nearer.
+            (a.position, a.priority.level, a.priority.sub, a.stacking, a.part.is_some())
+                .cmp(&(b.position, b.priority.level, b.priority.sub, b.stacking, b.part.is_some()))
                 .then_with(|| distance(b).partial_cmp(&distance(a)).unwrap_or(Ordering::Equal))
                 .then(ia.cmp(ib))
         })
