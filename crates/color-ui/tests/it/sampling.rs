@@ -135,29 +135,35 @@ impl CaptureSource for Late {
 
 const PICKED: Srgba = Srgba { r: 0.25, g: 0.5, b: 0.75, a: 1.0 };
 
-#[trial]
-fn a_pick_dropper_picks_once_and_ends_on_escape_a_secondary_press_or_a_press_off_the_document() {
-    let make = |mode| {
-        let reads = Rc::new(Cell::new(0));
-        let sampled = Rc::clone(&reads);
-        let dropper = DropperTool::new(move |at| {
-            sampled.set(sampled.get() + 1);
-            (at[0] >= 0.0 && at[1] >= 0.0 && at[0] < f64::from(SIZE[0]) && at[1] < f64::from(SIZE[1])).then_some(PICKED)
-        })
-        .mode(mode);
-        let rerun = Rc::new(Cell::new(false));
-        let discard = Rc::clone(&rerun);
-        let mut tool = ToolFixture::with_view("Dropper", dropper, sampler_view, move |ui, _| {
-            if frame::discardable(ui.ctx()) && discard.replace(false) {
-                frame::discard_pass(ui.ctx(), "rerun a dropper pass");
-            }
-        });
-        tool.fixture().room(vec2(800.0, 600.0)).settle();
-        (tool, rerun, reads)
-    };
-    let inside = |tool: &ToolFixture<DropperTool<'static>>| tool.canvas().rect.min + vec2(100.5, 50.5);
+/// A dropper in `mode` over the sampled document, the flag that discards its next pass, and its count of samples read.
+fn dropper_rig(mode: DropperMode) -> (ToolFixture<DropperTool<'static>>, Rc<Cell<bool>>, Rc<Cell<usize>>) {
+    let reads = Rc::new(Cell::new(0));
+    let sampled = Rc::clone(&reads);
+    let dropper = DropperTool::new(move |at| {
+        sampled.set(sampled.get() + 1);
+        (at[0] >= 0.0 && at[1] >= 0.0 && at[0] < f64::from(SIZE[0]) && at[1] < f64::from(SIZE[1])).then_some(PICKED)
+    })
+    .mode(mode);
+    let rerun = Rc::new(Cell::new(false));
+    let discard = Rc::clone(&rerun);
+    let mut tool = ToolFixture::with_view("Dropper", dropper, sampler_view, move |ui, _| {
+        if frame::discardable(ui.ctx()) && discard.replace(false) {
+            frame::discard_pass(ui.ctx(), "rerun a dropper pass");
+        }
+    });
+    tool.fixture().room(vec2(800.0, 600.0)).settle();
+    (tool, rerun, reads)
+}
 
-    let (mut tool, rerun, reads) = make(DropperMode::Pick);
+/// A point inside the sampled document.
+fn inside(tool: &ToolFixture<DropperTool<'static>>) -> Pos2 {
+    tool.canvas().rect.min + vec2(100.5, 50.5)
+}
+
+/// A pick dropper's hover: its loupe stays while the pointer rests and through a rerun, leaves with the pointer, and
+/// neither samples again nor picks.
+fn a_pick_droppers_hover_keeps_its_loupe_and_never_picks() {
+    let (mut tool, rerun, reads) = dropper_rig(DropperMode::Pick);
     let at = inside(&tool);
     let without_loupe = tool.fixture().texts().to_vec();
     tool.move_to(at);
@@ -184,6 +190,34 @@ fn a_pick_dropper_picks_once_and_ends_on_escape_a_secondary_press_or_a_press_off
         let mut dropper = tool.tool_mut();
         assert!(dropper.take_at().is_none() && !dropper.ended(), "hover never picks or disarms");
     }
+}
+
+/// A sample dropper samples on press, through a drag and once on release, stays armed, and a cancel never ends it.
+fn a_sample_dropper_samples_while_pressed_and_stays_armed() {
+    let (mut tool, rerun, reads) = dropper_rig(DropperMode::Sample);
+    let at = inside(&tool);
+    tool.press_at(at);
+    assert_eq!(tool.tool_mut().take(), Some(PICKED), "sample mode samples on press");
+    tool.move_to(at + vec2(60.0, 20.0));
+    assert_eq!(tool.tool_mut().take(), Some(PICKED), "sample mode samples during a drag");
+    let before_release = reads.get();
+    rerun.set(true);
+    tool.release_at(at + vec2(60.0, 20.0));
+    assert_eq!(reads.get(), before_release + 1, "a second pass in one frame does not repeat the release sample");
+    assert_eq!(tool.tool_mut().take(), Some(PICKED));
+    assert!(!tool.tool().ended(), "sample mode stays armed after release");
+    tool.escape();
+    {
+        let mut dropper = tool.tool_mut();
+        assert!(dropper.cancelled() && !dropper.ended(), "sample cancellation never becomes a pick ending");
+    }
+}
+
+#[trial]
+fn a_pick_dropper_picks_once_and_ends_on_escape_a_secondary_press_or_a_press_off_the_document() {
+    let make = dropper_rig;
+    a_pick_droppers_hover_keeps_its_loupe_and_never_picks();
+    a_sample_dropper_samples_while_pressed_and_stays_armed();
 
     let (mut tool, rerun, reads) = make(DropperMode::Pick);
     let at = inside(&tool);
@@ -261,24 +295,6 @@ fn a_pick_dropper_picks_once_and_ends_on_escape_a_secondary_press_or_a_press_off
     {
         let mut dropper = tool.tool_mut();
         assert!(dropper.ended() && dropper.take().is_some(), "a later click still picks after a discarded pass");
-    }
-
-    let (mut tool, rerun, reads) = make(DropperMode::Sample);
-    let at = inside(&tool);
-    tool.press_at(at);
-    assert_eq!(tool.tool_mut().take(), Some(PICKED), "sample mode samples on press");
-    tool.move_to(at + vec2(60.0, 20.0));
-    assert_eq!(tool.tool_mut().take(), Some(PICKED), "sample mode samples during a drag");
-    let before_release = reads.get();
-    rerun.set(true);
-    tool.release_at(at + vec2(60.0, 20.0));
-    assert_eq!(reads.get(), before_release + 1, "a second pass in one frame does not repeat the release sample");
-    assert_eq!(tool.tool_mut().take(), Some(PICKED));
-    assert!(!tool.tool().ended(), "sample mode stays armed after release");
-    tool.escape();
-    {
-        let mut dropper = tool.tool_mut();
-        assert!(dropper.cancelled() && !dropper.ended(), "sample cancellation never becomes a pick ending");
     }
 }
 
