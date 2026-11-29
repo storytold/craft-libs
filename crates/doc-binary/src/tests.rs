@@ -3269,3 +3269,92 @@ fn tracked_formatting_changes_keep_prior_properties_for_all_six_scopes() {
     let sect_chg = doc.last_section.fmt_change.as_deref().expect("sectPrChange");
     assert_eq!((sect_chg.rev, sect_chg.old.margin_left), (0, 72.0));
 }
+
+#[test]
+fn prop_rmark_variants_and_table_edge_and_adoption_rules() {
+    use craft_wordmodel::RevisionKind;
+
+    let prop_rmark_op = |f: u8, ibst: u16, dttm: u32| -> Vec<u8> {
+        let mut v = vec![f];
+        v.extend_from_slice(&ibst.to_le_bytes());
+        v.extend_from_slice(&dttm.to_le_bytes());
+        v
+    };
+    let dttm = 0x07C3_2B21u32;
+    let rm_ada = prop_rmark_op(1, 0, dttm);
+
+    // Run 0: sprmCPropRMark (0xCA89) with CWall(1).
+    let chpx0 = [grpprl(&[(0x0835, &[1]), (0x2A83, &[1]), (0x0835, &[0])]), sprm_cb(0xCA89, &rm_ada)].concat();
+    // Run 1: CWall(0) clears snapshot -> no fabricated fmt_change even with CPropRMark.
+    let chpx1 = [grpprl(&[(0x0835, &[1]), (0x2A83, &[1]), (0x0835, &[0]), (0x2A83, &[0])]), sprm_cb(0xCA89, &rm_ada)].concat();
+
+    let tdef_edges = |xs: [i16; 3]| -> Vec<u8> {
+        let mut edges = vec![0x02u8];
+        for x in xs {
+            edges.extend_from_slice(&x.to_le_bytes());
+        }
+        edges.extend_from_slice(&[0u8; 40]);
+        let mut tdef = vec![0xD608u16.to_le_bytes()[0], 0xD608u16.to_le_bytes()[1]];
+        let cb = (edges.len() + 1) as u16;
+        tdef.extend_from_slice(&cb.to_le_bytes());
+        tdef.extend_from_slice(&edges);
+        tdef
+    };
+
+    // Row 0: untracked indent=720 (36pt), edges [0, 1440, 2880] -> [0, 1800, 2880] across TWall(1).
+    let papx_row0 = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes()), (0x9601, &720i16.to_le_bytes())]),
+        tdef_edges([0, 1440, 2880]),
+        grpprl(&[(0x3668, &[1])]),
+        tdef_edges([0, 1800, 2880]),
+        sprm_cb(0xD667, &rm_ada),
+    ]
+    .concat();
+    // Row 1: tracked indent change 0 -> 1440 (72pt), which table did NOT adopt (row 0 already set 36pt).
+    let papx_row1 = [
+        grpprl(&[
+            (0x2416, &[1]),
+            (0x2417, &[1]),
+            (0x6649, &1i32.to_le_bytes()),
+            (0x9601, &0i16.to_le_bytes()),
+            (0x3668, &[1]),
+            (0x9601, &1440i16.to_le_bytes()),
+        ]),
+        sprm_cb(0xD667, &rm_ada),
+    ]
+    .concat();
+
+    // Text: "ab\r" (para 0), "A\u{7}B\u{7}\u{7}" (row 0), "C\u{7}D\u{7}\u{7}" (row 1), "\r"
+    let text = "ab\rA\u{7}B\u{7}\u{7}C\u{7}D\u{7}\u{7}\r";
+    let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+    let mut spec = one_section(
+        text,
+        Vec::new(),
+        vec![
+            (2, 0, Vec::new()),
+            (4, 0, in_tbl.clone()),
+            (6, 0, in_tbl.clone()),
+            (7, 0, papx_row0),
+            (9, 0, in_tbl.clone()),
+            (11, 0, in_tbl),
+            (12, 0, papx_row1),
+            (13, 0, Vec::new()),
+        ],
+    );
+    spec.chpx_runs = vec![(0, chpx0), (1, chpx1), (2, Vec::new())];
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    assert_eq!(doc.revisions.len(), 1);
+    assert_eq!((doc.revisions[0].kind, doc.revisions[0].author.as_str()), (RevisionKind::Format, "Ada"));
+
+    let p0 = doc.body[0].as_para().expect("para 0");
+    assert_eq!(p0.runs[0].props.fmt_change.as_deref().map(|c| c.old.bold), Some(Some(true)));
+    assert!(p0.runs[1].props.fmt_change.is_none(), "CWall(0) must not emit fabricated fmt_change");
+
+    let tbl = doc.body[1].as_table().expect("table");
+    assert_eq!(tbl.props.indent, Some(36.0));
+    assert!(tbl.props.fmt_change.is_none(), "unadopted row 1 indent change must not attach to table");
+    assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+    assert_eq!(tbl.rows[0].cells[1].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+}

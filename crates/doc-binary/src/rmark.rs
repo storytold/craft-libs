@@ -19,7 +19,8 @@ const C_DTTM_RMARK: u16 = 0x6805;
 const C_IBST_RMARK_DEL: u16 = 0x4863;
 const C_DTTM_RMARK_DEL: u16 = 0x6864;
 /// Property revision mark and "wall" sprms ([MS-DOC] §2.6.1–§2.6.4, §2.9.218).
-pub(crate) const C_PROP_RMARK: u16 = 0xCA57;
+pub(crate) const C_PROP_RMARK90: u16 = 0xCA57;
+pub(crate) const C_PROP_RMARK: u16 = 0xCA89;
 pub(crate) const C_WALL: u16 = 0x2A83;
 pub(crate) const P_PROP_RMARK: u16 = 0xC63F;
 pub(crate) const P_PROP_RMARK_90: u16 = 0xC66F;
@@ -140,10 +141,10 @@ pub(crate) enum PropRMark {
 }
 
 impl PropRMark {
-    /// Update from a `PropRMarkOperand` (`cb >= 7`, `fPropRMark`, `ibst`, `dttm`).
+    /// Update from a `PropRMarkOperand` (`cb == 7`, `fPropRMark`, `ibst`, `dttm`).
     pub(crate) fn apply(&mut self, operand: &[u8]) {
         let Some(&cb) = operand.first() else { return };
-        if cb < 7 || operand.len() < 8 {
+        if cb != 7 || operand.len() < 8 {
             return;
         }
         if operand[1] == 0 {
@@ -309,7 +310,9 @@ mod tests {
         let rev1 = pm.revision(&r);
         assert_eq!(rev0, Some(0));
         assert_eq!(rev1, Some(0));
-        // fPropRMark=0 turns it off.
+        // Oversized cb=8 operand must not clear the active mark; valid cb=7 with fPropRMark=0 must.
+        pm.apply(&[8, 0, 1, 0, 0x21, 0x2B, 0xC3, 0x07]);
+        assert_eq!(pm.revision(&r), Some(0));
         pm.apply(&[7, 0, 1, 0, 0x21, 0x2B, 0xC3, 0x07]);
         assert_eq!(pm.revision(&r), None);
         let revs = r.take();

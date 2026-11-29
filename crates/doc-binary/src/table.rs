@@ -284,11 +284,12 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
         r.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
     }
     if r.is_table()
+        && let Some(snap) = old_snap
         && let Some(revs) = revs
         && let Some(rev) = prop_rmark.revision(revs)
     {
         r.fmt_rev = Some(rev);
-        r.old = Some(old_snap.unwrap_or_default());
+        r.old = Some(snap);
     }
     r
 }
@@ -312,6 +313,10 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     let mut cell: Blocks = Vec::new();
     let mut grid: Vec<f32> = Vec::new();
     let mut props = TableProps::default();
+    let mut tbl_rev: Option<u32> = None;
+    let mut old_borders: Option<Option<Borders>> = None;
+    let mut old_align: Option<Option<Align>> = None;
+    let mut old_indent: Option<Option<f32>> = None;
     let mut open = false;
     let mut depth_seen = 0u32;
 
@@ -342,8 +347,30 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     fn row_props_of(info: &RowInfo) -> RowProps {
         RowProps { height: info.height, height_rule: info.height_rule, header: info.header, cant_split: info.cant_split, ..Default::default() }
     }
-    fn table_props_of(info: &RowInfo) -> TableProps {
-        TableProps { borders: info.borders, align: info.align, indent: info.indent, ..Default::default() }
+    fn finalize_table_change(
+        props: &mut TableProps,
+        tbl_rev: Option<u32>,
+        old_borders: Option<Option<Borders>>,
+        old_align: Option<Option<Align>>,
+        old_indent: Option<Option<f32>>,
+    ) {
+        if let Some(rev) = tbl_rev {
+            let mut old_tp = props.clone();
+            old_tp.fmt_change = None;
+            if let Some(b) = old_borders {
+                old_tp.borders = b;
+            }
+            if let Some(a) = old_align {
+                old_tp.align = a;
+            }
+            if let Some(ind) = old_indent {
+                old_tp.indent = ind;
+            }
+            props.fmt_change = PropChange::boxed(rev, old_tp);
+        }
+    }
+    fn edge_width(edges: &[f32], idx: u8) -> Option<f32> {
+        edges.windows(2).nth(idx as usize).map(|w| (w[1] - w[0]).max(0.0))
     }
     fn build_row(mut cells: Vec<Cell>, info: &RowInfo) -> Row {
         // Per-cell overrides first (sprm cell indices count pre-merge cells), then merges.
@@ -359,6 +386,15 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 let mut new_compare = c.props.clone();
                 if let Some(&(a, b)) = info.merges.iter().take(MAX_COLS).find(|&&(a, b)| a == idx && b > a) {
                     new_compare.span = (u32::from(b - a)).min(63);
+                }
+                // If no explicit TCellWidth override exists, compare TDefTable column widths.
+                if old_props.width.is_none()
+                    && new_compare.width.is_none()
+                    && let (Some(ow), Some(nw)) = (edge_width(&old_info.edges, idx), edge_width(&info.edges, idx))
+                    && ow != nw
+                {
+                    old_props.width = Some(ow);
+                    new_compare.width = Some(nw);
                 }
                 if old_props != new_compare {
                     c.props.fmt_change = PropChange::boxed(rev, old_props);
@@ -426,6 +462,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     for p in paras {
         let Some(info) = p.row else {
             if open {
+                finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
                 flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
                 grid.clear();
                 // Table props are per-table (first row carrying the sprm wins within the
@@ -450,20 +487,29 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
         if info.borders.is_some() && props.borders.is_none() {
             props.borders = info.borders;
+            if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
+                && old_info.borders != info.borders
+            {
+                tbl_rev.get_or_insert(rev);
+                old_borders.get_or_insert(old_info.borders);
+            }
         }
-        if props.align.is_none() {
+        if info.align.is_some() && props.align.is_none() {
             props.align = info.align;
+            if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
+                && old_info.align != info.align
+            {
+                tbl_rev.get_or_insert(rev);
+                old_align.get_or_insert(old_info.align);
+            }
         }
-        if props.indent.is_none() {
+        if info.indent.is_some() && props.indent.is_none() {
             props.indent = info.indent;
-        }
-        if props.fmt_change.is_none()
-            && let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
-        {
-            let old_tp = table_props_of(old_info);
-            let new_tp = table_props_of(&info);
-            if old_tp != new_tp {
-                props.fmt_change = PropChange::boxed(rev, old_tp);
+            if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
+                && old_info.indent != info.indent
+            {
+                tbl_rev.get_or_insert(rev);
+                old_indent.get_or_insert(old_info.indent);
             }
         }
         if info.cell_mark {
@@ -495,6 +541,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
     }
     if open {
+        finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
         flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
     }
     out

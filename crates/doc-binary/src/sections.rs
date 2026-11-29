@@ -121,8 +121,9 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
         };
         // Without an explicit orientation sprm, infer it from the page shape.
         infer_orient(&mut props, explicit_orient);
-        if let Some(rev) = prop_rmark.revision(revs) {
-            let (mut old, old_explicit, old_restart, old_page_num_start) = old_snap.unwrap_or_default();
+        if let Some((mut old, old_explicit, old_restart, old_page_num_start)) = old_snap
+            && let Some(rev) = prop_rmark.revision(revs)
+        {
             old.page_num_start = old_restart.then_some(old_page_num_start);
             infer_orient(&mut old, old_explicit);
             old.fmt_change = None;

@@ -799,8 +799,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        let mut props = CharProps::default();
-                        ctx.revs.mark(&mut props, chpx, ctx.pieces.piece_prm(cp));
+                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
                         pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
                             media: p.key.clone(),
@@ -1139,8 +1138,9 @@ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], 
     if let Some(num) = num_of(ilfo) {
         props.numbering = Some(NumRef { num, level: ilvl });
     }
-    if let Some(rev) = para_rmark.revision(revs) {
-        let mut prev = old_para.unwrap_or_else(|| craft_wordmodel::props::ParaProps { style: props.style.clone(), ..Default::default() });
+    if let Some(mut prev) = old_para
+        && let Some(rev) = para_rmark.revision(revs)
+    {
         prev.num_change = None;
         prev.fmt_change = None;
         props.fmt_change = craft_wordmodel::props::PropChange::boxed(rev, prev);
@@ -1159,7 +1159,7 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: 
         }
         match prl.op {
             rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
-            rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
+            rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
             _ => fmt::apply_char(&mut p, prl, base, fonts),
         }
     };
@@ -1183,8 +1183,9 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: 
         }
     }
     revs.mark(&mut p, grpprl, prm);
-    if let Some(rev) = prop_rmark.revision(revs) {
-        let mut prev = old.unwrap_or_else(|| base.clone());
+    if let Some(mut prev) = old
+        && let Some(rev) = prop_rmark.revision(revs)
+    {
         prev.ins = None;
         prev.del = None;
         prev.link = None;
