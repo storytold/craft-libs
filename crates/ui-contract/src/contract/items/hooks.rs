@@ -690,8 +690,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         layout_memory::ask_discard(&ctx);
                     }
                 }
-                // After the row is shown: its toggle cells' nodes are registered by then.
-                self.redirect_toggle_cells(&ctx, (id, item_id), &key, shown_cells.as_slice());
+                // After the row is shown: its toggle cells have recorded their names by then.
+                self.report_toggle_cells(&ctx, (id, item_id), (at, &key), (shown_cells.as_slice(), cx.core.resolved.enabled), &cx.core.env);
                 let label = out.label_rect().unwrap_or(leaf);
                 self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(key_hash(&key)));

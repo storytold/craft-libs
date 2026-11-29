@@ -10,16 +10,45 @@ use craft_behavior::ColumnKey;
 use egui::{Context, Id, Rect};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
-    /// Hands the collection the AccessKit requests on the node of each toggle cell the shown row `key` declared
-    /// (`PartsCx::toggle_cell`) below its node `item`: a click on one reaches `toggle_by_access`. A row that declared
-    /// no part for a column leaves nothing to redirect.
-    pub(super) fn redirect_toggle_cells(&self, ctx: &Context, (id, item): (Id, Id), key: &C::Key, cells: &[(ColumnKey, Rect)]) {
-        for (column, _) in self.header.toggle_columns() {
-            if !cells.iter().any(|(held, _)| *held == column) {
-                continue;
+    /// The access sub-node of each toggle cell of row `(at, key)`, named by its cell, else by its column's header, and carrying its state,
+    /// below the row's node for the cell, else the row's node `item`; an AccessKit click on it reaches `toggle_by_access`.
+    pub(super) fn report_toggle_cells(
+        &self,
+        ctx: &Context,
+        (id, item): (Id, Id),
+        (at, key): (usize, &C::Key),
+        (cells, enabled): (&[(ColumnKey, Rect)], bool),
+        env: &crate::runtime::env::EnvView<'_>,
+    ) {
+        for (column, toggle) in self.header.toggle_columns() {
+            let Some((_, rect)) = cells.iter().find(|(held, _)| *held == column) else { continue };
+            let Some(cell) = self.header.toggle_cell(ctx, item, &column, env) else { continue };
+            let role = match (toggle.exclusive, cell.check_box) {
+                (true, _) => Role::RADIO_BUTTON,
+                (false, true) => Role::CHECK_BOX,
+                (false, false) => Role::SWITCH,
+            };
+            let mut node = access::SubNode::new(TOGGLE_CELL.at(key_hash(&(key, &column))), role);
+            node.name = access::Name::Text(cell.name);
+            node.flags.set(crate::style::Flags::CHECKED, self.source.toggled(at, &column));
+            node.flags.set(crate::style::Flags::MIXED, cell.mixed);
+            if let Some(chord) = toggle.key {
+                node.shortcut(chord.display(crate::runtime::windows::os_of(ctx)));
             }
-            let node = access::sub_node_id(item, crate::contract::toggle_cell_part(&column));
-            crate::runtime::keys::redirect_node(ctx, node, id, TOGGLE_CELL.at(key_hash(&(key, &column))));
+            let decl = access::SubDecl {
+                owner: id,
+                component: "",
+                node: &node,
+                rect: *rect,
+                enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
+                focusable: false,
+                clickable: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
+                active: false,
+                face: None,
+                label: "",
+                parent: cell.cell,
+            };
+            access::report_sub(ctx, &decl);
         }
     }
 
@@ -117,7 +146,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// An AccessKit click on a toggle cell's node (`redirect_toggle_cells`) flips that cell, as a click on it does.
+    /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does.
     pub(super) fn toggle_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement) {
         if !cx.core.resolved.enabled {
             return;
