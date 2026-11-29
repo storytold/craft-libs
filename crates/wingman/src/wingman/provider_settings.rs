@@ -218,6 +218,19 @@ impl Agent {
         context.saturating_sub(self.max_output_tokens.unwrap_or(context / 4)) as usize
     }
 
+    /// Include the actual served window even when it is not a power of two.
+    /// These choices describe the whole window; compaction reserves room for a reply.
+    pub fn context_choices(&self) -> Vec<u32> {
+        let mut choices: Vec<_> = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152]
+            .into_iter()
+            .chain(self.known_context())
+            .filter(|&n| self.allows_context_choice(n))
+            .collect();
+        choices.sort_unstable();
+        choices.dedup();
+        choices
+    }
+
     pub fn allows_context_choice(&self, n: u32) -> bool {
         n > self.max_output_tokens.unwrap_or(0) && self.known_context().is_none_or(|cap| n <= cap)
     }
@@ -560,11 +573,100 @@ mod tests {
         a.reported_context = Some(6000);
         assert!(a.allows_context_choice(4096));
         assert!(!a.allows_context_choice(8192) && !a.allows_context_choice(1024));
+        assert_eq!(a.context_choices().last(), Some(&6000));
         a.context_choice = Some(4096);
         assert_eq!(a.input_token_budget(), 4096 - 1024);
         a.reported_context = Some(3000);
         assert_eq!(a.input_token_budget(), 3000 - 1024);
+        let full = parse(json!({"name":"local","context_window":262144,"max_output_tokens":52429})).unwrap();
+        let full = &full.declared[0];
+        assert_eq!(full.context_choices().last(), Some(&262144));
+        assert_eq!((full.context_tokens(), full.input_token_budget()), (262144, 209715));
         assert!(parse(json!({"name":"local","max_tokens":2048,"max_output_tokens":2048})).is_err());
+    }
+
+    #[test]
+    fn native_chat_posts_the_draft_and_delivers_the_stream_to_the_thread() {
+        use crate::{Host, Tool, Wingman};
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            time::{Duration, Instant},
+        };
+        struct Document;
+        impl Host for Document {
+            fn app_name(&self) -> &'static str {
+                "Editor"
+            }
+            fn target(&self) -> String {
+                "test document".into()
+            }
+            fn reference(&self, _: &str) -> Option<serde_json::Value> {
+                None
+            }
+            fn references(&self) -> &'static [&'static str] {
+                &[]
+            }
+            fn tools(&self) -> Vec<Tool> {
+                vec![]
+            }
+            fn call(&mut self, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+                Err("No editing tools".into())
+            }
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}/v1", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let worker = std::thread::spawn(move || {
+            let mut conn = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+                    Err(e) => panic!("No chat request: {e}"),
+                }
+            };
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            assert!(header.starts_with("POST /v1/chat/completions "));
+            let mut length = None;
+            loop {
+                header.clear();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("Content-Length")
+                {
+                    length = value.trim().parse().ok();
+                }
+            }
+            let mut body = vec![0; length.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            let msg: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(msg["messages"].as_array().unwrap().last().unwrap()["content"], "Hello editor");
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Local reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len())
+                .unwrap();
+        });
+        let config = json!({"language_models":{"openai_compatible":{"fixture":{"api_url":origin,"api_key_env":"WINGMAN_TEST_UNUSED_KEY",
+            "available_models":[{"name":"fixture","supports_tools":false}]}}}});
+        let mut pane = Wingman::default();
+        pane.catalog(build_catalog(serde_json::from_value(config).unwrap()).unwrap().declared);
+        pane.draft = "Hello editor".into();
+        let ctx = egui::Context::default();
+        let mut doc = Document;
+        pane.submit(&doc, &ctx).unwrap();
+        while pane.turn.is_some() && Instant::now() < deadline {
+            pane.tick(&mut doc, &ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        worker.join().unwrap();
+        assert!(pane.turn.is_none(), "turn did not complete");
+        assert!(pane.thread.log.iter().any(|line| line.speaker == "Assistant" && line.text == "Local reply"), "{}", pane.note);
     }
 
     #[test]

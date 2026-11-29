@@ -103,3 +103,56 @@ pub fn launcher(ui: &mut egui::Ui, open: bool, label: &str) -> egui::Response {
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, button.enabled(), label));
     button
 }
+
+/// The ribbon's trailing command card. A single-row toolbar uses the same
+/// horizontal icon/caption as GridCraft's compact ribbon.
+pub fn ribbon_tile(ui: &mut egui::Ui, open: &mut bool, label: &str, compact: bool) -> egui::Response {
+    use egui::{Align2, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+    let width = if compact { 88.0 } else { 74.0 };
+    let height = if compact { 28.0 } else { ui.available_height().clamp(60.0, 90.0) };
+    let (tile, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if response.clicked() {
+        *open = !*open;
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, response.enabled(), *open, label));
+    if ui.is_rect_visible(tile) {
+        let style = ui.visuals();
+        let radius = if compact { 6.0 } else { 10.0 };
+        let fill = if response.hovered() {
+            style.widgets.hovered.bg_fill
+        } else if *open {
+            style.selection.bg_fill
+        } else {
+            style.panel_fill
+        };
+        let outline = if response.has_focus() || *open { style.selection.stroke.color } else { style.widgets.noninteractive.bg_stroke.color };
+        ui.painter().rect_filled(tile, radius, fill);
+        ui.painter().rect_stroke(tile, radius, Stroke::new(if response.has_focus() { 2.0 } else { 1.0 }, outline), StrokeKind::Inside);
+        let (side, center, caption, anchor) = if compact {
+            (20.0, pos2(tile.left() + 14.0, tile.center().y), pos2(tile.left() + 28.0, tile.center().y), Align2::LEFT_CENTER)
+        } else {
+            (32.0, tile.center() - vec2(0.0, 10.0), tile.center() + vec2(0.0, 19.0), Align2::CENTER_CENTER)
+        };
+        // Keep the embedded texture alive independently of host image-loader registration.
+        let id = egui::Id::unique("craft.wingman.ribbon_icon");
+        let cached = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id));
+        let texture = cached.or_else(|| {
+            let pixels = image::load_from_memory_with_format(include_bytes!("../artcraft-ai-256.png"), image::ImageFormat::Png).ok()?.into_rgba8();
+            let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width() as usize, pixels.height() as usize], &pixels);
+            let t = ui.ctx().load_texture("craft-wingman", image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+            Some(t)
+        });
+        if let Some(t) = texture {
+            ui.painter().image(
+                t.id(),
+                Rect::from_center_size(center, vec2(side, side)),
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                egui::Color32::WHITE,
+            );
+        }
+        ui.painter().text(caption, anchor, label, FontId::proportional(13.0), style.text_color());
+    }
+    response.on_hover_text(label)
+}

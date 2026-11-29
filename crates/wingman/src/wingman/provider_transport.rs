@@ -452,6 +452,16 @@ pub fn discover(ctx: egui::Context) -> Result<Discovery, String> {
             }
         }
         catalog.sort();
+        if catalog.declared.is_empty() && issues.is_empty() {
+            issues.push(
+                if catalog.hosts.iter().any(|h| h.discover) {
+                    "The provider returned no models. Load a model on the server, then choose Find models again."
+                } else {
+                    "No discovery provider is configured. Open JSON, set api_url and auto_discover, save, then choose Find models."
+                }
+                .into(),
+            );
+        }
         Ok((catalog.declared, issues))
     })?))
 }

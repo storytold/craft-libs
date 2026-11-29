@@ -226,14 +226,26 @@ pub struct Wingman {
     archives: VecDeque<Thread>,
     turn: Option<Turn>,
     draft: String,
+    composer_id: Option<egui::Id>,
+    focus_draft: bool,
+    ime_active: bool,
+    guide_filter: String,
     note: String,
     show_tools: bool,
     show_thinking: bool,
 }
 
 impl Wingman {
+    /// Hosts that dispatch editor shortcuts before painting must leave the draft's keys alone.
+    pub fn composer_focused(&self, ctx: &egui::Context) -> bool {
+        self.composer_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
     /// Close transports and release one-turn permissions without undoing completed user edits.
     pub fn close(&mut self) {
+        self.composer_id = None;
+        self.focus_draft = true;
+        self.ime_active = false;
         self.stop();
         self.approval = Approval::Ask;
         self.discovery = None;
