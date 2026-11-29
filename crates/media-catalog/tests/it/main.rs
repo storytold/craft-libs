@@ -73,6 +73,31 @@ fn moved_mxf_survives_a_cold_rebuild_with_the_wrong_channel_at_its_old_name() {
 }
 
 #[test]
+fn inferred_mono_is_readable_but_cannot_identify_catalog_audio() {
+    let dirs = Folders::new();
+    let path = dirs.roots[0].join("sound.mxf");
+    let package = PackageIds::from_seed("sound", "mono");
+    mxf(&path, &package, 37);
+    let original = fs::read(&path).unwrap();
+    assert!(Catalog::identify(&path).unwrap().is_some());
+    // Hide the channel-count item, then independently the descriptor reference.
+    for tag in [[0x3d, 0x07, 0, 4], [0x47, 0x01, 0, 16]] {
+        let mut bytes = original.clone();
+        let offsets: Vec<_> = bytes.windows(tag.len()).enumerate().filter(|(_, data)| *data == tag).map(|(i, _)| i).collect();
+        assert!(!offsets.is_empty());
+        for offset in offsets {
+            bytes[offset..offset + 2].copy_from_slice(&[0x7f, 0xfe]);
+        }
+        let file = craft_media::mxf::open(&bytes).unwrap();
+        let [track] = file.tracks.as_slice() else { panic!("expected stored sound") };
+        assert_eq!(track.sound.as_ref().unwrap().channels, 1);
+        assert!(!track.chunks.is_empty());
+        fs::write(&path, bytes).unwrap();
+        assert!(Catalog::identify(&path).unwrap().is_none());
+    }
+}
+
+#[test]
 fn identical_copies_conflicts_disconnect_reconnect_and_remove_designation() {
     let dirs = Folders::new();
     let take = PackageIds::from_seed("master", "boom");
@@ -208,4 +233,22 @@ fn an_empty_mountpoint_after_disconnect_keeps_the_last_inventory() {
     let result = catalog.lookup(Identity::MxfFilePackage(take.file.0)).unwrap();
     assert_eq!(result.outcome, Match::Offline);
     assert_eq!(result.candidates.len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn verification_reports_an_open_writer_until_its_handle_closes() {
+    let dirs = Folders::new();
+    let path = dirs.roots[0].join("sound.mxf");
+    let package = PackageIds::from_seed("windows", "sound");
+    mxf(&path, &package, 12);
+    let uid = Identity::MxfFilePackage(package.file.0);
+    let mut catalog = Catalog::open(&dirs.db).unwrap();
+    catalog.scan(&dirs.roots, ScanMode::Rebuild, || false).unwrap();
+    let writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let busy = catalog.lookup(uid).unwrap();
+    assert_eq!(busy.outcome, Match::Unverified);
+    assert!(matches!(busy.candidates[0].availability, Availability::Unavailable(_)));
+    drop(writer);
+    assert_eq!(catalog.lookup(uid).unwrap().outcome, Match::Unique);
 }

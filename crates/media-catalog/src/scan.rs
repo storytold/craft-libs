@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -150,7 +150,7 @@ impl RootScan<'_> {
         }
 
         self.report.probed += 1;
-        let mut file = at(path, File::open(path))?;
+        let mut file = at(path, files::open_media(path))?;
         let (identity, media, digest) = match at(path, files::probe(&file))? {
             Probe::Ignored => (None, None, None),
             Probe::Invalid(reason) => {

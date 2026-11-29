@@ -90,6 +90,19 @@ pub(crate) fn stamp(m: &Metadata) -> io::Result<String> {
     Ok(format!("{}:{}:{}", m.file_size(), m.creation_time(), m.last_write_time()))
 }
 
+/// On Windows, allow other readers but exclude writes and replacement while checking media.
+pub(crate) fn open_media(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
 pub(crate) fn digest(file: &mut File, mut cancel: impl FnMut() -> bool) -> io::Result<[u8; 32]> {
     file.rewind()?;
     let mut buf = vec![0; 128 * 1024];

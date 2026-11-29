@@ -4,7 +4,7 @@
 mod files;
 mod scan;
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -138,7 +138,7 @@ impl Catalog {
         if !at(path, fs::symlink_metadata(path))?.is_file() {
             return Err(Error::Invalid("expected a regular file".into()));
         }
-        let file = at(path, File::open(path))?;
+        let file = at(path, files::open_media(path))?;
         match at(path, files::probe(&file))? {
             files::Probe::Media(id, info) => Ok(Some((id, info))),
             files::Probe::Ignored => Ok(None),
@@ -250,7 +250,7 @@ fn verify_file(root: &Path, relative: &Path, expected: &[u8; 32], mount: Option<
     if !fs::symlink_metadata(&path)?.is_file() {
         return Ok(Availability::Stale);
     }
-    let mut file = File::open(&path)?;
+    let mut file = files::open_media(&path)?;
     let before = files::stamp(&file.metadata()?)?;
     let digest = files::digest(&mut file, || false)?;
     let same = &digest == expected && before == files::stamp(&fs::symlink_metadata(&path)?)?;
