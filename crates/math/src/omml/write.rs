@@ -468,7 +468,7 @@ fn run(w: &mut W, r: &MRun) {
         MSty::BoldItalic => "bi",
     });
     // `CT_RPR` holds `m:nor` or `m:scr`/`m:sty`, not both, and Word drops the `m:sty` of a normal-text
-    // run: its bold and italic go in `w:rPr` below, where the reader takes them back (#6073).
+    // run: its bold and italic go in the host's run properties, where the reader takes them back (#6073).
     let sty = sty.filter(|_| !r.nor);
     let scr = match r.scr {
         _ if r.nor => None,
