@@ -8,7 +8,7 @@
 
 Feature flags on `craft-gpu-wgpu`:
 
-- `adapter-probe`: native only; opens the device through [`craft-gpu-device`](../crates/gpu-device/README.md) and builds real [`DeviceCaps`](../crates/gpu/src/caps.rs) from the created device (falls back to the staging path when no adapter opens). `craft-gpu-device` depends on wgpu with its default features, so this feature also turns on wgpu's default native backends. The context's instance uses `craft_gpu_device::native_descriptor`'s backends (no OpenGL on Windows) unless `WGPU_BACKEND` names others.
+- `adapter-probe`: native only; opens the device through [`craft-gpu-device`](../crates/gpu-device/README.md) and builds real [`DeviceCaps`](../crates/gpu/src/caps.rs) from the created device (falls back to the staging path when no adapter opens). The context's instance uses `craft_gpu_device::native_descriptor`'s backends (no OpenGL on Windows) unless `WGPU_BACKEND` names others.
 - `native-vulkan`, `native-dx12`, `native-metal`, `native-gles`: enable the matching wgpu backend together with `adapter-probe`. On native targets wgpu is a dependency only when `adapter-probe` is on, so these features do nothing without it.
 
 ## Real device, device-truth caps (RFC-0022 requirement 1)

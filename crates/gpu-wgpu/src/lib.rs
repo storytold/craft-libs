@@ -326,7 +326,7 @@ impl WgpuContext {
         #[cfg(feature = "adapter-probe")]
         if let Backing::Device(d) = &mut self.backing
             // a recorded fault other than out of memory: no empty submission to wait on
-            && (d.health.fault().is_some_and(|f| !f.is_out_of_memory()) || !d.health.wait(&d.device, d.queue.submit([])))
+            && (d.health.polling_fault().is_some() || !d.health.wait(&d.device, d.queue.submit([])))
         {
             d.health.probe(&d.device);
             if d.health.device_status().is_err() {
@@ -334,7 +334,11 @@ impl WgpuContext {
             }
             d.pending.retain(|p| p.request != request);
             return Some(
-                d.health.fault().map(GpuFault::from).unwrap_or_else(|| GpuFault::Operation("read_buffer: waiting for the device failed".into())),
+                d.health
+                    .polling_fault()
+                    .or_else(|| d.health.fault())
+                    .map(GpuFault::from)
+                    .unwrap_or_else(|| GpuFault::Operation("read_buffer: waiting for the device failed".into())),
             );
         }
         None
