@@ -141,7 +141,8 @@ fn layers(root: &std::path::Path) -> Result<(), String> {
 - `ui_crates` entries match a name exactly, or, ending in `*`, by prefix. UI crates are allowed from
   `ui_min_layer`.
 - `from_metadata` reads `cargo metadata --format-version 1 --no-deps`. A dependency is a workspace
-  member when its `path` is a member's manifest directory (`\` and `/` compare equal), so a registry
+  member when its `path` is a member's manifest directory (in a path that starts with a drive letter or with two separators, `\` and `/`
+  compare equal; in any other path `\` is part of a name), so a registry
   crate or an outside path crate with a member's name stays external, and a renamed member is matched
   by its package `name`. A missing `packages`, `workspace_members`, `dependencies`, `name`, `id`,
   `manifest_path` or `kind`, an unknown `kind`, a package missing from `workspace_members` and a

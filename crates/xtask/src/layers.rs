@@ -179,7 +179,7 @@ pub struct Policy<'a> {
     /// standalone, in the same layer or lower.
     pub standalone_deps: &'a [(&'a str, &'a [&'a str])],
     /// Crates whose normal and build dependencies on workspace crates are limited to a list, on top
-    /// of the layer rule.
+    /// of the layer rule. Each crate may appear once.
     pub format_allowed: &'a [(&'a str, &'a [&'a str])],
     /// The layer [`Class::Testkit`] crates sit at for their own dependencies.
     pub testkit_layer: u8,
@@ -485,7 +485,10 @@ fn validate<'p>(policy: &Policy<'p>, crates: &[Crate]) -> Result<HashMap<&'p str
             }
         }
     }
-    for &(from, list) in policy.format_allowed {
+    for (i, &(from, list)) in policy.format_allowed.iter().enumerate() {
+        if policy.format_allowed[..i].iter().any(|&(n, _)| n == from) {
+            return Err(policy_error(format!("format_allowed lists {from} more than once")));
+        }
         if known("format_allowed", from)?.layer(policy).is_none() {
             return Err(policy_error(format!("format_allowed names {from}, which is exempt from the layer rules")));
         }
@@ -524,10 +527,10 @@ impl<'a> Checker<'a, '_> {
         let (krate, dep, kind) = (c.name.clone(), d.name.clone(), d.kind);
         // The allowlist applies to every normal and build dependency on a workspace crate, before
         // any class rule can accept the edge.
-        if kind != DepKind::Dev
-            && let Some((_, allowed)) = self.policy.format_allowed.iter().find(|(n, _)| *n == c.name)
-            && !allowed.contains(&d.name.as_str())
-        {
+        // A rejected edge does not enter the same-layer cycle check.
+        let format_rejected = kind != DepKind::Dev
+            && self.policy.format_allowed.iter().find(|(n, _)| *n == c.name).is_some_and(|(_, allowed)| !allowed.contains(&d.name.as_str()));
+        if format_rejected {
             self.out.push(Violation::FormatDep { krate: krate.clone(), dep: dep.clone(), kind });
         }
         let Some(dep_class) = self.table.get(d.name.as_str()).copied() else {
@@ -547,6 +550,11 @@ impl<'a> Checker<'a, '_> {
             Class::Testkit => {
                 if kind != DepKind::Dev && !self.policy.may_use_testkit_normally(class, &c.name) {
                     self.out.push(Violation::TestkitAsNormalDep { krate, dep, kind });
+                } else if !format_rejected
+                    && let Some(from) = class.layer(self.policy)
+                    && dep_class.layer(self.policy) == Some(from)
+                {
+                    self.same_layer_edges.entry(&c.name).or_default().insert(&d.name);
                 }
                 return;
             }
@@ -556,7 +564,7 @@ impl<'a> Checker<'a, '_> {
         if let Class::Standalone(_) = class {
             if !self.policy.standalone_allowed(&c.name, &d.name) {
                 self.out.push(Violation::StandaloneHasWorkspaceDep { krate, dep, kind });
-            } else if dep_class.layer(self.policy) == Some(from) {
+            } else if !format_rejected && dep_class.layer(self.policy) == Some(from) {
                 self.same_layer_edges.entry(&c.name).or_default().insert(&d.name);
             }
             return;
@@ -575,7 +583,9 @@ impl<'a> Checker<'a, '_> {
             return;
         }
         if to == from && class.same_layer_member().is_some() && self.policy.same_layer_allowed(&c.name, &d.name) {
-            self.same_layer_edges.entry(&c.name).or_default().insert(&d.name);
+            if !format_rejected {
+                self.same_layer_edges.entry(&c.name).or_default().insert(&d.name);
+            }
             return;
         }
         self.out.push(Violation::Upward { krate, dep, from, to, kind });
@@ -730,9 +740,16 @@ fn str_field<'v>(v: &'v Value, key: &str, what: &str) -> Result<&'v str, Error> 
     v.get(key).and_then(Value::as_str).ok_or_else(|| metadata_error(format!("{what} has no `{key}` string")))
 }
 
-/// A path with `/` separators and no trailing separator, so that Windows and Unix paths compare.
+/// A path with `/` separators and no trailing separator. In a Windows path (one that starts with a
+/// drive letter and `:`, or with two separators of either kind) each `\` becomes `/`; in any other
+/// path a `\` is part of a file name and is kept.
 fn normalize_path(path: &str) -> String {
-    let p = path.replace('\\', "/");
+    let windows = match path.as_bytes() {
+        [d, b':', ..] => d.is_ascii_alphabetic(),
+        [b'\\' | b'/', b'\\' | b'/', ..] => true,
+        _ => false,
+    };
+    let p = if windows { path.replace('\\', "/") } else { path.to_owned() };
     p.trim_end_matches('/').to_owned()
 }
 
@@ -1104,6 +1121,25 @@ mod tests {
         assert!(parse(&meta)[0].deps[0].workspace);
     }
 
+    #[test]
+    fn unix_backslash_is_part_of_the_name() {
+        let meta = metadata(vec![
+            package("app-doc", "/x/crates/doc", serde_json::json!([{ "name": "app-geom", "kind": null, "path": "/x/crates\\geom" }])),
+            package("app-geom", "/x/crates/geom", serde_json::json!([])),
+        ]);
+        assert!(!parse(&meta)[0].deps[0].workspace);
+        // A UNC path may mix the two separators.
+        let meta = serde_json::json!({
+            "packages": [
+                { "name": "app-doc", "id": "a", "manifest_path": "//server/share\\doc\\Cargo.toml",
+                  "dependencies": [{ "name": "app-geom", "kind": null, "path": "\\\\server\\share/geom" }] },
+                { "name": "app-geom", "id": "b", "manifest_path": "//server/share/geom/Cargo.toml", "dependencies": [] },
+            ],
+            "workspace_members": ["a", "b"],
+        });
+        assert!(parse(&meta)[0].deps[0].workspace);
+    }
+
     fn metadata_err(meta: &Value) -> String {
         match from_metadata(meta) {
             Ok(g) => panic!("parsed: {g:?}"),
@@ -1225,6 +1261,26 @@ mod tests {
     }
 
     #[test]
+    fn testkits_that_use_each_other_form_a_cycle() {
+        let table = [("kit-a", Class::Testkit), ("kit-b", Class::Testkit)];
+        let policy = Policy { testkit_normal_users: &["kit-a"], testkit_layer: 1, ..Policy::new(&table) };
+        let g = [c("kit-a", &[("kit-b", Normal, true)]), c("kit-b", &[("kit-a", Dev, true)])];
+        let v = check_with(&policy, &g);
+        assert!(matches!(&v[..], [Violation::SameLayerCycle { crates }] if crates == &["kit-a", "kit-b"]), "{v:?}");
+        assert!(check_with(&policy, &[g[0].clone(), c("kit-b", &[])]).is_empty());
+        // An edge that `format_allowed` rejects is reported once, and not as part of a cycle.
+        let listed = Policy { format_allowed: &[("kit-a", &[])], ..policy };
+        let v = check_with(&listed, &g);
+        assert!(matches!(&v[..], [Violation::FormatDep { .. }]), "{v:?}");
+    }
+
+    #[test]
+    fn format_allowed_may_list_a_crate_once() {
+        let policy = Policy { format_allowed: &[("app-doc", &["app-geom"]), ("app-doc", &[])], ..POLICY };
+        assert!(policy_err(&policy, &[c("app-doc", &[])]).contains("more than once"));
+    }
+
+    #[test]
     fn large_workspace_is_bounded() {
         // A same-layer chain far deeper than a recursive walk could follow, closed into one cycle.
         const N: usize = 50_000;
@@ -1340,7 +1396,8 @@ mod tests {
     }
 
     const PIPED_STDERR_READER: &str = "CRAFT_XTASK_PIPED_STDERR_READER";
-    const STDERR_FLOOD_CHILD: &str = "CRAFT_XTASK_STDERR_FLOOD_CHILD";
+    const STDERR_MARKER_CHILD: &str = "CRAFT_XTASK_STDERR_MARKER_CHILD";
+    const STDERR_MARKER: &str = "craft-xtask-stderr-marker";
 
     /// This test binary, run as a child that runs only the ignored test `name`.
     fn test_child(name: &str, env: &str) -> Command {
@@ -1353,37 +1410,40 @@ mod tests {
     #[test]
     fn read_json_inherits_stderr_when_the_caller_pipes_it() {
         let _guard = crate::spawn_guard();
-        // The reader runs in a child whose stderr is null, so the flood it inherits is discarded.
+        // The reader's stderr is a file. The marker reaches it only when `read_json` gives the
+        // grandchild the reader's own stderr in place of the pipe the reader asked for.
+        let err = tempfile::NamedTempFile::new().expect("stderr file");
         let mut reader = test_child("layers::tests::piped_stderr_reader", PIPED_STDERR_READER);
-        reader.stdout(Stdio::null()).stderr(Stdio::null());
-        assert!(reader.status().expect("reader child").success(), "read_json did not return for a child that floods a piped stderr");
+        reader.stdout(Stdio::null()).stderr(err.reopen().expect("stderr handle"));
+        assert!(reader.status().expect("reader child").success(), "the reader child failed");
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(err.reopen().expect("stderr file"), 64 * 1024), &mut bytes).expect("read stderr file");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(STDERR_MARKER), "the child's stderr went to the unread pipe: {text}");
     }
 
-    /// Runs `read_json` on a child that floods its stderr, with stderr set to a pipe that nobody
-    /// reads; run by `read_json_inherits_stderr_when_the_caller_pipes_it`.
+    /// Runs `read_json` on a child that writes a marker to stderr, with stderr set to a pipe that
+    /// nobody reads; run by `read_json_inherits_stderr_when_the_caller_pipes_it`.
     #[test]
     #[ignore = "child process of read_json_inherits_stderr_when_the_caller_pipes_it"]
     fn piped_stderr_reader() {
         if std::env::var_os(PIPED_STDERR_READER).is_some() {
-            let mut cmd = test_child("layers::tests::stderr_flood_child", STDERR_FLOOD_CHILD);
+            let mut cmd = test_child("layers::tests::stderr_marker_child", STDERR_MARKER_CHILD);
             cmd.stderr(Stdio::piped());
             // The child's stdout is the test harness's report, which is not JSON.
             assert!(
-                matches!(read_json(cmd, "flood", DEFAULT_METADATA_LIMIT), Err(Error::Metadata(m)) if m.starts_with("flood: the output is not JSON"))
+                matches!(read_json(cmd, "marker", DEFAULT_METADATA_LIMIT), Err(Error::Metadata(m)) if m.starts_with("marker: the output is not JSON"))
             );
         }
     }
 
-    /// Writes 4 MiB to stderr, more than a pipe holds; run by `piped_stderr_reader`.
+    /// Writes a marker line to stderr; run by `piped_stderr_reader`.
     #[test]
     #[ignore = "child process of piped_stderr_reader"]
-    fn stderr_flood_child() {
-        if std::env::var_os(STDERR_FLOOD_CHILD).is_some() {
-            let chunk = [b'.'; 64 * 1024];
+    fn stderr_marker_child() {
+        if std::env::var_os(STDERR_MARKER_CHILD).is_some() {
             let mut err = std::io::stderr().lock();
-            for _ in 0..64 {
-                std::io::Write::write_all(&mut err, &chunk).expect("stderr");
-            }
+            std::io::Write::write_all(&mut err, format!("{STDERR_MARKER}\n").as_bytes()).expect("stderr");
         }
     }
 
