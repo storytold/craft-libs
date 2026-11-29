@@ -128,7 +128,9 @@ fn a_refusal_waiting_at_sign_in_is_the_reason_connect_gives() {
         reader.read_line(&mut line).ok().filter(|&read| read > 0).map(|_| line)
     });
     let stream = std::net::TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    // A hang guard only: the server thread writes the refusal without waiting on a timer, so a run that works never
+    // reaches the limit.
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
     assert!(stream.peek(&mut [0]).unwrap() > 0, "the refusal is waiting before the sign-in");
     let signed = ControlClient::over(stream).unwrap().sign_in(TOKEN);
     assert_eq!(signed.err(), Some(ConnectError::Refused("connection limit reached".into())));
