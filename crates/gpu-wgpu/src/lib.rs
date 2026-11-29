@@ -190,10 +190,26 @@ impl DeviceBacking {
         for pending in std::mem::take(&mut self.pending) {
             let mapped = pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
             if mapped {
-                outcomes.push(resolve_pending(pending));
+                outcomes.push(resolve_pending(&pending));
             } else {
                 remaining.push(pending);
             }
+        }
+        self.pending = remaining;
+    }
+
+    fn collect_mapped_reads_except(&mut self, outcomes: &mut Vec<ReadOutcome>, excluded: &[ReadRequest]) {
+        let mut remaining = Vec::with_capacity(self.pending.len());
+        for pending in std::mem::take(&mut self.pending) {
+            let mapped = pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
+            if mapped && !excluded.contains(&pending.request) {
+                let outcome = resolve_pending(&pending);
+                if outcome.result.is_ok() {
+                    outcomes.push(outcome);
+                    continue;
+                }
+            }
+            remaining.push(pending);
         }
         self.pending = remaining;
     }
@@ -277,7 +293,7 @@ struct PendingRead {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
-fn resolve_pending(pending: PendingRead) -> ReadOutcome {
+fn resolve_pending(pending: &PendingRead) -> ReadOutcome {
     let PendingRead { request, handle, staging, true_len, state, .. } = pending;
     let result = match state.lock() {
         Ok(mut guard) => match guard.take() {
@@ -286,7 +302,7 @@ fn resolve_pending(pending: PendingRead) -> ReadOutcome {
                     let mut bytes = view.to_vec();
                     drop(view);
                     staging.unmap();
-                    bytes.truncate(usize::try_from(true_len).unwrap_or(usize::MAX));
+                    bytes.truncate(usize::try_from(*true_len).unwrap_or(usize::MAX));
                     Ok(bytes)
                 }
                 Err(err) => Err(GpuFault::Operation(err.to_string())),
@@ -296,7 +312,7 @@ fn resolve_pending(pending: PendingRead) -> ReadOutcome {
         },
         Err(_) => Err(GpuFault::Operation("read_buffer: map state lock poisoned".into())),
     };
-    ReadOutcome { request, handle, result }
+    ReadOutcome { request: *request, handle: *handle, result }
 }
 
 /// wgpu-backed context. See the module docs for the real-device-vs-staging split.
@@ -424,9 +440,18 @@ impl WgpuContext {
                         if !d.pending.iter().any(|p| p.request == request) {
                             return false;
                         }
-                        let valid = d.check_device_valid().is_ok();
+                        let mapped_before_check: Vec<_> = d
+                            .pending
+                            .iter()
+                            .filter(|p| p.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false))
+                            .map(|p| p.request)
+                            .collect();
+                        let validity = d.check_device_valid();
+                        let valid = validity.is_ok();
                         if valid {
                             d.collect_mapped_reads(&mut self.ready);
+                        } else if matches!(validity, Err(GpuFault::DeviceLost(_))) && !d.health.has_non_oom_error() {
+                            d.collect_mapped_reads_except(&mut self.ready, &mapped_before_check);
                         }
                         waited = valid && d.pending.iter().any(|p| p.request == request);
                         waited
@@ -741,7 +766,7 @@ impl GpuContext for WgpuContext {
                             && matches!(&fault, GpuFault::DeviceLost(_))
                             && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
                         if completed {
-                            let mut outcome = resolve_pending(pending);
+                            let mut outcome = resolve_pending(&pending);
                             outcome.result = outcome.result.map_err(|_| fault.clone());
                             outcomes.push(outcome);
                         } else {
@@ -756,7 +781,7 @@ impl GpuContext for WgpuContext {
                     for pending in std::mem::take(&mut d.pending) {
                         let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
                         if is_ready {
-                            outcomes.push(resolve_pending(pending));
+                            outcomes.push(resolve_pending(&pending));
                         } else {
                             remaining.push(pending);
                         }
