@@ -54,6 +54,11 @@ fn device_error(e: impl std::fmt::Display) -> Error {
     Error::Device(e.to_string())
 }
 
+/// How long one wait for the read-back callback lasts before the device is polled again.
+const MAP_STEP: std::time::Duration = std::time::Duration::from_millis(5);
+/// The longest a run waits for its read-back, after the device said its work was done, before it reports a device error.
+const MAP_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The filters' compute pipelines on one device, made on first use.
 ///
 /// [`GpuFilters::apply`] uploads the inputs, records and submits the passes and waits for the
@@ -112,8 +117,24 @@ impl GpuFilters {
         readback.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = tx.send(result);
         });
+        // Another thread polling the same device may collect this map's callback and fire it
+        // later, so poll until the callback has sent its result. The wait ends when it fires,
+        // when the callback is dropped without firing (the channel closes), or after
+        // `MAP_WAIT` as a device error.
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(device_error)?;
-        rx.try_recv().map_err(|_| device_error("the read-back map did not complete"))?.map_err(device_error)?;
+        let start = std::time::Instant::now();
+        let mapped = loop {
+            self.device.poll(wgpu::PollType::Poll).map_err(device_error)?;
+            match rx.recv_timeout(MAP_STEP) {
+                Ok(result) => break result,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(device_error("the read-back map was dropped")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if start.elapsed() >= MAP_WAIT => {
+                    return Err(device_error("the read-back map did not complete"));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        mapped.map_err(device_error)?;
         let bytes = (pixels * 4) as usize;
         let mut out: Vec<u8> = spec::zeroed(bytes)?;
         {

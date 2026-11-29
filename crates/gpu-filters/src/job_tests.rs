@@ -183,21 +183,41 @@ fn a_job_with_the_wrong_buffers_is_invalid() {
 
 #[test]
 fn a_job_over_the_buffer_limits_is_refused_before_any_input_is_read() {
-    // 16 × 16 RGBA8 is 1024 bytes; the blur's intermediate image is 2048.
-    let caps = DeviceCaps { max_buffer_size: 1024, ..DeviceCaps::default() };
+    // 32 × 32 RGBA8 is 4096 bytes; the blur's intermediate image is 8192.
+    let caps = DeviceCaps { max_buffer_size: 4096, ..DeviceCaps::default() };
     let r = registry(FilterProvider::new());
     let mut ctx = Capped::new(caps);
-    let input = ctx.upload_buffer("in", &noise(16, 16, 7)).expect("upload");
-    let message = invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::GaussianBlur { sigma: 1.0 }, 16, 16).job(&[input])));
-    assert!(message.contains("2048"), "{message}");
+    let input = ctx.upload_buffer("in", &noise(32, 32, 7)).expect("upload");
+    let message = invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::GaussianBlur { sigma: 1.0 }, 32, 32).job(&[input])));
+    assert!(message.contains("8192"), "{message}");
     assert_eq!(ctx.reads, 0, "the input was read before the job was refused");
-    // The lookup tables need no buffer larger than the image, so they fit.
-    dispatch(&r, &mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 16, 16).job(&[input])).expect("lut fits");
+    // The lookup tables need the image and their 4096-byte table buffer, so they fit.
+    dispatch(&r, &mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 32, 32).job(&[input])).expect("lut fits");
     // The storage binding limit counts as much as the buffer limit.
-    let mut ctx = Capped::new(DeviceCaps { max_storage_buffer_binding_size: 1023, ..DeviceCaps::default() });
-    let input = ctx.upload_buffer("in", &noise(16, 16, 7)).expect("upload");
-    invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 16, 16).job(&[input])));
+    let mut ctx = Capped::new(DeviceCaps { max_storage_buffer_binding_size: 4095, ..DeviceCaps::default() });
+    let input = ctx.upload_buffer("in", &noise(32, 32, 7)).expect("upload");
+    invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 32, 32).job(&[input])));
     assert_eq!(ctx.reads, 0);
+    // A tiny image's tables still need 4096 bytes: a 1 × 1 job is refused under a 1024-byte limit.
+    let mut ctx = Capped::new(DeviceCaps { max_buffer_size: 1024, ..DeviceCaps::default() });
+    let input = ctx.upload_buffer("in", &noise(1, 1, 7)).expect("upload");
+    let message = invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::Lut(Box::default()), 1, 1).job(&[input])));
+    assert!(message.contains("4096"), "{message}");
+    assert_eq!(ctx.reads, 0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_device_with_a_lower_limit_than_the_context_refuses_before_any_input_is_read() {
+    // The context allows the job; the device's storage bindings hold 64 KiB, and a 128 × 128
+    // blur needs 128 KiB.
+    let Some((device, queue, _)) = crate::tests::device_with(|l| wgpu::Limits { max_storage_buffer_binding_size: 64 * 1024, ..l }) else { return };
+    let r = registry(FilterProvider::with_device(device, queue));
+    let mut ctx = Capped::new(DeviceCaps::default());
+    let input = ctx.upload_buffer("in", &noise(128, 128, 11)).expect("upload");
+    let message = invalid(r.dispatch(&mut ctx, &FilterJob::new(Filter::GaussianBlur { sigma: 1.0 }, 128, 128).job(&[input])));
+    assert!(message.contains("131072") && message.contains("65536"), "{message}");
+    assert_eq!(ctx.reads, 0, "the device's limit is checked before the input is read");
 }
 
 #[test]

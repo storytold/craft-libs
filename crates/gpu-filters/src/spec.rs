@@ -80,14 +80,23 @@ impl Filter {
     }
 
     /// The bytes of the largest buffer a run of this filter on `pixels` pixels makes: the blur's
-    /// intermediate image holds 8 bytes a pixel, every other buffer 4.
+    /// intermediate image holds 8 bytes a pixel, every other image 4; the blur's weights hold 4
+    /// bytes for each of its `ceil(3 sigma) + 1` taps, and the lookup tables 4 × 256 × 4 bytes, so
+    /// a small image's bound still covers them.
     pub fn largest_buffer(&self, pixels: u64) -> u64 {
         match self {
-            Filter::GaussianBlur { .. } => pixels.saturating_mul(8),
-            Filter::Lut(_) | Filter::Composite { .. } => pixels.saturating_mul(4),
+            Filter::GaussianBlur { sigma } => {
+                let taps = if sigma.is_finite() && *sigma >= 0.0 { (3.0 * f64::from(*sigma)).ceil() as u64 + 1 } else { 1 };
+                pixels.saturating_mul(8).max(taps.saturating_mul(4))
+            }
+            Filter::Lut(_) => pixels.saturating_mul(4).max(LUT_BYTES),
+            Filter::Composite { .. } => pixels.saturating_mul(4),
         }
     }
 }
+
+/// The bytes of the lookup-table buffer a device run uploads: four 256-entry tables of `u32`.
+pub(crate) const LUT_BYTES: u64 = 4 * 256 * 4;
 
 /// The opacity of a [`Filter::Composite`] as the integer weight `0..=255` both paths use.
 pub(crate) fn opacity_weight(opacity: f32) -> u32 {

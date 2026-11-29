@@ -206,8 +206,13 @@ impl GpuProvider for FilterProvider {
         let pixels = spec::pixels(spec.width, spec.height).map_err(fault)?;
         // The largest buffer a device run makes is held to these caps on every context, so the
         // null context refuses the jobs a device with the same caps refuses.
+        // A device run is also held to the device's own limit, which may be lower than the
+        // context's: checked here too, so its inputs are not read for a job it would refuse.
         let caps = ctx.caps();
-        let limit = caps.max_buffer_size.min(caps.max_storage_buffer_binding_size);
+        let mut limit = caps.max_buffer_size.min(caps.max_storage_buffer_binding_size);
+        if let Some(d) = &self.device {
+            limit = limit.min(d.buffer_limit());
+        }
         let needed = spec.filter.largest_buffer(pixels);
         if needed > limit {
             return Err(fault(Error::BufferLimit { needed, limit }));
@@ -244,6 +249,10 @@ mod device {
         pub(super) fn apply(&self, job: &FilterJob, inputs: &[&[u8]]) -> Result<Vec<u8>, Error> {
             self.0.apply(&job.filter, job.width, job.height, inputs)
         }
+
+        pub(super) fn buffer_limit(&self) -> u64 {
+            self.0.buffer_limit()
+        }
     }
 }
 
@@ -258,6 +267,10 @@ mod device {
 
     impl Runner {
         pub(super) fn apply(&self, _job: &FilterJob, _inputs: &[&[u8]]) -> Result<Vec<u8>, Error> {
+            match *self {}
+        }
+
+        pub(super) fn buffer_limit(&self) -> u64 {
             match *self {}
         }
     }

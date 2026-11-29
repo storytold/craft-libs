@@ -235,3 +235,16 @@ pub(crate) fn device_with(limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits) -> 
         }
     }
 }
+
+#[test]
+fn the_buffer_bound_covers_the_tables_and_the_weights_of_small_images() {
+    // the tables are four 256-entry u32 tables, whatever the image
+    assert_eq!(Filter::Lut(Box::default()).largest_buffer(1), 4096);
+    assert_eq!(Filter::Lut(Box::default()).largest_buffer(16 * 16), 4096);
+    assert_eq!(Filter::Lut(Box::default()).largest_buffer(64 * 64), 64 * 64 * 4);
+    // a wide blur of a tiny image: 121 weights of 4 bytes outgrow its 8-byte image
+    assert_eq!(Filter::GaussianBlur { sigma: 40.0 }.largest_buffer(1), 121 * 4);
+    assert_eq!(kernel(40.0).map(|k| k.len()), Ok(121));
+    assert_eq!(Filter::GaussianBlur { sigma: 1.0 }.largest_buffer(64), 512);
+    assert_eq!(Filter::Composite { opacity: 1.0 }.largest_buffer(3), 12);
+}
