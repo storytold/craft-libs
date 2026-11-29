@@ -638,8 +638,6 @@ pub(crate) struct RowOptions {
     draft_owner: Option<egui::Id>,
     /// The row takes input only while the number under the key is above the bound ([`Param::enabled_above`]).
     enabled_above: Option<(String, f64)>,
-    /// Additional field conditions that must all hold ([`Param::and_enabled_when_in`]).
-    enabled_when_also: Vec<(String, Vec<FieldValue>)>,
     /// The row takes input only while the values under the two keys differ ([`Param::enabled_when_differs`]).
     enabled_when_differs: Option<(String, String)>,
     /// The value the row shows while it is disabled ([`Param::disabled_value`]).
@@ -1003,12 +1001,11 @@ impl Param {
         self
     }
 
-    /// Adds a condition: the row takes input only while `fields[key]` equals one of `values` and every other
-    /// enable condition holds. A missing field does not satisfy it.
+    /// [`enabled_when_in`](Param::enabled_when_in), named for a condition added to others. A missing field does not
+    /// satisfy it.
     #[must_use]
-    pub fn and_enabled_when_in(mut self, key: impl Into<String>, values: impl IntoIterator<Item = impl Into<FieldValue>>) -> Self {
-        self.options.get_or_insert_default().enabled_when_also.push((key.into(), values.into_iter().map(Into::into).collect()));
-        self
+    pub fn and_enabled_when_in(self, key: impl Into<String>, values: impl IntoIterator<Item = impl Into<FieldValue>>) -> Self {
+        self.enabled_when_in(key, values)
     }
 
     /// The row takes input only while the number `fields[key]` is above `bound` (an int reads as a number); otherwise
@@ -1628,12 +1625,7 @@ impl Param {
             Enable::Off => false,
         };
         enabled
-<<<<<<< HEAD
             && self.enabled_when.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held)))
-=======
-            && options
-                .is_none_or(|options| options.enabled_when_also.iter().all(|(key, values)| fields.get(key).is_some_and(|held| values.contains(held))))
->>>>>>> 07a8c471ed
             && options.and_then(|options| options.enabled_above.as_ref()).is_none_or(|(key, bound)| fields.number(key).is_some_and(|n| n > *bound))
             && options.and_then(|options| options.enabled_when_differs.as_ref()).is_none_or(|(a, b)| fields.get(a) != fields.get(b))
     }

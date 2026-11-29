@@ -9,16 +9,10 @@ use super::model::PreferencesModel;
 use super::model::{Closed, PreferencesDraft, PreferencesOutput};
 use super::page::{PreferencesLayout, PreferencesPage};
 use super::words::PreferencesWords;
-<<<<<<< HEAD
-use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _};
-use crate::dialog::{Dialog, DialogOutput};
-use crate::layout_components::Stack;
-=======
 use crate::buttons::Button;
 use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
-use crate::layout_components::Row;
->>>>>>> 07a8c471ed
+use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::frame::request_repaint;
@@ -89,18 +83,13 @@ pub struct PreferencesState {
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list.
-<<<<<<< HEAD
 /// - **Live modes.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
 ///   applying again. [`PreferencesMode::LiveCancel`] also offers Cancel, reporting [`Closed::Cancel`] without a model
 ///   call; the app owns any restoration. A failed apply shows its message until another edit.
-=======
-/// - **Live mode.** [`PreferencesMode::Live`] applies changes as they occur and shows only OK, which closes without
-///   applying again. Closing the window does not cancel changes. A failed apply shows its message until another edit.
 /// - **Page steps.** [`page_steps`](PreferencesWindow::page_steps) adds Previous and Next to the footer. They pick the
 ///   page before and after the shown one among the pages the search lists, and each is disabled at its end of the
 ///   list. A window of cards, which scrolls from page to page, does not show them, and [`PreferencesLayout::Classic`]
 ///   shows its own Prev and Next instead.
->>>>>>> 07a8c471ed
 /// - **Nested dialogs.** While [`PreferencesModel::nested_open`] is true the window takes no input and refuses to
 ///   close; [`PreferencesModel::nested`] draws the nested dialogs with the body's `Ui`, inside the window's own
 ///   viewport.
@@ -263,31 +252,26 @@ impl<'a> PreferencesWindow<'a> {
         if !can_ok {
             ok = ok.disabled_reason(words.cannot_ok.clone());
         }
-<<<<<<< HEAD
-        let apply = FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true);
+        let classic = layout == PreferencesLayout::Classic;
         let live = matches!(mode, PreferencesMode::Live | PreferencesMode::LiveCancel);
         let cancel = FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested);
-        let buttons = match mode {
-            PreferencesMode::Live => vec![ok],
-            PreferencesMode::LiveCancel => vec![ok, cancel],
-            PreferencesMode::Staged => vec![ok, apply, cancel],
-=======
-        let classic = layout == PreferencesLayout::Classic;
-        let cancel = FooterButton::new(common.cancel.clone(), DialogRole::Cancel);
         let buttons = if classic {
             // A desktop preferences dialog steps through its pages instead of applying in place.
             let step = |label: &Label| FooterButton::new(label.clone(), DialogRole::Other).enabled(!nested).stays_open(true);
             let mut buttons = vec![ok];
-            if mode == PreferencesMode::Staged {
+            if mode != PreferencesMode::Live {
                 buttons.push(cancel);
             }
             buttons.extend([step(&words.prev), step(&words.next)]);
             buttons
-        } else if mode == PreferencesMode::Live {
-            vec![ok]
         } else {
-            vec![ok, FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true), cancel]
->>>>>>> 07a8c471ed
+            match mode {
+                PreferencesMode::Live => vec![ok],
+                PreferencesMode::LiveCancel => vec![ok, cancel],
+                PreferencesMode::Staged => {
+                    vec![ok, FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true), cancel]
+                }
+            }
         };
 
         let (size, least) = match layout {
@@ -329,14 +313,10 @@ impl<'a> PreferencesWindow<'a> {
                     session.step_page(cx, 1);
                 }
             })
-<<<<<<< HEAD
             .close_guard(|button, cx| live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
-=======
-            .close_guard(|button, cx| mode == PreferencesMode::Live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
         if classic {
             dialog = dialog.button_place(ButtonPlace::Side);
         }
->>>>>>> 07a8c471ed
         if !embedded {
             dialog = dialog.viewport();
         }
@@ -374,12 +354,12 @@ impl<'a> PreferencesWindow<'a> {
                 let session = &mut *guard;
                 session.begin(cx);
                 // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
-                let (mut asked, mut page) = (None, None);
+                let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
                 Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
                     let shown = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout).show(ui, &mut *session.host);
-                    (asked, page) = (shown.pick_color, shown.page);
+                    (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
                 });
-                if let Some(request) = asked {
+                if let Some(request) = color_request {
                     pick_color = Some(request);
                 }
                 session.host.nested(ui);
@@ -387,15 +367,11 @@ impl<'a> PreferencesWindow<'a> {
                 if live && session.work.error.is_none() && session.host.differs() {
                     session.apply(cx);
                 }
-<<<<<<< HEAD
-                session.page = page;
-=======
                 if page_steps {
-                    session.steps = neighbors(&shown.pages, shown.page.as_deref());
+                    session.steps = neighbors(&pages, page.as_deref());
                 }
-                session.page = shown.page;
-                session.pages = shown.pages;
->>>>>>> 07a8c471ed
+                session.page = page;
+                session.pages = pages;
                 session.commit(cx);
             });
 
