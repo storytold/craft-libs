@@ -101,6 +101,7 @@ pub struct SwatchesPanel<'a> {
     report_invalid_renames: bool,
     payloads: Vec<PayloadAdder<'a>>,
     row_items: Option<RowItemsFn<'a>>,
+    host_version: Option<u64>,
     document: Option<IdSalt>,
     select_groups: bool,
 }
@@ -135,6 +136,7 @@ impl<'a> SwatchesPanel<'a> {
             report_invalid_renames: false,
             payloads: Vec::new(),
             row_items: None,
+            host_version: None,
             document: None,
             select_groups: false,
         }
@@ -240,6 +242,14 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
+    /// The version of everything the host's `row_items`, `takes_drop` and `drag_payload` closures read, as
+    /// `PresetBrowser::host_version` takes it: while it holds and nothing reaches the swatches, their view repaints its
+    /// last run instead of running in every pass.
+    pub fn host_version(mut self, version: u64) -> Self {
+        self.host_version = Some(version);
+        self
+    }
+
     /// The document whose swatches the panel shows. The browser keeps its own state (an open rename field, the scroll
     /// position) for each document, so a rename left open in one document does not open on another document's
     /// swatch of the same name. Without it the browser keeps that state for the `Ui` it is shown in.
@@ -274,6 +284,7 @@ impl<'a> SwatchesPanel<'a> {
             report_invalid_renames,
             payloads,
             row_items,
+            host_version,
             document,
             select_groups,
         } = self;
@@ -315,6 +326,9 @@ impl<'a> SwatchesPanel<'a> {
                     .selection(Bind::bound(&mut st.selection));
                 if let Some(id) = document_id {
                     browser = browser.browser_id(id);
+                }
+                if let Some(version) = host_version {
+                    browser = browser.host_version(version);
                 }
                 if let Some(options) = footer_options {
                     browser = browser.footer(options);

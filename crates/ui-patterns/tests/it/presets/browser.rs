@@ -7,7 +7,7 @@ use craft_ui::runtime::drag;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, UiBuilder, pos2, vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const GROUP: u32 = 100;
@@ -487,6 +487,50 @@ fn a_pointer_move_beside_the_browser_replays_it() {
             fixture.frame(vec![pointer::moved(pos2(360.0, 100.0 + step as f32 * 10.0))]);
             assert_eq!(runs(&fixture), (0, 1), "{view:?}: pointer move {step} beside the browser replays its view");
         }
+    }
+}
+
+/// A browser with the host's closures (row menu rows, a drop rule and a drag payload) keys its presets view by the
+/// version the host gives for them: at rest the view replays in every pass, a new version runs it once, and the frame
+/// after replays again. Without a version the view runs in every pass.
+#[trial]
+fn a_browser_with_host_closures_replays_while_their_version_holds() {
+    use craft_ui::contract::Entry;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    for versioned in [true, false] {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1), PresetRow::item(2, "Beta", 1)]),
+        );
+        let mut state = PresetState::<u32>::new();
+        let version = Rc::new(Cell::new(1_u64));
+        let shown = Rc::clone(&version);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let browser = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                    .view_lock(PresetView::List)
+                    .row_items(|_| vec![Entry::new(String::from("options"), "Options…")])
+                    .takes_drop(PresetDrop::new::<u8>(DropPlace::Onto, |_, _| true))
+                    .drag_payload(|_: &ListDrag<u32>| Some(0_u8));
+                let browser = if versioned { browser.host_version(shown.get()) } else { browser };
+                let _ = browser.show(ui);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle().idle(2);
+        let ran = |fixture: &Fixture| {
+            last_frame_memo_runs(fixture.ctx()).iter().filter(|(name, _, run)| name.contains("ListProps") && *run == MemoRun::Ran).count()
+        };
+        fixture.frame(Vec::new());
+        if !versioned {
+            assert!(ran(&fixture) > 0, "without a version the presets view runs in an idle pass");
+            continue;
+        }
+        assert_eq!(ran(&fixture), 0, "the presets view replays while the host's version holds");
+        version.set(2);
+        fixture.frame(Vec::new());
+        assert!(ran(&fixture) > 0, "a new version runs the presets view");
+        fixture.idle(2).frame(Vec::new());
+        assert_eq!(ran(&fixture), 0, "and the view replays again under the new version");
     }
 }
 
