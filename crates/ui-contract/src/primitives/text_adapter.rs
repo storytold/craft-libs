@@ -53,6 +53,14 @@ pub(crate) struct Preedit {
     pub text: String,
 }
 
+impl Preedit {
+    /// Character `at` of the text shown with the composing text in it, in the draft: a position inside the composing
+    /// text goes to its place.
+    pub(crate) fn draft_at(&self, at: usize) -> usize {
+        if at > self.at { at.saturating_sub(self.text.chars().count()).max(self.at) } else { at }
+    }
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
@@ -202,6 +210,8 @@ pub(crate) struct AdapterOut {
 pub(crate) struct Rows {
     pub lines: Vec<Line>,
     starts: Vec<usize>,
+    /// The text the rows were laid out over: the text AccessKit last read.
+    text: String,
 }
 
 impl Rows {
@@ -217,7 +227,17 @@ impl Rows {
             let runs = runs.into_iter().map(|run| Run { bytes: run.bytes, rtl: run.rtl, positions: run.positions, widths: run.widths }).collect();
             lines.push(Line { text: row, rect: rect.translate(origin.to_vec2()), runs });
         }
-        Rows { lines, starts }
+        Rows { lines, starts, text: text.to_owned() }
+    }
+
+    /// The character index of `pos` in the text the rows were laid out over.
+    pub(crate) fn reported_chars(&self, pos: TextPos) -> usize {
+        self.chars(&self.text, pos)
+    }
+
+    /// The text the rows were laid out over.
+    pub(crate) fn reported_text(&self) -> &str {
+        &self.text
     }
 
     /// The position of character `chars` of `text`.

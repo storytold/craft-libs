@@ -265,7 +265,7 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
 /// the app's own editor's again, and the hook follows that editor's composition (`Engine::watch_host`). The answers to
 /// the app's own reset requests always stay in egui's input for it; when the fence waits for one of them, its
 /// completion ends the fence too.
-pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) {
+pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) -> Vec<(Arrived, usize)> {
     with(ctx, viewport, |engine| {
         let take = engine.owner.is_some() || engine.reset.is_some();
         let host_resets = engine.host_resets.clone();
@@ -288,7 +288,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             matches!(event, Event::Key { key: Key::Enter | Key::Escape | Key::Backspace | Key::Delete | Key::Space, pressed: true, .. })
         };
         let taken = os::take_events(events, |event| take && !host_answer(event), |event| guarded && ends_composition(event));
-        engine.queue.extend(taken);
+        engine.queue.extend(taken.iter().filter_map(|(arrived, place)| os::read(&arrived.event).map(|raw| (raw, *place))));
         engine.guard = engine.guard.saturating_sub(1);
         for arrived in events.iter().chain(after.iter().flatten()) {
             engine.host_answered(&arrived.event);
@@ -301,7 +301,20 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
             }
         }
         events.extend(after.into_iter().flatten());
-    });
+        taken
+    })
+}
+
+/// Returns extracted IME events after the key stage's split to the held input in arrival order.
+pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, taken: Vec<(Arrived, usize)>, later: &mut Vec<Arrived>) {
+    with(ctx, viewport, |engine| engine.queue.retain(|(_, place)| *place <= split));
+    let mut inserted = 0;
+    for (arrived, place) in taken {
+        if place > split {
+            later.insert((place - split + inserted).min(later.len()), arrived);
+            inserted += 1;
+        }
+    }
 }
 
 /// Whether an `interrupt` of the engine of `viewport` asks the platform to discard the marked text: once for each
@@ -380,6 +393,25 @@ pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) ->
                 false
             } else {
                 !matches!(edit, EditorInput::Preedit { .. })
+            }
+        });
+        before
+    })
+}
+
+/// Takes the queued edits of `owner` from before `place` among the frame's events; later edits stay queued.
+pub(crate) fn take_before(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return Vec::new();
+        }
+        let mut before = Vec::new();
+        engine.edits.retain(|(edit, at)| {
+            if *at <= place {
+                before.push(edit.clone());
+                false
+            } else {
+                true
             }
         });
         before

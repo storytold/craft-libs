@@ -195,17 +195,219 @@ fn replace_selected_text_replaces_an_enabled_fields_selection_as_typing_does() {
         }
     }
     // Requests of one frame apply in their order: each replacement goes over the selection the request before it set.
+    // A selection's characters are those of the text AccessKit last read, so an earlier replacement shifts them.
+    for (first, expected) in [("X", "BXoYe"), ("XYZ", "BXYZoYe"), ("\u{c9}\u{c9}", "B\u{c9}\u{c9}oYe")] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = select(&fixture, id, 1, 3);
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text(first)));
+        events.extend(select(&fixture, id, 4, 5));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events).settle();
+        if *value.borrow() != expected {
+            wrong.push(format!("{first:?} then \"Y\" over the reported \"r\" in one frame left {:?}, not {expected:?}", value.borrow()));
+        }
+    }
+    assert!(wrong.is_empty(), "ReplaceSelectedText replaces the field's selection: {wrong:#?}");
+}
+
+#[trial]
+fn an_ime_commit_before_a_selection_request_applies_at_the_earlier_selection() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);
     fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
-    let mut events = select(&fixture, id, 1, 3);
+    let events = select(&fixture, id, 1, 3);
+    fixture.frame(events).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("ka".into()))];
+    events.extend(select(&fixture, id, 4, 5));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BkaoXYe", "the commit replaces the selection it was typed over, and the replacement the next one");
+}
+
+#[trial]
+fn a_selection_after_an_insertion_of_a_repeated_character_keeps_its_characters() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = select(&fixture, id, 1, 1);
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("e")));
+    events.extend(select(&fixture, id, 1, 2));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BeYfore", "the second replacement goes over the reported \"e\", not the inserted one");
+}
+
+#[trial]
+fn a_selection_over_shown_composing_text_keeps_its_characters_after_the_commit() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 1);
+    fixture.frame(events).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None })]).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("ka".into()))];
+    events.extend(select(&fixture, id, 6, 7));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BkaefoYe", "the replacement goes over the \"r\" of the shown \"Bkaefore\"");
+}
+
+#[trial]
+fn a_selection_keeps_out_text_inserted_at_its_end() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = select(&fixture, id, 3, 3);
     events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+    events.extend(select(&fixture, id, 2, 3));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BeYXore", "the second replacement goes over the reported \"f\" only");
+}
+
+#[trial]
+fn a_selection_after_composing_text_in_one_frame_keeps_its_characters() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 1);
+    fixture.frame(events).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None })];
     events.extend(select(&fixture, id, 4, 5));
     events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
     fixture.frame(events).settle();
-    if *value.borrow() != "BXorY" {
-        wrong.push(format!("two selections and replacements in one frame left {:?}, not \"BXorY\"", value.borrow()));
+    assert_eq!(&*value.borrow(), "BefoYe", "the replacement goes over the reported \"r\" and drops the composing text");
+}
+
+#[trial]
+fn a_selection_of_shown_text_while_composing_selects_the_same_characters() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 1);
+    fixture.frame(events).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None })]).settle();
+    let events = select(&fixture, id, 4, 5);
+    fixture.frame(events).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y"))).settle();
+    assert_eq!(&*value.borrow(), "BeYore", "the replacement drops the composing text and replaces the shown \"f\"");
+}
+
+#[trial]
+fn set_value_maps_later_selections_only_through_its_changed_range() {
+    for (sent, expected) in [("Before", "BeYore"), ("Xefore", "XeYore"), ("B\u{e9}fore", "B\u{e9}Yore"), ("AeforZ", "AeYorZ")] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = request(id.accesskit_id(), AccessAction::SetValue, text(sent));
+        events.extend(select(&fixture, id, 2, 3));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), expected, "SetValue({sent:?}) preserves the reported f");
     }
-    assert!(wrong.is_empty(), "ReplaceSelectedText replaces the field's selection: {wrong:#?}");
+}
+
+#[trial]
+fn disjoint_bound_value_edits_preserve_selected_interior_characters() {
+    for (sent, anchor, focus, expected) in
+        [("AeforZ", 2, 3, "AeYorZ"), ("AeforZ", 3, 2, "AeYorZ"), ("\u{e9}\u{e9}eforZ", 2, 3, "\u{e9}\u{e9}eYorZ"), ("efor", 2, 3, "eYor")]
+    {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = select(&fixture, id, anchor, focus);
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        *value.borrow_mut() = sent.into();
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), expected, "the selection follows f between disjoint edits to {sent:?}");
+    }
+}
+
+#[trial]
+fn a_large_bound_value_change_resets_an_interior_selection_safely() {
+    for (anchor, focus) in [(100, 101), (0, 1), (1, 0), (0, 302), (302, 0)] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = format!("A{}B", "x".repeat(300));
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = select(&fixture, id, anchor, focus);
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        let changed = format!("C{}D", "x".repeat(300));
+        *value.borrow_mut() = changed.clone();
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), &format!("{changed}Y"), "the bounded fallback collapses selection {anchor} to {focus}");
+    }
+}
+
+#[trial]
+fn a_fully_deleted_selection_stays_collapsed_after_an_insertion() {
+    for (anchor, focus) in [(1, 3), (3, 1)] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = select(&fixture, id, anchor, focus);
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("")));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+        events.extend(select(&fixture, id, anchor, focus));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), "BXYore", "the deleted range stays collapsed after X in either direction");
+    }
+}
+
+#[trial]
+fn a_selection_after_a_committed_repeated_character_keeps_its_characters() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 1);
+    fixture.frame(events).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("e".into()))];
+    events.extend(select(&fixture, id, 1, 2));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BeYfore", "the replacement goes over the reported \"e\", not the committed one");
+}
+
+#[trial]
+fn a_scroll_request_before_a_tab_does_not_hold_the_tab() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::from("Other")))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field { common: Common::new(), value: Bind::bound(&mut *text), options: TextOptions::default() }.label(label).show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(first.accesskit_id(), AccessAction::ScrollIntoView, None);
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.push(Event::Ime(egui::ImeEvent::Commit("ka".into())));
+    fixture.frame(events);
+    assert_eq!(&*values[0].borrow(), "Before", "the commit after the Tab does not reach the first field");
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "the Tab moves the focus on");
+    fixture.settle();
+}
+
+#[trial]
+fn a_tab_after_a_replacement_in_one_frame_moves_focus_after_it() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::from("Other")))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field { common: Common::new(), value: Bind::bound(&mut *text), options: TextOptions::default() }.label(label).show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, first, 1, 3);
+    fixture.frame(events).settle();
+    let mut events = request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("X"));
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.push(Event::Ime(egui::ImeEvent::Commit("ka".into())));
+    fixture.frame(events).settle();
+    assert_eq!(&*values[0].borrow(), "BXore", "the replacement applies to the first field");
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0, "Tab after the replacement moves the focus on");
+    assert_eq!(&*values[1].borrow(), "Otherka", "the commit after Tab reaches the second field");
 }
 
 #[trial]

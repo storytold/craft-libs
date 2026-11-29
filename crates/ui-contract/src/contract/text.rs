@@ -15,7 +15,7 @@ use crate::runtime::keys;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditRun, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef, Typed, TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditRun, EditorInput, Ended, EscapeRule, Escaped, Gesture, NotAValue, PartKey, PartRef, Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -318,31 +318,52 @@ impl<C: Component> PartsCx<'_, C> {
 
 /// Serves the AccessKit requests aimed at the text part: `SetTextSelection` moves the selection, `SetValue` replaces
 /// the draft and commits it, and `ReplaceSelectedText` replaces the selection as typed text does and commits the
-/// draft. The requests apply in the order they came. Returns whether a request set the selection or the caret, which
-/// focus arriving in this pass then keeps.
-fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, decl: &TextPart, shown: &str, read_only: bool) -> bool {
+/// draft. The requests apply in the order they came. A selection's character indices refer to the text AccessKit last
+/// read, composing text included; edits made earlier in the same pass (input method edits and replacements, each at
+/// the range it changed) shift them onto the draft. Input method edits from before a selection request apply at the
+/// selection they were made in. Returns whether a request set the selection or the caret, which focus arriving in
+/// this pass then keeps.
+fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, decl: &TextPart, read_only: bool) -> bool {
     let (ctx, id) = (core.ctx.clone(), core.id);
     let mut selected = false;
+    // `edits` carry a character of the text AccessKit last read onto the text the part shows now, composing text
+    // included. They start with any change between the two from before the first request.
+    let mut edits: Option<Vec<Splice>> = None;
     while let Some((request, place)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+        let edits = edits.get_or_insert_with(|| {
+            let now = displayed(state, &decl.shown);
+            state.rows.as_ref().map_or_else(Vec::new, |rows| Splice::diff(rows.reported_text(), &now))
+        });
         if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request) {
-            let text = state.draft.as_deref().unwrap_or(shown);
+            if !read_only {
+                apply_ime_before(&ctx, state, widget, &decl.shown, place, false, edits);
+            }
             if let Some(rows) = &state.rows {
-                adapter::select(&ctx, widget, rows.chars(text, anchor), rows.chars(text, focus));
+                let (anchor, focus) = (rows.reported_chars(anchor), rows.reported_chars(focus));
+                // A selection keeps out text inserted at either of its ends; a caret goes after it.
+                // The widget selects in the draft, as the input method's edits do (`adapter::apply_ime`).
+                let (anchor, focus) = Splice::selection(edits, anchor, focus);
+                adapter::select(&ctx, widget, to_draft(state, anchor), to_draft(state, focus));
                 selected = true;
             }
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
         {
-            end_composition(&ctx, state, widget, &decl.shown, place);
+            end_composition(&ctx, state, widget, &decl.shown, place, edits);
+            edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;
             state.end = Some(End::Blur);
         } else if let Some(text) = text_access::requested_insert(&request)
             && !read_only
         {
-            end_composition(&ctx, state, widget, &decl.shown, place);
+            end_composition(&ctx, state, widget, &decl.shown, place, edits);
             let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
             let base = state.draft.as_deref().unwrap_or(&decl.shown);
+            let end = base.chars().count();
+            let (caret, anchor) = adapter::selection(&ctx, widget).unwrap_or((end, end));
+            let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
+            edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
             state.draft = Some(adapter::replace_selected(&ctx, widget, base, &insert));
             state.dirty = true;
             state.end = Some(End::Blur);
@@ -352,19 +373,180 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
     selected
 }
 
+/// Character `at` of the text the part shows, composing text included, in the draft: a position inside the composing
+/// text goes to its place.
+fn to_draft(state: &TextState, at: usize) -> usize {
+    state.preedit.as_ref().map_or(at, |preedit| preedit.draft_at(at))
+}
+
+/// The text the part shows over the draft (or `shown`, the value's own text): the composing text of the input method
+/// stands at its place, as in the rows AccessKit reads.
+fn displayed(state: &TextState, shown: &str) -> String {
+    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
+    if let Some(preedit) = &state.preedit {
+        let byte = text.char_indices().nth(preedit.at).map_or(text.len(), |(byte, _)| byte);
+        text.insert_str(byte, &preedit.text);
+    }
+    text
+}
+
+/// One change to a text, in characters: `removed` characters at `start` gave way to `inserted` characters.
+#[derive(Clone, Copy)]
+struct Splice {
+    start: usize,
+    removed: usize,
+    inserted: usize,
+}
+
+impl Splice {
+    /// The changes that turn `before` into `after`, in order: characters both keep stay where they are, found by a
+    /// longest common subsequence of the changed middle. A middle too large for that is removed and inserted whole.
+    fn diff(before: &str, after: &str) -> Vec<Splice> {
+        let Some(changed) = Self::between(before, after) else { return Vec::new() };
+        let old: Vec<char> = before.chars().skip(changed.start).take(changed.removed).collect();
+        let new: Vec<char> = after.chars().skip(changed.start).take(changed.inserted).collect();
+        let width = new.len() + 1;
+        let Some(cells) = (old.len() + 1).checked_mul(width).filter(|cells| *cells <= 65_536) else {
+            return vec![Splice { inserted: 0, ..changed }, Splice { start: changed.start, removed: 0, inserted: changed.inserted }];
+        };
+        let mut lengths = vec![0; cells];
+        for i in (0..old.len()).rev() {
+            for j in (0..new.len()).rev() {
+                lengths[i * width + j] = if old[i] == new[j] {
+                    1 + lengths[(i + 1) * width + j + 1]
+                } else {
+                    lengths[(i + 1) * width + j].max(lengths[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        let mut edits = Vec::new();
+        while i < old.len() || j < new.len() {
+            if i < old.len() && j < new.len() && old[i] == new[j] {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            let (start_i, start_j) = (i, j);
+            while i < old.len() || j < new.len() {
+                if i < old.len() && j < new.len() && old[i] == new[j] {
+                    break;
+                }
+                if j == new.len() || (i < old.len() && lengths[(i + 1) * width + j] >= lengths[i * width + j + 1]) {
+                    i += 1;
+                } else {
+                    j += 1;
+                }
+            }
+            edits.push(Splice { start: changed.start + start_j, removed: i - start_i, inserted: j - start_j });
+        }
+        edits
+    }
+
+    /// The change that turns `before` into `after`, found from their common start and end; `None` when they are equal.
+    fn between(before: &str, after: &str) -> Option<Splice> {
+        if before == after {
+            return None;
+        }
+        let (old, new): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+        let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(new.len()) - head;
+        let tail = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+        Some(Splice { start: head, removed: old.len() - head - tail, inserted: new.len() - head - tail })
+    }
+
+    /// Character `at` of the text before the change, in the text after it: a position inside the removed characters
+    /// goes to the end of the inserted ones, and one where characters were only inserted goes before them when
+    /// `keep_before`, else after them.
+    fn shift(self, at: usize, keep_before: bool) -> usize {
+        if at < self.start || (at == self.start && (self.removed > 0 || keep_before)) {
+            at
+        } else if at >= self.start + self.removed {
+            at - self.removed + self.inserted
+        } else {
+            self.start + self.inserted
+        }
+    }
+
+    /// Maps a selection through `edits`, collapsing it when its endpoints cross.
+    fn selection(edits: &[Splice], anchor: usize, focus: usize) -> (usize, usize) {
+        let a = Self::shift_all(edits, anchor, anchor > focus);
+        let f = Self::shift_all(edits, focus, focus > anchor);
+        if (anchor < focus && a > f) || (anchor > focus && a < f) { (a.max(f), a.max(f)) } else { (a, f) }
+    }
+
+    /// Character `at` of the text before `edits`, in the text after all of them.
+    fn shift_all(edits: &[Splice], at: usize, keep_before: bool) -> usize {
+        edits.iter().fold(at, |at, edit| edit.shift(at, keep_before))
+    }
+
+    /// The change input method edit `edit` makes to the text the part shows, composing text included.
+    fn of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput) -> Option<Splice> {
+        let end = draft.chars().count();
+        let selection = adapter::selection(ctx, widget).unwrap_or((end, end));
+        let composing = state.preedit.as_ref().map(|p| (p.at, p.text.chars().count()));
+        match edit {
+            EditorInput::Preedit { text, .. } => {
+                if state.preedit.as_ref().is_some_and(|p| p.text == text.as_ref()) {
+                    return None;
+                }
+                let (start, removed) = composing.unwrap_or((selection.1, 0));
+                Some(Splice { start, removed, inserted: text.chars().count() })
+            }
+            EditorInput::Text(typed) => {
+                let (start, removed) = composing.unwrap_or_else(|| {
+                    let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
+                    (lo, hi - lo)
+                });
+                Some(Splice { start, removed, inserted: typed.chars().count() })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Applies the input method's edits to the text part's widget `widget` from before `place` among the frame's events to
+/// the draft over `shown` (the value's own text), adding the change each one makes to `changes`. `replacing`: a request
+/// at `place` replaces the text, so a later composition update is dropped as well.
+fn apply_ime_before(
+    ctx: &egui::Context,
+    state: &mut TextState,
+    widget: egui::Id,
+    shown: &str,
+    place: Option<usize>,
+    replacing: bool,
+    changes: &mut Vec<Splice>,
+) {
+    let place = place.unwrap_or(usize::MAX);
+    let edits = if replacing {
+        crate::runtime::ime::take_before_replacement(ctx, widget, place)
+    } else {
+        crate::runtime::ime::take_before(ctx, widget, place)
+    };
+    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
+    let mut changed = false;
+    for edit in edits {
+        changes.extend(Splice::of_ime(ctx, state, widget, &text, &edit));
+        changed |= adapter::apply_ime(ctx, state, &mut text, widget, vec![edit]);
+    }
+    if changed {
+        state.draft = Some(text);
+        state.dirty = true;
+    }
+}
+
 /// Ends the composition of the text part's widget `widget` before an AccessKit request at `place` among the frame's
 /// events replaces its text: the input method's edits from before the request apply to the draft over `shown` (the
 /// value's own text), the composing text is not put into the new text, and the input method is told to end the
 /// composition. Committed text the input method sent after the request stays queued for the adapter.
-fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, shown: &str, place: Option<usize>) {
-    let edits = crate::runtime::ime::take_before_replacement(ctx, widget, place.unwrap_or(usize::MAX));
-    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
-    if adapter::apply_ime(ctx, state, &mut text, widget, edits) {
-        state.draft = Some(text);
-        state.dirty = true;
-    }
+fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, shown: &str, place: Option<usize>, changes: &mut Vec<Splice>) {
+    apply_ime_before(ctx, state, widget, shown, place, true, changes);
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
-    if state.preedit.take().is_some() || crate::runtime::ime::composing(ctx, widget) {
+    let dropped = state.preedit.take();
+    if let Some(preedit) = &dropped {
+        changes.push(Splice { start: preedit.at, removed: preedit.text.chars().count(), inserted: 0 });
+    }
+    if dropped.is_some() || crate::runtime::ime::composing(ctx, widget) {
         crate::runtime::ime::request_interrupt(ctx, widget);
     }
 }
@@ -520,7 +702,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         state.preedit.is_none() && adapter::place_caret(&ctx, widget, state.draft.as_deref().unwrap_or(&decl.shown), decl.options.caret);
     // A text request on a part without the focus also focuses it (`route_access`): the arriving focus keeps the
     // selection or the caret the request left.
-    let access_selected = serve_access(core, state, widget, decl, current, read_only);
+    let access_selected = serve_access(core, state, widget, decl, read_only);
     let select_all = (std::mem::take(&mut state.select_all) || decl.options.select_all) && !crate::runtime::ime::composing(&ctx, widget);
     if select_all {
         let len = state.draft.as_deref().unwrap_or(current).chars().count();
