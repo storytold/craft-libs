@@ -321,7 +321,7 @@ pub(crate) fn run_frame(
                 if !transform.is_valid() || !clip.is_positive() {
                     return None;
                 }
-                if transform.scaling < 0.0 && !egui_draws(shape, *transform, *clip, pixels_per_point, options) {
+                if *transform != TSTransform::IDENTITY && !egui_draws(shape, *transform, *clip, pixels_per_point, options) {
                     return None;
                 }
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
@@ -514,7 +514,7 @@ fn egui_draws(shape: &Shape, transform: TSTransform, clip: Rect, pixels_per_poin
     primitives.into_iter().any(|primitive| {
         primitive.clip_rect.is_positive()
             && match primitive.primitive {
-                egui::epaint::Primitive::Mesh(mesh) => !mesh.is_empty(),
+                egui::epaint::Primitive::Mesh(mesh) => !mesh.is_empty() && mesh.calc_bounds().intersects(primitive.clip_rect),
                 egui::epaint::Primitive::Callback(_) => true,
             }
     })
@@ -539,16 +539,33 @@ fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
         Shape::Path(path) => path.stroke.width = -path.stroke.width,
         Shape::QuadraticBezier(bezier) => bezier.stroke.width = -bezier.stroke.width,
         Shape::CubicBezier(bezier) => bezier.stroke.width = -bezier.stroke.width,
-        Shape::Band(band) => band.stroke.width = -band.stroke.width,
+        Shape::Band(band) => {
+            band.points.reverse();
+            for point in &mut band.points {
+                std::mem::swap(&mut point.y.min, &mut point.y.max);
+            }
+            band.stroke.width = -band.stroke.width;
+        }
         Shape::Rect(rect) => {
             rect.rect = Rect::from_two_pos(rect.rect.min, rect.rect.max);
             if let Some(corner_radius) = corner_radius {
-                rect.corner_radius = corner_radius * transform.scaling.abs();
+                rect.corner_radius = egui::CornerRadius { nw: corner_radius.se, ne: corner_radius.sw, sw: corner_radius.ne, se: corner_radius.nw }
+                    * transform.scaling.abs();
             }
             rect.stroke.width = -rect.stroke.width;
             rect.blur_width = -rect.blur_width;
         }
-        Shape::Text(text) => text.underline.width = -text.underline.width,
+        Shape::Text(text) => {
+            text.underline.width = -text.underline.width;
+            let galley = Arc::make_mut(&mut text.galley);
+            galley.rect = Rect::from_two_pos(galley.rect.min, galley.rect.max);
+            galley.mesh_bounds = Rect::from_two_pos(galley.mesh_bounds.min, galley.mesh_bounds.max);
+            for placed in &mut galley.rows {
+                let row = Arc::make_mut(&mut placed.row);
+                let bounds = &mut row.visuals.mesh_bounds;
+                *bounds = Rect::from_two_pos(bounds.min, bounds.max);
+            }
+        }
         _ => {}
     }
 }

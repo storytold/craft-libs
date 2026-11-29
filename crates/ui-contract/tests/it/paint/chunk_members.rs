@@ -281,6 +281,183 @@ fn inverted_source_bounds_are_not_reported() {
 }
 
 #[trial]
+fn positively_transformed_text_outside_its_clip_is_not_reported() {
+    for transform in [TSTransform::from_translation(vec2(400.0, 0.0)), TSTransform::from_scaling(20.0)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let galley = ui.painter().layout_no_wrap("shared".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+            let hidden = ClippedShape {
+                clip_rect: MEMBER_CLIP,
+                shape: Shape::galley(TEXT_AT, galley.clone(), Color32::WHITE),
+                transform_after_tessellation: transform,
+            };
+            assert!(tessellated(hidden.clone()).is_empty());
+            ui.painter().add(Shape::PaintChunk(Arc::from([hidden])));
+            ui.painter().galley(TEXT_AT, galley, Color32::WHITE);
+        });
+        fixture.settle();
+
+        let texts: Vec<_> = fixture.texts().iter().filter(|text| text.text == "shared").collect();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].rect.min, TEXT_AT);
+        for shapes in [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect()] {
+            let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+            assert_eq!(texts.len(), 1);
+            assert_eq!(texts[0].pos, TEXT_AT);
+        }
+    }
+}
+
+#[trial]
+fn transformed_meshes_outside_the_clip_are_not_reported_without_coarse_culling() {
+    let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, ..Default::default() };
+    let transform = TSTransform::from_translation(vec2(400.0, 0.0));
+    let member = ClippedShape { clip_rect: MEMBER_CLIP, shape: Shape::rect_filled(BOX, 0.0, FILL), transform_after_tessellation: transform };
+    let expected = tessellated_with_options(member.clone(), options);
+    assert_eq!(expected.len(), 1, "egui produces a mesh before renderer clipping");
+    assert!(!expected[0].is_positive());
+    let paint = move |ui: &mut Ui| {
+        ui.ctx().tessellation_options_mut(|current| *current = options);
+        ui.painter().add(Shape::PaintChunk(Arc::from([member.clone()])));
+    };
+    let mut fixture = Fixture::new(paint.clone());
+    fixture.settle();
+
+    assert!(!fixture.shape_bounds().contains(&expected[0]));
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
+    }
+}
+
+#[trial]
+fn mirrored_bands_keep_ordered_samples_and_vertical_ranges() {
+    let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(100.0, 100.0), pos2(260.0, 260.0));
+    let source = egui::epaint::BandShape::filled(
+        vec![
+            egui::epaint::BandPoint::new(80.0, 80.0..=140.0),
+            egui::epaint::BandPoint::new(120.0, 90.0..=160.0),
+            egui::epaint::BandPoint::new(160.0, 100.0..=150.0),
+        ],
+        FILL,
+    );
+    let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, feathering: false, ..Default::default() };
+    let member = ClippedShape { clip_rect: clip, shape: Shape::Band(source.clone()), transform_after_tessellation: transform };
+    let expected = tessellated_with_options(member.clone(), options);
+    assert_eq!(expected.len(), 1);
+    assert!(expected[0].is_positive());
+    let paint = move |ui: &mut Ui| {
+        ui.ctx().tessellation_options_mut(|current| *current = options);
+        ui.painter().add(Shape::PaintChunk(Arc::from([member.clone()])));
+    };
+    let mut fixture = Fixture::new(paint.clone());
+    fixture.settle();
+
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        let bands: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Band(band) = shape { Some(band) } else { None }).collect();
+        assert_eq!(bands.len(), 1);
+        let band = bands[0];
+        assert!(band.points.windows(2).all(|pair| pair[0].x < pair[1].x));
+        for (point, original) in band.points.iter().zip(source.points.iter().rev()) {
+            assert!(point.y.min <= point.y.max);
+            assert_eq!(pos2(point.x, point.y.min), transform * pos2(original.x, original.y.max));
+            assert_eq!(pos2(point.x, point.y.max), transform * pos2(original.x, original.y.min));
+        }
+        assert_eq!(band.visual_bounding_rect().intersect(clip), expected[0]);
+        assert_eq!(tessellated_with_options(ClippedShape::new(clip, Shape::Band(band.clone())), options), expected);
+    }
+}
+
+#[trial]
+fn mirrored_text_has_ordered_layout_bounds_and_preserves_glyph_positions() {
+    let transform = TSTransform::new(vec2(300.0, 300.0), -2.0);
+    let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+    let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, round_text_to_pixels: false, ..Default::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        ui.ctx().tessellation_options_mut(|current| *current = options);
+        let galley = ui.painter().layout_no_wrap("first\nsecond".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+        let members = [TSTransform::IDENTITY, transform].map(|transform| ClippedShape {
+            clip_rect: clip,
+            shape: Shape::galley(TEXT_AT, galley.clone(), Color32::WHITE),
+            transform_after_tessellation: transform,
+        });
+        ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+    });
+    fixture.settle();
+
+    for shapes in [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect()] {
+        let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+        assert_eq!(texts.len(), 2);
+        let (original, mirrored) = (texts[0], texts[1]);
+        let expected = tessellated_with_options(
+            ClippedShape { clip_rect: clip, shape: Shape::Text(original.clone()), transform_after_tessellation: transform },
+            options,
+        );
+        assert_eq!(expected.len(), 1);
+        assert!(expected[0].is_positive());
+        assert!(mirrored.galley.rect.is_positive());
+        assert_eq!(mirrored.galley.size(), original.galley.size() * transform.scaling.abs());
+        let reported = fixture.texts().iter().find(|text| text.rect.max == mirrored.pos).expect("the mirrored text is reported");
+        assert_eq!(mirrored.galley.rect.translate(mirrored.pos.to_vec2()), reported.rect);
+        for (row, source) in mirrored.galley.rows.iter().zip(&original.galley.rows) {
+            assert_eq!(row.pos, source.pos * transform.scaling);
+            for (glyph, source) in row.row.glyphs.iter().zip(&source.row.glyphs) {
+                assert_eq!(glyph.pos, source.pos * transform.scaling);
+            }
+            for (vertex, source) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
+                assert_eq!(vertex.pos, source.pos * transform.scaling);
+            }
+        }
+        assert_eq!(tessellated_with_options(ClippedShape::new(clip, Shape::Text(mirrored.clone())), options), expected);
+    }
+}
+
+#[trial]
+fn mirrored_rectangles_move_asymmetric_radii_to_opposite_corners() {
+    let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(100.0, 100.0), pos2(260.0, 260.0));
+    let radius = egui::CornerRadius { nw: 24, ne: 0, sw: 0, se: 0 };
+    let source = Shape::rect_filled(Rect::from_min_max(pos2(80.0, 80.0), pos2(160.0, 160.0)), radius, FILL);
+    let member = ClippedShape { clip_rect: clip, shape: source, transform_after_tessellation: transform };
+    let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, feathering: false, ..Default::default() };
+    let positions = |shape| {
+        egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new())
+            .tessellate_shapes(vec![shape])
+            .into_iter()
+            .flat_map(|primitive| match primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.into_iter().map(|vertex| vertex.pos).collect::<Vec<_>>(),
+                egui::epaint::Primitive::Callback(_) => Vec::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = positions(member.clone());
+    assert!(!expected.is_empty());
+    let paint = move |ui: &mut Ui| {
+        ui.ctx().tessellation_options_mut(|current| *current = options);
+        ui.painter().add(Shape::PaintChunk(Arc::from([member.clone()])));
+    };
+    let mut fixture = Fixture::new(paint.clone());
+    fixture.settle();
+
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        let rects: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+        assert_eq!(rects.len(), 1);
+        let rect = rects[0];
+        assert_eq!(rect.corner_radius, egui::CornerRadius { nw: radius.se, ne: radius.sw, sw: radius.ne, se: radius.nw });
+        let actual = positions(ClippedShape::new(clip, Shape::Rect(rect.clone())));
+        assert_eq!(actual.len(), expected.len());
+        for point in &expected {
+            assert!(actual.iter().any(|actual| actual.distance(*point) < 0.001), "the transformed outline contains {point:?}");
+        }
+    }
+}
+
+#[trial]
 fn negatively_scaled_callbacks_with_inverted_source_bounds_are_reported() {
     let bounds = Rect::from_min_max(pos2(140.0, 140.0), pos2(100.0, 100.0));
     let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
