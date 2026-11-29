@@ -301,6 +301,9 @@ impl<'a> TransitionSpans<'a> {
                 (OUT, Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max), CursorIcon::ResizeColumn),
             ] {
                 let area = area.intersect(row);
+                if key == OUT {
+                    eprintln!("DIAG the_trim_cursor_stays_while_a_transition_end_is_dragged: transition {} out zone {area:?}", info.id);
+                }
                 if area.is_positive() {
                     cx.part(self.part(key, info.id), area)
                         .sense(sense)

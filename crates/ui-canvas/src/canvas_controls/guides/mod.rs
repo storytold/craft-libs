@@ -304,6 +304,15 @@ impl<'a> Guides<'a> {
         for guide in guides.iter().filter(|guide| !guide.locked) {
             let Some(result) = cx.part_if_declared(guide.key.part(GUIDE)) else { continue };
             let press = result.press;
+            if press.phase.is_press() {
+                eprintln!(
+                    "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: guide {} phase {:?} gesture {:?} escape {}",
+                    guide.key.get(),
+                    press.phase,
+                    cx.gesture(),
+                    cx.ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                );
+            }
             match press.phase {
                 PressPhase::Down { .. } => *cx.press_slot::<HeldGuide>() = Some(HeldGuide),
                 PressPhase::Release { .. } | PressPhase::Cancel { .. } => *cx.press_slot::<HeldGuide>() = None,
