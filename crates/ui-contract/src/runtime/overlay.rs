@@ -1121,6 +1121,19 @@ pub(crate) fn beneath(ctx: &Context, layer: Id) -> (bool, Option<Id>) {
     (root.is_some() || modal_elsewhere(ctx, viewport), root)
 }
 
+/// Whether a modal layer stands above the layer `layer` in the running viewport, as of the last pass: a dialog or alert
+/// opened over a popup. The popup stays open under it; the press and the focus move that reach the modal are not the
+/// popup's to close on (a value typed out of range in a popover's field opens the range alert over the popover).
+pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let stack = with_persist(ctx, viewport, |persist| persist.stack.clone());
+    let at = |id: Id| stack.iter().position(|shown| *shown == id);
+    let Some(floor) = at(layer) else { return false };
+    with_pass(ctx, |pass| {
+        pass.last.iter().any(|entry| entry.blocks_window() && !entry.exiting && entry.id != layer && at(entry.id).is_some_and(|shown| shown > floor))
+    })
+}
+
 /// The live viewports with a modal open, each with its place in the modal stack: a modal layer as of their last
 /// finished pass (`Persist::modal`), or the app's own egui modal (`FrameInput::app_modal`), which blocks the app's other
 /// windows as a modal layer does. With both, the one that opened later is the window's top modal.
