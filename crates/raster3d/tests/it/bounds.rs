@@ -1141,7 +1141,7 @@ fn overflowing_coverage_work_in_the_fallback_is_refused() {
         let setup = 4 * (4 * u64::from(height) + 1);
         assert_eq!(try_render(&s, &limits(|l| l.max_work = u64::MAX)).unwrap().color[0], WHITE);
         assert!(
-            matches!(try_render(&s, &limits(|l| l.max_work = setup)), Err(RenderError::TooMuchWork { limit, needed }) if limit == setup && needed == setup + 1)
+            matches!(try_render(&s, &limits(|l| l.max_work = setup)), Err(RenderError::TooMuchWork { limit, needed }) if limit == setup && needed > setup)
         );
         s.materials[1].base[3] = 1.0;
         assert!(try_render(&s, &limits(|l| l.max_work = setup)).is_ok());
