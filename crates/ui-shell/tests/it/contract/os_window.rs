@@ -75,7 +75,12 @@ fn a_dialog_in_its_own_window_moves_it_by_its_title_row() {
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
     let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(640.0, 480.0));
-    windows.child_info(egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..Default::default() });
+    windows.child_info(egui::ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(1.0),
+        ..Default::default()
+    });
     let title = Cell::new(Rect::NOTHING);
     let frame = |events: Vec<egui::Event>| {
         windows.frame(vec![], events, |ui| {
