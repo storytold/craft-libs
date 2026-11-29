@@ -7,7 +7,6 @@
 use kurbo::{Affine, BezPath, PathEl};
 use serde::{Deserialize, Serialize};
 
-use crate::geom::check_finite_mm;
 use crate::{DocError, Shape, Tip};
 
 /// The physical process a pass runs on.
@@ -46,7 +45,7 @@ pub struct Tab {
     pub width_mm: f64,
 }
 
-/// The complete per-operation settings snapshot a layer carries (D-09). Emission of
+/// The complete per-operation settings snapshot an operation carries (D-09). Emission of
 /// these settings is a later phase; here they are stored and validated only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,7 +61,7 @@ pub struct OperationSettings {
     pub tip: Option<Tip>,
     /// Emboss from the reverse side (deboss) instead of the front.
     pub deboss: bool,
-    /// Punch diameter for `Operation::Punch`.
+    /// Punch diameter for `OperationKind::Punch`.
     pub punch_diameter_mm: Option<f64>,
 }
 
@@ -201,35 +200,39 @@ impl Operation {
     /// Rejects non-finite or nonsensical settings before they reach a file or machine.
     pub fn validate(&self) -> Result<(), DocError> {
         let s = &self.settings;
-        let name = self.kind_name();
-        let finite = |value: f64, field: &'static str| check_finite_mm(value, field).map_err(|e| DocError::Model(format!("operation {name}: {e}")));
+        let finite = |value: f64, field: &'static str| {
+            if value.is_finite() { Ok(()) } else { Err(DocError::Model(format!("{field} must be finite"))) }
+        };
         finite(s.power, "power")?;
         finite(s.speed_mm_per_min, "speed")?;
         finite(s.focus_mm, "focus")?;
         finite(s.kerf_mm, "kerf")?;
-        if s.power < 0.0 {
-            return Err(DocError::Model(format!("operation {name}: power cannot be negative")));
+        if !(0.0..=100.0).contains(&s.power) {
+            return Err(DocError::Model("power must be between 0 and 100".to_string()));
         }
         if s.speed_mm_per_min < 0.0 {
-            return Err(DocError::Model(format!("operation {name}: speed cannot be negative")));
+            return Err(DocError::Model("speed cannot be negative".to_string()));
         }
         if s.kerf_mm < 0.0 {
-            return Err(DocError::Model(format!("operation {name}: kerf cannot be negative")));
+            return Err(DocError::Model("kerf cannot be negative".to_string()));
         }
         if s.passes < 1 {
-            return Err(DocError::Model(format!("operation {name}: passes must be at least 1")));
+            return Err(DocError::Model("passes must be at least 1".to_string()));
         }
         if let Some(diameter) = s.punch_diameter_mm {
             finite(diameter, "punch diameter")?;
             if diameter <= 0.0 {
-                return Err(DocError::Model(format!("operation {name}: punch diameter must be positive")));
+                return Err(DocError::Model("punch diameter must be positive".to_string()));
             }
         }
         for (i, tab) in s.tabs.iter().enumerate() {
             finite(tab.offset_mm, "tab offset")?;
             finite(tab.width_mm, "tab width")?;
+            if tab.offset_mm < 0.0 {
+                return Err(DocError::Model(format!("tab {i} offset cannot be negative")));
+            }
             if tab.width_mm < 0.0 {
-                return Err(DocError::Model(format!("operation {name}: tab {i} width cannot be negative")));
+                return Err(DocError::Model(format!("tab {i} width cannot be negative")));
             }
         }
         Ok(())

@@ -325,6 +325,9 @@ impl Document {
         for op in &self.operations {
             check_name(&op.name, "operation name")?;
             check_color(op.color.as_deref(), "operation colour")?;
+            if let Some(icon) = op.icon.as_deref() {
+                check_name(icon, "operation icon")?;
+            }
         }
         check_name(&self.meta.title, "title")?;
         if self.meta.notes.len() > MAX_NOTES_BYTES {

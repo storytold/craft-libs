@@ -102,13 +102,13 @@ fn layer_bounds_unions_member_bounds() -> Result<(), Box<dyn std::error::Error>>
     let doc = fixture()?;
     let b = doc.layer_bounds(0).expect("the cut layer has bounds");
     assert!((b.x0 - 0.0).abs() < 1e-9 && (b.y0 - 0.0).abs() < 1e-9 && (b.x1 - 30.0).abs() < 1e-9 && (b.y1 - 10.0).abs() < 1e-9);
-    assert!(doc.layer_bounds(2).is_none(), "the empty Guide layer has no bounds");
+    assert!(doc.layer_bounds(2).is_none(), "the empty layer has no bounds");
     assert!(doc.layer_bounds(99).is_none(), "an unknown layer has no bounds");
     Ok(())
 }
 
 #[test]
-fn remove_layer_preserves_geometry_and_makes_members_unassigned() -> Result<(), Box<dyn std::error::Error>> {
+fn remove_layer_preserves_geometry_and_operation_memberships() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = fixture()?;
     let removed = doc.remove_layer(0)?;
     assert_eq!(removed.name, "cut");

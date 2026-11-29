@@ -100,11 +100,21 @@ fn a_shape_has_no_per_shape_operation_field() -> Result<(), Box<dyn std::error::
 fn invalid_settings_are_rejected_with_model_errors() -> Result<(), Box<dyn std::error::Error>> {
     let mut non_finite = settings();
     non_finite.power = f64::NAN;
+    let mut over_power = settings();
+    over_power.power = 101.0;
     let mut zero_passes = settings();
     zero_passes.passes = 0;
+    let mut negative_tab_offset = settings();
+    negative_tab_offset.tabs[0].offset_mm = -0.5;
     let mut negative_tab = settings();
     negative_tab.tabs[0].width_mm = -1.0;
-    for (kind, s) in [(OperationKind::Cut, non_finite), (OperationKind::Engrave, zero_passes), (OperationKind::Perforate, negative_tab)] {
+    for (kind, s) in [
+        (OperationKind::Cut, non_finite),
+        (OperationKind::Cut, over_power),
+        (OperationKind::Engrave, zero_passes),
+        (OperationKind::Perforate, negative_tab_offset),
+        (OperationKind::Perforate, negative_tab),
+    ] {
         let mut doc = Document::default();
         doc.push_shape(0, rect_path(0.0, 0.0, 4.0, 4.0))?;
         doc.operations.push(operation(doc.next_operation_id(), kind, s));
