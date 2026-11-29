@@ -518,20 +518,24 @@ impl Strip<'_> {
         }
     }
 
-    /// Whether `event` ends the pass's key events: a press that moves focus in the begin hook (Tab, a pane key) after
-    /// key input or an AccessKit request that changes text in this pass, which the focused component reads in the
-    /// pass. The begin hook moves focus before any component runs, so the press and every event after it wait for the
-    /// next frame (`HeldInput`): the component reads what came before the move, and the move and what follows it
-    /// apply in the order they arrived.
-    fn ends_pass(&self, batch: &Batch, event: &KeyEvent) -> bool {
-        let KeyEvent::Press { key, input, .. } = event else { return false };
-        let typed = !batch.texts.is_empty()
-            || !batch.presses.is_empty()
-            || !batch.clips.is_empty()
-            || !batch.claimed.is_empty()
-            || !batch.escapes.is_empty()
-            || batch.access.iter().any(|(request, _)| request.edits_text());
-        typed && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))
+    /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request after key input, or
+    /// a Tab or pane key after key input or a text-editing request. AccessKit requests to another node after a text
+    /// edit wait unless they only scroll.
+    fn ends_pass(&self, ctx: &Context, batch: &Batch, event: &KeyEvent) -> bool {
+        let typed =
+            !batch.texts.is_empty() || !batch.presses.is_empty() || !batch.clips.is_empty() || !batch.claimed.is_empty() || !batch.escapes.is_empty();
+        let edited = batch.access.iter().any(|(request, _)| request.edits_text());
+        match event {
+            KeyEvent::Press { key, input, .. } => (typed || edited) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)),
+            KeyEvent::Access(request) => {
+                let owner = |request: &raw_input::Action| {
+                    request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
+                };
+                (typed && request.edits_text())
+                    || (!request.scrolls() && batch.access.iter().any(|(before, _)| before.edits_text() && owner(before) != owner(request)))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -745,12 +749,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             // Every event the IME engine left counts, as the engine counts them (`ime::take_placed`).
             batch.place = place;
             place += 1;
-            let read = raw_input::key_event(&arrived.event, os, latin, stage.alt.last.unwrap_or(Mods::NONE));
+            let mut read = raw_input::key_event(&arrived.event, os, latin, stage.alt.last.unwrap_or(Mods::NONE));
+            if let KeyEvent::Access(request) = &mut read {
+                request.1.clone_from(&arrived.reported);
+            }
             // Sensing commits a release during the pass, after the key stage. Let it finish before a later Escape;
             // otherwise Escape would cancel a gesture that the user had already released.
             let escape_after_release =
                 released && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape));
-            if !later.is_empty() || escape_after_release || strip.ends_pass(&batch, &read) {
+            if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, &batch, &read) {
                 split.get_or_insert(batch.place);
                 later.push(arrived.clone());
                 return false;

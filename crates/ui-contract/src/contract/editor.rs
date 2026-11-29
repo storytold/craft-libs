@@ -11,7 +11,7 @@ use crate::runtime::commands::{self, CommandSet, Commands as _, Fired};
 use crate::runtime::egui::{editor as egui_editor, focus as egui_focus};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::ime;
-use craft_behavior::{EditCommand, EditorInput, PartKey};
+use craft_behavior::{EditCommand, EditorInput, PartKey, TextPos};
 use egui::{Rect, Ui};
 
 /// What `PartsCx::editor` leaves for step 8b.
@@ -93,9 +93,27 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
         // Escape, a queued edit command) goes last, as routed.
         let mut placed: Vec<(Order, EditorInput)> = Vec::new();
         placed.extend(ime::take_placed(&ctx, widget, read_only).into_iter().map(|(input, place)| ((place, 0), input)));
-        while let Some((request, place)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+        while let Some((request, place, report)) = core.intents.take_access_placed_where(text_access::is_text_request) {
             let order = (place.unwrap_or(usize::MAX), 1);
-            if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request) {
+            let current = text_access::reported(&ctx, crate::runtime::egui::access::node_key(id));
+            let source = report.as_deref().or(current.as_deref());
+            if let Some((source, (anchor, focus))) = source.and_then(|source| source.selection_chars(&request).map(|selection| (source, selection))) {
+                let text = current.as_ref().map_or(source.text.as_str(), |current| current.text.as_str());
+                let edits = super::text::Splice::diff(&source.text, text);
+                let (anchor, focus) = super::text::Splice::selection(&edits, anchor, focus);
+                let position = |at| {
+                    let mut pos = TextPos::new(0, 0);
+                    for c in text.chars().take(at) {
+                        if c == '\n' {
+                            pos.line += 1;
+                            pos.byte = 0;
+                        } else {
+                            pos.byte += c.len_utf8();
+                        }
+                    }
+                    pos
+                };
+                let (anchor, focus) = (position(anchor), position(focus));
                 placed.push((order, EditorInput::select(anchor, focus)));
             } else if let Some(text) = text_access::requested_insert(&request) {
                 // `ReplaceSelectedText` is typed text: it goes over the editor's selection.

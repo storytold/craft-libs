@@ -21,12 +21,32 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(input: &mut RawInput) -> Vec<Arrived> {
-        input.events.drain(..).map(|event| Arrived { event, at: None }).collect()
+    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+        input
+            .events
+            .drain(..)
+            .map(|event| {
+                let reported = match &event {
+                    Event::AccessKitActionRequest(request)
+                        if matches!(
+                            request.action,
+                            egui::accesskit::Action::SetTextSelection
+                                | egui::accesskit::Action::ReplaceSelectedText
+                                | egui::accesskit::Action::SetValue
+                        ) =>
+                    {
+                        crate::runtime::access::text::reported(ctx, request.target_node.0)
+                    }
+                    _ => None,
+                };
+                Arrived { event, at: None, reported }
+            })
+            .collect()
     }
 
     /// Makes `events` egui's input events.
@@ -228,13 +248,13 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
-        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone())),
+        Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
 }
 
 /// An AccessKit action request, read without naming AccessKit.
-pub(crate) struct Action(accesskit::ActionRequest);
+pub(crate) struct Action(accesskit::ActionRequest, pub(crate) Option<Arc<crate::runtime::access::text::Report>>);
 
 /// What an action request asks for.
 pub(crate) enum ActionKind {

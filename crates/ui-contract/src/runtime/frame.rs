@@ -804,7 +804,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     style::set_text_color_transfer(ctx, mode);
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
-    let mut events = Arrived::take(input);
+    let mut events = Arrived::take(ctx, input);
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));

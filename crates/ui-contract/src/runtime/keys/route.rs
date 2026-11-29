@@ -183,7 +183,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     clips.dedup_by_key(|(command, _)| *command);
     for (command, place) in clips {
         let source = Some(Source { place, shift: false });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source });
+        routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
     for command in queued {
@@ -315,7 +315,7 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
-    routed.entry(target).or_default().items.push(Item { intent, horizontal, source: None });
+    routed.entry(target).or_default().items.push(Item { intent, horizontal, source: None, reported: None });
 }
 
 /// Gives the intents routed so far without a source the press or text `source` they came from: routing stamps each
@@ -1143,6 +1143,7 @@ fn route_access_at(
     for (owner, routed) in routed.iter_mut() {
         for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
             item.source = Some(Source { place, shift: false });
+            item.reported.clone_from(&request.1);
         }
     }
 }

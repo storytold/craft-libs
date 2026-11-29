@@ -83,6 +83,7 @@ pub(crate) struct TextState {
     /// The rows of last pass's text, for mapping an AccessKit selection back to characters; kept only while
     /// AccessKit runs.
     pub rows: Option<Rows>,
+    pub access_edits: Option<crate::contract::text::AccessEdits>,
     pub caret: Option<usize>,
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
