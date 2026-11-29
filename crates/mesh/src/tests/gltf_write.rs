@@ -551,3 +551,72 @@ fn the_data_limit_stops_the_writer_before_the_binary_chunk_passes_it() {
     assert!(write_glb(&scene, &Limits { max_morph_targets: 64, ..Limits::default() }).is_ok());
     assert!(matches!(write_glb(&scene, &limits), Err(Error::TooLarge(_))));
 }
+
+/// Two nodes kept in parts, the child turning a quarter about z over a second and moving.
+fn animated() -> Scene {
+    use crate::{Animation, Channel, ChannelPath, Interpolation, Trs};
+    let trs = |t: [f64; 3]| Some(Trs { translation: t, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] });
+    let root = Node { name: "Shoulder".into(), trs: trs([0.0; 3]), children: vec![1], ..Node::default() };
+    let elbow = Node { name: "Elbow".into(), trs: trs([1.0, 0.0, 0.0]), ..Node::default() };
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turn = Channel {
+        node: 1,
+        path: ChannelPath::Rotation,
+        interpolation: Interpolation::Linear,
+        times: vec![0.0, 1.0],
+        values: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -h, h],
+    };
+    let shift = Channel {
+        node: 1,
+        path: ChannelPath::Translation,
+        interpolation: Interpolation::Step,
+        times: vec![0.0, 0.5],
+        values: vec![1.0, 0.0, 0.0, 1.0, 0.5, 0.0],
+    };
+    Scene {
+        nodes: vec![root, elbow],
+        roots: vec![0],
+        animations: vec![Animation { name: "Wave".into(), channels: vec![turn, shift] }],
+        ..Scene::default()
+    }
+}
+
+#[test]
+fn animations_and_node_parts_are_written_and_read_back() {
+    let scene = animated();
+    let glb = write_glb(&scene, &Limits::default()).unwrap();
+    let j = json_of(&glb);
+    let nodes = j["nodes"].as_array().unwrap();
+    assert!(nodes[1].get("matrix").is_none(), "an animated node has no matrix");
+    assert_eq!(nodes[1]["translation"], json!([1.0, 0.0, 0.0]));
+    assert!(nodes[0].get("translation").is_none(), "parts at rest are left out");
+    // the input accessor carries the min and max glTF asks for
+    let input = j["animations"][0]["samplers"][0]["input"].as_u64().unwrap() as usize;
+    assert_eq!(j["accessors"][input]["min"], json!([0.0]));
+    assert_eq!(j["accessors"][input]["max"], json!([1.0]));
+    assert_eq!(j["animations"][0]["samplers"][1]["interpolation"], json!("STEP"));
+    let back = parse(&glb).unwrap();
+    assert_eq!(back.animations.len(), 1);
+    assert_eq!(back.animations[0].name, "Wave");
+    assert_eq!(back.animations[0].channels, scene.animations[0].channels);
+    assert_eq!(back.nodes[1].trs, scene.nodes[1].trs);
+}
+
+#[test]
+fn a_bad_animation_is_refused_not_written() {
+    let broken = |f: &dyn Fn(&mut Scene)| {
+        let mut s = animated();
+        f(&mut s);
+        matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_)))
+    };
+    assert!(broken(&|s| s.animations[0].channels[0].node = 7), "no such node");
+    assert!(broken(&|s| s.nodes[1].trs = None), "an animated node needs its parts");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![1.0, 0.0]), "times must rise");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![0.0, f32::NAN]), "times must be finite");
+    assert!(broken(&|s| s.animations[0].channels[0].values.pop().map(drop).unwrap_or(())), "one value short");
+    assert!(broken(&|s| s.animations[0].channels[1].values[0] = f32::INFINITY), "values must be finite");
+    // an animation without channels is left out rather than written empty
+    let mut s = animated();
+    s.animations.push(crate::Animation { name: "Empty".into(), channels: Vec::new() });
+    assert_eq!(json_of(&write_glb(&s, &Limits::default()).unwrap())["animations"].as_array().map(Vec::len), Some(1));
+}

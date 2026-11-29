@@ -41,8 +41,10 @@
 //! A triangle that names a vertex that is not there, or one whose position is not finite, is
 //! left out and counted in a warning.
 //!
-//! Written ([`write_glb`]): nodes, meshes (positions, normals, every UV set, colours, joints
-//! and weights), skins, morph targets (POSITION and NORMAL offsets, the mesh's and each node's
+//! Written ([`write_glb`]): nodes (as translation, rotation and scale when the node keeps its
+//! placement in parts, as every animated node must), meshes (positions, normals, every UV set,
+//! colours, joints and weights), skins, animations (translation, rotation and scale channels,
+//! step, linear or cubic spline), morph targets (POSITION and NORMAL offsets, the mesh's and each node's
 //! weights, names in `extras.targetNames`), materials and images. A target that moves fewer
 //! than three quarters of the vertices is written as a sparse accessor. The kept `extensions`
 //! and `extras` of the file, nodes, meshes and materials are written as kept, except the
@@ -1317,6 +1319,58 @@ impl Writer {
     }
 
     /// A skin: its joints, and its inverse bind matrices when it has them (none means identity).
+    /// An animation's samplers and channels. Refused when a channel names a node that is not
+    /// there or one without its placement in parts, when its times are not finite and rising,
+    /// or when it has the wrong number of values.
+    fn animation(&mut self, a: &Animation, nodes: &[Node]) -> Result<Value> {
+        let mut samplers = Vec::with_capacity(a.channels.len());
+        let mut channels = Vec::with_capacity(a.channels.len());
+        for c in &a.channels {
+            let bad = |m: &str| malformed(KIND, format!("animation `{}`: {m}", a.name));
+            let node = nodes.get(c.node).ok_or_else(|| bad("a channel names a node that is not there"))?;
+            if node.trs.is_none() {
+                return Err(bad("an animated node needs its placement in parts (translation, rotation, scale)"));
+            }
+            if c.times.is_empty() || c.times.iter().any(|t| !t.is_finite()) || c.times.windows(2).any(|w| w[1] < w[0]) {
+                return Err(bad("key times must be finite and rising"));
+            }
+            let width = match c.path {
+                ChannelPath::Rotation => 4,
+                ChannelPath::Translation | ChannelPath::Scale => 3,
+            };
+            let per_key = width * if c.interpolation == Interpolation::CubicSpline { 3 } else { 1 };
+            if c.values.len() != c.times.len() * per_key || c.values.iter().any(|v| !v.is_finite()) {
+                return Err(bad("a channel's values do not match its keys"));
+            }
+            // key times carry the min and max glTF asks of an animation input
+            let input = self.floats_in(c.times.iter().map(|t| [*t]), "SCALAR", true, None)?;
+            let output = if width == 4 {
+                self.floats_in(c.values.as_chunks::<4>().0.iter().copied(), "VEC4", false, None)?
+            } else {
+                self.floats_in(c.values.as_chunks::<3>().0.iter().copied(), "VEC3", false, None)?
+            };
+            let interpolation = match c.interpolation {
+                Interpolation::Step => "STEP",
+                Interpolation::Linear => "LINEAR",
+                Interpolation::CubicSpline => "CUBICSPLINE",
+            };
+            let path = match c.path {
+                ChannelPath::Translation => "translation",
+                ChannelPath::Rotation => "rotation",
+                ChannelPath::Scale => "scale",
+            };
+            channels.push(json!({ "sampler": samplers.len(), "target": { "node": c.node, "path": path } }));
+            samplers.push(json!({ "input": input, "output": output, "interpolation": interpolation }));
+        }
+        let mut out = Map::new();
+        if !a.name.is_empty() {
+            out.insert("name".into(), json!(a.name));
+        }
+        out.insert("samplers".into(), Value::Array(samplers));
+        out.insert("channels".into(), Value::Array(channels));
+        Ok(Value::Object(out))
+    }
+
     fn skin(&mut self, s: &Skin) -> Result<Value> {
         let mut out = Map::from_iter([("joints".to_string(), json!(s.joints))]);
         if !s.name.is_empty() {
@@ -1337,8 +1391,21 @@ fn node_json(n: &Node, mesh: Option<(usize, &Mesh)>) -> Value {
     if !n.name.is_empty() {
         out.insert("name".into(), json!(n.name));
     }
-    if n.transform != IDENTITY {
-        out.insert("matrix".into(), json!(n.transform));
+    match &n.trs {
+        // a node an animation moves must not have a matrix: its placement goes in parts
+        Some(t) => {
+            if t.translation != [0.0; 3] {
+                out.insert("translation".into(), json!(t.translation));
+            }
+            if t.rotation != [0.0, 0.0, 0.0, 1.0] {
+                out.insert("rotation".into(), json!(t.rotation));
+            }
+            if t.scale != [1.0; 3] {
+                out.insert("scale".into(), json!(t.scale));
+            }
+        }
+        None if n.transform != IDENTITY => drop(out.insert("matrix".into(), json!(n.transform))),
+        None => {}
     }
     if let Some((index, m)) = mesh {
         out.insert("mesh".into(), json!(index));
@@ -1817,6 +1884,8 @@ pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWrite
         })
         .collect();
     let skins: Vec<Value> = scene.skins.iter().map(|s| w.skin(s)).collect::<Result<_>>()?;
+    let animations: Vec<Value> =
+        scene.animations.iter().filter(|a| !a.channels.is_empty()).map(|a| w.animation(a, &scene.nodes)).collect::<Result<_>>()?;
     if w.bin.len() > limits.max_data_bytes {
         return Err(too_large("GLB", format!("more than {} bytes of data", limits.max_data_bytes)));
     }
@@ -1838,6 +1907,7 @@ pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWrite
     list("nodes", nodes);
     list("meshes", meshes);
     list("skins", skins);
+    list("animations", animations);
     list("materials", materials);
     let (texture_list, webp_only) = textures.json();
     list("textures", texture_list);
