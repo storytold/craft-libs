@@ -4,6 +4,7 @@ pub(crate) mod field_help;
 pub(crate) mod fill_column;
 pub(crate) mod fill_height;
 pub(crate) mod fill_share;
+pub(crate) mod fixed_body;
 pub(crate) mod fonts;
 pub(crate) mod grid_labels;
 pub(crate) mod grid_least;
