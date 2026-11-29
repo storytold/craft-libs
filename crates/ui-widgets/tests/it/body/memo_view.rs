@@ -1756,3 +1756,90 @@ fn measuring_runs_of(frames: &Frames, name: &str) -> usize {
         |runs: Vec<(&'static str, egui::Id, MemoRun)>| runs.into_iter().filter(|(of, _, run)| of.contains(name) && *run == MemoRun::Ran).count();
     ran(last_frame_memo_runs(&frames.ctx)) - ran(last_pass_memo_runs(&frames.ctx))
 }
+
+#[derive(MemoProps)]
+struct RetainedOwnerChild {}
+
+fn retained_owner_value(ui: &mut Ui, name: &str, initial: u32) {
+    use craft_ui::runtime::memory::Remember as _;
+    let mut stage = craft_ui::testing::memory::Stage::open(ui.ctx(), Id::unique(name));
+    let value = stage.memory::<u32>();
+    if *value == 0 {
+        *value = initial;
+    }
+    stage.finish();
+}
+
+fn retained_owner_child(_: &mut RetainedOwnerChild, ui: &mut Ui) {
+    retained_owner_value(ui, "retained-owner-child", 84);
+    ui.label("Child");
+}
+
+#[derive(MemoProps)]
+struct RetainedOwnerParent {
+    show_child: bool,
+    revision: u32,
+}
+
+fn retained_owner_parent(props: &mut RetainedOwnerParent, ui: &mut Ui) {
+    retained_owner_value(ui, "retained-owner-parent", 42);
+    ui.label("Parent");
+    if props.show_child {
+        MemoView::new("retained-child", RetainedOwnerChild {}, retained_owner_child).show(ui);
+    }
+}
+
+fn peek_retained_owner(frames: &Frames, name: &str) -> u32 {
+    use craft_ui::runtime::memory::Remember as _;
+    let mut stage = craft_ui::testing::memory::Stage::open_peek(&frames.ctx, Id::unique(name));
+    let value = *stage.memory::<u32>();
+    stage.finish();
+    value
+}
+
+/// A cached parent keeps its children's memory alive; a rebuilt parent can transfer a
+/// child back to its own cached record. Hiding either must still end its shown lifetime.
+#[trial]
+fn retained_owner_batches_survive_nested_rebuilds_and_release_hidden_children() {
+    let mut frames = Frames::new();
+    let draw = |ui: &mut Ui, show_child, revision| {
+        in_region(ui, region(0), |ui| {
+            MemoView::new("retained-parent", RetainedOwnerParent { show_child, revision }, retained_owner_parent).show(ui);
+        });
+    };
+    frames.idle(60, |ui| draw(ui, true, 0));
+    assert!(last_pass_memo_runs(&frames.ctx).iter().any(|(name, _, run)| name.contains("RetainedOwnerParent") && *run == MemoRun::Replayed));
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-parent"), 42);
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), 84);
+
+    let retained_value = peek_retained_owner(&frames, "retained-owner-child") + 1;
+    frames.frame(vec![], |ui| {
+        use craft_ui::runtime::memory::Remember as _;
+        let mut stage = craft_ui::testing::memory::Stage::open(ui.ctx(), Id::unique("retained-owner-child"));
+        *stage.memory::<u32>() = retained_value;
+        stage.finish();
+    });
+    frames.idle(60, |ui| draw(ui, true, 0));
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), retained_value, "the edited value survives showing the parent again");
+    for revision in 1..5 {
+        frames.frame(vec![], |ui| draw(ui, true, revision));
+    }
+    frames.idle(60, |ui| draw(ui, true, 4));
+    assert_eq!(
+        peek_retained_owner(&frames, "retained-owner-child"),
+        retained_value,
+        "a child's edited memory survives transfers between retained records"
+    );
+
+    frames.idle(60, |ui| draw(ui, false, 5));
+    craft_ui::testing::memory::dispose_evicted(&frames.ctx);
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-parent"), 42, "the parent still shows");
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), 0, "the hidden child expires even while its former parent keeps replaying");
+
+    frames.idle(60, |ui| draw(ui, true, 6));
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), 84, "the child can be rebuilt after eviction");
+    frames.idle(60, |_| {});
+    craft_ui::testing::memory::dispose_evicted(&frames.ctx);
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-parent"), 0);
+    assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), 0);
+}

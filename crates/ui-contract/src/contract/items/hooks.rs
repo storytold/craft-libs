@@ -1329,8 +1329,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // Under a body sized from its content along the height, the rows take up to the room, as a content-sized
             // collection's do: the body has no room of its own to hand it.
             Sizing::Fill | Sizing::FillHeight => Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 }),
-            Sizing::Content | Sizing::FillWidth => Vec2::new(wide, height.min(room.y)),
+            Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y)),
         }
+    }
+
+    /// `height` within `room`: where the rows run past the room, the height down to the last row that fits whole, so
+    /// the collection ends on a whole row and scrolls the rest. A room too short for the first row is taken whole.
+    fn whole_rows(&self, height: f32, room: f32) -> f32 {
+        let len = self.source.len();
+        let Some(layout) = self.layout.as_deref().filter(|_| height > room && len > 0) else { return height.min(room) };
+        let rows = room - self.header.height;
+        let mut fit = 0.0;
+        // From the top of the content, an inset before the first row included.
+        for at in 0..len {
+            let bottom = layout.rect(at, ScrollPos::default()).max.y;
+            if bottom > rows + 0.5 {
+                break;
+            }
+            fit = bottom;
+        }
+        if fit > 0.0 { (fit + self.header.height).min(room) } else { room }
     }
 }
 
