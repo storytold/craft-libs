@@ -461,6 +461,20 @@ fn the_flyout_tear_off_bar_is_not_clipped_and_draws_its_grip() {
     }
 }
 
+/// An open flyout with its tear-off bar runs each idle frame once, and the bar runs down the whole height of the rows
+/// beside it.
+#[trial]
+fn an_open_flyout_with_its_tear_off_bar_runs_each_idle_frame_once() {
+    let mut rig = tear_rig(true);
+    let at = first_button(&rig.fixture).center();
+    open_by_context(&mut rig.fixture, at);
+    let passes: Vec<usize> = (0..8).map(|_| rig.fixture.frame(Vec::new()).passes()).collect();
+    assert_eq!(passes, [1; 8], "each idle frame of the open flyout runs one pass");
+    let bar = bar(&rig.fixture).rect;
+    let rows = rig.fixture.by_role(Role::MENU).into_iter().next().expect("the flyout shows its rows").rect;
+    assert!((bar.top() - rows.top()).abs() <= 0.5 && (bar.bottom() - rows.bottom()).abs() <= 0.5, "the bar {bar:?} runs down the rows {rows:?}");
+}
+
 /// Where the pointer holds the window a group floats in, from its top left: on its title row.
 const GRAB: Vec2 = Vec2::new(30.0, 8.0);
 /// The size the window floats at.
