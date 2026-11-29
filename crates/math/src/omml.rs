@@ -2,8 +2,8 @@
 //! ([`crate::math`]).
 //!
 //! The reader takes an `m:oMath` element of a [`craft_xml`] tree read with the canonical
-//! prefixes of [`NAMESPACES`] (`m:` for math, `w:` for WordprocessingML, `mc:` for markup
-//! compatibility), whatever prefixes the file used; [`parse`] does that for a string. It keeps
+//! prefixes of [`NAMESPACES`] (`m:` for math, `w:` for WordprocessingML, `a:` for DrawingML,
+//! `mc:` for markup compatibility), whatever prefixes the file used; [`parse`] does that for a string. It keeps
 //! the source XML in [`Math::omml`], and the writer writes that back unchanged while the
 //! equation's colour is the same, so a saved file carries the equation exactly as Word wrote it.
 //! The writer otherwise writes the tree: `m:oMath`, inside `m:oMathPara` for a display equation.
@@ -29,11 +29,14 @@ pub const MATH_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/math
 /// strict.
 pub const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub const W_NS_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const A_NS_STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 /// Markup compatibility (`mc:AlternateContent`).
 pub const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 /// The canonical prefixes the reader expects, for [`craft_xml::Canonical`].
-pub const NAMESPACES: &[(&str, &str)] = &[("m", MATH_NS), ("m", MATH_NS_STRICT), ("w", W_NS), ("w", W_NS_STRICT), ("mc", MC_NS)];
+pub const NAMESPACES: &[(&str, &str)] =
+    &[("m", MATH_NS), ("m", MATH_NS_STRICT), ("w", W_NS), ("w", W_NS_STRICT), ("a", A_NS), ("a", A_NS_STRICT), ("mc", MC_NS)];
 
 /// Most elements [`parse`] reads from one string.
 pub const MAX_ELEMENTS: usize = 250_000;
