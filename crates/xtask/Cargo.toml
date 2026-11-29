@@ -10,8 +10,14 @@ description = "Library for the Craft apps' cargo xtask binaries: the gate's step
 [lints]
 workspace = true
 
+[[bin]]
+name = "craft-compat"
+path = "src/bin/craft-compat/main.rs"
+required-features = ["compat"]
+
 [features]
 default = []
+compat = ["report", "dep:serde"]
 # One-at-a-time (or N-at-a-time) gate runs per machine, through file locks in a caller-chosen folder.
 lock = ["dep:libc"]
 # The per-step JSON report, replaced atomically.
@@ -31,6 +37,7 @@ version = ["lock", "dep:craft-atomic", "dep:toml_edit"]
 [dependencies]
 craft-atomic = { workspace = true, optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { version = "0.10", default-features = false, features = ["std"], optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
