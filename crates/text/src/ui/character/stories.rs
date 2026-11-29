@@ -28,6 +28,12 @@ fn languages() -> Vec<(String, String)> {
     [("en-US", "English: USA"), ("fr-FR", "French"), ("de-DE", "German")].map(|(tag, name)| (tag.to_owned(), name.to_owned())).to_vec()
 }
 
+fn digits() -> Vec<(String, String)> {
+    [("asTyped", "As Typed"), ("western", "Western"), ("devanagari", "Devanagari"), ("gujarati", "Gujarati")]
+        .map(|(tag, name)| (tag.to_owned(), name.to_owned()))
+        .to_vec()
+}
+
 /// The values every row story starts from.
 fn single() -> CharacterValues {
     CharacterValues {
@@ -48,6 +54,7 @@ fn single() -> CharacterValues {
         underline: Some(true),
         strikethrough: Some(false),
         opentype: vec!["liga", "frac"],
+        digits: Some("devanagari".to_owned()),
         language: Some("en-US".to_owned()),
         ..CharacterValues::default()
     }
@@ -56,9 +63,10 @@ fn single() -> CharacterValues {
 #[story(CharacterControls<'static>, covers = [], drive = Drive::Never)]
 fn single_values(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let values = single();
-    let (families, styles, languages) = (families(), styles(), languages());
+    let (families, styles, languages, digits) = (families(), styles(), languages(), digits());
     CharacterControls::new("Character", &values, &families, &styles)
         .rows(CharacterRows::default() | CharacterRows::SUPERSCRIPT)
+        .digits(&digits)
         .languages(&languages)
         .show(ui)
         .into()

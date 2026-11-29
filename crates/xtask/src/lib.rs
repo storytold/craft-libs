@@ -20,6 +20,8 @@
 //! - `lock` (feature `lock`): a fixed number of slots, held across processes through file locks, so
 //!   that gate runs in several checkouts of one machine take turns.
 //! - `report` (feature `report`): the per-step JSON report, replaced atomically.
+//! - `pins` (feature `pins`): the version, source and features of pinned dependencies, and packages
+//!   an app forbids, read from `cargo metadata` (`cargo xtask pdf-deps`).
 //! - `fetch` (feature `fetch`): files named in a pinned list, each checked against its SHA-256 before
 //!   it is written in place, and tar archives extracted under entry and size limits.
 //! - `stats` (feature `stats`): files, lines and tests of Rust per workspace crate (`cargo xtask stats`).
@@ -61,6 +63,8 @@ pub mod layers;
 #[cfg(feature = "lock")]
 pub mod lock;
 pub mod names;
+#[cfg(feature = "pins")]
+pub mod pins;
 #[cfg(feature = "report")]
 pub mod report;
 pub mod runner;
