@@ -408,6 +408,47 @@ fn a_filling_body_with_finite_room_in_a_fixed_height_vertically_scrolling_row_fo
 }
 
 #[trial]
+fn a_filling_body_with_finite_room_in_a_vertically_scrolling_row_shown_at_a_rect_follows_its_content() {
+    let height = Rc::new(Cell::new(10.0_f32));
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let (asked, out) = (Rc::clone(&height), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show_at(ui, ui.available_rect_before_wrap(), |ui, _| {
+            let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(200.0, 150.0));
+            let mut body = Rect::NOTHING;
+            Row::new().sizing(Sizing::Fill).scroll(Scroll::vertical()).show_at(ui, room, |ui, _| {
+                body = Stack::new().sizing(Sizing::Fill).room_height(120.0).show(ui, |ui, _| ui.add_space(asked.get())).output.rect;
+            });
+            if !ui.is_sizing_pass() {
+                out.set(body);
+            }
+        });
+    });
+    fixture.room(Vec2::new(200.0, 500.0)).settle();
+    fixture.idle(3);
+    let short_body = shown.get();
+    let mut previous_body = short_body;
+    for (step, next) in [400.0, 10.0, 400.0, 10.0].into_iter().enumerate() {
+        height.set(next);
+        fixture.idle(1);
+        let body = shown.get();
+        if next > 120.0 {
+            assert!(
+                body.height() >= next - SNAP && body.height() > previous_body.height() + SNAP,
+                "step {step}: the body grows beyond its measuring room from {previous_body:?} to fit its content of {next}: {body:?}"
+            );
+        } else {
+            assert!(
+                body.height() < previous_body.height() - SNAP && (body.height() - short_body.height()).abs() <= SNAP,
+                "step {step}: the body shrinks from {previous_body:?} to its original height {short_body:?}: {body:?}"
+            );
+        }
+        previous_body = body;
+        fixture.idle(2);
+    }
+}
+
+#[trial]
 fn a_change_in_the_content_of_a_share_of_a_scrolling_view_moves_what_follows_it() {
     let height = Rc::new(Cell::new(10.0_f32));
     let shown = Rc::new(Cell::new([Rect::NOTHING; 2]));

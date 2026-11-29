@@ -52,12 +52,13 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
         // A non-scrolling `Stack` that takes its room (`takes_room`) skips body-size comparison with `Sizing::Fill`, or
         // with `Sizing::FillWidth` when its header is not inline. Rows, grids, other content-sized bodies, animated
-        // collapses, and children that fill a share still compare their measured body sizes.
+        // collapses, children that fill a share, and bodies in unbounded flows still compare their measured body sizes.
         let inline = self.props.header.is_some_and(|header| header.inline);
         let skips = matches!(self.props.layout, layout::BodyLayout::Stack)
             && (self.sizing(&self.props) == Sizing::Fill || (self.sizing(&self.props) == Sizing::FillWidth && !inline))
             && !self.props.collapse.is_some_and(|collapse| collapse.animated)
             && !self.content_capped
+            && !self.flow_unbounded
             && !self.fills_share;
         let body_fixed = self.takes_room && scroll_of(&self.props).is_none() && skips;
         [
@@ -242,6 +243,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. });
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
         self.takes_room = false;
+        self.flow_unbounded = false;
         if !layer || self.open || fading {
             // The measuring run starts from what this run's `read` found: the measuring run of a sizing parent reads
             // the same state.
@@ -249,8 +251,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             let mut fresh = self.measuring_hooks(fading);
             crate::contract::run::measured_extent(comp, &mut *fresh, at, &mut stage, style, shown);
             let takes_room = fresh.takes_room;
+            let flow_unbounded = fresh.flow_unbounded;
             drop(fresh);
             self.takes_room = takes_room;
+            self.flow_unbounded = flow_unbounded;
         }
         self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
         let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
@@ -2026,6 +2030,7 @@ impl BodyHooks<'_> {
         // measuring run does not run them. It measures them in its own real run. A share of a scrolling view is the
         // least of what it takes: its content may be taller.
         self.takes_room = self.given == (true, true) && self.room.is_finite() && !scrolled_share;
+        self.flow_unbounded = flows && !bounded.is_finite();
         if at.ui.is_sizing_pass() && self.takes_room {
             return Err(self.room);
         }
