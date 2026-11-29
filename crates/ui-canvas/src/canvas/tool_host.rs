@@ -707,19 +707,19 @@ impl<'m> ToolHost<'m> {
             cursor::request_within(&ctx, wanted.clone(), CursorPriority::Tool, cursor::CursorRegion::new(ui.layer_id(), view));
             response.cursor = Some(wanted);
         }
-        if let Some(pointer) = current.map(|pointer| pointer.pos) {
-            let gate = readouts_shown(&ctx);
-            // One box per pass: a hud replaces a readout asked for in the same pass, and may name its own place.
-            let (at, rows, paints) = match requests.hud {
-                Some((rows, at)) => (at.unwrap_or(pointer), Some(rows), true),
-                None => (pointer, requests.readout, gate),
-            };
-            if let Some(rows) = rows {
-                if paints {
-                    crate::contract::ghost::readout(&ctx, &env.view(), at, &rows);
-                }
-                response.readout = Some(ToolReadout { at, rows });
+        let pointer = current.map(|pointer| pointer.pos);
+        // One box per pass: a hud replaces a readout asked for in the same pass, and may name its own place. A box
+        // beside the pointer needs one; a hud at a named place shows without it.
+        let placed = match requests.hud {
+            Some((rows, Some(at))) => Some((at, rows, true)),
+            Some((rows, None)) => pointer.map(|pointer| (pointer, rows, true)),
+            None => pointer.zip(requests.readout).map(|(pointer, rows)| (pointer, rows, readouts_shown(&ctx))),
+        };
+        if let Some((at, rows, paints)) = placed {
+            if paints {
+                crate::contract::ghost::readout(&ctx, &env.view(), at, &rows);
             }
+            response.readout = Some(ToolReadout { at, rows });
         }
         if requests.repaint {
             frame::request_repaint(&ctx);
