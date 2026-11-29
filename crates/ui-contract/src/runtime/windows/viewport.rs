@@ -205,15 +205,16 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
 fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Option<(Vec2, Option<Pos2>)> {
     let saved = saved_placement(ctx, open.save?)?.repaired()?;
     let positions = base_shell(ctx).window_positions();
+    // The store keeps points at zoom 1; the window is opened and placed in points at the interface zoom.
+    let zoom = ctx.zoom_factor();
     let placement = if opened {
         saved
     } else {
-        let min = open.limits.0.map_or([1.0; 2], Into::into);
+        // `place` works in the store's points, and the window's minimum is in egui points.
+        let min = open.limits.0.map_or([1.0; 2], |min| (min * zoom).into());
         let defaults = Defaults::new(saved.normal.size, min).with_no_position(!positions);
         place(Some(&saved), &monitors(ctx), None, &defaults)
     };
-    // The store keeps points at zoom 1; the window is opened and placed in points at the interface zoom.
-    let zoom = ctx.zoom_factor();
     let pos = placement.position().filter(|_| positions).map(|pos| Pos2::from(pos) / zoom);
     Some((Vec2::from(placement.normal.size) / zoom, pos))
 }
