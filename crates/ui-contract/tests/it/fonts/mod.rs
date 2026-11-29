@@ -270,3 +270,59 @@ pub(super) fn synthetic_collapsed_ttf(family: &str, c: char) -> Vec<u8> {
     }
     synthetic_ttf_with(family, &[(c, false)], false, &[(b"glyf", glyf), (b"loca", loca)])
 }
+
+/// Builds a 2-glyph variable font for `c` with a `wght` axis (`100.0` default .. `400.0` max),
+/// where glyph 1 is a 2-point contour whose horizontal delta is `base_dx` at `wght = 100` and
+/// changes by `peak_dx` at `wght = 400`.
+pub(super) fn synthetic_variable_wght_ttf(family: &str, c: char, base_dx: i16, peak_dx: i8) -> Vec<u8> {
+    let mut glyf = Vec::new();
+    let x_min = 5i16.min(5 + base_dx);
+    let x_max = 5i16.max(5 + base_dx);
+    for x in [1i16, x_min, 5, x_max, 5, 1, 0] {
+        glyf.extend(x.to_be_bytes());
+    }
+    glyf.extend([0x01u8, 0x01]);
+    for x in [5i16, base_dx, 5, 0] {
+        glyf.extend(x.to_be_bytes());
+    }
+    let mut loca = Vec::new();
+    for off in [0u32, 0, glyf.len() as u32] {
+        loca.extend(off.to_be_bytes());
+    }
+
+    let mut fvar = Vec::new();
+    for x in [1u16, 0, 16, 2, 1, 20, 0, 8] {
+        fvar.extend(x.to_be_bytes());
+    }
+    fvar.extend(b"wght");
+    fvar.extend((100u32 << 16).to_be_bytes());
+    fvar.extend((100u32 << 16).to_be_bytes());
+    fvar.extend((400u32 << 16).to_be_bytes());
+    fvar.extend(0u16.to_be_bytes());
+    fvar.extend(256u16.to_be_bytes());
+
+    let serialized_deltas = [0u8, 0x05, 0, peak_dx.to_be_bytes()[0], 0, 0, 0, 0, 0x85];
+    let mut glyph1_var = Vec::new();
+    glyph1_var.extend(1u16.to_be_bytes());
+    glyph1_var.extend(10u16.to_be_bytes());
+    glyph1_var.extend((serialized_deltas.len() as u16).to_be_bytes());
+    glyph1_var.extend(0xA000u16.to_be_bytes());
+    glyph1_var.extend(0x4000i16.to_be_bytes());
+    glyph1_var.extend_from_slice(&serialized_deltas);
+
+    let mut gvar = Vec::new();
+    gvar.extend(1u16.to_be_bytes());
+    gvar.extend(0u16.to_be_bytes());
+    gvar.extend(1u16.to_be_bytes());
+    gvar.extend(0u16.to_be_bytes());
+    gvar.extend(32u32.to_be_bytes());
+    gvar.extend(2u16.to_be_bytes());
+    gvar.extend(1u16.to_be_bytes());
+    gvar.extend(32u32.to_be_bytes());
+    for off in [0u32, 0u32, glyph1_var.len() as u32] {
+        gvar.extend(off.to_be_bytes());
+    }
+    gvar.extend_from_slice(&glyph1_var);
+
+    synthetic_ttf_with(family, &[(c, false)], false, &[(b"glyf", glyf), (b"loca", loca), (b"fvar", fvar), (b"gvar", gvar)])
+}

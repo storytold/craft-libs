@@ -263,16 +263,22 @@ impl skrifa::outline::OutlinePen for ContourCount {
     }
 }
 
-/// Whether `font` draws at least one outline segment for `glyph_id`.
-fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bool {
+/// Effective variation location for `data` when `tweak.coords` overrides any axis.
+fn variation_location(font: &skrifa::FontRef<'_>, data: &FontData) -> Option<skrifa::instance::Location> {
+    let coords = data.tweak.coords.as_ref();
+    (!coords.is_empty()).then(|| font.axes().location(coords))
+}
+
+/// Whether `font` draws at least one outline segment for `glyph_id` at `location`.
+fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
     let Some(outline) = font.outline_glyphs().get(glyph_id) else { return false };
     let mut pen = ContourCount::default();
-    let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default());
+    let settings = skrifa::outline::DrawSettings::unhinted(skrifa::instance::Size::unscaled(), location);
     outline.draw(settings, &mut pen).is_ok() && pen.segments > 0
 }
 
 /// Whether `font` stores a readable, non-empty `COLR` glyph for `glyph_id`.
-fn has_color_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bool {
+fn has_color_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
     if font.color_glyphs().get_with_format(glyph_id, skrifa::color::ColorGlyphFormat::ColrV1).is_some() {
         return true;
     }
@@ -280,7 +286,7 @@ fn has_color_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> boo
     let Ok(Some(range)) = colr.v0_base_glyph(glyph_id) else { return false };
     let Some(layers) = colr.layer_records().and_then(Result::ok) else { return false };
     let Some(slice) = layers.get(range) else { return false };
-    !slice.is_empty() && slice.iter().any(|layer| layer.glyph_id().to_u16() != 0 && has_outline_contour(font, layer.glyph_id().into()))
+    !slice.is_empty() && slice.iter().any(|layer| layer.glyph_id().to_u16() != 0 && has_outline_contour(font, layer.glyph_id().into(), location))
 }
 
 /// Whether `font` stores a non-empty bitmap strike glyph for `glyph_id`.
@@ -288,7 +294,64 @@ fn has_bitmap_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bo
     font.bitmap_strikes().glyph_for_size(skrifa::instance::Size::unscaled(), glyph_id).is_some_and(|bitmap| bitmap.width > 0 && bitmap.height > 0)
 }
 
-/// Whether `font` stores a non-empty `SVG ` document slice for `glyph_id` with valid bounds.
+/// Bounded limits for inspecting a single OpenType `SVG ` table glyph document on the UI thread.
+fn svg_glyph_limits() -> craft_svg::tree::Limits {
+    craft_svg::tree::Limits {
+        bytes: 1 << 20,
+        depth: 32,
+        tree_depth: 32,
+        xml_nodes: 10_000,
+        allow_dtd: false,
+        refuse_entity_markup: true,
+        embedded_bytes: 0,
+        embedded_depth: 0,
+        embedded_raster_pixels: 0,
+        ..craft_svg::tree::Limits::default()
+    }
+}
+
+fn svg_preflight_limits(limits: &craft_svg::tree::Limits) -> craft_svg::preflight::Limits {
+    craft_svg::preflight::Limits {
+        bytes: limits.bytes,
+        depth: limits.depth,
+        entity_bytes: limits.entity_bytes,
+        refuse_entity_markup: limits.refuse_entity_markup,
+        attributes: limits.attributes,
+        attribute_work: limits.attribute_work,
+        xml_nodes: limits.xml_nodes,
+        allow_dtd: limits.allow_dtd,
+    }
+}
+
+fn svg_group_has_drawable(group: &craft_svg::tree::usvg::Group) -> bool {
+    group.opacity().get() > 0.0 && group.children().iter().any(svg_node_has_drawable)
+}
+
+fn svg_node_has_drawable(node: &craft_svg::tree::usvg::Node) -> bool {
+    match node {
+        craft_svg::tree::usvg::Node::Group(group) => svg_group_has_drawable(group),
+        craft_svg::tree::usvg::Node::Path(path) => path.is_visible() && (path.fill().is_some() || path.stroke().is_some()),
+        craft_svg::tree::usvg::Node::Image(image) => image.is_visible(),
+        craft_svg::tree::usvg::Node::Text(text) => svg_group_has_drawable(text.flattened()),
+    }
+}
+
+fn svg_group_has_drawable_id(group: &craft_svg::tree::usvg::Group, target_id: &str) -> bool {
+    if group.opacity().get() <= 0.0 {
+        return false;
+    }
+    group.children().iter().any(|child| {
+        if child.id() == target_id {
+            svg_node_has_drawable(child)
+        } else if let craft_svg::tree::usvg::Node::Group(inner) = child {
+            svg_group_has_drawable_id(inner, target_id)
+        } else {
+            false
+        }
+    })
+}
+
+/// Whether `font` stores a valid `SVG ` document containing a drawable glyph description for `glyph_id`.
 fn has_svg_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bool {
     let Ok(svg) = font.svg() else { return false };
     let Ok(list) = svg.svg_document_list() else { return false };
@@ -309,12 +372,38 @@ fn has_svg_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bool 
     let Ok(start) = usize::try_from(record.svg_doc_offset()) else { return false };
     let Ok(len) = usize::try_from(record.svg_doc_length()) else { return false };
     let Some(end) = start.checked_add(len) else { return false };
-    list.offset_data().as_bytes().get(start..end).is_some_and(|data| !data.is_empty())
+    let Some(slice) = list.offset_data().as_bytes().get(start..end).filter(|data| !data.is_empty()) else {
+        return false;
+    };
+
+    let limits = svg_glyph_limits();
+    let Ok(text) = craft_svg::svgz::text(slice, limits.bytes) else { return false };
+    let Ok(xml) = craft_svg::preflight::parse_text(&text, &svg_preflight_limits(&limits)) else { return false };
+    let root = xml.root_element();
+    if root.tag_name().name() != "svg" {
+        return false;
+    }
+
+    let target_id = format!("glyph{}", glyph_id.to_u16());
+    let root_is_glyph = root.attribute("id") == Some(target_id.as_str());
+    if !root_is_glyph && !xml.descendants().any(|node| node.is_element() && node.attribute("id") == Some(target_id.as_str())) {
+        return false;
+    }
+
+    let options = craft_svg::tree::usvg::Options {
+        image_href_resolver: craft_svg::tree::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..craft_svg::tree::usvg::Options::default()
+    };
+    let Ok(tree) = craft_svg::tree::parse_text(&text, &limits, &options) else { return false };
+    if root_is_glyph { svg_group_has_drawable(tree.root()) } else { svg_group_has_drawable_id(tree.root(), &target_id) }
 }
 
 /// Whether `font` stores colour, bitmap or SVG glyph data for `glyph_id`.
-fn has_non_outline_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId) -> bool {
-    has_color_glyph(font, glyph_id) || has_bitmap_glyph(font, glyph_id) || has_svg_glyph(font, glyph_id)
+fn has_non_outline_glyph(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
+    has_color_glyph(font, glyph_id, location) || has_bitmap_glyph(font, glyph_id) || has_svg_glyph(font, glyph_id)
 }
 
 /// Maps `c` to a non-`.notdef` glyph ID in `font`.
@@ -327,11 +416,12 @@ fn mapped_glyph_id(font: &skrifa::FontRef<'_>, c: char) -> Option<skrifa::GlyphI
 /// mapped glyph for whitespace).
 pub(crate) fn font_is_drawable(font: &skrifa::FontRef<'_>, c: char) -> bool {
     let Some(id) = mapped_glyph_id(font, c) else { return false };
-    if c.is_whitespace() || has_outline_contour(font, id) {
+    let location = skrifa::instance::LocationRef::default();
+    if c.is_whitespace() || has_outline_contour(font, id, location) {
         return true;
     }
     #[cfg(feature = "color_fonts")]
-    return has_color_glyph(font, id) || has_bitmap_glyph(font, id);
+    return has_color_glyph(font, id, location) || has_bitmap_glyph(font, id);
     #[cfg(not(feature = "color_fonts"))]
     false
 }
@@ -341,7 +431,12 @@ pub(crate) fn font_is_drawable(font: &skrifa::FontRef<'_>, c: char) -> bool {
 pub(crate) fn has_char(data: &FontData, c: char) -> bool {
     let Ok(font) = skrifa::FontRef::from_index(data.bytes(), data.index) else { return false };
     let Some(id) = mapped_glyph_id(&font, c) else { return false };
-    c.is_whitespace() || has_non_outline_glyph(&font, id) || has_outline_contour(&font, id)
+    if c.is_whitespace() {
+        return true;
+    }
+    let location = variation_location(&font, data);
+    let location = location.as_ref().map_or_else(skrifa::instance::LocationRef::default, Into::into);
+    has_non_outline_glyph(&font, id, location) || has_outline_contour(&font, id, location)
 }
 
 /// Whether `c` shows a glyph: not whitespace, a control, a format character or another invisible

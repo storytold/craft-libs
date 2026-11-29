@@ -354,19 +354,72 @@ fn face_list_rejects_unusable_colr_and_overflowing_svg_ranges() {
     let empty_colr_layer = super::synthetic_bad_colr_ttf("EmptyColrLayer", '😀', true);
     let good_colr = super::synthetic_ttf("GoodColr", &[('😀', false)], true);
     let overflow_svg = super::synthetic_svg_ttf("OverflowSvg", '🚀', u32::MAX - 1, 10, &[]);
-    let valid_svg = super::synthetic_svg_ttf("ValidSvg", '🚀', 14, 6, b"<svg/>");
+    let empty_svg = super::synthetic_svg_ttf("EmptySvg", '🚀', 14, 6, b"<svg/>");
+    let wrong_glyph_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph2" d="M0 0 L10 0 L10 10 Z"/></svg>"#;
+    let wrong_glyph_svg = super::synthetic_svg_ttf("WrongGlyphSvg", '🚀', 14, u32::try_from(wrong_glyph_doc.len()).expect("len"), wrong_glyph_doc);
+    let empty_glyph_group_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph1"/></svg>"#;
+    let empty_glyph_group_svg =
+        super::synthetic_svg_ttf("EmptyGlyphGroupSvg", '🚀', 14, u32::try_from(empty_glyph_group_doc.len()).expect("len"), empty_glyph_group_doc);
+    let valid_svg_doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><path id="glyph1" d="M0 0 L10 0 L10 10 Z"/></svg>"#;
+    let valid_svg = super::synthetic_svg_ttf("ValidSvg", '🚀', 14, u32::try_from(valid_svg_doc.len()).expect("len"), valid_svg_doc);
+    let root_svg_doc = br#"<svg xmlns="http://www.w3.org/2000/svg" id="glyph1"><rect width="10" height="10"/></svg>"#;
+    let root_svg = super::synthetic_svg_ttf("RootSvg", '🌟', 14, u32::try_from(root_svg_doc.len()).expect("len"), root_svg_doc);
 
     faces.insert("BadColrOffset", FontData::from_owned(bad_colr_offset));
     faces.insert("EmptyColrLayer", FontData::from_owned(empty_colr_layer));
     faces.insert("GoodColr", FontData::from_owned(good_colr));
     faces.insert("OverflowSvg", FontData::from_owned(overflow_svg));
+    faces.insert("EmptySvg", FontData::from_owned(empty_svg));
+    faces.insert("WrongGlyphSvg", FontData::from_owned(wrong_glyph_svg));
+    faces.insert("EmptyGlyphGroupSvg", FontData::from_owned(empty_glyph_group_svg));
     faces.insert("ValidSvg", FontData::from_owned(valid_svg));
+    faces.insert("RootSvg", FontData::from_owned(root_svg));
 
     faces.set_chain(
         FontRef::proportional(),
-        vec!["BadColrOffset".into(), "EmptyColrLayer".into(), "GoodColr".into(), "OverflowSvg".into(), "ValidSvg".into()],
+        vec![
+            "BadColrOffset".into(),
+            "EmptyColrLayer".into(),
+            "GoodColr".into(),
+            "OverflowSvg".into(),
+            "EmptySvg".into(),
+            "WrongGlyphSvg".into(),
+            "EmptyGlyphGroupSvg".into(),
+            "ValidSvg".into(),
+            "RootSvg".into(),
+        ],
     );
     let face = |cluster| faces.font_for(&FallbackRequest { cluster, family: &FontFamily::Proportional }).map(|insert| insert.name);
     assert_eq!(face("😀").as_deref(), Some("GoodColr"));
     assert_eq!(face("🚀").as_deref(), Some("ValidSvg"));
+    assert_eq!(face("🌟").as_deref(), Some("RootSvg"));
+}
+
+#[trial]
+fn face_list_checks_variable_outlines_at_effective_variation_location() {
+    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 100);
+    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 100, -100);
+
+    let mut expand_weighted = FontData::from_owned(expanding.clone());
+    assert!(set_weight(&mut expand_weighted, 400));
+
+    let mut collapse_weighted = FontData::from_owned(collapsing.clone());
+    assert!(set_weight(&mut collapse_weighted, 400));
+
+    let mut faces = FaceList::default();
+    faces.insert("VarExpandDefault", FontData::from_owned(expanding));
+    faces.insert("VarExpandWeighted", expand_weighted);
+    faces.insert("VarCollapseDefault", FontData::from_owned(collapsing));
+    faces.insert("VarCollapseWeighted", collapse_weighted);
+    faces.insert("Arabic", FontData::from_static(ARABIC));
+
+    let lookup = |faces: &mut FaceList, chain: Vec<&str>| {
+        faces.set_chain(FontRef::proportional(), chain.into_iter().map(str::to_owned).collect());
+        faces.font_for(&FallbackRequest { cluster: "ع", family: &FontFamily::Proportional }).map(|insert| insert.name)
+    };
+
+    assert_eq!(lookup(&mut faces, vec!["VarExpandDefault", "Arabic"]).as_deref(), Some("Arabic"));
+    assert_eq!(lookup(&mut faces, vec!["VarExpandWeighted", "Arabic"]).as_deref(), Some("VarExpandWeighted"));
+    assert_eq!(lookup(&mut faces, vec!["VarCollapseDefault", "Arabic"]).as_deref(), Some("VarCollapseDefault"));
+    assert_eq!(lookup(&mut faces, vec!["VarCollapseWeighted", "Arabic"]).as_deref(), Some("Arabic"));
 }
