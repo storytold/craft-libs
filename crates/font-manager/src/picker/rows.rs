@@ -400,8 +400,10 @@ fn property_select<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &Label, any: &L
         .chain(choices.iter().enumerate().map(|(at, (_, label))| Entry::new(at as u8 + 1, (*label).clone())))
         .collect();
     let mut chosen = before;
-    Text::new(name.clone()).show(ui);
-    Select::new(name.clone(), Bind::bound(&mut chosen), &entries).sizing(Sizing::Content).show(ui);
+    Row::new().show(ui, |ui, _| {
+        Text::new(name.clone()).show(ui);
+        Select::new(name.clone(), Bind::bound(&mut chosen), &entries).sizing(Sizing::Content).show(ui);
+    });
     if chosen != before {
         *slot = usize::from(chosen).checked_sub(1).and_then(|at| choices.get(at)).map(|(choice, _)| *choice);
     }

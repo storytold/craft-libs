@@ -125,6 +125,7 @@ struct Reads {
     jobs: Arc<dyn craft_host::Jobs>,
     queue: JobQueue<(String, ReadKind), FontRead>,
     waiting: HashSet<(String, ReadKind)>,
+    needed: HashSet<(String, ReadKind)>,
     inline_frame: Option<u64>,
     /// Set by each pass while reads are waiting and cleared once none are, so the queue holds the context only
     /// while it has reads to report.
@@ -221,11 +222,13 @@ impl FamilyInfos {
                 jobs: Arc::clone(&jobs),
                 queue: JobQueue::new(jobs, wake, QueueOptions { name: "font-properties", ..QueueOptions::default() }),
                 waiting: HashSet::new(),
+                needed: HashSet::new(),
                 inline_frame: None,
                 waker,
             });
         }
         let Some(reads) = reads.as_mut() else { return };
+        reads.needed.clear();
         // The repaint is in place before this pass submits or resumes reads; the pass's end clears it when none wait.
         let ctx = cx.response.ctx.clone();
         let viewport = ctx.viewport_id();
@@ -262,6 +265,7 @@ impl FamilyInfos {
         let mut reads = lock(&self.reads);
         let reads = reads.as_mut()?;
         let key = (family.to_owned(), kind);
+        reads.needed.insert(key.clone());
         if reads.waiting.insert(key.clone()) {
             let (catalog, face) = (Arc::clone(catalog), info.regular.clone());
             reads.queue.submit(
@@ -277,6 +281,9 @@ impl FamilyInfos {
 
     /// While the list waits on reads (`pending`), runs the web build's inline read and asks for the retry.
     fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>, pending: bool) {
+        if let Some(reads) = lock(&self.reads).as_ref() {
+            reads.queue.reprioritize(|key, _| Some(if reads.needed.contains(key) { Priority::VISIBLE } else { Priority::BACKGROUND }));
+        }
         if pending
             && Runtime::current() == Runtime::Web
             && let Some(reads) = lock(&self.reads).as_mut()
@@ -626,13 +633,15 @@ fn read_shape(catalog: &Catalog, face: &FaceInfo) -> Option<Shape> {
 }
 
 /// Caps only when every capital A to Z is mapped and every small letter is missing, maps to its capital's glyph or
-/// draws its capital's box (within 1% of the em); standard otherwise; `None` without the capitals. Outlines are drawn
-/// only for a small letter with a glyph of its own, and the first one that differs from its capital settles it.
+/// draws its capital's box (within 1% of the em). A comparable pair with different boxes is standard. Without every
+/// capital or with an unavailable comparison and no differing pair, returns `None`. Outlines are drawn only for a
+/// small letter with a glyph of its own.
 fn read_case(id: &impl Fn(char) -> Option<GlyphId>, glyph: &impl Fn(char) -> Option<(GlyphId, Vec<Box2>)>, em: f32) -> Option<FontCase> {
     if !('A'..='Z').all(|capital| id(capital).is_some()) {
         return None;
     }
     let same_box = |a: Box2, b: Box2| a.iter().zip(b).all(|(p, q)| (p - q).abs() <= em / 100.0);
+    let mut unavailable = false;
     for (capital, small) in ('A'..='Z').zip('a'..='z') {
         match id(small) {
             None => continue,
@@ -640,11 +649,13 @@ fn read_case(id: &impl Fn(char) -> Option<GlyphId>, glyph: &impl Fn(char) -> Opt
             Some(_) => {}
         }
         let drawn = |c: char| glyph(c).and_then(|(_, boxes)| union(&boxes));
-        if !drawn(small).zip(drawn(capital)).is_some_and(|(a, b)| same_box(a, b)) {
-            return Some(FontCase::Standard);
+        match drawn(small).zip(drawn(capital)) {
+            Some((a, b)) if !same_box(a, b) => return Some(FontCase::Standard),
+            Some(_) => {}
+            None => unavailable = true,
         }
     }
-    Some(FontCase::CapsOnly)
+    if unavailable { None } else { Some(FontCase::CapsOnly) }
 }
 
 /// The class of a family from its regular face, `None` when the catalog lacks it.

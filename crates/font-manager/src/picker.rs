@@ -12,7 +12,7 @@ pub(crate) mod stories;
 use std::sync::Arc;
 
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, wheel_step};
-use craft_behavior::{Codec, EditEvent, IconId, Mixed, NotAValue, PartKey, Sense, Value};
+use craft_behavior::{CancelReason, Codec, EditEvent, IconId, Mixed, NotAValue, PartKey, Sense, Value};
 use craft_behavior::{HitLevel, HitPriority, NavMove, Preview, WheelPhase};
 use craft_font_catalog::Catalog;
 use craft_host::Section;
@@ -297,7 +297,8 @@ pub enum FontFigures {
 ///   contours; low below 1.5, medium below 3, high from 3; without a measurable `o`, the PANOSE contrast digit of a
 ///   Latin text face (2 to 4 low, 5 to 7 medium, 8 and 9 high);
 /// - case: caps only when every capital A to Z is mapped and every small letter is missing, maps to its capital's
-///   glyph or draws its capital's box; standard otherwise;
+///   glyph or draws its capital's box; standard when a comparable pair has different boxes. Without every capital
+///   or with an unavailable outline comparison and no differing pair, the family is left out of both case filters;
 /// - figures: oldstyle when the top of `0` is below halfway between the x-height and the cap height (`sCapHeight`,
 ///   else the top of `H`), lining otherwise.
 ///
@@ -771,6 +772,8 @@ struct Typing {
     rested: Vec<String>,
     focused: bool,
     steps: Vec<ClosedInput>,
+    steps_origin: Option<(Option<String>, Option<String>)>,
+    discard_wheel: bool,
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
 }
@@ -1339,7 +1342,7 @@ impl Component for FontPicker<'_> {
             }
         }
         let wheel = cx.take_wheel();
-        let wheel_along = wheel.as_ref().and_then(|wheel| {
+        let mut wheel_along = wheel.as_ref().and_then(|wheel| {
             if wheel.phase == WheelPhase::End {
                 None
             } else if let StepResult::Set(along) =
@@ -1351,8 +1354,30 @@ impl Component for FontPicker<'_> {
                 None
             }
         });
-        let wheel_ended = wheel.is_some_and(|wheel| wheel.phase == WheelPhase::End);
-        let mut inputs = std::mem::take(&mut cx.memory::<Typing>().steps);
+        let mut wheel_ended = wheel.as_ref().is_some_and(|wheel| wheel.phase == WheelPhase::End);
+        let origin = (cx.value().cloned(), self.current_host.clone());
+        let typing = cx.memory::<Typing>();
+        let mut inputs = std::mem::take(&mut typing.steps);
+        if typing.steps_origin.take().is_some_and(|before| before != origin) {
+            let wheel_active = inputs.iter().rev().find_map(|input| if input.wheel_ended { Some(false) } else { input.wheel_along.map(|_| true) });
+            let wheel_active = wheel_active.unwrap_or_else(|| cx.in_wheel_run());
+            cx.memory::<Typing>().discard_wheel |= wheel_active;
+            inputs.clear();
+            if cx.in_wheel_run() {
+                cx.cancel(CancelReason::HostChanged);
+            }
+        }
+        let typing = cx.memory::<Typing>();
+        if wheel.as_ref().is_some_and(|wheel| wheel.phase == WheelPhase::Start) {
+            typing.discard_wheel = false;
+        }
+        if typing.discard_wheel {
+            wheel_along = None;
+            if wheel.as_ref().is_some_and(|wheel| matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel)) {
+                typing.discard_wheel = false;
+            }
+            wheel_ended = false;
+        }
         if moves.is_empty() && wheel_along.is_none() && inputs.is_empty() {
             if wheel_ended {
                 cx.wheel_run(WheelPhase::End, None);
@@ -1366,6 +1391,7 @@ impl Component for FontPicker<'_> {
         let filters = read(&mut self.filters, cx).unwrap_or_default();
         let Some(all) = self.stops(cx, settings.as_ref(), &filters) else {
             cx.memory::<Typing>().steps = inputs;
+            cx.memory::<Typing>().steps_origin = Some(origin);
             return;
         };
         let current = match self.current_host.as_deref() {

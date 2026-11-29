@@ -47,6 +47,7 @@ struct Face {
     o_strokes: (i16, i16),
     /// Each small letter maps to its capital's glyph.
     caps_only: bool,
+    blank: Option<char>,
     /// The top of `o`'s outer contour is a quadratic curve whose control point stands this far above it, so the
     /// curve rises half as far.
     o_bulge: i16,
@@ -70,6 +71,7 @@ fn face(family: &'static str) -> Face {
         zero_top: 700,
         o_strokes: (80, 80),
         caps_only: false,
+        blank: None,
         o_bulge: 0,
         o_shift: 0,
         x_rise: None,
@@ -95,15 +97,19 @@ fn font(f: &Face) -> Vec<u8> {
     let mut map: Vec<(char, GlyphId)> = Vec::new();
     for capital in 'A'..='Z' {
         map.push((capital, GlyphId::new(glyphs.len() as u32)));
-        glyphs.push(glyph(vec![rect(50, 0, 550, f.cap_top)]));
+        glyphs.push(if f.blank == Some(capital) { Glyph::Empty } else { glyph(vec![rect(50, 0, 550, f.cap_top)]) });
     }
     for (capital, small) in ('A'..='Z').zip('a'..='z') {
-        if f.caps_only {
+        if f.caps_only && f.blank != Some(small) && f.blank != Some(capital) {
             let id = map.iter().find(|(c, _)| *c == capital).map(|(_, id)| *id).unwrap_or(GlyphId::NOTDEF);
             map.push((small, id));
             continue;
         }
         map.push((small, GlyphId::new(glyphs.len() as u32)));
+        if f.blank == Some(small) {
+            glyphs.push(Glyph::Empty);
+            continue;
+        }
         let drawn = if small == 'o' {
             let (sides, ends) = f.o_strokes;
             let point = |x, y, on_curve| CurvePoint { x, y, on_curve };
@@ -298,6 +304,18 @@ fn chosen_properties_combine() {
     assert_eq!(kept(&catalog, FontProperties::default()).len(), 3, "nothing chosen keeps every family");
 }
 
+#[trial]
+fn case_stays_unknown_without_comparable_outlines() {
+    let catalog = catalog_of(&[
+        Face { caps_only: true, blank: Some('a'), ..face("Blank Small") },
+        Face { caps_only: true, blank: Some('A'), ..face("Blank Capital") },
+        Face { blank: Some('a'), ..face("Standard") },
+        Face { caps_only: true, ..face("Caps") },
+    ]);
+    assert_eq!(kept(&catalog, with(|p| p.case = Some(FontCase::Standard))), ["Standard"]);
+    assert_eq!(kept(&catalog, with(|p| p.case = Some(FontCase::CapsOnly))), ["Caps"]);
+}
+
 /// An open library list over two families, in `layout`, with the Font Properties rows when `properties` is set.
 fn properties_rig(filters: Rc<RefCell<FontFilters>>, layout: FilterLayout, properties: bool) -> Fixture {
     properties_rig_on(filters, layout, properties, None)
@@ -348,6 +366,21 @@ fn outline_properties_load_through_the_hosts_jobs() {
     fx.settle();
     assert!(listed(&fx, "Book"), "the matching family appears after its outline is read");
     assert!(!fx.texts().iter().any(|text| text.text == "Font information is loading."));
+}
+
+#[trial]
+fn a_narrower_search_prioritizes_its_pending_reads() {
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    filters.borrow_mut().properties.height = Some(Grade::Medium);
+    let mut fx = properties_rig_on(filters, FilterLayout::Toolbar, true, Some(jobs.clone()));
+    fx.type_text("Boo");
+    fx.settle();
+    assert!(!listed(&fx, "Book"), "the matching family's read is still pending");
+    assert!(jobs.run_next(), "one queued read runs");
+    fx.settle();
+    assert!(listed(&fx, "Book"), "the search's read runs before unrelated pending reads");
+    assert!(jobs.waiting() > 0, "unrelated reads remain queued");
 }
 
 #[trial]
@@ -719,6 +752,135 @@ fn closed_field_discards_pending_steps_after_focus_leaves() {
 }
 
 #[trial]
+fn closed_field_discards_pending_steps_after_the_family_changes() {
+    let (mut fx, family, jobs) = closed_property_field_from(&["Book", "Middle", "Poster"]);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(jobs.waiting() > 0);
+    *family.borrow_mut() = "Middle".to_owned();
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(family.borrow().as_str(), "Middle", "the pending arrow does not advance the host's replacement value");
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(family.borrow().as_str(), "Poster", "a new arrow advances from the replacement value");
+}
+
+#[trial]
+fn closed_field_discards_pending_steps_after_the_host_row_changes() {
+    use craft_font_manager::picker::{HostFontGroup, HostFontRow};
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let current = Rc::new(RefCell::new("a".to_owned()));
+    let shown = Rc::clone(&current);
+    let catalog = catalog_of(&[face("Book")]);
+    let rows = [HostFontRow::face("a", "A", None), HostFontRow::face("b", "B", None), HostFontRow::face("c", "C", None)];
+    let mut family = String::new();
+    let mut filters = FontFilters::default();
+    filters.properties.height = Some(Grade::Medium);
+    let mut fx = Fixture::new(move |ui| {
+        let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .filters(Bind::bound(&mut filters))
+            .host(&[HostFontGroup::new(None, &rows)])
+            .current_host(shown.borrow().clone())
+            .show(ui);
+        if let Some(key) = out.host_picked {
+            *shown.borrow_mut() = key;
+        }
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(jobs.waiting() > 0);
+    *current.borrow_mut() = "b".to_owned();
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(current.borrow().as_str(), "b", "the pending arrow does not advance the replacement host row");
+    fx.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(current.borrow().as_str(), "c", "a new arrow advances from the replacement host row");
+}
+
+#[trial]
+fn closed_field_cancels_active_wheel_after_the_host_row_changes_while_properties_load() {
+    wheel_host_change_while_properties_load(false);
+}
+
+#[trial]
+fn closed_field_discards_continued_wheel_after_the_host_row_changes_while_properties_load() {
+    wheel_host_change_while_properties_load(true);
+}
+
+fn wheel_host_change_while_properties_load(continues: bool) {
+    use craft_font_manager::picker::{HostFontGroup, HostFontRow};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let current = Rc::new(RefCell::new(None::<String>));
+    let shown = Rc::clone(&current);
+    let family = Rc::new(RefCell::new("Book".to_owned()));
+    let bound = Rc::clone(&family);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let filtered = Rc::clone(&filters);
+    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = Rc::clone(&picks);
+    let host_picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let host_seen = Rc::clone(&host_picks);
+    let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster")]);
+    let rows = [HostFontRow::face("a", "A", None), HostFontRow::face("b", "B", None)];
+    let mut fx = Fixture::new(move |ui| {
+        let groups = [HostFontGroup::new(None, &rows)];
+        let mut filters = filtered.borrow_mut();
+        let mut family = bound.borrow_mut();
+        let mut picker = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).host(&groups);
+        if let Some(key) = shown.borrow().clone() {
+            picker = picker.current_host(key);
+        }
+        let out = picker.show(ui);
+        seen.borrow_mut().extend(out.picked);
+        host_seen.borrow_mut().extend(out.host_picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.frame(vec![moved(field.center()), wheel_lines(-1.0)]);
+    assert_eq!(family.borrow().as_str(), "Middle", "the active wheel proposes a family");
+    assert!(picks.borrow().is_empty(), "the wheel edit is still active");
+    filters.borrow_mut().properties.height = Some(Grade::Medium);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(jobs.waiting() > 0, "the next notch waits for outline reads");
+    if !continues {
+        fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+    }
+    *current.borrow_mut() = Some("a".to_owned());
+    if continues {
+        fx.frame(vec![wheel_lines(-1.0)]);
+    } else {
+        fx.settle();
+    }
+    assert_eq!(family.borrow().as_str(), "Middle", "the host row changes without changing the family");
+    jobs.run_all();
+    fx.settle();
+    if continues {
+        fx.frame(vec![wheel_lines(-1.0)]);
+        assert!(host_picks.borrow().is_empty(), "the canceled gesture cannot advance the replacement host row");
+        fx.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(*host_picks.borrow(), ["b"], "a new arrow still advances from the replacement host row");
+        host_picks.borrow_mut().clear();
+        fx.frame(vec![wheel_lines(-1.0)]);
+        assert!(host_picks.borrow().is_empty(), "the remaining wheel ticks stay discarded after keyboard input");
+        assert_eq!(family.borrow().as_str(), "Middle", "the canceled gesture cannot start another family edit");
+        fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert!(picks.borrow().is_empty(), "the canceled gesture cannot commit a family");
+    }
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(*host_picks.borrow(), ["b"], "the new gesture advances from the replacement host row");
+    assert!(picks.borrow().is_empty(), "the new gesture cannot commit the discarded edit's family proposal");
+}
+
+#[trial]
 fn closed_field_preserves_multiple_host_steps_while_properties_load() {
     use craft_font_manager::picker::{HostFontGroup, HostFontRow};
     let jobs = Arc::new(craft_host::ManualJobs::new());
@@ -955,6 +1117,26 @@ fn the_property_dropdowns_show_when_asked_and_a_choice_narrows_the_list() {
     pick_heavy(&mut fx);
     assert_eq!(filters.borrow().properties.weight, Some(Grade::High), "the choice is in the filters");
     assert!(!listed(&fx, "Book"), "the regular family leaves the list");
+}
+
+#[trial]
+fn property_labels_stay_with_their_dropdowns_when_wrapping() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = properties_rig(filters, FilterLayout::Toolbar, true);
+    let mut wrapped = false;
+    for width in (360..=920).step_by(17) {
+        fx.room(egui::vec2(width as f32, 720.0));
+        fx.settle();
+        let weight = fx.by_label("Weight").expect("the weight dropdown").rect;
+        let figures = fx.by_label("Figures").expect("the figures dropdown").rect;
+        wrapped |= figures.min.y > weight.max.y;
+        for name in ["Weight", "Width", "Height", "Contrast", "Case", "Figures"] {
+            let label = fx.texts().iter().find(|text| text.text == name).expect("the property label").rect;
+            let control = fx.by_label(name).expect("the property dropdown").rect;
+            assert!(label.min.y < control.max.y && label.max.y > control.min.y, "{name} stays on its dropdown's line at width {width}");
+        }
+    }
+    assert!(wrapped, "the property controls span more than one line");
 }
 
 /// In the chips layout the dropdowns open behind the Font Properties chip, so the closed chip adds no row, and turning
