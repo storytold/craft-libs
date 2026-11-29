@@ -158,6 +158,9 @@ fn schema_and_rust_agree_on_edge_cases() {
         (edit(&still, &|d| d["asset"]["kind"] = json!("vector")), true, "vector kind"),
         (edit(&still, &|d| d["asset"]["kind"] = json!("sequence")), true, "sequence kind"),
         (edit(&still, &|d| d["asset"]["kind"] = json!("comp")), true, "comp kind"),
+        (edit(&still, &|d| d["asset"]["kind"] = json!("workbook")), true, "workbook kind"),
+        (edit(&still, &|d| d["asset"]["kind"] = json!("sheet")), true, "sheet kind"),
+        (edit(&still, &|d| d["asset"]["kind"] = json!("table")), true, "table kind"),
         (edit(&still, &|d| d["asset"]["moniker"] = json!("craft://photocraft/not-a-uuid/image/x")), false, "bad moniker doc"),
         (edit(&still, &|d| d["asset"]["moniker"] = json!("photocraft/x")), false, "moniker without scheme"),
         (

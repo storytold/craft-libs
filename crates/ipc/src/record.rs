@@ -22,6 +22,9 @@ pub enum AssetKind {
     Vector,
     Sequence,
     Comp,
+    Workbook,
+    Sheet,
+    Table,
 }
 
 impl AssetKind {
@@ -31,6 +34,9 @@ impl AssetKind {
             Self::Vector => "vector",
             Self::Sequence => "sequence",
             Self::Comp => "comp",
+            Self::Workbook => "workbook",
+            Self::Sheet => "sheet",
+            Self::Table => "table",
         }
     }
 }
