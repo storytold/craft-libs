@@ -299,7 +299,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     let Decided { placed, leaf, .. } = decided;
     let Some(DecidedLeaf { leaf, mut kids, installed, reset }) = leaf else {
         scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(field_label(env, input, label_id, Rect::NOTHING).shown(false)));
-        scope::place_controls(&ctx, input.scope, placed.control.top());
+        scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
         return placed;
     };
     let slot = if reset.is_some() && input.side.reset_dot { env.tokens.size.handle.sm } else { 0.0 };
@@ -326,7 +326,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
         .activated(shown.activated && !linked)
         .linked(shown.activated && linked);
     scope::begin(&ctx, input.scope, input.owner, scope::Kind::Label(label));
-    scope::place_controls(&ctx, input.scope, placed.control.top());
+    scope::place_controls(&ctx, input.scope, placed.control.top(), input.size);
     if input.claims {
         scope::offer_claim(&ctx, unslotted.rect());
     }

@@ -27,7 +27,7 @@ pub(crate) struct Placed {
 /// The `After` placement: the control's cell first, then the gap, then the label. A leaf control (a box, circle or
 /// track has no text baseline) and its label are centred on each other across the row. For a field's control, as in
 /// `LabelColumn::place`, the one with the lower baseline moves down so the two baselines line up, using the baseline
-/// `record_control_baseline` stored last pass.
+/// `record_control_baseline` stored last pass (`control_baseline`).
 fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, label: Vec2, label_baseline: f32, first_line: f32) -> Placed {
     let rtl = flow.is_rtl();
     let (control_cell, rest) = flow.take_start(input.control_min.min(flow.rect().width()));
@@ -41,7 +41,7 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
         let control = control_cell.translate(Vec2::new(0.0, (line - control_cell.height()) / 2.0));
         return Placed { label, control, trailing: Rect::NOTHING, caption: 0.0 };
     }
-    let control_baseline = crate::layout::control_baseline(ctx, input.scope, label, label_baseline);
+    let control_baseline = crate::layout::control_baseline(ctx, input.scope, input.size, label, label_baseline);
     let drop = control_baseline.map_or(0.0, |control| control - label_baseline);
     let (label_drop, control_drop) = (drop.max(0.0), (-drop).max(0.0));
     let label_size = Vec2::new(label_width, label.y);
@@ -193,6 +193,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         let placed = crate::layout::place_label(
             kids,
             input.scope,
+            input.size,
             &LabelColumn::new(column, if stacks { f32::INFINITY } else { 0.0 }, gap),
             flow,
             natural.min(Vec2::new(column, natural.y)),
