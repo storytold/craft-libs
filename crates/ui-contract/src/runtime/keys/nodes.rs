@@ -57,10 +57,6 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
     );
     crate::runtime::replay::note_node_owner(ctx, owner);
     current(ctx, |stage| {
-<<<<<<< HEAD
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, numeric, expanded: None });
-=======
-        stage.nodes.insert(node_key(node), Node { owner, part, focusable, enabled: true, expanded: None, toggle: None });
->>>>>>> 07a8c471ed
+        stage.nodes.insert(node_key(node), Node { owner, part, focusable, numeric, enabled: true, expanded: None, toggle: None });
     });
 }

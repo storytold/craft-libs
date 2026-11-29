@@ -37,25 +37,16 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The width a collection that fills the width takes where it is not given one, in a measuring run under a body
-<<<<<<< HEAD
     /// sized from its content: the header's least width, else its largest row's, with no rows its empty text's, at
     /// least the width it asks for (`Collection::ideal_width`), up to `room`. The column it sits in holds it at that
     /// width and shows it across the width the column settles on.
-    pub(super) fn width_from_content(&mut self, comp: &C, ui: &Ui, id: Id, room: Vec2, item: Option<Vec2>, scx: &StyleCx<'_>) -> f32 {
-        let rows = if self.header.has_columns() { self.header.least_width() } else { self.largest_in(comp, ui, id, room).x };
+    pub(super) fn width_from_content(&mut self, comp: &C, at: (&Ui, &Env), id: Id, room: Vec2, item: Option<Vec2>, scx: &StyleCx<'_>) -> f32 {
+        let rows = if self.header.has_columns() { self.header.least_width() } else { self.largest_in(comp, at, id, room).x };
         let empty = match comp.items().empty.as_ref() {
-            Some(text) if self.source.is_empty() => super::empty_text::width(ui, scx.tokens, text),
+            Some(text) if self.source.is_empty() => super::empty_text::width(at.0, scx.tokens, text),
             _ => 0.0,
         };
         rows.max(empty).max(comp.ideal_width(item, self.source.len(), scx)).min(room.x)
-=======
-    /// sized from its content: the header's least width, else its largest row's, at least the width it asks for
-    /// (`Collection::ideal_width`), up to `room`. The column it sits in holds it at that width and shows it across
-    /// the width the column settles on.
-    pub(super) fn width_from_content(&mut self, comp: &C, at: (&Ui, &Env), id: Id, room: Vec2, item: Option<Vec2>, scx: &StyleCx<'_>) -> f32 {
-        let rows = if self.header.has_columns() { self.header.least_width() } else { self.largest_in(comp, at, id, room).x };
-        rows.max(comp.ideal_width(item, self.source.len(), scx)).min(room.x)
->>>>>>> 07a8c471ed
     }
 
     /// The largest ideal size of the rows in this pass, the sum of their ideal widths, and the widest cell each column's

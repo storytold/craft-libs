@@ -1077,10 +1077,9 @@ fn route_access(
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
         focus::request_now(ctx, target);
     }
-<<<<<<< HEAD
     if matches!(request.kind(), ActionKind::Click) {
         routed.entry(owner).or_default().access_click = Some(node.part);
-=======
+    }
     if matches!(request.kind(), ActionKind::Increment | ActionKind::Decrement)
         && (node.part.is_none() || node.focusable)
         && let Some(row) = scalar_rows.iter().find(|row| node.owner == row.slider || Some(node.owner) == row.editor)
@@ -1090,7 +1089,6 @@ fn route_access(
             routed.entry(Some(row.owner)).or_default().scalar_moves.push((movement, MoveMods::PLAIN));
         }
         return;
->>>>>>> 07a8c471ed
     }
     match request.kind() {
         ActionKind::Focus if node.focusable => {}

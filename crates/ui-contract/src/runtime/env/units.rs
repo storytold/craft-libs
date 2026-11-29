@@ -435,26 +435,18 @@ pub struct Units {
     readers: Arc<[OnceLock<Reader>; UnitKind::ALL.len() + 1]>,
     /// The scope's point size: what `reader` and `points_per_inch` use for Points and Picas.
     point_size: PointSize,
-<<<<<<< HEAD
     /// The scope's spelling of inches.
     inches: InchSpelling,
-=======
     /// The decimals a zoom shows (`zoom_codec`).
     zoom: ZoomPrecision,
->>>>>>> 07a8c471ed
 }
 
 /// What every number it reads and writes depends on: the format, the unit words and the scope's words (each by its
 /// generation) and the point size.
 impl crate::contract::MemoProps for Units {
     fn key(&self, key: &mut crate::contract::MemoKey) {
-<<<<<<< HEAD
-        let Units { format, words, scope_words, readers: _, point_size, inches } = self;
-        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches), key);
-=======
-        let Units { format, words, scope_words, readers: _, point_size, zoom } = self;
-        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, zoom), key);
->>>>>>> 07a8c471ed
+        let Units { format, words, scope_words, readers: _, point_size, inches, zoom } = self;
+        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches, zoom), key);
     }
 }
 
@@ -483,22 +475,19 @@ const ZOOM_DECIMALS: usize = 2;
 impl Units {
     #[doc(hidden)]
     pub fn new(format: Arc<Format>, words: Arc<UnitWords>, scope_words: Arc<Words>, point_size: PointSize) -> Units {
-<<<<<<< HEAD
-        Units { format, words, scope_words, readers: Arc::default(), point_size, inches: InchSpelling::default() }
+        Units { format, words, scope_words, readers: Arc::default(), point_size, inches: InchSpelling::default(), zoom: ZoomPrecision::default() }
     }
 
     /// These units with inches spelt `inches`.
     pub(crate) fn inches(mut self, inches: InchSpelling) -> Units {
         self.inches = inches;
-=======
-        Units { format, words, scope_words, readers: Arc::default(), point_size, zoom: ZoomPrecision::default() }
+        self
     }
 
     /// The same units with `zoom` as the decimals a zoom shows: the env's [`ZoomPrecision`].
     #[must_use]
     pub(crate) fn with_zoom_precision(mut self, zoom: ZoomPrecision) -> Self {
         self.zoom = zoom;
->>>>>>> 07a8c471ed
         self
     }
 

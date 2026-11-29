@@ -359,16 +359,11 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             .controls(!relations.controls.is_empty()),
         true,
     );
-<<<<<<< HEAD
     keys::register_node(ctx, own.id, own.id, None, own.focusable, numeric.is_some());
-    keys::register_expanded(ctx, own.id, expanded);
-=======
-    keys::register_node(ctx, own.id, own.id, None, own.focusable);
     keys::register_expanded(ctx, own.id, expanded, own.toggle);
     if !own.enabled {
         keys::register_disabled(ctx, own.id);
     }
->>>>>>> 07a8c471ed
     scope::register(
         ctx,
         scope::ScopeNode {
@@ -405,14 +400,10 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
                 widths: &run.widths,
             },
         );
-<<<<<<< HEAD
         keys::register_node(ctx, id, decl.owner, Some(node.part), false, false);
-=======
-        keys::register_node(ctx, id, decl.owner, Some(node.part), false);
         if !decl.enabled {
             keys::register_disabled(ctx, id);
         }
->>>>>>> 07a8c471ed
         return;
     }
     let name = match (&node.name, decl.face.as_ref()) {
@@ -470,16 +461,11 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
             .expanded(expanded),
         false,
     );
-<<<<<<< HEAD
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable, numeric.is_some());
-    keys::register_expanded(ctx, id, expanded);
-=======
-    keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable);
     keys::register_expanded(ctx, id, expanded, None);
     if !decl.enabled {
         keys::register_disabled(ctx, id);
     }
->>>>>>> 07a8c471ed
     if decl.active {
         adapter::set_focus(ctx, id);
     }
