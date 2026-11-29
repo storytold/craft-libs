@@ -491,6 +491,7 @@ fn stroke_width(shape: &Shape) -> f32 {
 fn flatten_ref<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
     match shape {
         Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten_ref(&clipped.shape, out)),
         other => out.push(other),
     }
 }
@@ -498,6 +499,7 @@ fn flatten_ref<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
 pub(crate) fn flatten(shape: Shape, out: &mut Vec<Shape>) {
     match shape {
         Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(shape, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(clipped.shape.clone(), out)),
         other => out.push(other),
     }
 }
@@ -616,6 +618,18 @@ pub(crate) fn host_button(ui: &Ui, id: egui::Id, rect: Rect) -> bool {
 pub(crate) fn host_drag_area(ui: &Ui, id: egui::Id, rect: Rect) -> (bool, bool) {
     let response = ui.interact(rect, id, egui::Sense::drag());
     (response.dragged(), response.drag_stopped())
+}
+
+/// A host's own clickable egui widget `id` at `rect` in a disabled `Ui`.
+#[cfg(feature = "suite")]
+pub(crate) fn host_disabled_button(ui: &mut Ui, id: egui::Id, rect: Rect) {
+    ui.scope_builder(egui::UiBuilder::new().disabled(), |ui| host_button(ui, id, rect));
+}
+
+/// A host's own egui widget `id` at `rect` that senses drags and takes no focus.
+#[cfg(feature = "suite")]
+pub(crate) fn host_unfocusable_area(ui: &Ui, id: egui::Id, rect: Rect) {
+    ui.interact(rect, id, egui::Sense::DRAG);
 }
 
 /// A host's own selectable egui label of `text`; returns its rect.

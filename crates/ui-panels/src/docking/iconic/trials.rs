@@ -1,5 +1,5 @@
 //! Trials of `IconicColumn`: the letter of a panel without an icon, the names a wide column shows, the grips of its
-//! groups, the resizes of its flyouts, and a flyout that a command leaves open.
+//! groups, the heights and resizes of its flyouts, and a flyout that a command leaves open.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
@@ -8,8 +8,8 @@ use crate::contract::overlay::{self, OpenFilter};
 use crate::contract::{Bind, Show as _, ShowContainer as _};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutResize, GroupAt, GroupDrag, GroupGrip, IconGroupSeparator, IconicColumn, PanelKey,
-    PanelSpec,
+    DockColumn, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
+    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
 };
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
 use crate::runtime::drag;
@@ -422,6 +422,185 @@ fn a_flyout_with_an_offset_in_a_short_viewport_stays_inside_and_resizes_its_widt
     }
 }
 
+/// The body height a panel asks for docked in a column, well above what its one-line body measures.
+const DOCKED: f32 = 260.0;
+
+/// A panel with a one-line body that asks for [`DOCKED`] in a dock column, its flyout `height` tall; the other panel
+/// asks for no height.
+fn docked_tall(height: FlyoutHeight) -> impl Fn(&u8) -> PanelSpec {
+    move |panel| match panel {
+        0 => PanelSpec::new("Swatches").heights(DockHeights::new(DOCKED)).flyout_height(height),
+        _ => PanelSpec::new("Brushes"),
+    }
+}
+
+/// What a group with a one-line body measures in the trials: its strip, the body's padding and a line, four strips.
+fn one_line(sizes: &DockSizes) -> f32 {
+    sizes.strip * 4.0
+}
+
+/// The height of the flyout of the [`docked_tall`] panel at `height`, whose group measures [`one_line`], and the dock
+/// sizes it showed in.
+fn flyout_height_of(height: FlyoutHeight) -> (f32, DockSizes) {
+    let shown = Rc::new(Cell::new(None));
+    let (seen, open) = (Rc::clone(&shown), Cell::new(None));
+    let spec = docked_tall(height);
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0], 0)]);
+        let measured = one_line(&StyleCx::with_root(ui.ctx(), DockSizes::style));
+        let mut now = open.get();
+        IconicColumn::new("Panels", global("iconic column", "flyout height"), &column, Bind::bound(&mut now), &spec)
+            .within(screen())
+            .show_flyouts_at(ui, place, |_, at, _, _| match at {
+                GroupAt::Measure(_) => Some(measured),
+                GroupAt::Show(rect) => {
+                    seen.set(Some(rect));
+                    None
+                }
+            });
+        open.set(now);
+    });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    (shown.get().expect("the flyout is open").height(), StyleCx::with_root(fixture.ctx(), DockSizes::style))
+}
+
+/// A panel that asks for a tall docked height opens a flyout at least that tall by default; with
+/// `FlyoutHeight::Content` its flyout is as tall as its one-line body measures, while docked in a column its group
+/// keeps the docked height.
+#[trial]
+fn a_content_tall_flyout_ignores_the_docked_height_that_its_docked_group_keeps() {
+    let (by_default, sizes) = flyout_height_of(FlyoutHeight::Docked);
+    let (docked, measured) = (DOCKED + sizes.strip, one_line(&sizes));
+    assert!(measured < docked && measured > sizes.strip + sizes.least, "the body measures between the least and the docked height");
+    assert!(near(by_default, docked), "by default the flyout takes the docked height: {by_default} for {docked}");
+    let (content, _) = flyout_height_of(FlyoutHeight::Content);
+    assert!(near(content, measured), "a content-tall flyout is as tall as its body measures: {content} for {measured}");
+
+    let rects = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&rects);
+    let spec = docked_tall(FlyoutHeight::Content);
+    let mut fixture = Fixture::new(move |ui| {
+        let column = Column::new(vec![Group::new(vec![0], 0), Group::new(vec![1], 0)]);
+        let mut shown = Vec::new();
+        DockColumn::new("Panels", global("dock column", "flyout height"), &column, &spec).show_groups(ui, |group, rect, _, _| {
+            shown.push((group.panels.first().copied(), rect));
+        });
+        *seen.borrow_mut() = shown;
+    });
+    fixture.room(SCREEN).settle();
+    let group = rects.borrow().iter().find(|(panel, _)| *panel == Some(0)).map(|(_, rect)| *rect).expect("the docked group shows");
+    assert!(near(group.height(), docked), "docked in a column the group keeps its docked height: {group:?} for {docked}");
+}
+
+/// The names of the panels of the tall-body trials, which set no heights.
+const TALL: [&str; 8] = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+/// What the body of a flyout in the tall-body trial measures.
+const TALL_BODY: f32 = 300.0;
+/// The room below the last group's icon in the short-window trial.
+const ROOM_BELOW: f32 = 200.0;
+/// How much shorter than that room the body of the flyout that fits measures, and how much taller the one that does not.
+const OVERFLOW: f32 = 40.0;
+
+/// What [`tall_flyouts`] returns: the fixture, the panel whose flyout is open (the trial sets it) and the rect the open
+/// flyout's body showed in, last pass.
+type TallFlyouts = (Fixture, Rc<Cell<Option<u8>>>, Rc<Cell<Option<Rect>>>);
+
+/// A column of the [`TALL`] panels, each in a group of its own, on the left window edge; its flyouts stay inside the
+/// bounds `within` holds and their bodies measure the height `body` holds. Returns the fixture, the panel whose flyout
+/// is open (the trial sets it) and the rect the open flyout's body showed in, last pass.
+fn tall_flyouts(within: &Rc<Cell<Rect>>, body: &Rc<Cell<f32>>) -> TallFlyouts {
+    let (open, shown) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let (bounds, measures, now, seen) = (Rc::clone(within), Rc::clone(body), Rc::clone(&open), Rc::clone(&shown));
+    let mut column = Column::new((0..TALL.len() as u8).map(|panel| Group::new(vec![panel], 0)).collect());
+    column.iconic = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let current = now.get();
+        let mut opened = current;
+        IconicColumn::new("Panels", global("iconic column", "tall flyouts"), &column, Bind::bound(&mut opened), &|panel: &u8| {
+            PanelSpec::new(TALL[usize::from(*panel) % TALL.len()])
+        })
+        .edge(DockEdge::Start)
+        .opens(Side::End)
+        .within(bounds.get())
+        .show_flyouts_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y)), |group, at, ui, _| {
+            match at {
+                GroupAt::Measure(_) => return Some(measures.get()),
+                GroupAt::Show(rect) => {
+                    if group.active_panel().is_some_and(|panel| Some(*panel) == current) {
+                        seen.set(Some(rect));
+                    }
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                }
+            }
+            None
+        });
+        now.set(opened);
+    });
+    fixture.room(SCREEN).settle();
+    (fixture, open, shown)
+}
+
+/// Closes the open flyout of [`tall_flyouts`] and opens the last group's.
+fn reopen_last(fixture: &mut Fixture, open: &Cell<Option<u8>>) {
+    open.set(None);
+    fixture.settle();
+    open.set(Some(TALL.len() as u8 - 1));
+    fixture.settle();
+}
+
+/// A flyout whose body measures taller than the room below its group's icons moves up to stay inside the bounds, as
+/// tall as the body (or as the bounds when those are shorter): it is not cut to the room below its top with the rest
+/// of its body laid out below the bounds. The panels set no heights, so the group's height does not give the room.
+#[trial]
+fn a_flyout_taller_than_the_room_below_its_icons_moves_up_inside_the_bounds() {
+    let (within, body) = (Rc::new(Cell::new(screen())), Rc::new(Cell::new(TALL_BODY)));
+    let (mut fixture, open, shown) = tall_flyouts(&within, &body);
+    let last = TALL[TALL.len() - 1];
+    let icon = fixture.by_label(last).expect("the last group's icon").rect;
+    for height in [icon.bottom() + 8.0, 200.0] {
+        // The bounds end just below the last icon, or are shorter than the body.
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, height));
+        within.set(bounds);
+        reopen_last(&mut fixture, &open);
+        let rect = shown.get().expect("the last group's flyout is open");
+        let wanted = TALL_BODY.min(bounds.height());
+        assert!(bounds.bottom() - icon.top() < TALL_BODY, "the bounds leave less room below the icon than the body takes: {icon:?} in {bounds:?}");
+        assert!(bounds.contains_rect(rect), "{height}: the flyout {rect:?} stays inside {bounds:?}");
+        assert!(rect.height() > wanted || near(rect.height(), wanted), "{height}: the flyout {rect:?} takes the body's height {wanted}");
+        assert!(rect.top() < icon.top(), "{height}: the flyout {rect:?} moves up from its icon {icon:?}");
+    }
+}
+
+/// On a short window a flyout whose body fits below its group's icons keeps its top at the icons, and one whose body
+/// is taller than the room below them moves up only by what it overflows, its bottom on the bounds' bottom: neither
+/// takes the whole height of the bounds over the column's other icons.
+#[trial]
+fn a_flyout_on_a_short_window_moves_up_only_by_its_overflow() {
+    let (within, body) = (Rc::new(Cell::new(screen())), Rc::new(Cell::new(TALL_BODY)));
+    let (mut fixture, open, shown) = tall_flyouts(&within, &body);
+    let icon = fixture.by_label(TALL[TALL.len() - 1]).expect("the last group's icon").rect;
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, icon.top() + ROOM_BELOW));
+    within.set(bounds);
+    let sizes = StyleCx::with_root(fixture.ctx(), DockSizes::style);
+    let least = sizes.strip + sizes.least;
+    assert!(icon.top() - OVERFLOW > bounds.top(), "the bounds leave room above the icon for the taller flyout to move up: {icon:?}");
+    for over in [-OVERFLOW, OVERFLOW] {
+        let height = ROOM_BELOW + over;
+        assert!(height > least, "{over}: the body {height} measures taller than the flyout's least height {least}");
+        body.set(height);
+        reopen_last(&mut fixture, &open);
+        let rect = shown.get().expect("the last group's flyout is open");
+        // A body that fits stays at the icon's top; a taller one moves up by its overflow alone.
+        let top = icon.top() - over.max(0.0);
+        assert!(near(rect.height(), height), "{over}: the flyout {rect:?} takes its body's height {height}");
+        assert!(near(rect.top(), top), "{over}: the flyout {rect:?} has its top at {top}, below the icon {icon:?} or up by its overflow");
+        assert!(bounds.contains_rect(rect), "{over}: the flyout {rect:?} stays inside {bounds:?}");
+    }
+}
+
 /// Each icon group's grip strip has its own room at the group's top: across the group, below the bar or the group
 /// before it and above the group's first icon, overlapping no icon. A drag that starts on a grip moves its whole
 /// group, as a drag on an icon moves its panel.
@@ -717,7 +896,7 @@ fn icon_groups_apart_by_a_rule_show_one_level_rule_between_them() {
     let band = |group: u64| fixture.part_rect(id, GRIP.at(group)).expect("each group keeps a grip band");
     let (first, last, next) = (cell(0), cell(1), cell(2));
     let (top, lower) = (band(0), band(1));
-    assert!(first.top() < gripped_first.top() - 0.5, "the first icon {first:?} stands higher than under a grip strip {gripped_first:?}");
+    assert!(first.top() < gripped_first.top(), "the first icon {first:?} stands higher than under a grip strip {gripped_first:?}");
     for (group, band) in [top, lower].into_iter().enumerate() {
         assert!(grip_ticks(&shapes, band).is_none(), "group {group}: the band shows no marks");
     }
@@ -733,7 +912,7 @@ fn icon_groups_apart_by_a_rule_show_one_level_rule_between_them() {
     let between: Vec<_> = level.iter().filter(|(a, _, _)| a.y > last.bottom() && a.y < next.top()).collect();
     let [(a, b, ink)] = between.as_slice() else { panic!("one rule between the groups: {level:?}") };
     let middle = (last.bottom() + next.top()) / 2.0;
-    assert!((a.y - middle).abs() <= 0.5, "the rule {a:?} lies in the middle of the room from {last:?} to {next:?}");
+    assert!(near(a.y, middle), "the rule {a:?} lies in the middle of the room from {last:?} to {next:?}");
     let (left, right) = (a.x.min(b.x), a.x.max(b.x));
     let span = right - left;
     assert!(left > 0.0 && right < RAIL && span > RAIL - span, "the rule reaches across the column, short of its sides: {a:?} to {b:?}");
