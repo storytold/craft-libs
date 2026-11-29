@@ -147,6 +147,13 @@ pub(super) fn master_style(env: &Env, scheme: &Scheme, ty: usize, ruler: Option<
     Some(ls)
 }
 
+/// The angle a text container's text is drawn at (4003 +16), counter-clockwise in sixteenths of a
+/// degree: the geometry's own angle in every probe, whatever quarter-turns its box holds.
+pub(super) fn angle(container: &Rec) -> Option<i32> {
+    let body = container.children().find(|r| r.kind == rt::TEXT_BODY || r.kind == rt::MASTER_TEXT_BODY)?;
+    body.child(rt::TEXT_ATOM)?.i32(16)
+}
+
 /// The ruler slot a text container's body names.
 pub(super) fn ruler_slot(container: &Rec) -> Option<u32> {
     let body = container.children().find(|r| r.kind == rt::TEXT_BODY || r.kind == rt::MASTER_TEXT_BODY)?;
@@ -155,7 +162,7 @@ pub(super) fn ruler_slot(container: &Rec) -> Option<u32> {
 
 /// A slot list's entries of `kind`, read by `read`: an entry is the slot of the 2017 records
 /// before it.
-fn slots<T>(list: &Rec, kind: u32, read: impl Fn(&Rec) -> Option<T>) -> Vec<Option<T>> {
+pub(super) fn slots<'a, T>(list: &Rec<'a>, kind: u32, read: impl Fn(&Rec<'a>) -> Option<T>) -> Vec<Option<T>> {
     let mut out = vec![];
     let mut current = None;
     for r in list.children() {

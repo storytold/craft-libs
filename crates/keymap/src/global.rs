@@ -36,15 +36,20 @@ pub const MAX_PENDING: usize = MAX_QUEUED + 2 * MAX_GLOBAL;
 /// Whether a [`GlobalEvent`] is the key going down or coming back up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyState {
+    /// The chord went down.
     Pressed,
+    /// The chord came back up.
     Released,
 }
 
 /// A press or a release of a registered chord.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlobalEvent {
+    /// The command the chord runs.
     pub command: CommandRef,
+    /// The chord that was pressed or released.
     pub chord: Chord,
+    /// Whether the chord went down or came up.
     pub state: KeyState,
 }
 
@@ -112,8 +117,11 @@ impl std::error::Error for GlobalError {}
 /// A binding [`GlobalHotkeys::replace`] could not register.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refused {
+    /// The command of the binding.
     pub command: CommandRef,
+    /// The chord of the binding.
     pub chord: Chord,
+    /// Why the chord was not registered.
     pub error: GlobalError,
 }
 
@@ -763,6 +771,7 @@ fn x11_keysym(code: Code) -> Option<u32> {
     Some(match code {
         Code::Escape => 0xff1b,
         Code::Tab => 0xff09,
+        Code::ContextMenu => 0xff67,
         Code::Backspace => 0xff08,
         Code::Enter => 0xff0d,
         Code::Space => 0x20,
@@ -1160,6 +1169,7 @@ fn code(key: Key) -> Option<Code> {
         F35 => Code::F35,
         Escape => Code::Escape,
         Tab => Code::Tab,
+        Menu => Code::ContextMenu,
         Backspace => Code::Backspace,
         Enter => Code::Enter,
         Space => Code::Space,
