@@ -320,11 +320,18 @@ fn start_deadline(checked: Instant, started: Instant, timeout: Duration) -> Inst
     started.checked_add(timeout).unwrap_or(checked)
 }
 
-/// The next reader result, waiting until `deadline` or, without one, until a reader sends.
+/// The next reader result, waiting until `deadline` or, without one, until a reader sends. Each
+/// wait is at most an hour, since Windows treats a wait of about 49.7 days or more as infinite.
 fn receive(rx: &Receiver<StreamResult>, deadline: Option<Instant>) -> Result<StreamResult, RecvTimeoutError> {
-    match deadline {
-        Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    let Some(deadline) = deadline else {
+        return rx.recv().map_err(|_| RecvTimeoutError::Disconnected);
+    };
+    loop {
+        let step = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3600));
+        match rx.recv_timeout(step) {
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            got => return got,
+        }
     }
 }
 
@@ -1245,7 +1252,6 @@ $output.Flush()
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         let pid: u32 = std::fs::read_to_string(&marker).expect("the parent wrote no marker").trim().parse().unwrap();
         let _end = EndOnDrop(pid);
-        assert!(seen.pipes_closed, "a pipe reader was left blocked on a pipe the grandchild holds");
         let mut ended = accepted.join().unwrap();
         lock.unlock().unwrap();
         let mut byte = [0];
@@ -1255,5 +1261,6 @@ $output.Flush()
             _ => Err(e),
         });
         assert_eq!(read.unwrap(), 0, "grandchild {pid} survived the probe failure");
+        assert!(seen.pipes_closed, "a pipe reader was left blocked on a pipe the grandchild holds");
     }
 }
