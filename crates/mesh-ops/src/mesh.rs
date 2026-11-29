@@ -156,6 +156,9 @@ impl Mesh {
 
     /// Material of triangle `t`.
     pub fn material_of(&self, t: usize) -> Option<usize> {
+        if t >= self.triangle_count() {
+            return None;
+        }
         let idx = u64::try_from(t.checked_mul(3)?).ok()?;
         self.submeshes.iter().find(|s| idx >= u64::from(s.start) && idx < u64::from(s.start) + u64::from(s.count)).map(|s| s.material)
     }
@@ -638,6 +641,7 @@ mod tests {
         m.submeshes[0].start = 3;
         m.submeshes[0].count = u32::MAX - 2;
         assert_eq!(m.triangles_of(0).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(m.material_of(1_431_655_765), None);
     }
 
     #[test]
