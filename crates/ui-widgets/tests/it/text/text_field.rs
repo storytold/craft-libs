@@ -232,6 +232,41 @@ fn a_capped_field_grows_to_its_lines_then_scrolls_with_the_caret_in_view() {
     assert!((rect.get().height() - field.height()).abs() <= SNAP, "the wheel leaves the field's height alone");
 }
 
+/// A wrapping field (`wraps`) holds one paragraph at one line and grows as its text wraps at its width, where a
+/// one-line field keeps its one line and cuts the text; Enter breaks its line.
+#[trial]
+fn a_wrapping_field_grows_from_one_line_with_its_wrapped_text() {
+    let long = "Charged particles from the sun meet the magnetic field and glow green and red high over the poles. ".repeat(3);
+    let height = |text: &str, wraps: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let (seen, text) = (rect.clone(), text.to_owned());
+        let mut fixture = Fixture::new(move |ui| {
+            let field = TextField::new("Slide text", Bind::given(text.clone()));
+            seen.set(if wraps { field.wraps() } else { field.lines(1) }.show(ui).response.rect);
+        });
+        fixture.settle();
+        rect.get().height()
+    };
+    let (short, tall, cut) = (height("Aurora", true), height(&long, true), height(&long, false));
+    assert!(tall > 2.0 * short, "the wrapping field grows with its wrapped lines: {short} to {tall}");
+    assert!((cut - height("Aurora", false)).abs() <= SNAP, "a one-line field keeps its height: {cut}");
+
+    let text = Rc::new(RefCell::new(String::from("One")));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Slide text", Bind::bound(&mut *shown.borrow_mut())).wraps().show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    fixture.key(Key::End, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.type_text("Two");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(text.borrow().lines().count(), 2, "Enter breaks the line of a wrapping field: {:?}", text.borrow());
+}
+
 /// A multi-line field sized `Sizing::Fill` takes the room it is offered, with no regard for `max_lines` or its text's
 /// height, and its text scrolls inside it with the caret's line in view.
 #[trial]
@@ -663,4 +698,34 @@ fn a_quiet_field_placeholder_reads_on_its_fill_and_other_fields_keep_theirs() {
         assert!(ratio(quiet, fill) >= 4.5, "{mode:?}: the quiet placeholder reads at {:.2}:1 on its fill", ratio(quiet, fill));
         assert_ne!(plain, quiet, "{mode:?}: other fields keep their own placeholder colour");
     }
+}
+
+/// An inline field (an outline's line) paints no box of its own at rest, so its text reads as the text around it; a
+/// normal field paints its fill and edge, and the inline one shows its edge once it holds focus.
+#[trial]
+fn an_inline_field_paints_no_box_until_it_holds_focus() {
+    use craft_ui::style::FieldLook;
+    let boxed = |look: FieldLook, focus: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            seen.set(TextField::new("Slide title", Bind::given(String::from("Aurora"))).look(look).show(ui).response.rect);
+        });
+        fixture.settle();
+        if focus {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.settle();
+        }
+        let field = rect.get();
+        fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Rect(painted) => {
+                let near = (painted.rect.min - field.min).length() <= 2.0 && (painted.rect.max - field.max).length() <= 2.0;
+                near && (painted.fill.a() > 0 || (painted.stroke.width > 0.0 && painted.stroke.color.a() > 0))
+            }
+            _ => false,
+        })
+    };
+    assert!(boxed(FieldLook::Normal, false), "a normal field paints its box");
+    assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
+    assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
 }

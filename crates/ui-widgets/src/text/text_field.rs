@@ -242,6 +242,25 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A multi-line field from one line: it shows one line (or [`lines`](Self::lines)), wraps its text at its width
+    /// and grows with it, and Enter breaks the line. A paragraph edited in place (an outline's body text).
+    #[must_use]
+    pub fn wraps(mut self) -> Self {
+        self.options.wraps = true;
+        self
+    }
+
+    /// The type role the text is set in, and that [`width_chars`](Self::width_chars) counts characters in: the body
+    /// role unless set. A [`mono`](Self::mono) field keeps the monospace face.
+    #[must_use]
+    pub fn role(mut self, role: TypeRole) -> Self {
+        self.options.role = role;
+        if !self.options.mono {
+            self.face = role;
+        }
+        self
+    }
+
     /// A multi-line field grows with its text up to `lines` lines, then scrolls inside with the caret in view; never
     /// fewer lines than [`lines`](Self::lines) shows. A field sized `Sizing::Fill` takes its whole room instead.
     #[must_use]
@@ -403,8 +422,10 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             style = style.held_at(FieldStyle::chars_width_in(cx, key.face, chars));
         }
         style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
-        if key.look == FieldLook::Quiet {
-            style.surface = cx.quiet_field();
+        match key.look {
+            FieldLook::Quiet => style.surface = cx.quiet_field(),
+            FieldLook::Inline => style.surface = cx.inline_field(),
+            _ => {}
         }
         style
     }
@@ -432,7 +453,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         // to `max_lines`; past that its text scrolls inside it (the text part is its scroll owner). The rows are the
         // field's own text wrapped as the editor wraps it, not the codec's width sample, which a plain field leaves
         // empty.
-        if let Some(lines) = self.options.lines.filter(|_| self.options.multiline()) {
+        if self.options.multiline() {
+            let lines = self.options.lines.unwrap_or(1);
             let line = self.line(cx);
             let height = |lines: usize| 2.0 * lines_inset(&cx.style.metrics, line) + line * lines as f32;
             let shown = cx.value().map(|value| self.codec.format(value)).unwrap_or_default();
