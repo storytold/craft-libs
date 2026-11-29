@@ -2911,11 +2911,10 @@ fn prm_grpprls_past_the_work_budget_are_skipped() {
     let g = grpprl(&[(0x0835, &[0x01])]);
     let work = super::Work::new(g.len() as u64 + 1);
     let base = CharProps::default();
-    let mut first = CharProps::default();
-    super::apply_prm(&mut first, crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work);
+    let revs = crate::rmark::Revisions::none();
+    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
     assert_eq!(first.bold, Some(true));
-    let mut second = CharProps::default();
-    super::apply_prm(&mut second, crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work);
+    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
     assert_eq!(second.bold, None);
     assert_eq!(work.left.get(), 1);
     assert_eq!(work.dropped(), [super::Cost::Formatting]);
@@ -3148,4 +3147,125 @@ fn formatting_runs_break_where_the_chpx_changes() {
     // "aaaa" bold, "bbbb" plain plus the field's anchor (3 bytes, default formatting), "ccd" bold
     // (the run from the field to CP 20), "d(ee" italic.
     assert_eq!(shape, [(4, Some(true), None), (7, None, None), (3, Some(true), None), (4, None, Some(true))], "{shape:?}");
+}
+
+#[test]
+fn tracked_formatting_changes_keep_prior_properties_for_all_six_scopes() {
+    use craft_wordmodel::RevisionKind;
+    use craft_wordmodel::props::{Align, VAlign};
+
+    let prop_rmark_op = |f: u8, ibst: u16, dttm: u32| -> Vec<u8> {
+        let mut v = vec![f];
+        v.extend_from_slice(&ibst.to_le_bytes());
+        v.extend_from_slice(&dttm.to_le_bytes());
+        v
+    };
+    let dttm = 0x07C3_2B21u32; // 2024-03-05T12:33:00Z
+    let rm_ada = prop_rmark_op(1, 0, dttm);
+    let rm_grace = prop_rmark_op(1, 1, dttm);
+
+    // Text:
+    // CP 0..4: "Text"
+    // CP 4:    '\r' (paragraph 0)
+    // CP 5..6: "A"
+    // CP 6:    '\u{7}' (cell 0)
+    // CP 7..8: "B"
+    // CP 8:    '\u{7}' (cell 1)
+    // CP 9:    '\u{7}' (row TTP)
+    // CP 10:   '\r' (trailing para / section end)
+    let text = "Text\rA\u{7}B\u{7}\u{7}\r";
+
+    // Run 0 (CP 0..4): was bold=true, then CWall(1), then bold=false + italic=true + CPropRMark.
+    let chpx0 = [grpprl(&[(0x0835, &[1]), (0x2A83, &[1]), (0x0835, &[0]), (0x0836, &[1])]), sprm_cb(0xCA57, &rm_ada)].concat();
+
+    // Para 0 (CP 4): was align=Left (0), then PWall(1), then align=Center (1) + PPropRMark.
+    let papx0 = [grpprl(&[(0x2461, &[0]), (0x2664, &[1]), (0x2461, &[1])]), sprm_cb(0xC63F, &rm_grace)].concat();
+
+    // Table row (TTP at CP 9):
+    // Before TWall: indent via dxaLeft=0, row height=240 (12pt), cell 0 width=1440 (72pt), cell 1 width=1440 (72pt).
+    // After TWall: dxaLeft=720 (36pt), row height=480 (24pt), cell 0 valign=Center (1), cell 1 unchanged.
+    let mut edges = vec![0x02u8]; // itcMac = 2
+    for x in [0i16, 1440, 2880] {
+        edges.extend_from_slice(&x.to_le_bytes());
+    }
+    edges.extend_from_slice(&[0u8; 40]); // 2 * TC80 (20 bytes each)
+    let mut tdef = vec![0xD608u16.to_le_bytes()[0], 0xD608u16.to_le_bytes()[1]];
+    let cb = (edges.len() + 1) as u16;
+    tdef.extend_from_slice(&cb.to_le_bytes());
+    tdef.extend_from_slice(&edges);
+
+    let cell_w = |idx: u8, twips: i16| -> Vec<u8> {
+        let mut op = vec![idx, idx + 1, 3]; // fts=3 (dxa)
+        op.extend_from_slice(&twips.to_le_bytes());
+        sprm_cb(0xD635, &op)
+    };
+    let cell_va = |idx: u8, va: u8| sprm_cb(0xD62C, &[idx, idx + 1, va]);
+
+    let papx_ttp = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]),
+        tdef,
+        grpprl(&[(0x9601, &0i16.to_le_bytes()), (0x9407, &240i16.to_le_bytes())]),
+        cell_w(0, 1440),
+        cell_w(1, 1440),
+        grpprl(&[(0x3668, &[1])]), // sprmTWall = 1
+        grpprl(&[(0x9601, &720i16.to_le_bytes()), (0x9407, &480i16.to_le_bytes())]),
+        cell_va(0, 1), // Center on cell 0 only; cell 1 unchanged
+        sprm_cb(0xD667, &rm_ada),
+    ]
+    .concat();
+
+    // Section (CP 0..11): was margin_left=1440 (72pt), then SWall(1), then margin_left=2160 (108pt) + SPropRMark.
+    let sepx = [grpprl(&[(0xB021, &1440i16.to_le_bytes()), (0x3239, &[1]), (0xB021, &2160i16.to_le_bytes())]), sprm_cb(0xD227, &rm_grace)].concat();
+
+    let mut spec = one_section(
+        text,
+        sepx,
+        vec![
+            (4, 0, papx0),
+            (6, 0, grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())])),
+            (8, 0, grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())])),
+            (9, 0, papx_ttp),
+            (10, 0, Vec::new()),
+        ],
+    );
+    spec.chpx_runs = vec![(0, chpx0), (4, Vec::new())];
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada", "Grace"])));
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    assert_eq!(doc.revisions.len(), 2);
+    // Section is parsed first (Grace = 0), then body runs/paras/tables (Ada = 1).
+    assert_eq!((doc.revisions[0].kind, doc.revisions[0].author.as_str()), (RevisionKind::Format, "Grace"));
+    assert_eq!((doc.revisions[1].kind, doc.revisions[1].author.as_str()), (RevisionKind::Format, "Ada"));
+
+    // 1. Run formatting change (CharProps)
+    let p0 = doc.body[0].as_para().expect("para 0");
+    assert_eq!((p0.runs[0].props.bold, p0.runs[0].props.italic), (Some(false), Some(true)));
+    let run_chg = p0.runs[0].props.fmt_change.as_deref().expect("rPrChange");
+    assert_eq!((run_chg.rev, run_chg.old.bold, run_chg.old.italic), (1, Some(true), None));
+
+    // 2. Paragraph formatting change (ParaProps)
+    assert_eq!(p0.props.align, Some(Align::Center));
+    let para_chg = p0.props.fmt_change.as_deref().expect("pPrChange");
+    assert_eq!((para_chg.rev, para_chg.old.align), (0, Some(Align::Left)));
+
+    // 3, 4, 5. Table, Row, and Cell formatting changes
+    let tbl = doc.body[1].as_table().expect("table");
+    assert_eq!(tbl.props.indent, Some(36.0));
+    let tbl_chg = tbl.props.fmt_change.as_deref().expect("tblPrChange");
+    assert_eq!((tbl_chg.rev, tbl_chg.old.indent), (1, Some(0.0)));
+
+    let row = &tbl.rows[0];
+    assert_eq!(row.props.height, Some(24.0));
+    let row_chg = row.props.fmt_change.as_deref().expect("trPrChange");
+    assert_eq!((row_chg.rev, row_chg.old.height), (1, Some(12.0)));
+
+    assert_eq!(row.cells[0].props.valign, Some(VAlign::Center));
+    let cell0_chg = row.cells[0].props.fmt_change.as_deref().expect("tcPrChange on cell 0");
+    assert_eq!((cell0_chg.rev, cell0_chg.old.valign), (1, None));
+    assert!(row.cells[1].props.fmt_change.is_none(), "unchanged cell 1 should not get tcPrChange");
+
+    // 6. Section formatting change (SectionProps)
+    assert_eq!(doc.last_section.margin_left, 108.0);
+    let sect_chg = doc.last_section.fmt_change.as_deref().expect("sectPrChange");
+    assert_eq!((sect_chg.rev, sect_chg.old.margin_left), (0, 72.0));
 }

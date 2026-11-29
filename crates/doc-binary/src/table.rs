@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use craft_wordmodel::Rgb;
 use craft_wordmodel::para::Paragraph;
-use craft_wordmodel::props::{Align, Borders, CellProps, HeightRule, RowProps, TableProps, VAlign, VMerge};
+use craft_wordmodel::props::{Align, Borders, CellProps, HeightRule, PropChange, RowProps, TableProps, VAlign, VMerge};
 use craft_wordmodel::table::{Cell, Row, Table};
 use craft_wordmodel::{Block, Blocks, para_block};
 
 use crate::fmt;
+use crate::rmark::{self, PropRMark, Revisions};
 use crate::sprm::{self, Prl};
 
 // Paragraph sprms for table membership.
@@ -50,7 +51,7 @@ const T_CELL_WIDTH: u16 = 0xD635;
 const MAX_COLS: usize = 63;
 
 /// What a paragraph mark says about its table context, from its PAPX.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct RowInfo {
     pub(crate) in_table: bool,
     pub(crate) ttp: bool,
@@ -79,6 +80,8 @@ pub(crate) struct RowInfo {
     widths: Vec<(u8, f32)>,
     width_pcts: Vec<(u8, f32)>,
     valign: Vec<(u8, VAlign)>,
+    fmt_rev: Option<u32>,
+    old: Option<Box<RowInfo>>,
 }
 
 /// Read the table context out of a paragraph mark's PAPX grpprl.
@@ -128,14 +131,34 @@ fn set<T>(slots: &mut Vec<(u8, T)>, c: u8, v: T) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn decode(papx: &[u8]) -> RowInfo {
+    decode_with_revs(papx, None)
+}
+
+pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo {
     let mut r = RowInfo::default();
     let mut gap_half: Option<i16> = None;
     let mut dxa_left: Option<i16> = None;
+    let mut old_snap: Option<Box<RowInfo>> = None;
+    let mut prop_rmark = PropRMark::default();
     for prl in sprm::iter(papx) {
         // The membership sprms are paragraph sprms (sgc 1); the rest here are table sprms
         // (sgc 5), so match opcodes directly.
         match prl.op {
+            rmark::T_WALL => {
+                old_snap = if rmark::wall_on(prl.operand) {
+                    let mut snap = r.clone();
+                    if let Some(l) = dxa_left {
+                        let gap = gap_half.unwrap_or(0) as f32 / 20.0;
+                        snap.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
+                    }
+                    Some(Box::new(snap))
+                } else {
+                    None
+                };
+            }
+            rmark::T_PROP_RMARK => prop_rmark.apply(prl.operand),
             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
@@ -260,6 +283,13 @@ pub(crate) fn decode(papx: &[u8]) -> RowInfo {
         let gap = gap_half.unwrap_or(0) as f32 / 20.0;
         r.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
     }
+    if r.is_table()
+        && let Some(revs) = revs
+        && let Some(rev) = prop_rmark.revision(revs)
+    {
+        r.fmt_rev = Some(rev);
+        r.old = Some(old_snap.unwrap_or_default());
+    }
     r
 }
 
@@ -292,24 +322,47 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
         cells.push(Cell { props: CellProps { span: 1, ..Default::default() }, blocks, controls: Default::default() });
     }
+    fn apply_cell_props(props: &mut CellProps, i: u8, info: &RowInfo) {
+        if let Some((_, m)) = info.vmerge.iter().find(|(k, _)| *k == i) {
+            props.vmerge = *m;
+        }
+        if let Some((_, w)) = info.widths.iter().rfind(|(k, _)| *k == i) {
+            props.width = Some(*w);
+        }
+        if let Some((_, pct)) = info.width_pcts.iter().rfind(|(k, _)| *k == i) {
+            props.width_pct = Some(*pct);
+        }
+        if let Some((_, s)) = info.shading.iter().rfind(|(k, _)| *k == i) {
+            props.shading = *s;
+        }
+        if let Some((_, v)) = info.valign.iter().rfind(|(k, _)| *k == i) {
+            props.valign = Some(*v);
+        }
+    }
+    fn row_props_of(info: &RowInfo) -> RowProps {
+        RowProps { height: info.height, height_rule: info.height_rule, header: info.header, cant_split: info.cant_split, ..Default::default() }
+    }
+    fn table_props_of(info: &RowInfo) -> TableProps {
+        TableProps { borders: info.borders, align: info.align, indent: info.indent, ..Default::default() }
+    }
     fn build_row(mut cells: Vec<Cell>, info: &RowInfo) -> Row {
         // Per-cell overrides first (sprm cell indices count pre-merge cells), then merges.
         for (i, c) in cells.iter_mut().enumerate() {
-            let i = i as u8;
-            if let Some((_, m)) = info.vmerge.iter().find(|(k, _)| *k == i) {
-                c.props.vmerge = *m;
-            }
-            if let Some((_, w)) = info.widths.iter().rfind(|(k, _)| *k == i) {
-                c.props.width = Some(*w);
-            }
-            if let Some((_, pct)) = info.width_pcts.iter().rfind(|(k, _)| *k == i) {
-                c.props.width_pct = Some(*pct);
-            }
-            if let Some((_, s)) = info.shading.iter().rfind(|(k, _)| *k == i) {
-                c.props.shading = *s;
-            }
-            if let Some((_, v)) = info.valign.iter().rfind(|(k, _)| *k == i) {
-                c.props.valign = Some(*v);
+            let idx = i as u8;
+            apply_cell_props(&mut c.props, idx, info);
+            if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref()) {
+                let mut old_props = CellProps { span: 1, ..Default::default() };
+                apply_cell_props(&mut old_props, idx, old_info);
+                if let Some(&(a, b)) = old_info.merges.iter().take(MAX_COLS).find(|&&(a, b)| a == idx && b > a) {
+                    old_props.span = (u32::from(b - a)).min(63);
+                }
+                let mut new_compare = c.props.clone();
+                if let Some(&(a, b)) = info.merges.iter().take(MAX_COLS).find(|&&(a, b)| a == idx && b > a) {
+                    new_compare.span = (u32::from(b - a)).min(63);
+                }
+                if old_props != new_compare {
+                    c.props.fmt_change = PropChange::boxed(rev, old_props);
+                }
             }
         }
         for &(a, b) in info.merges.iter().take(MAX_COLS) {
@@ -328,17 +381,14 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 }
             }
         }
-        Row {
-            props: RowProps {
-                height: info.height,
-                height_rule: info.height_rule,
-                header: info.header,
-                cant_split: info.cant_split,
-                ..Default::default()
-            },
-            cells,
-            controls: Default::default(),
+        let mut row_props = row_props_of(info);
+        if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref()) {
+            let old_rp = row_props_of(old_info);
+            if old_rp != row_props {
+                row_props.fmt_change = PropChange::boxed(rev, old_rp);
+            }
         }
+        Row { props: row_props, cells, controls: Default::default() }
     }
     fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
         if !cells.is_empty() || !cell.is_empty() {
@@ -406,6 +456,15 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
         if props.indent.is_none() {
             props.indent = info.indent;
+        }
+        if props.fmt_change.is_none()
+            && let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref())
+        {
+            let old_tp = table_props_of(old_info);
+            let new_tp = table_props_of(&info);
+            if old_tp != new_tp {
+                props.fmt_change = PropChange::boxed(rev, old_tp);
+            }
         }
         if info.cell_mark {
             // A row-end (TTP) mark terminates the row. Word writes rows as N content
