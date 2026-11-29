@@ -141,6 +141,28 @@ fn a_short_date_in_the_locales_order_is_spelled_in_the_callers() {
 }
 
 #[test]
+fn a_short_date_in_the_callers_order_keeps_its_colour() {
+    let xml = r##"<number:date-style style:name="N1" number:automatic-order="true"><style:text-properties fo:color="#ff0000"/><number:day/><number:text>.</number:text><number:month number:style="long"/><number:text>.</number:text><number:year number:style="long"/></number:date-style>"##;
+    let d = read(xml);
+    let written = d.format_code("N1").unwrap_or_default();
+    let reordered = d.format_code_with("N1", DateOrder::MonthDayYear).unwrap_or_default();
+    assert!(written.starts_with("[Red]"), "{written}");
+    assert!(reordered.starts_with("[Red]"), "{reordered}");
+    assert_ne!(written, reordered);
+}
+
+#[test]
+fn blank_integer_padding_is_not_the_standard_format() {
+    let general = code(r##"<number:number-style style:name="N1"><number:number number:min-integer-digits="1"/></number:number-style>"##);
+    let padded = code(
+        r##"<number:number-style style:name="N1"><number:number number:min-integer-digits="1" number:max-blank-integer-digits="1"/></number:number-style>"##,
+    );
+    assert_eq!(general, "General");
+    assert_ne!(padded, general);
+    assert!(padded.contains('?'), "{padded}");
+}
+
+#[test]
 fn hostile_data_styles_stay_bounded() {
     // Attribute counts past what anyone writes are held, and a map to a missing style is General.
     let xml = r##"<number:number-style style:name="N1"><number:number number:decimal-places="99999999999999999999" number:min-integer-digits="4294967296"/><style:map style:condition="value()&gt;0" style:apply-style-name="missing"/></number:number-style>"##;
