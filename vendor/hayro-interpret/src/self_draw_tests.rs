@@ -21,7 +21,9 @@ fn pdf(resources: &str, content: &str, objects: &[String]) -> Pdf {
     let mut bodies = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources {resources} >>"),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources {resources} >>"
+        ),
         stream("", content),
     ];
     bodies.extend_from_slice(objects);
@@ -32,18 +34,27 @@ fn pdf(resources: &str, content: &str, objects: &[String]) -> Pdf {
         out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
     }
     let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes(),
+    );
     for offset in offsets {
         out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(
-        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes(),
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            bodies.len() + 1
+        )
+        .as_bytes(),
     );
     Pdf::new(out).expect("synthetic pdf")
 }
 
 fn stream(entries: &str, content: &str) -> String {
-    format!("<< /Length {} {entries} >>\nstream\n{content}\nendstream", content.len())
+    format!(
+        "<< /Length {} {entries} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
 }
 
 /// A form 10 by 10 that draws `content` with the resources of whatever draws it.
@@ -54,7 +65,9 @@ fn form(content: &str) -> String {
 /// A soft mask group that draws `content` with `resources`.
 fn mask_group(resources: &str, content: &str) -> String {
     stream(
-        &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources {resources}"),
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources {resources}"
+        ),
         content,
     )
 }
@@ -136,7 +149,14 @@ impl<'a> Device<'a> for Recorder<'a> {
 
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
 
-    fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>, _: &GlyphDrawMode) {
+    fn draw_glyph(
+        &mut self,
+        glyph: &Glyph<'a>,
+        transform: Affine,
+        glyph_transform: Affine,
+        paint: &Paint<'a>,
+        _: &GlyphDrawMode,
+    ) {
         let Glyph::Type3(glyph) = glyph else {
             return;
         };
@@ -166,12 +186,23 @@ fn draw(pdf: &Pdf, defer_glyphs: bool) -> (Drawn, bool) {
         warning_sink: Arc::new(move |warning| sink.lock().expect("warnings").push(warning)),
         ..InterpreterSettings::default()
     };
-    let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 100.0, 100.0), &cache, pdf.xref(), settings);
-    let mut device = Recorder { defer_glyphs, ..Recorder::default() };
+    let mut ctx = Context::new(
+        Affine::IDENTITY,
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        &cache,
+        pdf.xref(),
+        settings,
+    );
+    let mut device = Recorder {
+        defer_glyphs,
+        ..Recorder::default()
+    };
     let page = &pdf.pages()[0];
     interpret_page(page, &mut ctx, &mut device);
     let warnings = warnings.lock().expect("warnings");
-    let truncated = warnings.iter().any(|w| matches!(w, InterpreterWarning::ContentTruncated));
+    let truncated = warnings
+        .iter()
+        .any(|w| matches!(w, InterpreterWarning::ContentTruncated));
     assert_eq!(truncated, content_was_truncated());
     (device.drawn, truncated)
 }
@@ -189,7 +220,10 @@ fn a_soft_mask_set_outside_a_form_draws_that_form() {
     let pdf = pdf(
         "<< /XObject << /F 5 0 R >> /ExtGState << /GS << /SMask << /S /Alpha /G 6 0 R >> >> >> >>",
         "/GS gs /F Do",
-        &[form(SQUARE), mask_group("<< /XObject << /F 5 0 R >> >>", "/F Do")],
+        &[
+            form(SQUARE),
+            mask_group("<< /XObject << /F 5 0 R >> >>", "/F Do"),
+        ],
     );
     let (drawn, truncated) = draw(&pdf, false);
     assert!(drawn.in_masks > 0, "{drawn:?}");
@@ -202,10 +236,19 @@ fn a_soft_mask_set_inside_a_form_that_it_draws_skips_that_form() {
     let pdf = pdf(
         "<< /XObject << /F 5 0 R >> /ExtGState << /GS << /SMask << /S /Alpha /G 6 0 R >> >> >> >>",
         "/F Do",
-        &[form("/GS gs 0 0 10 10 re f"), mask_group("<< /XObject << /F 5 0 R >> >>", "/F Do")],
+        &[
+            form("/GS gs 0 0 10 10 re f"),
+            mask_group("<< /XObject << /F 5 0 R >> >>", "/F Do"),
+        ],
     );
     let (drawn, truncated) = draw(&pdf, false);
-    assert_eq!(drawn, Drawn { paths: 1, ..Drawn::default() });
+    assert_eq!(
+        drawn,
+        Drawn {
+            paths: 1,
+            ..Drawn::default()
+        }
+    );
     assert!(!truncated);
 }
 
@@ -214,7 +257,10 @@ fn a_tiling_pattern_set_outside_a_form_draws_that_form() {
     let pdf = pdf(
         "<< /XObject << /F 5 0 R >> /Pattern << /P 6 0 R >> >>",
         "/Pattern cs /P scn /F Do",
-        &[form(SQUARE), tiling("<< /XObject << /F 5 0 R >> >>", "/F Do")],
+        &[
+            form(SQUARE),
+            tiling("<< /XObject << /F 5 0 R >> >>", "/F Do"),
+        ],
     );
     let (drawn, truncated) = draw(&pdf, false);
     assert!(drawn.in_patterns > 0, "{drawn:?}");
@@ -226,10 +272,19 @@ fn a_tiling_pattern_set_inside_a_form_that_it_draws_skips_that_form() {
     let pdf = pdf(
         "<< /XObject << /F 5 0 R >> /Pattern << /P 6 0 R >> >>",
         "/F Do",
-        &[form("/Pattern cs /P scn 0 0 10 10 re f"), tiling("<< /XObject << /F 5 0 R >> >>", "/F Do")],
+        &[
+            form("/Pattern cs /P scn 0 0 10 10 re f"),
+            tiling("<< /XObject << /F 5 0 R >> >>", "/F Do"),
+        ],
     );
     let (drawn, truncated) = draw(&pdf, false);
-    assert_eq!(drawn, Drawn { paths: 1, ..Drawn::default() });
+    assert_eq!(
+        drawn,
+        Drawn {
+            paths: 1,
+            ..Drawn::default()
+        }
+    );
     assert!(!truncated);
 }
 
@@ -239,7 +294,11 @@ fn a_type3_glyph_shown_outside_a_form_draws_that_form() {
     let pdf = pdf(
         "<< /XObject << /F 5 0 R >> /Font << /T 6 0 R >> >>",
         "BT /T 10 Tf (a) Tj ET /F Do",
-        &[form(SQUARE), type3("<< /XObject << /F 5 0 R >> >>", 7), stream("", "1000 0 d0 /F Do")],
+        &[
+            form(SQUARE),
+            type3("<< /XObject << /F 5 0 R >> >>", 7),
+            stream("", "1000 0 d0 /F Do"),
+        ],
     );
     let (drawn, truncated) = draw(&pdf, true);
     assert!(drawn.in_glyphs > 0, "{drawn:?}");
@@ -258,6 +317,12 @@ fn a_type3_glyph_shown_inside_a_form_that_it_draws_skips_that_form() {
         ],
     );
     let (drawn, truncated) = draw(&pdf, false);
-    assert_eq!(drawn, Drawn { paths: 1, ..Drawn::default() });
+    assert_eq!(
+        drawn,
+        Drawn {
+            paths: 1,
+            ..Drawn::default()
+        }
+    );
     assert!(!truncated);
 }

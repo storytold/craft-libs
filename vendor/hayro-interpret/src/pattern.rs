@@ -298,7 +298,9 @@ impl<'a> TilingPattern<'a> {
         initial_transform: Affine,
         is_stroke: bool,
     ) -> Option<()> {
-        drawing_within(&self.forms_drawing, || self.interpret_cell(device, initial_transform, is_stroke))
+        drawing_within(&self.forms_drawing, || {
+            self.interpret_cell(device, initial_transform, is_stroke)
+        })
     }
 
     fn interpret_cell(
