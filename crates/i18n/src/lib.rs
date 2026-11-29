@@ -38,6 +38,8 @@ pub use bidi::{file_name, isolate, ltr, path, strip_isolates};
 pub use message::MessageMatch;
 use message::{KEPT_VALUE, MAX_MESSAGE_LEN, MESSAGE_DEPTH, Template, insert_template, sort_templates};
 
+mod blob;
+
 /// The CLDR number, plural and date data for every CLDR locale, from `data/generate.sh`.
 mod data {
     use std::sync::OnceLock;
@@ -53,7 +55,7 @@ mod data {
         static PROVIDER: OnceLock<Option<LocaleFallbackProvider<BlobDataProvider>>> = OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/numbers.postcard")).ok()?;
+                let blob = crate::blob::numbers().ok()?;
                 Some(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned()))
             })
             .as_ref()
@@ -65,7 +67,7 @@ mod data {
         static PROVIDER: OnceLock<Option<LocaleFallbackProvider<BlobDataProvider>>> = OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/dates.postcard")).ok()?;
+                let blob = crate::blob::dates().ok()?;
                 Some(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned()))
             })
             .as_ref()
