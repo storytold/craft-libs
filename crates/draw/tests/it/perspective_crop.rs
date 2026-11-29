@@ -8,7 +8,7 @@ use craft_behavior::CanvasView;
 use craft_behavior::geometry::Constraint;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_draw::ui::crop::{
-    CropDocKey, PerspectiveCropEvent, PerspectiveCropQuad, PerspectiveCropTool, PerspectiveInput, grid_lines, grid_steps, is_valid,
+    CropDocKey, PerspectiveCropEvent, PerspectiveCropQuad, PerspectiveCropTool, PerspectiveInput, StartSnap, grid_lines, grid_steps, is_valid,
 };
 use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -62,6 +62,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::snapping(None)
+    }
+
+    /// A rig whose pass snaps a box drag's start with `snap`, in a room with a pasteboard of 100 points around the
+    /// document.
+    fn snapping(snap: Option<StartSnap>) -> Self {
         let tool = Rc::new(RefCell::new(PerspectiveCropTool::new()));
         let document = Rc::new(Cell::new(None));
         let apply = Rc::new(Cell::new(false));
@@ -70,7 +76,7 @@ impl Rig {
             let mut tool = shown.borrow_mut();
             let room = ui.available_rect_before_wrap();
             let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
-            let input = PerspectiveInput { document: active.get(), ..Default::default() };
+            let input = PerspectiveInput { document: active.get(), snap, ..Default::default() };
             let mut pass = tool.pass(input);
             let _ = Canvas::new("Document").document(SIZE).view(view).show(ui, |ui, body| {
                 let output = pass.show_quad(ui, body.rect);
@@ -80,6 +86,9 @@ impl Rig {
                 }
             });
         });
+        if snap.is_some() {
+            fixture.room(Vec2::new(SIZE.width as f32 + 200.0, SIZE.height as f32 + 200.0));
+        }
         fixture.settle();
         Rig { fixture, tool, document, apply }
     }
@@ -365,4 +374,54 @@ fn a_session_starts_once_and_a_document_switch_discards_it() {
     assert_eq!(started(&events), 1, "a box drag on the new document starts a new session: {events:?}");
     rig.fixture.frame(Vec::new());
     assert!(rig.tool.borrow_mut().take_events().is_empty(), "the same document keeps its quad");
+}
+
+#[test]
+fn a_box_drag_starts_on_the_document_bounds_it_snaps_to() {
+    // 8 document units of snap distance: the app's 8 screen points at 100%.
+    let mut rig = Rig::snapping(Some(StartSnap::new(SIZE, 8.0)));
+    let box_from = |rig: &mut Rig, press: (f64, f64), to: (f64, f64)| {
+        rig.tool.borrow_mut().clear();
+        rig.drag(press, to, Modifiers::NONE);
+        rig.quad()
+    };
+
+    // Beyond a corner (outside on both axes) the box starts at that corner.
+    assert!(near(box_from(&mut rig, (-50.0, -40.0), (100.0, 100.0)), [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]));
+    assert!(near(box_from(&mut rig, (450.0, 340.0), (300.0, 200.0)), [(300.0, 200.0), (400.0, 200.0), (400.0, 300.0), (300.0, 300.0)]));
+    // Within the snap distance of an edge the start moves onto it, on that axis only.
+    assert!(near(box_from(&mut rig, (3.0, 4.0), (100.0, 100.0)), [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]));
+    assert!(near(box_from(&mut rig, (395.0, 150.0), (300.0, 250.0)), [(300.0, 150.0), (400.0, 150.0), (400.0, 250.0), (300.0, 250.0)]));
+    // Outside on one axis only, beyond the snap distance, and inside away from the edges: the start stays.
+    assert!(near(box_from(&mut rig, (-50.0, 100.0), (100.0, 200.0)), [(-50.0, 100.0), (100.0, 100.0), (100.0, 200.0), (-50.0, 200.0)]));
+    assert!(near(box_from(&mut rig, (100.0, 150.0), (200.0, 250.0)), [(100.0, 150.0), (200.0, 150.0), (200.0, 250.0), (100.0, 250.0)]));
+
+    // Clicked corners keep their place, also beyond a corner.
+    rig.tool.borrow_mut().clear();
+    for click in [(-30.0, -30.0), (200.0, 3.0), (300.0, 200.0), (3.0, 200.0)] {
+        rig.click(click);
+    }
+    assert!(near(rig.quad(), [(-30.0, -30.0), (200.0, 3.0), (300.0, 200.0), (3.0, 200.0)]), "{:?}", rig.quad());
+
+    // Without a snap the press beyond a corner starts where it was.
+    let mut plain = Rig::snapping(None);
+    plain.fixture.room(Vec2::new(600.0, 500.0));
+    plain.fixture.settle();
+    plain.drag((-50.0, -40.0), (100.0, 100.0), Modifiers::NONE);
+    assert!(near(plain.quad(), [(-50.0, -40.0), (100.0, -40.0), (100.0, 100.0), (-50.0, 100.0)]), "{:?}", plain.quad());
+}
+
+#[test]
+fn a_start_snap_picks_the_nearer_edge_and_ignores_a_broken_size() {
+    // A snap distance wider than the document (a low zoom) reaches both edges: the nearer wins, an edge stays put.
+    let wide = StartSnap::new(Size::new(800.0, 500.0), 800.0);
+    assert_eq!(wide.start(Point::new(800.0, 500.0)), Point::new(800.0, 500.0));
+    assert_eq!(wide.start(Point::new(0.0, 0.0)), Point::new(0.0, 0.0));
+    assert_eq!(wide.start(Point::new(700.0, 100.0)), Point::new(800.0, 0.0));
+    assert_eq!(wide.start(Point::new(-10.0, -10.0)), Point::new(0.0, 0.0));
+    // A size that is negative or not a number snaps nothing (and does not panic in the clamp).
+    for size in [Size::new(-1.0, 100.0), Size::new(f64::NAN, 100.0), Size::new(100.0, f64::INFINITY)] {
+        let p = Point::new(-5.0, -5.0);
+        assert_eq!(StartSnap::new(size, 8.0).start(p), p);
+    }
 }
