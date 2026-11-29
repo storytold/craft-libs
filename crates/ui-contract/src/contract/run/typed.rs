@@ -789,10 +789,12 @@ pub(crate) fn paint_face<C: Show>(
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_access_build(&ctx);
     face.access(&mut access, &cx);
+    // A face that names itself (a `Kbd` by its chord spoken) names its part's sub-node so, as it would its own node;
+    // a face that declares no text is named by its label, the full text when elided.
+    let label = || crate::runtime::access::Name::Text(cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()));
     let name = match access.name {
-        crate::runtime::access::Name::FromLabel => {
-            crate::runtime::access::Name::Text(cx.core.paint.borrow().elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()))
-        }
+        crate::runtime::access::Name::FromLabel => label(),
+        crate::runtime::access::Name::Text(text) if text.is_empty() => label(),
         name => name,
     };
     let record = FaceRecord {
