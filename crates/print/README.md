@@ -210,43 +210,34 @@ drops are refused before submission.
 
 ## Interactive discovery and capability lifetime
 
-Call `query_printers()` off the UI thread to list queues without querying driver capabilities.
-On Windows, dispatch `query_worker()` before normal application startup. It terminates handled
-queries; if it returns `Some`, exit with that status:
+Call `query::printers()` through the host's background jobs. It lists queue names and the
+system default without reading every driver's capabilities. Failed Windows discovery returns
+an error; a successful empty list means no queues were found.
+
+On Windows, dispatch helpers before logging or GUI initialization:
 
 ```rust,no_run
 #[cfg(windows)]
-if let Some(success) = craft_print::query_worker() {
-    std::process::exit(i32::from(!success));
+if let Some(code) = craft_print::helper_main() {
+    std::process::exit(code);
 }
 ```
 
-These read-only Windows queries run in a separate process with the host's ordinary permissions.
-Discovery allows ten seconds. `query_two_sided()` and `query_paper_info()` allow sixty seconds
-and honor cancellation. Paper information includes supported names and dimensions in points,
-plus the configured default's dimensions when available. Cancel obsolete reads when the
-selection changes or the dialog closes, and discard that printer's cached paper information
-after its preferences window closes.
-Direct synchronous `printers()`, `two_sided()`, `printer_papers()` and `printer_paper_info()`
-do not require worker dispatch. On other platforms `query_printers()` uses existing discovery;
-the capability queries return unknown.
+`CapabilitiesSession::new(jobs)` owns one dialog's selected-printer reads and cached duplex,
+paper sizes and default paper. Supply `Arc::new(query::capabilities)` and the host's `Wake`
+to `select()`, then call `poll()` after waking. `answer()` returns `None` while unread,
+`Some(&None)` on failure, or the metadata. Windows reads run in helper processes with a
+sixty-second deadline; names-only discovery allows ten seconds. Other platforms retain
+existing discovery and return unknown metadata from `query::capabilities()`.
 
-`DuplexSession` owns selected-printer capability reads. Supply `Arc::new(query_two_sided)` as
-its `DuplexSource` and a repaint callback to `select()`, then call `poll()` to receive answers.
-`answer()` returns `None` while unread, `Some(&None)` when unavailable, or `Some(&Some(bool))`.
-Successes are reused within the session; failures retry after reselection. Select `None` when
-the dialog closes, or drop the session, to cancel pending work.
+Call `refresh()` when opening or refreshing Print. Select `None` when it closes. Successful
+answers last until refresh or invalidation; failures retry after reselection. Call
+`invalidate(printer)` after `wait_printer_preferences(printer)` returns, then select the current
+printer again. Other printers' answers and pending reads survive. Preferences run through
+background jobs and have no deadline while the user interacts with the window.
 
-Call `refresh()` on opening Print to cancel old work and forget all answers. Call
-`invalidate(printer)` after that printer's `wait_printer_preferences()` returns, or when the
-host receives a change notification for it. Invalidation leaves other printers' answers and
-pending reads intact. `wait_printer_preferences()` belongs on a background thread and has no timeout while
-the user interacts with the window. Capability answers are advisory; submission validates the
-job independently. Query deadlines never kill or retry submitted jobs.
-
-After refresh or invalidation, call `select()` with the current selection even if it did not
-change. This starts any missing read. Calling `select()` on each UI poll is also supported;
-cached answers do not start another read.
+Capability answers are advisory. Submission validates the job independently. Query cancellation
+and deadlines never cancel or retry submitted jobs.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;

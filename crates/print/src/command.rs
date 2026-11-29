@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(crate) const OUTPUT_CAP: u64 = 1 << 20;
+pub(crate) const OUTPUT_CAP: u64 = 4 << 20;
 
 struct QueryChild(Child);
 
@@ -17,7 +17,26 @@ impl Drop for QueryChild {
     }
 }
 
+pub(crate) struct Clock<'a> {
+    pub(crate) now: &'a dyn Fn() -> Instant,
+    pub(crate) pause: &'a dyn Fn(),
+}
+
+impl Clock<'static> {
+    pub(crate) const REAL: Self = Self { now: &Instant::now, pause: &|| std::thread::sleep(Duration::from_millis(10)) };
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn output(command: &mut Command, cancelled: &AtomicBool, limit: Duration) -> std::io::Result<std::process::Output> {
+    output_with_clock(command, cancelled, limit, &Clock::REAL)
+}
+
+pub(crate) fn output_with_clock(
+    command: &mut Command,
+    cancelled: &AtomicBool,
+    limit: Duration,
+    clock: &Clock<'_>,
+) -> std::io::Result<std::process::Output> {
     let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, "print command cancelled");
     if cancelled.load(Ordering::Acquire) {
         return Err(interrupted());
@@ -28,10 +47,11 @@ pub(crate) fn output(command: &mut Command, cancelled: &AtomicBool, limit: Durat
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        command.creation_flags(0x0800_0000);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = QueryChild(command.spawn()?);
-    let started = Instant::now();
+    let started = (clock.now)();
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(interrupted());
@@ -54,10 +74,10 @@ pub(crate) fn output(command: &mut Command, cancelled: &AtomicBool, limit: Durat
             }
             return Ok(std::process::Output { status, stdout: bytes, stderr });
         }
-        if started.elapsed() >= limit {
+        if (clock.now)().saturating_duration_since(started) >= limit {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the print command timed out"));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        (clock.pause)();
     }
 }
 
@@ -125,7 +145,7 @@ pub(crate) mod tests {
     #[trial]
     fn oversized_output_is_refused() {
         let error = output(
-            &mut script("[Console]::Out.Write(('x' * 1048577))", "exec head -c 1048577 /dev/zero"),
+            &mut script("[Console]::Out.Write(('x' * 4194305))", "exec head -c 4194305 /dev/zero"),
             &AtomicBool::new(false),
             Duration::from_secs(10),
         )

@@ -34,29 +34,21 @@ fn query(operation: &str, printer: &str, cancelled: &AtomicBool, limit: Duration
     if output.status.success() { Ok(output.stdout) } else { Err(std::io::Error::other("the Windows printer query stopped unexpectedly")) }
 }
 
-pub(super) fn printers() -> Vec<Printer> {
-    query("list", "", &AtomicBool::new(false), LIST_LIMIT)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<(String, bool)>>(&bytes).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(name, default)| Printer { name, default, description: String::new(), two_sided: None })
-        .collect()
+pub(super) fn printers() -> std::io::Result<Vec<Printer>> {
+    let bytes = query("list", "", &AtomicBool::new(false), LIST_LIMIT)?;
+    let queues: Vec<(String, bool)> = serde_json::from_slice(&bytes)?;
+    Ok(queues.into_iter().map(|(name, default)| Printer { name, default, description: String::new(), two_sided: None }).collect())
 }
 
-pub(super) fn two_sided(printer: &str, cancelled: &AtomicBool) -> Option<bool> {
-    query("two-sided", printer, cancelled, LIMIT).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).flatten()
-}
-
-pub(super) fn paper_info(printer: &str, cancelled: &AtomicBool) -> Option<crate::PaperInfo> {
-    query("paper-info", printer, cancelled, LIMIT).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+pub(super) fn capabilities(printer: &str, cancelled: &AtomicBool) -> Option<crate::query::Capabilities> {
+    query("capabilities", printer, cancelled, LIMIT).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).flatten()
 }
 
 /// Handle the private read-only worker invocation before CLI or desktop startup. Returns
 /// `None` for a normal launch. Handled queries terminate this process after writing their answer.
-/// If `Some` is returned, the host must immediately exit using its value as the success status.
+/// If `Some` is returned, the host must immediately exit using that exit code.
 /// Worker arguments cannot select a file, submit a job, or start a GUI.
-pub fn worker() -> Option<bool> {
+pub(super) fn worker() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new(SWITCH)) {
         return None;
@@ -66,30 +58,30 @@ pub fn worker() -> Option<bool> {
     let valid = args.next().is_none()
         && match (operation.as_deref(), printer.as_deref()) {
             (Some("list"), Some("")) => true,
-            (Some("two-sided" | "paper-info"), Some(name)) => !name.is_empty(),
+            (Some("capabilities"), Some(name)) => !name.is_empty(),
             _ => false,
         };
     if !valid {
-        return Some(false);
+        return Some(1);
     }
     let limit = if operation.as_deref() == Some("list") { LIST_LIMIT } else { LIMIT };
     let (sender, receiver) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("Windows printer query".into()).spawn(move || {
         let value = if operation.as_deref() == Some("list") {
-            let list: Vec<_> = crate::printer_queues().into_iter().map(|printer| (printer.name, printer.default)).collect();
-            serde_json::to_vec(&list)
-        } else if operation.as_deref() == Some("paper-info") {
-            serde_json::to_vec(&crate::windows::paper_info(printer.as_deref().unwrap_or_default()))
+            crate::windows::query_queues()
+                .map(|list| list.into_iter().map(|printer| (printer.name, printer.default)).collect::<Vec<_>>())
+                .ok()
+                .and_then(|list| serde_json::to_vec(&list).ok())
         } else {
-            serde_json::to_vec(&printer.as_deref().and_then(crate::two_sided))
+            serde_json::to_vec(&crate::windows::capabilities(printer.as_deref().unwrap_or_default())).ok()
         };
         let _ = sender.send(value);
     });
     if spawned.is_err() {
-        return Some(false);
+        return Some(1);
     }
     let success = match receiver.recv_timeout(limit) {
-        Ok(Ok(bytes)) if bytes.len() as u64 <= OUTPUT_CAP => {
+        Ok(Some(bytes)) if bytes.len() as u64 <= OUTPUT_CAP => {
             let mut stdout = std::io::stdout().lock();
             stdout.write_all(&bytes).and_then(|()| stdout.flush()).is_ok()
         }
@@ -97,7 +89,7 @@ pub fn worker() -> Option<bool> {
     };
     // ExitProcess can deadlock in driver DLL detach while another thread holds a driver lock.
     let _ = winsafe::HPROCESS::GetCurrentProcess().TerminateProcess(u32::from(!success));
-    Some(false)
+    Some(1)
 }
 
 #[cfg(test)]

@@ -68,28 +68,28 @@ pub(crate) fn two_sided_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name).and_then(two_sided)
 }
 
-/// Read paper metadata in the query worker, under the same provider guard as other queries.
-pub(super) fn paper_info(name: &str) -> crate::PaperInfo {
+pub(super) fn query_queues() -> Result<Vec<Printer>, Error> {
+    let devices = PrinterDevice::all().map_err(spool_error)?;
+    Ok(crate::printer_list(devices.iter().map(|d| (d.name().to_string(), None)), default_printer().as_deref()))
+}
+
+pub(super) fn capabilities(name: &str) -> Option<crate::query::Capabilities> {
     let _provider = print_ticket_provider();
-    let papers = paper_sizes(name);
+    let devices = PrinterDevice::all().ok()?;
+    let device = devices.iter().find(|d| d.name() == name)?;
+    let xml = PrintCapabilities::fetch_xml_for_ticket(device, None).ok()?;
+    let two_sided = ticket::two_sided(std::str::from_utf8(&xml).ok()?);
+    let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(xml).ok()? };
+    let papers = papers_from_capabilities(&capabilities);
     let settings = crate::rgb::default_settings(name).ok();
-    let default = settings.as_ref().and_then(|s| crate::rgb::page(name, Some(s)).ok()).map(|page| page.paper);
-    (papers, default)
+    let default_paper = settings
+        .as_ref()
+        .and_then(|s| crate::rgb::page(name, Some(s)).ok())
+        .map(|page| crate::query::PaperSize { width_pt: page.paper.0, height_pt: page.paper.1 });
+    Some(crate::query::Capabilities { two_sided, papers, default_paper })
 }
 
-pub(super) fn printer_papers(name: &str) -> Vec<crate::PrinterPaper> {
-    let _provider = print_ticket_provider();
-    paper_sizes(name)
-}
-
-fn paper_sizes(name: &str) -> Vec<crate::PrinterPaper> {
-    let Ok(devices) = PrinterDevice::all() else { return Vec::new() };
-    let Some(device) = devices.into_iter().find(|device| device.name() == name) else { return Vec::new() };
-    let Ok(capabilities) = PrintCapabilities::fetch(&device) else { return Vec::new() };
-    papers_from_capabilities(&capabilities)
-}
-
-fn papers_from_capabilities(capabilities: &PrintCapabilities) -> Vec<crate::PrinterPaper> {
+fn papers_from_capabilities(capabilities: &PrintCapabilities) -> Vec<crate::query::Paper> {
     use winprint::ticket::FeatureOptionPackWithPredefined as _;
     let mut papers = Vec::new();
     for media in capabilities.page_media_sizes() {
@@ -102,8 +102,11 @@ fn papers_from_capabilities(capabilities: &PrintCapabilities) -> Vec<crate::Prin
             });
             let w_pts = (w_pts * 100.0).round() / 100.0;
             let h_pts = (h_pts * 100.0).round() / 100.0;
-            if !papers.iter().any(|(n, (w, h)): &crate::PrinterPaper| n == &name && (*w - w_pts).abs() < 0.1 && (*h - h_pts).abs() < 0.1) {
-                papers.push((name, (w_pts, h_pts)));
+            if !papers
+                .iter()
+                .any(|p: &crate::query::Paper| p.name == name && (p.size.width_pt - w_pts).abs() < 0.1 && (p.size.height_pt - h_pts).abs() < 0.1)
+            {
+                papers.push(crate::query::Paper { name, size: crate::query::PaperSize { width_pt: w_pts, height_pt: h_pts } });
             }
         }
     }
@@ -497,7 +500,7 @@ pub(crate) mod tests {
         let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(xml.into_bytes()).unwrap() };
         let papers = papers_from_capabilities(&capabilities);
         assert_eq!(papers.len(), 1);
-        assert_eq!(papers[0].1, (42.52, 184.25));
+        assert_eq!(papers[0].size, crate::query::PaperSize { width_pt: 42.52, height_pt: 184.25 });
     }
 
     #[trial]
