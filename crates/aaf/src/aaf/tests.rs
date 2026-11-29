@@ -549,6 +549,41 @@ fn flattened_selectors_and_nested_scopes_are_reported() {
     }
 }
 
+/// Generate the edit from our own sound fixture. Use the public AAF operation IDs
+/// independently of the writer, including the pan ID older Craft writers used for gain.
+#[test]
+fn mono_gain_and_pan_preserve_the_underlying_edit() {
+    let tail = [0x8a, 0x38, 0x00, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+    let gain_id = ids::guid(0x9d2ea894, 0x0968, 0x11d3, tail);
+    let pan_id = ids::guid(0x9d2ea893, 0x0968, 0x11d3, tail);
+    let pan_parameter = ids::guid(0xe4962322, 0x2267, 0x11d3, [0x8a, 0x4c, 0, 0x50, 4, 0x0e, 0xf7, 0xd2]);
+    let op = |id: store::Auid| Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, id.to_vec());
+    let doc = crate::testdoc::sound_only(None);
+    let bytes = written(&doc, false);
+    let expected = read_clean(&bytes);
+    for inner_id in [gain_id, pan_id] {
+        let mut root = store::read(&bytes).unwrap();
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.string(pid::SLOT_NAME).as_deref() == Some("A1")).unwrap();
+        let inner = &mut objs_mut(strong_mut(slot, pid::SEGMENT), pid::COMPONENTS)[0];
+        assert_eq!(inner.weak_key(pid::OPERATION), Some(gain_id.as_slice()), "writer must emit MonoAudioGain");
+        inner.set(pid::OPERATION, op(inner_id));
+        let mut pan = inner.clone();
+        pan.set(pid::OPERATION, op(pan_id));
+        let balance = &mut objs_mut(&mut pan, pid::PARAMETERS)[0];
+        balance.set(pid::PARAMETER_DEFINITION, Value::Data(pan_parameter.to_vec()));
+        balance.set(pid::CONSTANT_VALUE, Value::Data(write::indirect(def::TYPE_RATIONAL, &store::rational(0, 1))));
+        pan.set(pid::INPUT_SEGMENTS, Value::StrongVec(vec![inner.clone()]));
+        *inner = pan;
+        let mut report = Report::default();
+        let result = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+        assert_eq!(result.compositions, expected.compositions);
+        assert_eq!(result.sources, expected.sources);
+        assert!(report.has_warnings(), "pan is bypassed and must be reported");
+    }
+}
+
 #[test]
 fn relative_media_locator_round_trips_escaped_characters() {
     let mut doc = document();

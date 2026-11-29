@@ -315,8 +315,17 @@ impl R<'_> {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
-                let gain = if op == Some(def::MONO_AUDIO_GAIN) {
-                    self.gain(c, len, rate)
+                // Older Craft writers used the MonoAudioPan ID for gain, with a single
+                // Amplitude parameter. Real pan automation must never change clip gain.
+                let parameters = c.objs(pid::PARAMETERS);
+                let legacy_gain =
+                    op == Some(def::MONO_AUDIO_PAN) && matches!(parameters, [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
+                let gain = if op == Some(def::MONO_AUDIO_GAIN) || legacy_gain {
+                    let gain = self.gain(c, len, rate);
+                    if gain.is_none() {
+                        self.report.warn("audio gain with an unreadable or missing amplitude was bypassed");
+                    }
+                    gain
                 } else {
                     self.report.warn("effects other than audio gain are not imported (their first input is used)");
                     None
@@ -366,11 +375,7 @@ impl R<'_> {
     }
 
     fn gain(&mut self, og: &Obj, len: Tick, _rate: (i64, i64)) -> Option<Gain> {
-        let p = og
-            .objs(pid::PARAMETERS)
-            .iter()
-            .find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))
-            .or_else(|| og.objs(pid::PARAMETERS).first())?;
+        let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
         if p.class == cls::CONSTANT_VALUE {
             return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
         }
