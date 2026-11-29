@@ -29,7 +29,7 @@ pub(crate) struct AltCodeEntry {
     carrier: Option<Key>,
 }
 
-/// The character an Alt code typed, kept until the next key or pointer press.
+/// The character an Alt code typed, kept until the next key or pointer press or a focus loss.
 struct Echo {
     typed: String,
     /// The code names a byte of the code pages (1–255): the platform's own character for it wins over ours, since it
@@ -88,6 +88,11 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
             Event::Key { key, pressed: true, repeat, modifiers, .. } => {
                 entry.swallow_text = false;
                 entry.echo = None;
+                // A carrier whose release never came (the platform dropped it with the held physical key's) does not
+                // take the release of a key pressed after it.
+                if !*repeat {
+                    entry.carrier = None;
+                }
                 match digit(*key).filter(|_| alt_only(modifiers) && !claimed(&event)) {
                     Some(d) => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
@@ -139,6 +144,7 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
             Event::WindowFocused(false) => {
                 entry.code.clear();
                 entry.swallow_text = false;
+                entry.echo = None;
                 entry.carrier = None;
             }
             _ => {}
