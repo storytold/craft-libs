@@ -84,7 +84,7 @@ struct Data(LocaleFallbackProvider<BlobDataProvider>);
 
 impl Data {
     fn new() -> Result<Data, DataError> {
-        let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/collation.postcard"))?;
+        let blob = crate::blob::collation()?;
         Ok(Data(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned())))
     }
 }
