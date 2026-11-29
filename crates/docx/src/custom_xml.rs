@@ -144,11 +144,11 @@ struct PrefixMap {
     prefixes: HashMap<String, String>,
 }
 
-fn parse_prefix_mappings(raw: &str) -> PrefixMap {
+fn parse_prefix_mappings(raw: &str) -> Option<PrefixMap> {
     let mut map = PrefixMap::default();
     let bytes = raw.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() && map.prefixes.len() < MAX_PREFIX_MAPPINGS {
+    while i < bytes.len() {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -187,6 +187,9 @@ fn parse_prefix_mappings(raw: &str) -> PrefixMap {
                         pos += 1;
                         match prefix {
                             Some(p) if !p.is_empty() => {
+                                if !map.prefixes.contains_key(p) && map.prefixes.len() >= MAX_PREFIX_MAPPINGS {
+                                    return None;
+                                }
                                 map.prefixes.insert(p.to_string(), uri);
                             }
                             None => map.default_ns = Some(uri),
@@ -201,7 +204,7 @@ fn parse_prefix_mappings(raw: &str) -> PrefixMap {
         let ch_len = rest.chars().next().map_or(1, char::len_utf8);
         i += ch_len;
     }
-    map
+    Some(map)
 }
 
 #[derive(Clone, Debug)]
@@ -485,6 +488,7 @@ enum LocatedNode {
         has_child_elements: bool,
         has_non_text_nodes: bool,
         has_unresolved_ref: bool,
+        has_overflow: bool,
     },
     Attr {
         value: Option<String>,
@@ -501,20 +505,19 @@ struct Frame {
     next_match_count: usize,
 }
 
-fn append_general_ref(out: &mut String, g: &quick_xml::events::BytesRef<'_>) -> bool {
+fn resolve_general_ref(g: &quick_xml::events::BytesRef<'_>) -> Option<String> {
     if let Ok(Some(ch)) = g.resolve_char_ref() {
-        out.push(ch);
-        return true;
+        return Some(ch.to_string());
     }
-    match &**g {
-        b"lt" => out.push('<'),
-        b"gt" => out.push('>'),
-        b"amp" => out.push('&'),
-        b"quot" => out.push('"'),
-        b"apos" => out.push('\''),
-        _ => return false,
-    }
-    true
+    let s = match &**g {
+        b"lt" => "<",
+        b"gt" => ">",
+        b"amp" => "&",
+        b"quot" => "\"",
+        b"apos" => "'",
+        _ => return None,
+    };
+    Some(s.to_string())
 }
 
 /// Find the exact byte range of `target_key`'s value (inside its quotes) within `tag_src`, plus its quote byte.
@@ -564,6 +567,10 @@ fn find_attr_value_span(tag_src: &str, target_key: &str) -> Option<(usize, usize
     None
 }
 
+fn xml_char_ok(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
 fn escape_attr_for_quote(s: &str, quote: u8) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -573,7 +580,11 @@ fn escape_attr_for_quote(s: &str, quote: u8) -> String {
             '>' => out.push_str("&gt;"),
             '"' if quote == b'"' => out.push_str("&quot;"),
             '\'' if quote == b'\'' => out.push_str("&apos;"),
-            _ => out.push(c),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            c if xml_char_ok(c) => out.push(c),
+            _ => {}
         }
     }
     out
@@ -670,10 +681,22 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
         content_start: usize,
         raw_name: String,
         text: String,
+        has_text_node: bool,
         has_child_elements: bool,
         has_non_text_nodes: bool,
         has_unresolved_ref: bool,
+        has_overflow: bool,
     }
+    let push_act_text = |act: &mut ActiveElem, s: &str| {
+        if act.has_overflow {
+            return;
+        }
+        if act.text.len().saturating_add(s.len()) > MAX_BINDING_VALUE {
+            act.has_overflow = true;
+            return;
+        }
+        act.text.push_str(s);
+    };
     let mut active: Option<ActiveElem> = None;
 
     loop {
@@ -720,37 +743,46 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
                     match &xpath.target {
                         TargetKind::Attr { prefix, local } => {
                             let q = AttrQuery { xml, resolver: r.resolver(), prefixes, doc_ns: &doc_ns };
-                            return extract_attr_node(&q, e, prefix, local, (before, after, is_empty));
+                            let attr_node = extract_attr_node(&q, e, prefix, local, (before, after, is_empty));
+                            if matches!(attr_node, Some(LocatedNode::Attr { value: Some(_), .. })) {
+                                return attr_node;
+                            }
                         }
                         TargetKind::Element | TargetKind::Text => {
                             let raw_name = std::str::from_utf8(e.name().as_ref()).ok()?.to_string();
                             if is_empty {
-                                return Some(LocatedNode::Element {
-                                    value: String::new(),
+                                if matches!(xpath.target, TargetKind::Element) {
+                                    return Some(LocatedNode::Element {
+                                        value: String::new(),
+                                        tag_start: before,
+                                        tag_end: after,
+                                        content_start: after,
+                                        content_end: after,
+                                        is_empty: true,
+                                        raw_name,
+                                        has_child_elements: false,
+                                        has_non_text_nodes: false,
+                                        has_unresolved_ref: false,
+                                        has_overflow: false,
+                                    });
+                                }
+                            } else {
+                                stack.push(Frame { matched_step, next_match_count: 0 });
+                                active = Some(ActiveElem {
+                                    depth: stack.len(),
                                     tag_start: before,
                                     tag_end: after,
                                     content_start: after,
-                                    content_end: after,
-                                    is_empty: true,
                                     raw_name,
+                                    text: String::new(),
+                                    has_text_node: false,
                                     has_child_elements: false,
                                     has_non_text_nodes: false,
                                     has_unresolved_ref: false,
+                                    has_overflow: false,
                                 });
+                                continue;
                             }
-                            stack.push(Frame { matched_step, next_match_count: 0 });
-                            active = Some(ActiveElem {
-                                depth: stack.len(),
-                                tag_start: before,
-                                tag_end: after,
-                                content_start: after,
-                                raw_name,
-                                text: String::new(),
-                                has_child_elements: false,
-                                has_non_text_nodes: false,
-                                has_unresolved_ref: false,
-                            });
-                            continue;
                         }
                     }
                 }
@@ -763,20 +795,24 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
             Event::End(_) => {
                 if let Some(act) = active.take() {
                     if stack.len() == act.depth {
-                        return Some(LocatedNode::Element {
-                            value: act.text,
-                            tag_start: act.tag_start,
-                            tag_end: act.tag_end,
-                            content_start: act.content_start,
-                            content_end: before,
-                            is_empty: false,
-                            raw_name: act.raw_name,
-                            has_child_elements: act.has_child_elements,
-                            has_non_text_nodes: act.has_non_text_nodes,
-                            has_unresolved_ref: act.has_unresolved_ref,
-                        });
+                        if !matches!(xpath.target, TargetKind::Text) || act.has_text_node {
+                            return Some(LocatedNode::Element {
+                                value: act.text,
+                                tag_start: act.tag_start,
+                                tag_end: act.tag_end,
+                                content_start: act.content_start,
+                                content_end: before,
+                                is_empty: false,
+                                raw_name: act.raw_name,
+                                has_child_elements: act.has_child_elements,
+                                has_non_text_nodes: act.has_non_text_nodes,
+                                has_unresolved_ref: act.has_unresolved_ref,
+                                has_overflow: act.has_overflow,
+                            });
+                        }
+                    } else {
+                        active = Some(act);
                     }
-                    active = Some(act);
                 }
                 stack.pop();
                 doc_ns.pop();
@@ -791,28 +827,40 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
             Event::Text(ref t) => {
                 if let Some(act) = active.as_mut()
                     && stack.len() == act.depth
-                    && act.text.len() < MAX_BINDING_VALUE
-                    && let Ok(s) = t.decode()
                 {
-                    act.text.push_str(&s);
+                    match t.decode() {
+                        Ok(s) => {
+                            if !s.is_empty() {
+                                act.has_text_node = true;
+                            }
+                            push_act_text(act, &s);
+                        }
+                        Err(_) => act.has_unresolved_ref = true,
+                    }
                 }
             }
             Event::CData(ref t) => {
                 if let Some(act) = active.as_mut()
                     && stack.len() == act.depth
-                    && act.text.len() < MAX_BINDING_VALUE
-                    && let Ok(s) = std::str::from_utf8(t.as_ref())
                 {
-                    act.text.push_str(s);
+                    match std::str::from_utf8(t.as_ref()) {
+                        Ok(s) => {
+                            act.has_text_node = true;
+                            push_act_text(act, s);
+                        }
+                        Err(_) => act.has_unresolved_ref = true,
+                    }
                 }
             }
             Event::GeneralRef(ref g) => {
                 if let Some(act) = active.as_mut()
                     && stack.len() == act.depth
-                    && act.text.len() < MAX_BINDING_VALUE
-                    && !append_general_ref(&mut act.text, g)
                 {
-                    act.has_unresolved_ref = true;
+                    act.has_text_node = true;
+                    match resolve_general_ref(g) {
+                        Some(s) => push_act_text(act, &s),
+                        None => act.has_unresolved_ref = true,
+                    }
                 }
             }
             _ => {}
@@ -820,7 +868,7 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
     }
 }
 
-fn patch_node(xml: &str, target_kind: &TargetKind, node: LocatedNode, new_val: &str) -> Option<String> {
+fn patch_node(xml: &str, node: LocatedNode, new_val: &str) -> Option<String> {
     match node {
         LocatedNode::Element {
             value,
@@ -833,11 +881,9 @@ fn patch_node(xml: &str, target_kind: &TargetKind, node: LocatedNode, new_val: &
             has_child_elements,
             has_non_text_nodes,
             has_unresolved_ref,
+            has_overflow,
         } => {
-            if has_child_elements || has_unresolved_ref || value == new_val {
-                return None;
-            }
-            if matches!(target_kind, TargetKind::Text) && has_non_text_nodes {
+            if has_child_elements || has_non_text_nodes || has_unresolved_ref || has_overflow || value == new_val {
                 return None;
             }
             if is_empty {
@@ -885,7 +931,7 @@ fn patch_node(xml: &str, target_kind: &TargetKind, node: LocatedNode, new_val: &
             out.push(' ');
             out.push_str(&attr_key);
             out.push_str("=\"");
-            out.push_str(&esc(new_val));
+            out.push_str(&escape_attr_for_quote(new_val, b'"'));
             out.push('"');
             out.push_str(suffix);
             out.push_str(xml.get(tag_end..)?);
@@ -897,9 +943,9 @@ fn patch_node(xml: &str, target_kind: &TargetKind, node: LocatedNode, new_val: &
 fn eval_binding(bytes: &[u8], db: &DataBinding) -> Option<String> {
     let (xml, _) = decode_xml(bytes)?;
     let xpath = parse_xpath(&db.xpath)?;
-    let prefixes = parse_prefix_mappings(&db.prefix_mappings);
+    let prefixes = parse_prefix_mappings(&db.prefix_mappings)?;
     match locate_node(&xml, &xpath, &prefixes)? {
-        LocatedNode::Element { value, has_child_elements: false, has_non_text_nodes, has_unresolved_ref: false, .. } => {
+        LocatedNode::Element { value, has_child_elements: false, has_non_text_nodes, has_unresolved_ref: false, has_overflow: false, .. } => {
             if matches!(xpath.target, TargetKind::Text) && has_non_text_nodes {
                 return None;
             }
@@ -913,9 +959,9 @@ fn eval_binding(bytes: &[u8], db: &DataBinding) -> Option<String> {
 fn update_binding_bytes(bytes: &[u8], db: &DataBinding, new_val: &str) -> Option<Vec<u8>> {
     let (xml, enc) = decode_xml(bytes)?;
     let xpath = parse_xpath(&db.xpath)?;
-    let prefixes = parse_prefix_mappings(&db.prefix_mappings);
+    let prefixes = parse_prefix_mappings(&db.prefix_mappings)?;
     let node = locate_node(&xml, &xpath, &prefixes)?;
-    let updated = patch_node(&xml, &xpath.target, node, new_val)?;
+    let updated = patch_node(&xml, node, new_val)?;
     Some(encode_xml(&updated, enc))
 }
 
@@ -938,21 +984,137 @@ fn normalize_bound_text(raw: &str) -> String {
     out
 }
 
-fn parse_iso_date(raw: &str) -> Option<chrono::NaiveDate> {
-    let date_part = raw.trim().split('T').next()?;
-    let date_part = date_part.strip_suffix('Z').unwrap_or(date_part);
-    chrono::NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
+fn split_tz_suffix(s: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(stem) = s.strip_suffix('Z') {
+        return Some((stem, Some("Z")));
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 6 && matches!(bytes[bytes.len() - 6], b'+' | b'-') && bytes[bytes.len() - 3] == b':' {
+        let off = &s[bytes.len() - 5..];
+        let hh = off[..2].parse::<u8>().ok()?;
+        let mm = off[3..].parse::<u8>().ok()?;
+        if hh <= 14 && mm <= 59 && (hh < 14 || mm == 0) {
+            return Some((&s[..bytes.len() - 6], Some(&s[bytes.len() - 6..])));
+        }
+        return None;
+    }
+    Some((s, None))
 }
 
-fn format_date_display(fmt: &str, d: chrono::NaiveDate) -> String {
-    if fmt.is_empty() {
-        return format!("{}/{}/{}", d.month(), d.day(), d.year());
+fn parse_ymd_strict(s: &str) -> Option<chrono::NaiveDate> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
     }
-    const MONTHS: [&str; 12] =
-        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const MONTHS_SHORT: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    const DAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    if !b[..4].iter().chain(&b[5..7]).chain(&b[8..]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let y = s[..4].parse::<i32>().ok()?;
+    let m = s[5..7].parse::<u32>().ok()?;
+    let d = s[8..].parse::<u32>().ok()?;
+    chrono::NaiveDate::from_ymd_opt(y, m, d)
+}
+
+fn parse_xsd_date_val(raw: &str) -> Option<(String, chrono::NaiveDate)> {
+    let trimmed = raw.trim();
+    let (date_str, tz) = split_tz_suffix(trimmed)?;
+    let d = parse_ymd_strict(date_str)?;
+    let full = format!("{:04}-{:02}-{:02}T00:00:00{}", d.year(), d.month(), d.day(), tz.unwrap_or("Z"));
+    Some((full, d))
+}
+
+fn parse_xsd_datetime_val(raw: &str) -> Option<(String, chrono::NaiveDate)> {
+    let trimmed = raw.trim();
+    let (date_str, time_rest) = trimmed.split_once('T')?;
+    let d = parse_ymd_strict(date_str)?;
+    let (time_core, _) = split_tz_suffix(time_rest)?;
+    let hms = match time_core.split_once('.') {
+        Some((main, frac)) if !frac.is_empty() && frac.bytes().all(|c| c.is_ascii_digit()) => main,
+        Some(_) => return None,
+        None => time_core,
+    };
+    let b = hms.as_bytes();
+    if b.len() != 8 || b[2] != b':' || b[5] != b':' || !b[..2].iter().chain(&b[3..5]).chain(&b[6..]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let hh = hms[..2].parse::<u32>().ok()?;
+    let mm = hms[3..5].parse::<u32>().ok()?;
+    let ss = hms[6..8].parse::<u32>().ok()?;
+    chrono::NaiveTime::from_hms_opt(hh, mm, ss)?;
+    Some((trimmed.to_string(), d))
+}
+
+fn parse_stored_date(store_as: &str, raw: &str) -> Option<(String, chrono::NaiveDate)> {
+    match store_as {
+        "date" => parse_xsd_date_val(raw),
+        "dateTime" => parse_xsd_datetime_val(raw),
+        _ => None,
+    }
+}
+
+struct DateNames {
+    months: [&'static str; 12],
+    months_short: [&'static str; 12],
+    days: [&'static str; 7],
+    days_short: [&'static str; 7],
+}
+
+fn date_names_for_lang(lang: &str) -> Option<&'static DateNames> {
+    static EN: DateNames = DateNames {
+        months: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+        months_short: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+        days: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        days_short: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    };
+    static FR: DateNames = DateNames {
+        months: ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"],
+        months_short: ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."],
+        days: ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"],
+        days_short: ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."],
+    };
+    static DE: DateNames = DateNames {
+        months: ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
+        months_short: ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.", "Dez."],
+        days: ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"],
+        days_short: ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."],
+    };
+    static ES: DateNames = DateNames {
+        months: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+        months_short: ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"],
+        days: ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+        days_short: ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"],
+    };
+    static PT: DateNames = DateNames {
+        months: ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"],
+        months_short: ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."],
+        days: ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"],
+        days_short: ["seg.", "ter.", "qua.", "qui.", "sex.", "sáb.", "dom."],
+    };
+    static IT: DateNames = DateNames {
+        months: ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
+        months_short: ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"],
+        days: ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"],
+        days_short: ["lun", "mar", "mer", "gio", "ven", "sab", "dom"],
+    };
+    match lang.to_ascii_lowercase().as_str() {
+        "" | "en" => Some(&EN),
+        "fr" => Some(&FR),
+        "de" => Some(&DE),
+        "es" => Some(&ES),
+        "pt" => Some(&PT),
+        "it" => Some(&IT),
+        _ => None,
+    }
+}
+
+fn format_date_display(fmt: &str, lid: &str, calendar: &str, d: chrono::NaiveDate) -> Option<String> {
+    if !calendar.is_empty() && !calendar.eq_ignore_ascii_case("gregorian") && !calendar.eq_ignore_ascii_case("gregorianUs") {
+        return None;
+    }
+    if fmt.is_empty() {
+        return (lid.is_empty() || lid.eq_ignore_ascii_case("en-US")).then(|| format!("{}/{}/{}", d.month(), d.day(), d.year()));
+    }
+    let lang = if lid.is_empty() { "en" } else { lid.split(['-', '_']).next().unwrap_or("") };
 
     let mut out = String::new();
     let bytes = fmt.as_bytes();
@@ -966,10 +1128,11 @@ fn format_date_display(fmt: &str, d: chrono::NaiveDate) -> String {
             while i < bytes.len() && bytes[i] != q {
                 i += 1;
             }
-            out.push_str(fmt.get(start..i).unwrap_or(""));
-            if i < bytes.len() {
-                i += 1;
+            if i >= bytes.len() {
+                return None;
             }
+            out.push_str(fmt.get(start..i)?);
+            i += 1;
             continue;
         }
         if matches!(b, b'y' | b'M' | b'd') {
@@ -989,24 +1152,27 @@ fn format_date_display(fmt: &str, d: chrono::NaiveDate) -> String {
                 b'M' => match len {
                     1 => out.push_str(&d.month().to_string()),
                     2 => out.push_str(&format!("{:02}", d.month())),
-                    3 => out.push_str(MONTHS_SHORT.get(d.month0() as usize).copied().unwrap_or("")),
-                    _ => out.push_str(MONTHS.get(d.month0() as usize).copied().unwrap_or("")),
+                    3 => out.push_str(date_names_for_lang(lang)?.months_short.get(d.month0() as usize).copied()?),
+                    _ => out.push_str(date_names_for_lang(lang)?.months.get(d.month0() as usize).copied()?),
                 },
                 b'd' => match len {
                     1 => out.push_str(&d.day().to_string()),
                     2 => out.push_str(&format!("{:02}", d.day())),
-                    3 => out.push_str(DAYS_SHORT.get(d.weekday().num_days_from_monday() as usize).copied().unwrap_or("")),
-                    _ => out.push_str(DAYS.get(d.weekday().num_days_from_monday() as usize).copied().unwrap_or("")),
+                    3 => out.push_str(date_names_for_lang(lang)?.days_short.get(d.weekday().num_days_from_monday() as usize).copied()?),
+                    _ => out.push_str(date_names_for_lang(lang)?.days.get(d.weekday().num_days_from_monday() as usize).copied()?),
                 },
                 _ => {}
             }
         } else {
-            let ch = fmt.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
+            let ch = fmt.get(i..)?.chars().next()?;
+            if ch.is_ascii_alphabetic() {
+                return None;
+            }
             out.push(ch);
             i += ch.len_utf8();
         }
     }
-    out
+    Some(out)
 }
 
 fn range_has_non_text_objects(doc: &Document, r: &ControlRange) -> bool {
@@ -1063,8 +1229,12 @@ fn content_props_for_replace(doc: &Document, r: &ControlRange) -> CharProps {
     CharProps::default()
 }
 
-fn stories(doc: &Document) -> Vec<StoryRef> {
-    std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|id| StoryRef::Part(*id))).collect()
+fn parse_checkbox_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// Sync content controls that carry `w:dataBinding` from the document's kept `customXml` stores
@@ -1075,8 +1245,9 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
         return;
     }
     let mut cache: HashMap<(String, String, String, String), Option<String>> = HashMap::new();
+    let all_stories: Vec<StoryRef> = std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|id| StoryRef::Part(*id))).collect();
 
-    for story in stories(doc) {
+    for story in all_stories {
         let ranges = doc.control_ranges(story);
         for r in ranges.into_iter().rev() {
             let Some(db) = r.control.data_binding.clone() else { continue };
@@ -1112,12 +1283,7 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                     }
                 }
                 ControlKind::CheckBox { checked, checked_char, checked_font, unchecked_char, unchecked_font } => {
-                    let parsed = match raw_val.trim().to_ascii_lowercase().as_str() {
-                        "true" | "1" => Some(true),
-                        "false" | "0" => Some(false),
-                        _ => None,
-                    };
-                    let Some(now) = parsed else { continue };
+                    let Some(now) = parse_checkbox_bool(&raw_val) else { continue };
                     let (ch, font) = if now { (*checked_char, checked_font) } else { (*unchecked_char, unchecked_font) };
                     let s = ch.to_string();
                     if now == *checked && !r.control.showing_placeholder && doc.control_text(&r) == s {
@@ -1142,7 +1308,7 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                         continue;
                     }
                     let val = normalize_bound_text(&raw_val);
-                    let matched = items.iter().find(|i| i.value() == val || i.display == val);
+                    let matched = items.iter().find(|i| i.value() == val).or_else(|| items.iter().find(|i| i.display == val));
                     let shown = matched.map(|i| i.display.clone()).unwrap_or_else(|| val.clone());
                     let text_differs = r.control.showing_placeholder || doc.control_text(&r) != shown;
                     if text_differs && !range_has_non_text_objects(doc, &r) {
@@ -1158,7 +1324,7 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                         ctl.showing_placeholder = val.is_empty();
                     }
                 }
-                ControlKind::Date { full_date, format, store_as, .. } => {
+                ControlKind::Date { full_date, format, lid, calendar, store_as } => {
                     if raw_val.is_empty() && r.control.showing_placeholder {
                         continue;
                     }
@@ -1176,22 +1342,22 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                             }
                         }
                     } else {
-                        let normalized_full = if store_as == "date" && !val.contains('T') {
-                            if let Some(d) = parse_iso_date(&val) {
-                                format!("{:04}-{:02}-{:02}T00:00:00Z", d.year(), d.month(), d.day())
-                            } else {
-                                val.clone()
-                            }
-                        } else {
-                            val.clone()
-                        };
-                        let resolved_display = parse_iso_date(&normalized_full).map(|d| format_date_display(format, d));
+                        let Some((normalized_full, d)) = parse_stored_date(store_as, &val) else { continue };
+                        let resolved_display = format_date_display(format, lid, calendar, d);
                         let cached_text = doc.control_text(&r);
-                        let need_text = r.control.showing_placeholder
-                            || cached_text.is_empty()
-                            || (normalized_full != *full_date && resolved_display.as_deref().is_some_and(|exp| cached_text != exp));
+                        let need_text = match &resolved_display {
+                            Some(exp) => r.control.showing_placeholder || cached_text != *exp,
+                            None => r.control.showing_placeholder || cached_text.is_empty(),
+                        };
                         if need_text && !range_has_non_text_objects(doc, &r) {
-                            let next_text = resolved_display.as_deref().unwrap_or(val.split('T').next().unwrap_or(&val));
+                            let fallback_iso;
+                            let next_text = match resolved_display.as_deref() {
+                                Some(exp) => exp,
+                                None => {
+                                    fallback_iso = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+                                    &fallback_iso
+                                }
+                            };
                             let props = content_props_for_replace(doc, &r);
                             let _ = replace_range_text(doc, &r, next_text, &props);
                         }
@@ -1212,23 +1378,21 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
 }
 
 fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> Option<String> {
+    let projected = normalize_bound_text(current_xml);
     match &r.control.kind {
         ControlKind::Text { .. } | ControlKind::RichText => {
             if range_has_non_text_objects(doc, r) {
                 return None;
             }
-            if r.control.showing_placeholder { Some(String::new()) } else { Some(doc.control_text(r)) }
+            let desired = if r.control.showing_placeholder { String::new() } else { doc.control_text(r) };
+            (desired != projected).then_some(desired)
         }
         ControlKind::CheckBox { checked, .. } => {
-            let trimmed = current_xml.trim();
-            let orig_checked = match trimmed.to_ascii_lowercase().as_str() {
-                "true" | "1" => Some(true),
-                "false" | "0" => Some(false),
-                _ => None,
-            };
-            if orig_checked == Some(*checked) {
+            let orig_checked = parse_checkbox_bool(current_xml)?;
+            if orig_checked == *checked {
                 return None;
             }
+            let trimmed = current_xml.trim();
             if trimmed == "0" || trimmed == "1" {
                 Some(if *checked { "1" } else { "0" }.to_string())
             } else {
@@ -1239,32 +1403,43 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
             if range_has_non_text_objects(doc, r) {
                 return None;
             }
-            if r.control.showing_placeholder {
-                return Some(String::new());
-            }
-            let shown = doc.control_text(r);
-            if !last_value.is_empty() && items.iter().any(|i| i.value() == last_value && i.display == shown) {
-                Some(last_value.clone())
+            let desired = if r.control.showing_placeholder {
+                String::new()
             } else {
-                let stored = items.iter().find(|i| i.display == shown).map(|i| i.value().to_string()).unwrap_or(shown);
-                Some(stored)
-            }
+                let shown = doc.control_text(r);
+                if !last_value.is_empty() && items.iter().any(|i| i.value() == last_value && i.display == shown) {
+                    last_value.clone()
+                } else {
+                    items.iter().find(|i| i.display == shown).map(|i| i.value().to_string()).unwrap_or(shown)
+                }
+            };
+            (desired != projected).then_some(desired)
         }
         ControlKind::Date { full_date, store_as, .. } => {
-            if r.control.showing_placeholder {
-                return Some(String::new());
-            }
             if store_as.is_empty() || store_as == "text" {
                 if range_has_non_text_objects(doc, r) {
                     return None;
                 }
-                Some(doc.control_text(r))
-            } else if !full_date.is_empty() {
-                if store_as == "date" { Some(full_date.split('T').next().unwrap_or(full_date).to_string()) } else { Some(full_date.clone()) }
-            } else if !range_has_non_text_objects(doc, r) {
-                Some(doc.control_text(r))
+                let desired = if r.control.showing_placeholder { String::new() } else { doc.control_text(r) };
+                (desired != projected).then_some(desired)
             } else {
-                None
+                let parsed_orig = if projected.is_empty() { None } else { Some(parse_stored_date(store_as, &projected)?) };
+                if r.control.showing_placeholder {
+                    return (!projected.is_empty()).then(String::new);
+                }
+                if !full_date.is_empty() {
+                    if let Some((orig_full, _)) = parsed_orig
+                        && *full_date == orig_full
+                    {
+                        return None;
+                    }
+                    if store_as == "date" { Some(full_date.split('T').next().unwrap_or(full_date).to_string()) } else { Some(full_date.clone()) }
+                } else if !range_has_non_text_objects(doc, r) {
+                    let desired = doc.control_text(r);
+                    (desired != projected).then_some(desired)
+                } else {
+                    None
+                }
             }
         }
         ControlKind::Picture | ControlKind::Gallery { .. } | ControlKind::RepeatingSection { .. } | ControlKind::RepeatingSectionItem => None,
@@ -1273,7 +1448,7 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
 
 /// Write back any edited `w:dataBinding` controls into the document's kept `customXml` parts
 /// before [`EmbedWriter`] emits them. Untouched stores stay byte-for-byte unchanged.
-pub(crate) fn sync_on_write(doc: &Document, embeds: &mut EmbedWriter<'_>) {
+pub(crate) fn sync_on_write(doc: &Document, stories: &[StoryRef], embeds: &mut EmbedWriter<'_>) {
     let stores = discover_stores(doc);
     if stores.is_empty() {
         return;
@@ -1283,7 +1458,7 @@ pub(crate) fn sync_on_write(doc: &Document, embeds: &mut EmbedWriter<'_>) {
     let mut updates: BTreeMap<String, Vec<(DataBinding, String)>> = BTreeMap::new();
     let mut originals: HashMap<(String, String, String, String), String> = HashMap::new();
 
-    for story in stories(doc) {
+    for &story in stories {
         for r in doc.control_ranges(story) {
             let Some(db) = r.control.data_binding.as_ref() else { continue };
             let Some(part) = stores.get(&normalize_store_id(&db.store_item_id)) else { continue };
@@ -1296,8 +1471,7 @@ pub(crate) fn sync_on_write(doc: &Document, embeds: &mut EmbedWriter<'_>) {
                 originals.insert(cache_key, v.clone());
                 v
             };
-            let Some(desired) = control_bound_value(doc, &r, &orig) else { continue };
-            if desired != orig {
+            if let Some(desired) = control_bound_value(doc, &r, &orig) {
                 updates.entry(part.clone()).or_default().push((db.clone(), desired));
             }
         }

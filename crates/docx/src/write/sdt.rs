@@ -246,7 +246,7 @@ pub fn open(w: &mut W, c: &ContentControl) {
             wrote_binding = true;
         }
     }
-    let is_el = |x: &str, name: &str| x.strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '/', '>']));
+    let is_el = |x: &str, name: &str| x.strip_prefix(name).is_some_and(|rest| rest.starts_with([' ', '\t', '\r', '\n', '/', '>']));
     // Kept elements of the schema's sequence before the type, then the type, then the rest.
     let early = |x: &&String| ["<w:dataBinding", "<w:label", "<w:tabIndex"].iter().any(|n| is_el(x, n));
     for x in c.extra.iter().filter(early) {

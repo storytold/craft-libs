@@ -70,7 +70,6 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     (wr.z, wr.zmap) = super::stacking(doc);
     wr.assign_media();
     wr.embeds.reserve_media(wr.media_files.values());
-    crate::custom_xml::sync_on_write(doc, &mut wr.embeds);
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut overrides: Vec<(String, String)> = Vec::new();
     let mut rels = PartRels::default();
@@ -176,6 +175,17 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
             entries.push((format!("word/media/{file}"), bytes.to_vec()));
         }
     }
+
+    let mut emitted_parts: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    emitted_parts.extend(wr.hf.iter().map(|(id, _, _)| *id));
+    emitted_parts.extend(wr.footnotes.iter().copied());
+    emitted_parts.extend(wr.endnotes.iter().copied());
+    emitted_parts.extend(wr.written_boxes.iter().copied());
+    emitted_parts.extend(doc.comments.values().map(|c| c.part));
+    let emitted_stories: Vec<craft_wordmodel::StoryRef> = std::iter::once(craft_wordmodel::StoryRef::Body)
+        .chain(doc.parts.keys().copied().filter(|id| emitted_parts.contains(id)).map(craft_wordmodel::StoryRef::Part))
+        .collect();
+    crate::custom_xml::sync_on_write(doc, &emitted_stories, &mut wr.embeds);
 
     wr.embeds.custom_xml_rels("D", &mut rels);
     wr.embeds.custom_xml_rels("P", &mut root);
