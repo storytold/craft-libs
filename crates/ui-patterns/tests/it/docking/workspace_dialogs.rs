@@ -126,3 +126,35 @@ fn the_switcher_lists_the_apps_command_rows_in_place_of_the_default_ones() {
     assert_eq!(switcher_rows(None), (true, true), "the default rows");
     assert_eq!(switcher_rows(Some(vec![WorkspaceCommands::New.into()])), (false, true), "only the app's rows");
 }
+
+/// A switcher over more workspaces than its list has room for ends its list on a whole row and scrolls the rest,
+/// and its header menu button still opens the workspace commands.
+#[trial]
+fn a_long_switcher_list_ends_on_a_whole_row_and_keeps_its_commands() {
+    use craft_ui::contract::Role;
+    for height in [640.0, 700.0, 733.0, 811.0] {
+        let mut set: WorkspaceSet<u32> = WorkspaceSet::new(vec![NamedWorkspace::new("essentials", "Essentials", Workspace::default())]);
+        for at in 0..40 {
+            set.save(&format!("Workspace {at}"), Workspace::default(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        }
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = WorkspaceSwitcher::new(&set).show(ui);
+        });
+        fixture.room(Vec2::new(900.0, height)).settle();
+        let select = fixture.by_label("Choose a workspace").expect("the switcher");
+        fixture.click(&select).settle();
+        let list = fixture.by_role(Role::LIST_BOX).first().expect("the switcher's list opens").rect;
+        let rows: Vec<_> = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().map(|row| row.rect).collect();
+        assert!(rows.len() < 41, "the list {list:?} scrolls at {height}");
+        // A row cut off by an end of the list reaches past it, or reports only its shown part. The list opens
+        // scrolled to the current workspace, the last one.
+        let full = rows.iter().map(|row| row.height()).fold(0.0, f32::max);
+        for row in rows.iter().filter(|row| row.top() < list.bottom() - 0.5 && row.bottom() > list.top() + 0.5) {
+            let whole = row.top() >= list.top() - 0.5 && row.bottom() <= list.bottom() + 0.5 && row.height() >= full - 0.5;
+            assert!(whole, "a row {row:?} is cut off by an end of the list {list:?} in a window {height} high");
+        }
+        let more = fixture.by_label("More options").expect("the list's header menu button");
+        fixture.click(&more).settle();
+        assert!(shows(&fixture, "New Workspace…"), "the header menu opens the workspace commands at {height}");
+    }
+}
