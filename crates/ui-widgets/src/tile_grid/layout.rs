@@ -369,12 +369,21 @@ pub struct ArrangeSpacing {
     pub inset: f32,
     /// A group header's height.
     pub group_header: f32,
+    /// The group headers are dividers (`GroupHeads::Rule`): a header that opens the grid draws nothing, so it takes no
+    /// height and the first tiles keep the inset at the top.
+    pub ruled: bool,
 }
 
 impl ArrangeSpacing {
     /// Spacing of `gap` between tiles, `inset` around the content and headers `group_header` high.
     pub fn new(gap: f32, inset: f32, group_header: f32) -> Self {
-        ArrangeSpacing { gap, inset, group_header }
+        ArrangeSpacing { gap, inset, group_header, ruled: false }
+    }
+
+    /// The spacing with group headers that are dividers when `ruled`.
+    #[must_use]
+    pub fn ruled(self, ruled: bool) -> Self {
+        ArrangeSpacing { ruled, ..self }
     }
 }
 
@@ -401,11 +410,12 @@ pub fn aspects_of<K>(source: &dyn ItemSource<K>) -> Vec<f32> {
 /// - `groups` are in display order and cover only the tiles they name; tiles outside every group sit in rows
 ///   without a header. A closed group has its header only.
 /// - `inset` pads the sides and the bottom, and the top unless a group header opens the grid: that header sits at
-///   the top edge.
+///   the top edge. A divider header (`ArrangeSpacing::ruled`) that opens the grid takes no height, and the inset pads
+///   the top.
 pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: Tiling, spacing: ArrangeSpacing, around: Around) -> TileArrangement {
     let sanitized: Vec<f32> = aspects.iter().map(|a| if a.is_finite() && *a > 0.0 { *a } else { 1.0 }).collect();
     let n = sanitized.len();
-    let ArrangeSpacing { gap, inset, group_header } = spacing;
+    let ArrangeSpacing { gap, inset, group_header, ruled } = spacing;
     let content = (width - 2.0 * inset).max(1.0);
     let mut out = TileArrangement { tiles: vec![Rect::NOTHING; n], ..TileArrangement::default() };
 
@@ -424,17 +434,21 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
     }
     out.starts = spans.iter().map(|span| span.start).collect();
 
-    // A leading group header sits at the top edge, as the old grids put it; tiles that open the grid keep the inset.
-    let mut y = if segments.first().is_some_and(|(group, _)| group.is_some()) { 0.0 } else { inset };
+    // A leading group header sits at the top edge, as the old grids put it; tiles that open the grid keep the inset,
+    // and so do those under a leading divider, which draws nothing and takes no height.
+    let leading = segments.first().is_some_and(|(group, _)| group.is_some());
+    let mut y = if leading && !ruled { 0.0 } else { inset };
     let mut started = false;
     for (group, range) in segments {
+        let first = !started;
         if started {
             y += gap;
         }
         started = true;
         if let Some(index) = group {
-            out.headers.push(Rect::from_min_size(pos2(inset, y), vec2(content, group_header)));
-            y += group_header;
+            let height = if first && ruled { 0.0 } else { group_header };
+            out.headers.push(Rect::from_min_size(pos2(inset, y), vec2(content, height)));
+            y += height;
             if !groups[index].open {
                 continue;
             }
@@ -524,6 +538,8 @@ pub(super) struct Recipe {
     pub(super) around: Around,
     /// A group header's height.
     pub(super) group_header: f32,
+    /// The group headers are dividers.
+    pub(super) ruled: bool,
     /// Each group's first tile, count and open state.
     pub(super) groups: Vec<(usize, usize, bool)>,
     /// How many tail rows follow, and their height.

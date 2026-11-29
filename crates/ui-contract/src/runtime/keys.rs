@@ -46,7 +46,7 @@ pub(crate) use intents::{
     take_cancel, take_every_escape, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{redirect_node, register_expanded, register_node};
+pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
@@ -286,6 +286,8 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
+    /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
+    enabled: bool,
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:

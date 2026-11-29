@@ -171,6 +171,9 @@ pub struct Overlay {
     /// them shown, pressed or raised is on top, and the app's own egui windows stack with it. Unset, a `Rank::Popup`
     /// stands above every window instead; a collapsed dock column's flyout sets it.
     pub among_windows: bool,
+    /// Whether an anchored layer stays `space.pad.regular` inside the room it is kept in, except where its anchor
+    /// reaches nearer the edge: a dropdown list hung from a control near the window's edge.
+    pub off_edge: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -214,6 +217,7 @@ impl Overlay {
             continue_move: None,
             role: LayerRole::default(),
             among_windows: false,
+            off_edge: false,
             full_window: false,
         }
     }
@@ -255,15 +259,16 @@ impl Overlay {
         overlay
     }
 
-    /// A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor. It
-    /// closes when a row is activated or the focus leaves the anchor. The opener's list keys go to the collection
-    /// [`Overlay::list`] names.
+    /// A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor, and
+    /// `space.pad.regular` off the window's edges ([`Overlay::off_edge`]). It closes when a row is activated or the
+    /// focus leaves the anchor. The opener's list keys go to the collection [`Overlay::list`] names.
     pub fn dropdown() -> Overlay {
         let focus = FocusPolicy::POPUP.trap(false).restore(false).initial(Initial::KeepAnchor);
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::ContentCapped(DROPDOWN_SHARE), OwnerClass::PassivePopup, focus);
         overlay.dismiss = Dismiss::new().on_activate(true).focus_left(true);
         overlay.min_width = MinWidth::Anchor;
         overlay.popup = PopupKind::Listbox;
+        overlay.off_edge = true;
         overlay
     }
 
