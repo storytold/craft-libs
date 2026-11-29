@@ -342,14 +342,14 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
     if let Some(test) =
         std::thread::current().name().and_then(|name| name.rsplit("::").next()).filter(|name| *name == "track_mixer_controls_by_id_and_by_drag")
+        && press.is_some()
     {
+        let under: Vec<String> = ctx.viewport(|viewport| {
+            viewport.hits.contains_pointer.iter().map(|widget| format!("{:?} {:?} {:?} {:?}", widget.id, widget.rect, widget.layer_id, widget.sense)).collect()
+        });
         eprintln!(
-            "DIAG {test}: pointer pass {pass_nr} pos {:?} primary_down {} events {} press {} release {} press_targets click {:?} drag {:?} captured {}",
+            "DIAG {test}: press pass {pass_nr} pos {:?} click {:?} drag {:?} captured {} under {under:#?}",
             read.pos,
-            read.primary_down,
-            events.len(),
-            press.is_some(),
-            read.release.is_some(),
             targets.click,
             targets.drag,
             press_captured_in(ctx, viewport),
