@@ -3,7 +3,7 @@
 
 use craft_behavior::MotionMode;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, SaveKey, Show as _, clicked};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -735,6 +735,46 @@ fn without_unmanaged_profile_there_is_no_dont_color_manage() {
     fixture.click(&row).idle(10);
     assert!(shows(&fixture, "display-p3"), "the list is open");
     assert!(!shows(&fixture, "Don't Color Manage"));
+}
+
+/// Advanced Options starts open under Background Contents; folding it hides Color Profile and Pixel Aspect Ratio and keeps
+/// the profile picked under it, and unfolding shows them again.
+#[trial]
+fn advanced_options_folds_color_profile_and_pixel_aspect_and_keeps_the_profile() {
+    let mut picked = DocumentOptions::default();
+    picked.profile = Some("display-p3".to_owned());
+    let held = Rc::new(RefCell::new(picked));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+        *shared.borrow_mut() = options;
+    });
+    // Without motion the fold finishes at once, rather than mid-animation when the assertions run.
+    fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
+    let background = fixture.by_label("Background Contents").expect("the Background Contents field").rect;
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    assert_eq!(tree.expanded_of(advanced.node), Some(true), "Advanced Options starts open");
+    assert!(background.bottom() <= advanced.rect.top(), "Advanced Options follows Background Contents");
+    assert!(fixture.by_label("Color Profile").is_some() && fixture.by_label("Pixel Aspect Ratio").is_some(), "open, it shows its fields");
+
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(false), "a click folds it");
+    assert!(fixture.by_label("Color Profile").is_none() && fixture.by_label("Pixel Aspect Ratio").is_none(), "folded, its fields are hidden");
+    assert_eq!(held.borrow().profile.as_deref(), Some("display-p3"), "folding keeps the profile");
+
+    // Past the double-click time, so the second click is a click of its own; the header is found again in case the fold
+    // moved it.
+    fixture.advance(1.0).frame(Vec::new());
+    let tree = fixture.tree();
+    let advanced =
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| tree.name_of(button.node) == Some("Advanced Options")).expect("the disclosure");
+    fixture.click(&advanced).settle();
+    assert_eq!(fixture.tree().expanded_of(advanced.node), Some(true), "a second click unfolds it");
+    assert!(fixture.by_label("Color Profile").is_some(), "unfolded, Color Profile shows again");
+    assert!(shows(&fixture, "display-p3"), "with the profile still picked");
 }
 
 /// The names of the standard category `id`, in card order.

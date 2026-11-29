@@ -19,6 +19,7 @@ use crate::runtime::env::{Env, Label, Message, UnitKind, Units};
 use crate::runtime::focus::{self, FocusTarget};
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use crate::runtime::words::CommonWords;
+use crate::sections::{HeaderStrength, Section};
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, IconId, NumberCodec, PixelSize};
@@ -312,20 +313,23 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
             }
         });
     });
-    Field::new(words.profile.clone()).layout(FieldLayout::Above).id_salt("profile").show(ui, |ui, _| {
-        let current = values.profile.clone().filter(|profile| others.contains(&profile) || Some(profile) == unmanaged);
-        let shown = Select::new(words.profile.clone(), Bind::given(current), &profiles).sizing(Sizing::FillWidth).show(ui);
-        if let Some(profile) = shown.value().cloned() {
-            values.profile = profile;
-        }
-    });
-    Field::new(words.pixel_aspect.clone()).layout(FieldLayout::Above).id_salt("pixel-aspect").show(ui, |ui, _| {
-        let listed = pixel_aspects.iter().any(|entry| entry.value() == Some(&values.pixel_aspect));
-        let current = if listed { values.pixel_aspect.clone() } else { SQUARE_PIXELS.to_owned() };
-        let shown = Select::new(words.pixel_aspect.clone(), Bind::given(current), &pixel_aspects).sizing(Sizing::FillWidth).show(ui);
-        if let Some(id) = shown.value().cloned() {
-            values.pixel_aspect = id;
-        }
+    // Color Profile and Pixel Aspect Ratio stand under Advanced Options, open by default; collapsing it keeps their values.
+    Section::new(words.advanced_options.clone()).strength(HeaderStrength::Subheading).id_salt("advanced").show(ui, |ui, _| {
+        Field::new(words.profile.clone()).layout(FieldLayout::Above).id_salt("profile").show(ui, |ui, _| {
+            let current = values.profile.clone().filter(|profile| others.contains(&profile) || Some(profile) == unmanaged);
+            let shown = Select::new(words.profile.clone(), Bind::given(current), &profiles).sizing(Sizing::FillWidth).show(ui);
+            if let Some(profile) = shown.value().cloned() {
+                values.profile = profile;
+            }
+        });
+        Field::new(words.pixel_aspect.clone()).layout(FieldLayout::Above).id_salt("pixel-aspect").show(ui, |ui, _| {
+            let listed = pixel_aspects.iter().any(|entry| entry.value() == Some(&values.pixel_aspect));
+            let current = if listed { values.pixel_aspect.clone() } else { SQUARE_PIXELS.to_owned() };
+            let shown = Select::new(words.pixel_aspect.clone(), Bind::given(current), &pixel_aspects).sizing(Sizing::FillWidth).show(ui);
+            if let Some(id) = shown.value().cloned() {
+                values.pixel_aspect = id;
+            }
+        });
     });
 
     if ask_color {
