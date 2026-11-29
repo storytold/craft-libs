@@ -512,7 +512,8 @@ impl<'m> ToolHost<'m> {
     /// with Cmd or Alt: Zoom). A gesture keeps the tool it began with, and a flick released with the momentary Hand
     /// keeps gliding after the key comes up. `run` feeds the set the [`MomentaryCommands`](super::MomentaryCommands)s fired
     /// for the canvas (the canvas, or the instance of the `canvasView` scope around it, such as a full-window
-    /// dialog); the app passes the set and nothing else. Without a set, `run` still takes and drops those commands.
+    /// dialog); the app passes the set and nothing else. Without a set, `run` publishes those commands disabled at the
+    /// canvas, so their keys reach the next binding (Space an app's Play), and drops any fired for it.
     #[must_use]
     pub fn momentary(mut self, momentary: &'m mut Momentary) -> Self {
         self.momentary = Some(momentary);
@@ -571,6 +572,12 @@ impl<'m> ToolHost<'m> {
         let caps = lock_keys::caps_lock(&ctx);
         let rect = pass.rect;
         let input = pointer::frame(&ctx);
+        // The momentary keys are the canvas's only while the host runs a momentary set; elsewhere they are disabled, so
+        // the board passes their keys on to the next binding (a monitor's Space plays).
+        for command in MomentaryCommands::ALL {
+            let state = commands::CommandState::new().enabled(momentary.is_some());
+            commands::publish_around(&ctx, pass.id, env.view().command_chain(), &command.into(), state);
+        }
         let fired = std::iter::from_fn(|| commands::take_around::<MomentaryCommands>(&ctx, pass.id, env.view().command_chain()));
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
