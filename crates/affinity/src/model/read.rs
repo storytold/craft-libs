@@ -136,7 +136,7 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     pub(crate) budget: Budget,
     /// The traced modules of each QR code content read so far, by the object that holds it: a
     /// shape or payload shared by many layers is encoded once.
-    pub(crate) qr_loops: std::collections::HashMap<ObjId, crate::qr::Traced>,
+    pub(crate) qr_loops: std::collections::HashMap<ObjId, Option<crate::qr::Traced>>,
 }
 
 impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {

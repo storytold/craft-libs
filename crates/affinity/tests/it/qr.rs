@@ -11,6 +11,10 @@ use qrcodegen::{QrCode, QrCodeEcc};
 /// A document whose one node is a QR code shape in the box (0, 0, 10, 20), with a payload object of
 /// `class` and `fields` (or, with `class` `None`, the shape's own `fields`).
 fn read(class: Option<&[u8; 4]>, fields: Vec<(&[u8; 4], F)>) -> Document {
+    read_shared(class, fields, 1)
+}
+
+fn read_shared(class: Option<&[u8; 4]>, fields: Vec<(&[u8; 4], F)>, count: u32) -> Document {
     let fields: Vec<_> = fields.into_iter().map(|(t, v)| (tag(t), v)).collect();
     let shape_fields = match class {
         Some(class) => vec![(tag(b"payl"), F::Def(102, vec![tag(class), tag(b"QRPL")], fields))],
@@ -21,6 +25,17 @@ fn read(class: Option<&[u8; 4]>, fields: Vec<(&[u8; 4], F)>) -> Document {
         vec![tag(b"ShpN")],
         vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])), (tag(b"Shpe"), F::Def(101, vec![tag(b"SpQR"), tag(b"Shpe")], shape_fields))],
     );
+    let mut shapes = vec![shape];
+    for i in 1..count {
+        shapes.push(F::Def(
+            200 + 2 * i,
+            vec![tag(b"ShpN")],
+            vec![
+                (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                (tag(b"Shpe"), F::Def(201 + 2 * i, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"payl"), F::Ref(102))])),
+            ],
+        ));
+    }
     let data = synth::stream(&[(
         tag(b"DocR"),
         F::Def(
@@ -31,7 +46,7 @@ fn read(class: Option<&[u8; 4]>, fields: Vec<(&[u8; 4], F)>) -> Document {
                 F::Shared(vec![F::Def(
                     2,
                     vec![tag(b"Sprd")],
-                    vec![(tag(b"SprB"), F::F64s(vec![0.0, 0.0, 400.0, 300.0])), (tag(b"Chld"), F::Shared(vec![shape]))],
+                    vec![(tag(b"SprB"), F::F64s(vec![0.0, 0.0, 400.0, 300.0])), (tag(b"Chld"), F::Shared(shapes))],
                 )]),
             )],
         ),
@@ -117,26 +132,67 @@ fn text_past_the_largest_code_is_cut_at_a_character() {
     let escaped = |prefix: &str| format!("{prefix}{}", "%20".repeat(981)).chars().take(2953).collect::<String>();
     carries(&read(Some(b"QRUR"), vec![(b"url ", s(&format!("https://e.x/{}x", " ".repeat(4000))))]), &escaped("https://e.x/"));
     let mail = read(Some(b"QREM"), vec![(b"addr", s("a")), (b"subj", s(&" ".repeat(4000))), (b"body", s("b"))]);
-    carries(&mail, &escaped("mailto:a?subject="));
+    carries(&mail, &format!("mailto:a?subject={}", "%20".repeat((2953 - "mailto:a?subject=".len()) / 3)));
+    let sms = read(Some(b"QRSM"), vec![(b"numb", s("12")), (b"mesg", s(&" ".repeat(4000)))]);
+    carries(&sms, &format!("sms:12?body={}", "%20".repeat((2953 - "sms:12?body=".len()) / 3)));
+}
+
+#[test]
+fn query_fields_stop_before_a_character_that_does_not_fit() {
+    for (class, field, prefix, recipient) in [
+        (b"QRSM", b"mesg", "sms:12?body=", b"numb"),
+        (b"QREM", b"subj", "mailto:a?subject=", b"addr"),
+        (b"QREM", b"body", "mailto:a?body=", b"addr"),
+        (b"QRWA", b"mesg", "https://wa.me/12?text=", b"numb"),
+    ] {
+        for remaining in [2, 5, 6] {
+            let padding = "x".repeat(2953 - prefix.len() - remaining);
+            let value = format!("{padding}\u{e9}z");
+            let document = read(Some(class), vec![(recipient, s(if recipient == b"addr" { "a" } else { "12" })), (field, s(&value))]);
+            let suffix = if remaining == 6 { "%C3%A9" } else { "" };
+            carries(&document, &format!("{prefix}{padding}{suffix}"));
+        }
+    }
 }
 
 #[test]
 fn phone_message_and_mail_codes() {
-    carries(&read(Some(b"QRPH"), vec![(b"numb", s(" +1 (555) 010 "))]), "TEL:+1 (555) 010");
-    carries(&read(Some(b"QRSM"), vec![(b"numb", s(" 123 ")), (b"mesg", s("Hi: there; ok"))]), "SMSTO:123:Hi: there; ok");
-    carries(&read(Some(b"QRSM"), vec![(b"numb", s("123"))]), "SMSTO:123");
-    carries(&read(Some(b"QRFT"), vec![(b"reci", s(" a@b.example\n"))]), "FACETIME:a@b.example");
-    let mail = read(Some(b"QREM"), vec![(b"addr", s("a@b.example")), (b"subj", s("Hi & \"you\"")), (b"body", s("1\n2 = ok%"))]);
-    carries(&mail, "mailto:a@b.example?subject=Hi%20&%20%22you%22&body=1%0A2%20=%20ok%25");
+    // RFC 3966: a `tel` URI has no spaces; its separators and parameters stay.
+    carries(&read(Some(b"QRPH"), vec![(b"numb", s(" +1 (555) 010-2;ext=42 "))]), "tel:+1(555)010-2;ext=42");
+    // RFC 5724: an `sms` URI carries the message as a `body` field of unreserved characters.
+    carries(&read(Some(b"QRSM"), vec![(b"numb", s(" 123 ")), (b"mesg", s("Hi: there; ok+"))]), "sms:123?body=Hi%3A%20there%3B%20ok%2B");
+    carries(&read(Some(b"QRSM"), vec![(b"numb", s("123"))]), "sms:123");
+    carries(&read(Some(b"QRSM"), vec![(b"numb", s("12345"))]), "sms:12345");
+    carries(&read(Some(b"QRSM"), vec![(b"numb", s("123;phone-context=+1"))]), "sms:123;phone-context=+1");
+    carries(&read(Some(b"QRSM"), vec![(b"numb", s("+15550100"))]), "sms:+15550100");
+    carries(&read(Some(b"QRFT"), vec![(b"reci", s(" a@b.example\n"))]), "facetime:a@b.example");
+    // RFC 6068: `&`, `=`, `/`, `?` and `#` in a header field value are percent-encoded.
+    let mail = read(Some(b"QREM"), vec![(b"addr", s("a@b.example")), (b"subj", s("Hi & \"you\"")), (b"body", s("1\n2 = ok%/?#"))]);
+    carries(&mail, "mailto:a@b.example?subject=Hi%20%26%20%22you%22&body=1%0A2%20%3D%20ok%25%2F%3F%23");
     carries(&read(Some(b"QREM"), vec![(b"addr", s("a@b.example")), (b"body", s("only"))]), "mailto:a@b.example?body=only");
-    carries(&read(Some(b"QRWA"), vec![(b"numb", s("+15550100")), (b"mesg", s("a<b>"))]), "https://wa.me/+15550100?text=a%3Cb%3E");
+    carries(&read(Some(b"QRWA"), vec![(b"numb", s("+1 555-0100")), (b"mesg", s("a<b>"))]), "https://wa.me/15550100?text=a%3Cb%3E");
     carries(&read(Some(b"QRWA"), vec![(b"numb", s("1"))]), "https://wa.me/1");
 }
 
 #[test]
+fn whatsapp_numbers_stop_before_extensions_and_other_separators() {
+    carries(&read(Some(b"QRWA"), vec![(b"numb", s("1555\t0100"))]), "https://wa.me/15550100");
+    for suffix in ["", " ext 42", "x42", ";ext=42", ",42", "/42", "\u{e9}42"] {
+        let number = format!(" +1 (555) 010-2.3{suffix}");
+        carries(&read(Some(b"QRWA"), vec![(b"numb", s(&number)), (b"mesg", s("Hi there"))]), "https://wa.me/155501023?text=Hi%20there");
+    }
+    for number in ["", "ext42", ";42"] {
+        carries(&read(Some(b"QRWA"), vec![(b"numb", s(number))]), "https://wa.me/");
+    }
+}
+
+#[test]
 fn location_network_and_event_codes() {
-    carries(&read(Some(b"QRLO"), vec![(b"lat ", s("+51.5")), (b"long", s("-0.125")), (b"hite", s("12"))]), "GEO:51.5,-0.125,12");
-    carries(&read(Some(b"QRLO"), vec![(b"lat ", s("1")), (b"long", s("+2"))]), "GEO:1,2");
+    // RFC 5870: a `geo` URI, numbers without a `+`.
+    carries(&read(Some(b"QRLO"), vec![(b"lat ", s("+51.5")), (b"long", s("-0.125")), (b"hite", s("12"))]), "geo:51.5,-0.125,12");
+    carries(&read(Some(b"QRLO"), vec![(b"lat ", s("1")), (b"long", s("+2"))]), "geo:1,2");
+    // The ZXing Wi-Fi form escapes `\`, `;`, `,`, `"` and `:`, and leaves `T` and `H` out when
+    // there is no encryption type or the network is not hidden.
     let wifi = |encryption: Option<u16>, hidden: bool| {
         let mut fields = vec![(b"ssid", s("Net;1.a")), (b"pass", s("p:a,s\"\\")), (b"hddn", F::Bool(hidden))];
         if let Some(e) = encryption {
@@ -144,31 +200,165 @@ fn location_network_and_event_codes() {
         }
         read(Some(b"QRWF"), fields)
     };
-    carries(&wifi(Some(0), false), "WIFI:S:Net\\;1\\.a;T:;P:p:a\\,s\"\\\\;H:false;;");
-    carries(&wifi(Some(1), true), "WIFI:S:Net\\;1\\.a;T:WEP;P:p:a\\,s\"\\\\;H:true;;");
-    carries(&wifi(None, false), "WIFI:S:Net\\;1\\.a;T:WPA;P:p:a\\,s\"\\\\;H:false;;");
-    carries(&wifi(Some(7), false), "WIFI:S:Net\\;1\\.a;T:P:p:a\\,s\"\\\\;H:false;;");
-    carries(&read(Some(b"QRWF"), vec![(b"ssid", s("x"))]), "WIFI:S:x;T:WPA;H:false;;");
-    // The start line is fixed; the stored times are not part of the code.
+    carries(&wifi(Some(0), false), "WIFI:S:Net\\;1.a;P:p\\:a\\,s\\\"\\\\;;");
+    carries(&wifi(Some(1), true), "WIFI:T:WEP;S:Net\\;1.a;P:p\\:a\\,s\\\"\\\\;H:true;;");
+    carries(&wifi(None, false), "WIFI:T:WPA;S:Net\\;1.a;P:p\\:a\\,s\\\"\\\\;;");
+    carries(&wifi(Some(2), false), "WIFI:T:WPA;S:Net\\;1.a;P:p\\:a\\,s\\\"\\\\;;");
+    for encryption in [3, 7, u16::MAX] {
+        unreadable(&wifi(Some(encryption), false));
+    }
+    carries(&read(Some(b"QRWF"), vec![(b"ssid", s("x"))]), "WIFI:T:WPA;S:x;;");
+    // RFC 5545: a VEVENT whose text values are escaped (section 3.3.11), whose URL is a URI and
+    // whose stored date-times become DTSTART and DTEND.
     let event = read(
         Some(b"QREV"),
         vec![
-            (b"name", s("Meet")),
+            (b"name", s("Meet; plan, 1\\2")),
             (b"loca", s("Room 1")),
             (b"url ", s("https://e.x/a b")),
-            (b"desc", s("Talk")),
+            (b"desc", s("one\r\ntwo\nthree")),
             (b"stim", s("20300101T090000")),
             (b"etim", s("20300101T100000")),
         ],
     );
     carries(
         &event,
-        "BEGIN:VEVENT\r\nSUMMARY:Meet\r\nLOCATION:Room 1\r\nURL:https://e.x/a b\r\nDESCRIPTION:Talk\r\nDTSTART;TZID=Africa/Abidjan:20240424T204211Z\r\nEND:VEVENT",
+        "BEGIN:VEVENT\r\nSUMMARY:Meet\\; plan\\, 1\\\\2\r\nLOCATION:Room 1\r\nURL:https://e.x/a%20b\r\nDESCRIPTION:one\\ntwo\\nthree\r\n\
+         DTSTART:20300101T090000\r\nDTEND:20300101T100000\r\nEND:VEVENT",
     );
+    // A date is marked as one; properties without a value, and an end in another form, are left out.
+    let event = read(Some(b"QREV"), vec![(b"name", s("Meet")), (b"stim", s("20300102")), (b"etim", s("20300101Z"))]);
+    carries(&event, "BEGIN:VEVENT\r\nSUMMARY:Meet\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT");
     // A data merge field shows its preview value (escaped when it is a web address), or its name.
     carries(&read(Some(b"QRDM"), vec![(b"dfld", s("Field")), (b"pvvl", s(""))]), "Field");
     carries(&read(Some(b"QRDM"), vec![(b"dfld", s("Field")), (b"pvvl", s(" value "))]), "value");
     carries(&read(Some(b"QRDM"), vec![(b"dfld", s("Field")), (b"pvvl", s("HTTPS://e.x/a b"))]), "HTTPS://e.x/a%20b");
+}
+
+#[test]
+fn event_starts_accept_valid_calendar_dates_and_clock_limits() {
+    for start in [
+        "19000228",
+        "20000229",
+        "20240229",
+        "20300430",
+        "24000229",
+        "20300101T000000",
+        "20300101T235959Z",
+        "20300630T235960Z",
+        "20300630T235960",
+        "20300101T000060",
+        "20300101T095960",
+        "20300101T235860",
+    ] {
+        let parameter = if start.len() == 8 { ";VALUE=DATE" } else { "" };
+        carries(&read(Some(b"QREV"), vec![(b"stim", s(start))]), &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\nEND:VEVENT"));
+    }
+}
+
+#[test]
+fn event_ends_require_a_matching_form_and_later_value() {
+    for (start, end, include) in [
+        ("20300101", "20300102", true),
+        ("20300101T090000", "20300101T100000", true),
+        ("20300101T090000Z", "20300101T100000Z", true),
+        ("20300630T235959Z", "20300630T235960Z", true),
+        ("20300630T235959", "20300630T235960", true),
+        ("20300101T000000", "20300101T000060", true),
+        ("20300101T090000Z", "20300101T095960Z", false),
+        ("20300101T090000", "20300101T235860", true),
+        ("20300101", "20300101T100000", false),
+        ("20300101T090000", "20300102", false),
+        ("20300101T090000", "20300101T100000Z", false),
+        ("20300101T090000Z", "20300101T100000", false),
+        ("20300101", "20300101", false),
+        ("20300102", "20300101", false),
+        ("20300101T090000", "20300101T090000", false),
+        ("20300101T090000", "20300101T080000", false),
+        ("20300101T090000Z", "20300101T090000Z", false),
+        ("20300101T090000Z", "20300101T080000Z", false),
+        ("20300101", "20300230", false),
+        ("20300101T090000", "20300101T250000", false),
+        ("20300101", "", false),
+    ] {
+        let parameter = if start.len() == 8 { ";VALUE=DATE" } else { "" };
+        let end_line = if include { format!("DTEND{parameter}:{end}\r\n") } else { String::new() };
+        let document = read(Some(b"QREV"), vec![(b"stim", s(start)), (b"etim", s(end))]);
+        carries(&document, &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\n{end_line}END:VEVENT"));
+    }
+}
+
+#[test]
+fn contact_dates_convert_only_the_extended_syntax() {
+    for (stored, expected) in [
+        ("1995-10-31T22:27:10Z", "19951031T222710Z"),
+        ("1995-10-31T22:27:10", "19951031T222710"),
+        ("19951031T222710Z", "19951031T222710Z"),
+        ("1995-10-31", "19951031"),
+        ("1995-10-31T22:27:10z", "1995-10-31T22:27:10z"),
+        ("1995-10-31t22:27:10Z", "1995-10-31t22:27:10Z"),
+        ("1995-10-31T22:27:10+01:00", "19951031T222710+0100"),
+        ("1995-10-31T22:27:10-05:00", "19951031T222710-0500"),
+        ("1995-10-31T22:27:10+0100", "19951031T222710+0100"),
+        ("1995-10-31T22:27:10-0500", "19951031T222710-0500"),
+        ("1995-10-31T22:27:10+01", "19951031T222710+01"),
+        ("1995-10-31T22:27:10-05", "19951031T222710-05"),
+        ("1995-10-31T22:27:10+0x:00", "1995-10-31T22:27:10+0x:00"),
+        ("1995-10-31T22:27:10+01:00Z", "1995-10-31T22:27:10+01:00Z"),
+        ("1995-10-31T22:27:10-05000", "1995-10-31T22:27:10-05000"),
+        ("1995-10-31Z", "1995-10-31Z"),
+        ("--01-02", "--01-02"),
+        ("2000-0x-02", "2000-0x-02"),
+        ("1995-10-31T22:27:10.5Z", "19951031T222710Z"),
+        ("1995-10-31T22:27:10,5Z", "19951031T222710Z"),
+        ("1995-10-31T22:27:10.125", "19951031T222710"),
+        ("1995-10-31T22:27:10,125+01:00", "19951031T222710+0100"),
+        ("1995-10-31T22:27:10.125-0500", "19951031T222710-0500"),
+        ("1995-10-31T22:27:10.Z", "1995-10-31T22:27:10.Z"),
+        ("1995-10-31T22:27:10,xZ", "1995-10-31T22:27:10,xZ"),
+        ("1995-10-31T22:27:1Z", "1995-10-31T22:27:1Z"),
+        ("1995-10-31T22:27:x0Z", "1995-10-31T22:27:x0Z"),
+        ("1995/10/31T22:27:10Z", "1995/10/31T22:27:10Z"),
+        ("1995-10-31T22-27-10Z", "1995-10-31T22-27-10Z"),
+        ("\u{e9}995-10-31T22:27:10Z", "\u{e9}995-10-31T22:27:10Z"),
+    ] {
+        carries(
+            &read(Some(b"QRCA"), vec![(b"bday", s(stored))]),
+            &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nBDAY:{expected}\r\nEND:VCARD"),
+        );
+    }
+}
+
+#[test]
+fn contact_revisions_require_a_basic_timestamp_after_conversion() {
+    for (stored, expected) in [
+        ("1995-10-31T22:27:10.5Z", Some("19951031T222710Z")),
+        ("1995-10-31T22:27:10,5Z", Some("19951031T222710Z")),
+        ("1995-10-31T22:27:10.125-05:00", Some("19951031T222710-0500")),
+        ("1995-10-31T22:27:10+01", Some("19951031T222710+01")),
+        ("1995-10-31T22:27:10.125-05", Some("19951031T222710-05")),
+        ("1995-10-31T22:27:10", Some("19951031T222710")),
+        ("19951031T222710+01", Some("19951031T222710+01")),
+        ("19951031T222710Z", Some("19951031T222710Z")),
+        ("", None),
+        ("1995-10-31", None),
+        ("19951031", None),
+        ("1995-10-31T22:27:10z", None),
+        ("1995-10-31t22:27:10Z", None),
+        ("1995-10-31T22:27:10.Z", None),
+        ("1995-10-31T22:27:10,xZ", None),
+        ("1995-10-31T22:27:10.5+0x:00", None),
+        ("1995-02-30T22:27:10Z", None),
+        ("19951031T242710Z", None),
+        ("19951031T226010Z", None),
+        ("19951031T222761Z", None),
+        ("19951031T222710+2400", None),
+        ("19951031T222710-0560", None),
+        ("\u{e9}9951031T222710Z", None),
+    ] {
+        let revision = expected.map_or_else(String::new, |value| format!("REV:{value}\r\n"));
+        carries(&read(Some(b"QRCA"), vec![(b"revn", s(stored))]), &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\n{revision}END:VCARD"));
+    }
 }
 
 #[test]
@@ -198,20 +388,21 @@ fn contact_cards() {
             (b"poss", strs(&["", "", "", "", "", "12345"])),
             (b"regs", strs(&["", "", "", "", "", "CA"])),
             (b"cous", strs(&["", "", "", "", "", "US"])),
-            (b"note", s("one\r\ntwo\nthree")),
+            (b"note", s("one\r\ntwo\nthree\r\n")),
             (b"tzon", s("-05:00")),
             (b"uid0", s("u-1")),
-            (b"geo0", s("1;2")),
+            (b"geo0", s("+1;2")),
         ],
     );
+    // RFC 6350: vCard 4.0, text values escaped (section 3.4), a typed ADR (sections 5.6 and
+    // 6.3.1) and GEO as a `geo` URI (section 6.5.2).
     carries(
         &card,
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Dr. Ann\\;B Lee\\,C\\. Jr.\r\nN:Lee\\,C\\.;Ann\\;B;;Dr\\. ;Jr\\.\r\nTEL:+15550100\r\nEMAIL:a@b.example\r\n\
-         URL:https://b.example/a%20b\r\nORG:Acme\r\nTITLE:Boss\r\nADR:;;1 Main St\\; Unit\\\\2;Town;CA;12345;US\r\nTZ:-05:00\r\nUID:u-1\r\nBDAY:2000-01-02\r\n\
-         GEO:1;2\r\nNOTE:one\\ntwo\\nthree\r\nEND:VCARD",
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Dr. Ann\\;B Lee\\,C. Jr.\r\nN:Lee\\,C.;Ann\\;B;;Dr.;Jr.\r\nTEL:+15550100\r\nEMAIL:a@b.example\r\n\
+         URL:https://b.example/a%20b\r\nORG:Acme\r\nTITLE:Boss\r\nADR;TYPE=work:;;1 Main St\\; Unit\\\\2;Town;CA;12345;US\r\nTZ:-05:00\r\n\
+         BDAY:20000102\r\nUID;VALUE=text:u-1\r\nGEO:geo:1,2\r\nNOTE:one\\ntwo\\nthree\\n\r\nEND:VCARD",
     );
-    // A number in any slot but the voice one leaves every number out; addresses of more than the
-    // work slot each carry their type.
+    // Every number gets its own TEL line; home and work addresses carry their TYPE, the others none.
     let mut phones = [""; 13];
     phones[3] = "1";
     phones[6] = "2";
@@ -226,17 +417,80 @@ fn contact_cards() {
     );
     carries(
         &card,
-        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:A\r\nN:;A;;;\r\nADR:TYPE=DOM:;;;;;;Dom\r\nADR:TYPE=POSTAL:;;Post 1;;;;\r\n\
-         ADR:TYPE=HOME:;;Home 2;;;;\r\nADR:TYPE=WORK:;;Work 3;;;;\r\nEND:VCARD",
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\nN:;A;;;\r\nTEL:1\r\nTEL:2\r\nADR:;;;;;;Dom\r\nADR:;;Post 1;;;;\r\n\
+         ADR;TYPE=home:;;Home 2;;;;\r\nADR;TYPE=work:;;Work 3;;;;\r\nEND:VCARD",
     );
 }
 
-/// A payload of a kind the reader does not know keeps the old fallback, and says why.
+/// A payload of a kind the reader does not know, or an event without an RFC 5545 start, keeps the
+/// old fallback, and says why.
 #[test]
 fn an_unknown_payload_is_the_bounding_ellipse() {
-    for document in [read(Some(b"QRZZ"), vec![]), read(None, vec![])] {
-        assert!(document.warnings.iter().any(|w| w.contains("QR code whose content could not be read")), "{:?}", document.warnings);
-        let Kind::Shape { path, even_odd, .. } = &document.spreads[0].nodes[0].kind else { panic!("no shape") };
-        assert_eq!((path.subpaths.len(), *even_odd), (1, false));
+    let no_start = read(Some(b"QREV"), vec![(b"name", s("Meet")), (b"stim", s("2030-01-01")), (b"etim", s("20300102"))]);
+    let mut documents = vec![read(Some(b"QRZZ"), vec![]), read(None, vec![]), no_start];
+    for start in [
+        "",
+        "20300230",
+        "20300229",
+        "19000229",
+        "21000229",
+        "20300001",
+        "20301301",
+        "20300100",
+        "20300132",
+        "20300431",
+        "20300101T250000",
+        "20300101T240000",
+        "20300101T006000",
+        "20300101T246060Z",
+        "20300101T000061",
+        "20300101T000060Z",
+        "20300101T095960Z",
+        "20300101T235860Z",
+        "20300230T090000Z",
+        "20300101T090000z",
+        "20300101T09x000",
+        "20300101T09000",
+        "20300101\r\n",
+    ] {
+        documents.push(read(Some(b"QREV"), vec![(b"stim", s(start)), (b"etim", s("20310101"))]));
+    }
+    for document in documents {
+        unreadable(&document);
+    }
+}
+
+#[track_caller]
+fn unreadable(document: &Document) {
+    assert!(document.warnings.iter().any(|w| w.contains("QR code whose content could not be read")), "{:?}", document.warnings);
+    let Kind::Shape { path, even_odd, .. } = &document.spreads[0].nodes[0].kind else { panic!("no shape") };
+    assert_eq!((path.subpaths.len(), *even_odd), (1, false));
+}
+
+#[test]
+fn contact_and_event_codes_require_the_complete_text_to_fit() {
+    for (class, field, prefix, suffix) in [
+        (b"QRCA", b"note", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nNOTE:", "\r\nEND:VCARD"),
+        (b"QREV", b"desc", "BEGIN:VEVENT\r\nDESCRIPTION:", "\r\nDTSTART;VALUE=DATE:20300101\r\nEND:VEVENT"),
+    ] {
+        let padding = "x".repeat(2953 - prefix.len() - suffix.len());
+        let document = |value: &str| read(Some(class), vec![(field, s(value)), (b"stim", s("20300101"))]);
+        carries(&document(&padding), &format!("{prefix}{padding}{suffix}"));
+        unreadable(&document(&format!("{padding}x")));
+        unreadable(&document(&format!("{};", &padding[..padding.len() - 1])));
+        unreadable(&document(&format!("{}\u{e9}", &padding[..padding.len() - 1])));
+    }
+}
+
+#[test]
+fn shared_oversized_contacts_and_events_warn_for_every_shape() {
+    for (class, field) in [(b"QRCA", b"note"), (b"QREV", b"desc")] {
+        let document = read_shared(Some(class), vec![(field, s(&"x".repeat(2954))), (b"stim", s("20300101"))], 3);
+        assert_eq!(document.spreads[0].nodes.len(), 3);
+        assert_eq!(document.warnings, ["a QR code whose content could not be read (imported as its bounding ellipse) (3×)"]);
+        for node in &document.spreads[0].nodes {
+            let Kind::Shape { path, even_odd, .. } = &node.kind else { panic!("no shape") };
+            assert_eq!((path.subpaths.len(), *even_odd), (1, false));
+        }
     }
 }

@@ -15,6 +15,7 @@ workspace = true
 synth = []
 
 [dependencies]
+chrono = { workspace = true }
 crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Originals embedded in a document: pixel layers read JPEG and PNG, overlays any format below.
