@@ -90,6 +90,14 @@ fn register_validity(p: &dyn ErasedPass<'_>) -> Option<(String, bool)> {
     Some((text, shown))
 }
 
+/// Records the component's command for the inspected region. Outside a recording nothing keeps it, so the command is
+/// not cloned.
+fn note_command(core: &CxCore<'_>) {
+    if inspect::recording(&core.ctx) {
+        inspect::note_command(&core.ctx, core.id, core.command.as_deref().map(|command| (*command.command).clone()));
+    }
+}
+
 /// `validity` is the validity message as text: the node's description when the component gives none.
 fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>, validity: Option<String>) {
     let core = p.core_ref();
@@ -115,7 +123,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     let resolved = core.resolved;
     // Before any return: a component without an AccessKit node (merged, or AccessKit off) still records its command
     // for the inspected region, which keytips place their badges by.
-    inspect::note_command(ctx, id, core.command.as_deref().map(|command| (*command.command).clone()));
+    note_command(core);
     let paint = core.paint.borrow();
     if role == Role::Merged {
         let facts = scope::Merged {
