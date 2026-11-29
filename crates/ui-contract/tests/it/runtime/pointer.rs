@@ -147,9 +147,9 @@ fn many_parts_read_their_press_without_a_search_for_each_part() {
     let mut frames = Frames::new();
     frames.idle(2, &mut show_frame);
     frames.frame(vec![pointer::moved(Pos2::new(10.5, 50.0))], &mut show_frame);
-    let before = known_part_lookups();
+    let before = known_part_lookups(&frames.ctx);
     frames.idle(3, &mut show_frame);
-    let lookups = known_part_lookups() - before;
+    let lookups = known_part_lookups(&frames.ctx) - before;
     assert!(lookups <= 9, "{lookups} lookups of last-pass parts in 3 frames of {PARTS} parts");
     let hovered: Vec<u64> = log.borrow().last().root.parts.iter().filter(|part| part.hovered).filter_map(|part| part.index).collect();
     assert_eq!(hovered, vec![10]);
