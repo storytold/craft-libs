@@ -359,7 +359,8 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                     let row = Row::new().id(owner).scroll(scroll).fill_width().least_height(least + title_line).show(ui, |ui, _| {
                         // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
                         craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
-                        let mut row = RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone() };
+                        let mut row =
+                            RibbonRow { ui, base, groups: Vec::new(), title_line, launcher_side, icons, launcher: launcher.clone(), chevron };
                         body(&mut row, key);
                         row.groups
                     });
@@ -414,7 +415,8 @@ fn row_request(region: &RegionOutput, recorded: Option<&inspect::Recorded>) -> O
             .max_by_key(|(element, _)| element.depth)
     });
     match control {
-        Some((element, rect)) => Some(RibbonMenuRequest { command: element.command.clone(), at: rect.left_bottom() }),
+        // A control's menu hangs from its middle, over the control.
+        Some((element, rect)) => Some(RibbonMenuRequest { command: element.command.clone(), at: rect.center() }),
         None => region.own.map(|rect| RibbonMenuRequest { command: None, at: rect.left_bottom() }),
     }
 }
@@ -454,6 +456,8 @@ pub struct RibbonRow<'a> {
     icons: RibbonLook,
     /// The icon of every group's dialog launcher (`Ribbon::launcher_icon`).
     launcher: IconId,
+    /// The width of an edge chevron's slot, which no group shown in a scrolling row reaches into.
+    chevron: f32,
 }
 
 /// What the ribbon reports for a pass.
