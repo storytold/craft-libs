@@ -262,9 +262,11 @@ fn checkbox_dropdown_date_attribute_and_predicate_bindings_round_trip() {
     }
     replace_control_text(&mut doc, 3, "Beta");
     let dt = doc.control_ranges(StoryRef::Body)[4].clone();
-    if let craft_wordmodel::control::ControlKind::Date { full_date, .. } = &mut doc.control_mut(&dt.start).unwrap().kind {
+    let dt_ctl = doc.control_mut(&dt.start).unwrap();
+    if let craft_wordmodel::control::ControlKind::Date { full_date, .. } = &mut dt_ctl.kind {
         *full_date = "2026-11-29T00:00:00Z".into();
     }
+    dt_ctl.showing_placeholder = false;
 
     let bytes = craft_docx::write(&doc).unwrap();
     let out = unzip(&bytes);
@@ -539,4 +541,100 @@ fn unemitted_deleted_footnote_control_does_not_write_shared_store() {
     let reopened = craft_docx::read(&saved).unwrap();
     let body_ctl = &reopened.control_ranges(StoryRef::Body)[0];
     assert_eq!(reopened.control_text(body_ctl), "Atlas Studios");
+}
+
+#[test]
+fn undecodable_attr_empty_cdata_tz_validation_and_empty_date_policy() {
+    let body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/a/@k" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>CachedAttr</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/r/b/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>CachedB</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="3"/><w:dataBinding w:xpath="/r/badTz" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date w:fullDate="2026-10-11T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:storeMappedDataAs w:val="dateTime"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>10/11/2026</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="4"/><w:dataBinding w:xpath="/r/labelChoice" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:dropDownList w:lastValue="a"><w:listItem w:displayText="Alpha" w:value="a"/><w:listItem w:displayText="Beta" w:value="b"/></w:dropDownList></w:sdtPr><w:sdtContent><w:r><w:t>Old</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="5"/><w:dataBinding w:xpath="/r/emptyDate" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date w:fullDate="2026-10-11T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:storeMappedDataAs w:val="date"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>10/11/2026</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="6"/><w:dataBinding w:xpath="/r/clearDate" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date w:fullDate="2026-10-11T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:storeMappedDataAs w:val="date"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>10/11/2026</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let item = concat!(
+        r#"<!DOCTYPE r [<!ENTITY local "ok">]>"#,
+        r#"<r>"#,
+        r#"<a k="&local;"/><a k="second"/>"#,
+        r#"<b><![CDATA[]]></b><b>secondB</b>"#,
+        r#"<badTz>2026-10-12T00:00:00++1:00</badTz>"#,
+        r#"<labelChoice>Alpha</labelChoice>"#,
+        r#"<emptyDate/>"#,
+        r#"<clearDate>2026-10-11</clearDate>"#,
+        r#"</r>"#,
+    );
+    let mut doc = craft_docx::read(&zip(&bound_pkg(body, item))).unwrap();
+    let ranges = doc.control_ranges(StoryRef::Body);
+    // Undecodable &local; on first <a> stops lookup without falling through to second <a>.
+    assert_eq!(doc.control_text(&ranges[0]), "CachedAttr");
+    // Empty CDATA does not count as a text() node, so <b>secondB</b> is selected.
+    assert_eq!(doc.control_text(&ranges[1]), "secondB");
+    // Signed offset `++1:00` is rejected and cached date preserved.
+    assert_eq!(doc.control_text(&ranges[2]), "10/11/2026");
+    // DropDown matched by display text displays Alpha; untouched save keeps Alpha in store.
+    assert_eq!(doc.control_text(&ranges[3]), "Alpha");
+    // Empty date store clears cached full_date and sets showing_placeholder on import.
+    assert!(ranges[4].control.showing_placeholder);
+    assert!(matches!(&ranges[4].control.kind, craft_wordmodel::control::ControlKind::Date { full_date, .. } if full_date.is_empty()));
+
+    // Unedited save leaves the store untouched (no Alpha->a rewrite, no emptyDate repopulation, no <a k="second"/> touch).
+    let untouched_saved = craft_docx::write(&doc).unwrap();
+    assert_eq!(text(&unzip(&untouched_saved), "customXml/item1.xml"), item);
+
+    // Edit: update /r/b/text(), pick Beta in dropdown, pick date on emptyDate, clear clearDate.
+    replace_control_text(&mut doc, 1, "editedB");
+    replace_control_text(&mut doc, 3, "Beta");
+    let empty_start = ranges[4].start.clone();
+    let empty_ctl = doc.control_mut(&empty_start).unwrap();
+    if let craft_wordmodel::control::ControlKind::Date { full_date, .. } = &mut empty_ctl.kind {
+        *full_date = "2026-12-01T00:00:00Z".into();
+    }
+    empty_ctl.showing_placeholder = false;
+    replace_control_text(&mut doc, 5, "");
+    if let craft_wordmodel::control::ControlKind::Date { full_date, .. } = &mut doc.control_mut(&ranges[5].start.clone()).unwrap().kind {
+        full_date.clear();
+    }
+
+    let edited_saved = craft_docx::write(&doc).unwrap();
+    let out_xml = text(&unzip(&edited_saved), "customXml/item1.xml");
+    assert!(out_xml.contains(r#"<a k="&local;"/><a k="second"/>"#), "{out_xml}");
+    assert!(out_xml.contains("<b><![CDATA[]]></b><b>editedB</b>"), "{out_xml}");
+    assert!(out_xml.contains("<badTz>2026-10-12T00:00:00++1:00</badTz>"), "{out_xml}");
+    assert!(out_xml.contains("<labelChoice>b</labelChoice>"), "{out_xml}");
+    assert!(out_xml.contains("<emptyDate>2026-12-01</emptyDate>"), "{out_xml}");
+    assert!(out_xml.contains("<clearDate></clearDate>"), "{out_xml}");
+}
+
+#[test]
+fn text_clear_redirect_prevention_and_same_node_conflict_isolation() {
+    // Clearing /r/a/text() when a sibling <a> exists must not redirect reopened binding to the sibling.
+    let redirect_body = r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/a/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>first</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let items_xml = r#"<r><a>first</a><a>second</a></r>"#;
+    let mut doc1 = craft_docx::read(&zip(&bound_pkg(redirect_body, items_xml))).unwrap();
+    replace_control_text(&mut doc1, 0, "");
+    let saved1 = craft_docx::write(&doc1).unwrap();
+    assert_eq!(text(&unzip(&saved1), "customXml/item1.xml"), items_xml);
+
+    // Two controls selecting the same original node with conflicting edits must not fall through to sibling <a>second</a>.
+    let conflict_body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/a[1]/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>first</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/r/a/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>first</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let mut doc2 = craft_docx::read(&zip(&bound_pkg(conflict_body, items_xml))).unwrap();
+    replace_control_text(&mut doc2, 0, "");
+    replace_control_text(&mut doc2, 1, "NEW");
+    let saved2 = craft_docx::write(&doc2).unwrap();
+    assert_eq!(text(&unzip(&saved2), "customXml/item1.xml"), items_xml);
+
+    // Non-conflicting multi-control edits (element clear on [1] + edit on [2]) resolve against original XML and apply together.
+    let parallel_body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/r/a[1]" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>first</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/r/a[2]/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>second</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let mut doc3 = craft_docx::read(&zip(&bound_pkg(parallel_body, items_xml))).unwrap();
+    replace_control_text(&mut doc3, 0, "");
+    replace_control_text(&mut doc3, 1, "NEW2");
+    let saved3 = craft_docx::write(&doc3).unwrap();
+    assert_eq!(text(&unzip(&saved3), "customXml/item1.xml"), "<r><a></a><a>NEW2</a></r>");
 }

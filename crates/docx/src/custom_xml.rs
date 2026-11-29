@@ -493,10 +493,6 @@ enum LocatedNode {
     Attr {
         value: Option<String>,
         val_span: Option<(usize, usize, u8)>,
-        tag_start: usize,
-        tag_end: usize,
-        is_empty: bool,
-        attr_key: String,
     },
 }
 
@@ -629,9 +625,10 @@ fn extract_attr_node(
     e: &quick_xml::events::BytesStart<'_>,
     prefix: &Option<String>,
     local: &str,
-    span: (usize, usize, bool),
+    span: (usize, usize),
 ) -> Option<LocatedNode> {
-    let (before, after, is_empty) = span;
+    let (before, after) = span;
+    let mut matched = false;
     let mut found_val: Option<String> = None;
     let mut found_key: Option<String> = None;
     for a in e.attributes().with_checks(false) {
@@ -643,10 +640,14 @@ fn extract_attr_node(
             ResolveResult::Unknown(_) => continue,
         };
         if attr_matches(prefix, local, alocal.as_ref(), attr_ns, q.prefixes, q.doc_ns) {
+            matched = true;
             found_val = a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned());
             found_key = std::str::from_utf8(a.key.as_ref()).ok().map(str::to_string);
             break;
         }
+    }
+    if !matched {
+        return None;
     }
     let val_span = if let Some(k) = found_key.as_deref()
         && let Some(tag_src) = q.xml.get(before..after)
@@ -656,14 +657,7 @@ fn extract_attr_node(
     } else {
         None
     };
-    let attr_key = match found_key {
-        Some(k) => k,
-        None => match prefix {
-            Some(p) => format!("{p}:{local}"),
-            None => local.to_string(),
-        },
-    };
-    Some(LocatedNode::Attr { value: found_val, val_span, tag_start: before, tag_end: after, is_empty, attr_key })
+    Some(LocatedNode::Attr { value: found_val, val_span })
 }
 
 fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<LocatedNode> {
@@ -743,9 +737,8 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
                     match &xpath.target {
                         TargetKind::Attr { prefix, local } => {
                             let q = AttrQuery { xml, resolver: r.resolver(), prefixes, doc_ns: &doc_ns };
-                            let attr_node = extract_attr_node(&q, e, prefix, local, (before, after, is_empty));
-                            if matches!(attr_node, Some(LocatedNode::Attr { value: Some(_), .. })) {
-                                return attr_node;
+                            if let Some(attr_node) = extract_attr_node(&q, e, prefix, local, (before, after)) {
+                                return Some(attr_node);
                             }
                         }
                         TargetKind::Element | TargetKind::Text => {
@@ -845,7 +838,9 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
                 {
                     match std::str::from_utf8(t.as_ref()) {
                         Ok(s) => {
-                            act.has_text_node = true;
+                            if !s.is_empty() {
+                                act.has_text_node = true;
+                            }
                             push_act_text(act, s);
                         }
                         Err(_) => act.has_unresolved_ref = true,
@@ -868,8 +863,21 @@ fn locate_node(xml: &str, xpath: &XPath, prefixes: &PrefixMap) -> Option<Located
     }
 }
 
-fn patch_node(xml: &str, node: LocatedNode, new_val: &str) -> Option<String> {
-    match node {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum TargetKey {
+    Element { tag_start: usize },
+    Attr { start: usize, end: usize },
+}
+
+struct XmlSplice {
+    target: TargetKey,
+    start: usize,
+    end: usize,
+    replacement: String,
+}
+
+fn prepare_patch(xml: &str, xpath: &XPath, prefixes: &PrefixMap, new_val: &str) -> Option<XmlSplice> {
+    match locate_node(xml, xpath, prefixes)? {
         LocatedNode::Element {
             value,
             tag_start,
@@ -886,58 +894,56 @@ fn patch_node(xml: &str, node: LocatedNode, new_val: &str) -> Option<String> {
             if has_child_elements || has_non_text_nodes || has_unresolved_ref || has_overflow || value == new_val {
                 return None;
             }
-            if is_empty {
+            let (start, end, replacement) = if is_empty {
                 if new_val.is_empty() {
                     return None;
                 }
                 let tag = xml.get(tag_start..tag_end)?;
                 let open_prefix = tag.strip_suffix("/>")?.trim_end();
-                let mut out = String::with_capacity(xml.len() + new_val.len() + raw_name.len() + 4);
-                out.push_str(xml.get(..tag_start)?);
-                out.push_str(open_prefix);
-                out.push('>');
-                out.push_str(&esc(new_val));
-                out.push_str("</");
-                out.push_str(&raw_name);
-                out.push('>');
-                out.push_str(xml.get(tag_end..)?);
-                Some(out)
+                (tag_start + open_prefix.len(), tag_end, format!(">{}</{raw_name}>", esc(new_val)))
             } else {
-                let mut out = String::with_capacity(xml.len() + new_val.len());
-                out.push_str(xml.get(..content_start)?);
-                out.push_str(&esc(new_val));
-                out.push_str(xml.get(content_end..)?);
-                Some(out)
+                (content_start, content_end, esc(new_val))
+            };
+            if matches!(xpath.target, TargetKind::Text) && new_val.is_empty() {
+                let mut candidate = String::with_capacity(xml.len());
+                candidate.push_str(xml.get(..start)?);
+                candidate.push_str(&replacement);
+                candidate.push_str(xml.get(end..)?);
+                if locate_node(&candidate, xpath, prefixes).is_some() {
+                    return None;
+                }
             }
+            Some(XmlSplice { target: TargetKey::Element { tag_start }, start, end, replacement })
         }
-        LocatedNode::Attr { value, val_span, tag_start, tag_end, is_empty, attr_key } => {
-            if value.as_deref() == Some(new_val) {
+        LocatedNode::Attr { value, val_span } => {
+            let orig = value?;
+            if orig == new_val {
                 return None;
             }
-            if let Some((vs, ve, q)) = val_span {
-                let escaped = escape_attr_for_quote(new_val, q);
-                let mut out = String::with_capacity(xml.len() + escaped.len());
-                out.push_str(xml.get(..vs)?);
-                out.push_str(&escaped);
-                out.push_str(xml.get(ve..)?);
-                return Some(out);
-            }
-            let tag_src = xml.get(tag_start..tag_end)?;
-            let suffix = if is_empty { "/>" } else { ">" };
-            let open_prefix = tag_src.strip_suffix(suffix)?.trim_end();
-            let mut out = String::with_capacity(xml.len() + attr_key.len() + new_val.len() + 8);
-            out.push_str(xml.get(..tag_start)?);
-            out.push_str(open_prefix);
-            out.push(' ');
-            out.push_str(&attr_key);
-            out.push_str("=\"");
-            out.push_str(&escape_attr_for_quote(new_val, b'"'));
-            out.push('"');
-            out.push_str(suffix);
-            out.push_str(xml.get(tag_end..)?);
-            Some(out)
+            let (start, end, quote) = val_span?;
+            let replacement = escape_attr_for_quote(new_val, quote);
+            Some(XmlSplice { target: TargetKey::Attr { start, end }, start, end, replacement })
         }
     }
+}
+
+fn apply_splices(xml: &str, mut splices: Vec<XmlSplice>) -> Option<String> {
+    if splices.is_empty() {
+        return None;
+    }
+    splices.sort_by_key(|s| (s.start, s.end));
+    if splices.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return None;
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut cursor = 0usize;
+    for s in splices {
+        out.push_str(xml.get(cursor..s.start)?);
+        out.push_str(&s.replacement);
+        cursor = s.end;
+    }
+    out.push_str(xml.get(cursor..)?);
+    Some(out)
 }
 
 fn eval_binding(bytes: &[u8], db: &DataBinding) -> Option<String> {
@@ -956,12 +962,36 @@ fn eval_binding(bytes: &[u8], db: &DataBinding) -> Option<String> {
     }
 }
 
-fn update_binding_bytes(bytes: &[u8], db: &DataBinding, new_val: &str) -> Option<Vec<u8>> {
+fn patch_part_bytes(bytes: &[u8], updates: &[(DataBinding, String)]) -> Option<Vec<u8>> {
+    enum TargetPatch {
+        Single(XmlSplice),
+        Conflict,
+    }
     let (xml, enc) = decode_xml(bytes)?;
-    let xpath = parse_xpath(&db.xpath)?;
-    let prefixes = parse_prefix_mappings(&db.prefix_mappings)?;
-    let node = locate_node(&xml, &xpath, &prefixes)?;
-    let updated = patch_node(&xml, node, new_val)?;
+    let mut by_target: BTreeMap<TargetKey, TargetPatch> = BTreeMap::new();
+    for (db, new_val) in updates {
+        let Some(xpath) = parse_xpath(&db.xpath) else { continue };
+        let Some(prefixes) = parse_prefix_mappings(&db.prefix_mappings) else { continue };
+        let Some(splice) = prepare_patch(&xml, &xpath, &prefixes, new_val) else { continue };
+        match by_target.entry(splice.target.clone()) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                v.insert(TargetPatch::Single(splice));
+            }
+            std::collections::btree_map::Entry::Occupied(mut o) => {
+                if !matches!(o.get(), TargetPatch::Single(existing) if existing.replacement == splice.replacement) {
+                    o.insert(TargetPatch::Conflict);
+                }
+            }
+        }
+    }
+    let splices: Vec<XmlSplice> = by_target
+        .into_values()
+        .filter_map(|p| match p {
+            TargetPatch::Single(s) => Some(s),
+            TargetPatch::Conflict => None,
+        })
+        .collect();
+    let updated = apply_splices(&xml, splices)?;
     Some(encode_xml(&updated, enc))
 }
 
@@ -990,6 +1020,10 @@ fn split_tz_suffix(s: &str) -> Option<(&str, Option<&str>)> {
     }
     let bytes = s.as_bytes();
     if bytes.len() >= 6 && matches!(bytes[bytes.len() - 6], b'+' | b'-') && bytes[bytes.len() - 3] == b':' {
+        let ob = &bytes[bytes.len() - 5..];
+        if !ob[0].is_ascii_digit() || !ob[1].is_ascii_digit() || !ob[3].is_ascii_digit() || !ob[4].is_ascii_digit() {
+            return None;
+        }
         let off = &s[bytes.len() - 5..];
         let hh = off[..2].parse::<u8>().ok()?;
         let mm = off[3..].parse::<u8>().ok()?;
@@ -1237,6 +1271,78 @@ fn parse_checkbox_bool(s: &str) -> Option<bool> {
     }
 }
 
+fn apply_date_on_read(doc: &mut Document, r: &ControlRange, raw_val: &str) {
+    let ControlKind::Date { full_date, format, lid, calendar, store_as } = &r.control.kind else { return };
+    let val = normalize_bound_text(raw_val);
+    if store_as.is_empty() || store_as == "text" {
+        if raw_val.is_empty() && r.control.showing_placeholder {
+            return;
+        }
+        if !r.control.showing_placeholder && doc.control_text(r) == val {
+            return;
+        }
+        if !range_has_non_text_objects(doc, r) {
+            let props = content_props_for_replace(doc, r);
+            if replace_range_text(doc, r, &val, &props)
+                && let Some(ctl) = doc.control_mut(&r.start)
+            {
+                ctl.showing_placeholder = val.is_empty();
+            }
+        }
+        return;
+    }
+    if !matches!(store_as.as_str(), "date" | "dateTime") {
+        return;
+    }
+    if val.is_empty() {
+        if !r.control.showing_placeholder && !range_has_non_text_objects(doc, r) {
+            let props = content_props_for_replace(doc, r);
+            if replace_range_text(doc, r, "", &props)
+                && let Some(ctl) = doc.control_mut(&r.start)
+            {
+                if let ControlKind::Date { full_date, .. } = &mut ctl.kind {
+                    full_date.clear();
+                }
+                ctl.showing_placeholder = true;
+            }
+        } else if r.control.showing_placeholder
+            && !full_date.is_empty()
+            && let Some(ctl) = doc.control_mut(&r.start)
+            && let ControlKind::Date { full_date, .. } = &mut ctl.kind
+        {
+            full_date.clear();
+        }
+        return;
+    }
+    let Some((normalized_full, d)) = parse_stored_date(store_as, &val) else { return };
+    let resolved_display = format_date_display(format, lid, calendar, d);
+    let cached_text = doc.control_text(r);
+    let need_text = match &resolved_display {
+        Some(exp) => r.control.showing_placeholder || cached_text != *exp,
+        None => r.control.showing_placeholder || cached_text.is_empty(),
+    };
+    if need_text && !range_has_non_text_objects(doc, r) {
+        let fallback_iso;
+        let next_text = match resolved_display.as_deref() {
+            Some(exp) => exp,
+            None => {
+                fallback_iso = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+                &fallback_iso
+            }
+        };
+        let props = content_props_for_replace(doc, r);
+        let _ = replace_range_text(doc, r, next_text, &props);
+    }
+    if (normalized_full != *full_date || r.control.showing_placeholder)
+        && let Some(ctl) = doc.control_mut(&r.start)
+    {
+        if let ControlKind::Date { full_date, .. } = &mut ctl.kind {
+            *full_date = normalized_full;
+        }
+        ctl.showing_placeholder = false;
+    }
+}
+
 /// Sync content controls that carry `w:dataBinding` from the document's kept `customXml` stores
 /// after reading a DOCX or Flat OPC file.
 pub(crate) fn apply_on_read(doc: &mut Document) {
@@ -1324,53 +1430,7 @@ pub(crate) fn apply_on_read(doc: &mut Document) {
                         ctl.showing_placeholder = val.is_empty();
                     }
                 }
-                ControlKind::Date { full_date, format, lid, calendar, store_as } => {
-                    if raw_val.is_empty() && r.control.showing_placeholder {
-                        continue;
-                    }
-                    let val = normalize_bound_text(&raw_val);
-                    if store_as.is_empty() || store_as == "text" {
-                        if !r.control.showing_placeholder && doc.control_text(&r) == val {
-                            continue;
-                        }
-                        if !range_has_non_text_objects(doc, &r) {
-                            let props = content_props_for_replace(doc, &r);
-                            if replace_range_text(doc, &r, &val, &props)
-                                && let Some(ctl) = doc.control_mut(&r.start)
-                            {
-                                ctl.showing_placeholder = val.is_empty();
-                            }
-                        }
-                    } else {
-                        let Some((normalized_full, d)) = parse_stored_date(store_as, &val) else { continue };
-                        let resolved_display = format_date_display(format, lid, calendar, d);
-                        let cached_text = doc.control_text(&r);
-                        let need_text = match &resolved_display {
-                            Some(exp) => r.control.showing_placeholder || cached_text != *exp,
-                            None => r.control.showing_placeholder || cached_text.is_empty(),
-                        };
-                        if need_text && !range_has_non_text_objects(doc, &r) {
-                            let fallback_iso;
-                            let next_text = match resolved_display.as_deref() {
-                                Some(exp) => exp,
-                                None => {
-                                    fallback_iso = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
-                                    &fallback_iso
-                                }
-                            };
-                            let props = content_props_for_replace(doc, &r);
-                            let _ = replace_range_text(doc, &r, next_text, &props);
-                        }
-                        if (normalized_full != *full_date || r.control.showing_placeholder)
-                            && let Some(ctl) = doc.control_mut(&r.start)
-                        {
-                            if let ControlKind::Date { full_date, .. } = &mut ctl.kind {
-                                *full_date = normalized_full;
-                            }
-                            ctl.showing_placeholder = false;
-                        }
-                    }
-                }
+                ControlKind::Date { .. } => apply_date_on_read(doc, &r, &raw_val),
                 ControlKind::Picture | ControlKind::Gallery { .. } | ControlKind::RepeatingSection { .. } | ControlKind::RepeatingSectionItem => {}
             }
         }
@@ -1403,15 +1463,26 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
             if range_has_non_text_objects(doc, r) {
                 return None;
             }
-            let desired = if r.control.showing_placeholder {
-                String::new()
+            if r.control.showing_placeholder {
+                return (!projected.is_empty()).then(String::new);
+            }
+            let shown = doc.control_text(r);
+            let orig_matched = if projected.is_empty() {
+                None
             } else {
-                let shown = doc.control_text(r);
-                if !last_value.is_empty() && items.iter().any(|i| i.value() == last_value && i.display == shown) {
-                    last_value.clone()
-                } else {
-                    items.iter().find(|i| i.display == shown).map(|i| i.value().to_string()).unwrap_or(shown)
+                items.iter().find(|i| i.value() == projected).or_else(|| items.iter().find(|i| i.display == projected))
+            };
+            let orig_shown = orig_matched.map_or(projected.as_str(), |i| i.display.as_str());
+            if shown == orig_shown {
+                if !last_value.is_empty() && *last_value != projected && items.iter().any(|i| i.value() == *last_value && i.display == shown) {
+                    return Some(last_value.clone());
                 }
+                return None;
+            }
+            let desired = if !last_value.is_empty() && items.iter().any(|i| i.value() == *last_value && i.display == shown) {
+                last_value.clone()
+            } else {
+                items.iter().find(|i| i.display == shown).map(|i| i.value().to_string()).unwrap_or(shown)
             };
             (desired != projected).then_some(desired)
         }
@@ -1422,24 +1493,33 @@ fn control_bound_value(doc: &Document, r: &ControlRange, current_xml: &str) -> O
                 }
                 let desired = if r.control.showing_placeholder { String::new() } else { doc.control_text(r) };
                 (desired != projected).then_some(desired)
-            } else {
-                let parsed_orig = if projected.is_empty() { None } else { Some(parse_stored_date(store_as, &projected)?) };
-                if r.control.showing_placeholder {
-                    return (!projected.is_empty()).then(String::new);
-                }
-                if !full_date.is_empty() {
-                    if let Some((orig_full, _)) = parsed_orig
-                        && *full_date == orig_full
-                    {
-                        return None;
+            } else if matches!(store_as.as_str(), "date" | "dateTime") {
+                let format_full = |fd: &str| if store_as == "date" { fd.split('T').next().unwrap_or(fd).to_string() } else { fd.to_string() };
+                if !projected.is_empty() {
+                    let (orig_full, _) = parse_stored_date(store_as, &projected)?;
+                    if r.control.showing_placeholder {
+                        return Some(String::new());
                     }
-                    if store_as == "date" { Some(full_date.split('T').next().unwrap_or(full_date).to_string()) } else { Some(full_date.clone()) }
+                    if !full_date.is_empty() {
+                        (*full_date != orig_full).then(|| format_full(full_date))
+                    } else if !range_has_non_text_objects(doc, r) {
+                        let desired = doc.control_text(r);
+                        (desired != projected).then_some(desired)
+                    } else {
+                        None
+                    }
+                } else if r.control.showing_placeholder {
+                    None
+                } else if !full_date.is_empty() {
+                    Some(format_full(full_date))
                 } else if !range_has_non_text_objects(doc, r) {
                     let desired = doc.control_text(r);
-                    (desired != projected).then_some(desired)
+                    (!desired.is_empty()).then_some(desired)
                 } else {
                     None
                 }
+            } else {
+                None
             }
         }
         ControlKind::Picture | ControlKind::Gallery { .. } | ControlKind::RepeatingSection { .. } | ControlKind::RepeatingSectionItem => None,
@@ -1478,16 +1558,11 @@ pub(crate) fn sync_on_write(doc: &Document, stories: &[StoryRef], embeds: &mut E
     }
 
     for (part, list) in updates {
-        let Some(mut bytes) = embeds.kept_bytes(&part).map(|b| b.to_vec()) else { continue };
-        let mut changed = false;
-        for (db, new_val) in list {
-            if let Some(next) = update_binding_bytes(&bytes, &db, &new_val) {
-                bytes = next;
-                changed = true;
-            }
-        }
-        if changed {
-            embeds.override_part(part, bytes);
+        let Some(orig_bytes) = embeds.kept_bytes(&part) else { continue };
+        if let Some(next) = patch_part_bytes(orig_bytes, &list)
+            && next != orig_bytes
+        {
+            embeds.override_part(part, next);
         }
     }
 }
