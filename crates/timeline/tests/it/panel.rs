@@ -95,6 +95,8 @@ struct Sequence {
     /// The passes the panel reported text in the large timecode that is not a time.
     timecode_errors: usize,
     markers: Vec<craft_timeline::Marker>,
+    /// The transitions over V1's cuts.
+    transitions: Vec<craft_timeline::ui::TransitionInfo>,
 }
 
 impl TimelineModel for Sequence {
@@ -112,6 +114,10 @@ impl TimelineModel for Sequence {
 
     fn markers(&self) -> &[craft_timeline::Marker] {
         &self.markers
+    }
+
+    fn transitions(&self, track: TrackId, _: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
+        if track == V1 { self.transitions.clone() } else { Vec::new() }
     }
 
     fn view(&mut self) -> &mut TimeView {
@@ -282,6 +288,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         lead_clicks: 0,
         timecode_errors: 0,
         markers: Vec::new(),
+        transitions: Vec::new(),
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -1062,6 +1069,27 @@ fn a_lane_drag_keeps_its_cursor_off_the_part() {
     panel.fixture.frame(vec![moved(body)]);
     panel.fixture.frame(Vec::new());
     assert_eq!(panel.fixture.cursor_icon(), CursorIcon::NotAllowed, "a locked lane's clip shows not-allowed");
+}
+
+/// A transition's end shows the resize cursor under the pointer, keeps it while its drag runs off the end, and lets it
+/// go with the button.
+#[trial]
+fn a_transition_ends_resize_cursor_holds_through_its_drag_and_goes_on_release() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.transitions = vec![craft_timeline::ui::TransitionInfo::new(1, span(5.0, 6.0), secs(6.0)).name("Dissolve")]);
+    let end = keyed_target(&panel.fixture, "timeline.transition.1.out");
+    let from = end.rect.center();
+    let to = from + Vec2::new(end.rect.width() + DRAG_TRAVEL, 0.0);
+    panel.fixture.frame(vec![moved(from)]);
+    panel.fixture.frame(Vec::new());
+    let resize = panel.fixture.cursor_icon();
+    assert!(matches!(resize, CursorIcon::ResizeColumn | CursorIcon::ResizeHorizontal), "the end shows a resize cursor: {resize:?}");
+    panel.fixture.drag_hold_at(from, to - from);
+    assert!(!end.rect.contains(to), "premise: the pointer has left the end");
+    assert_eq!(panel.fixture.cursor_icon(), resize, "the resize cursor stays while the end is dragged off it");
+    panel.fixture.release_at(to);
+    panel.fixture.frame(Vec::new());
+    assert_ne!(panel.fixture.cursor_icon(), resize, "the cursor goes with the button");
 }
 
 /// An edit the model does not allow (a linked partner on a locked track) reports no update and shows not-allowed.
