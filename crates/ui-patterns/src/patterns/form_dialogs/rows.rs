@@ -480,6 +480,24 @@ impl Line<'_> {
         });
     }
 
+    /// Shows `body` in a field named by the row with its caption hidden: where the rows of the form share a label
+    /// column, `body` starts past that column, where the controls of the captioned rows and the check boxes start. A
+    /// `bare` row and a row in a shared line show `body` where they stand.
+    fn show_uncaptioned(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+        if self.bare || self.compact {
+            body(ui);
+            return;
+        }
+        let env = Env::of(ui);
+        let view = env.view();
+        let own_caption = view.get::<LabelScheme>() == LabelScheme::Inline && !view.get::<CaptionColumn>().shared();
+        let mut field = Field::new(self.name.clone()).id_salt(self.key).enabled(self.enabled).side(SideLabel::new().kind(LabelKind::Hidden));
+        if own_caption {
+            field = field.layout(FieldLayout::Above);
+        }
+        field.show(ui, |ui, _| body(ui));
+    }
+
     /// The help button after a row's control: a press is noted for the pass, which reports the row's link.
     fn help_button(&self, ui: &mut Ui) {
         let help = Env::of(ui).words::<ParamWords>().help.clone();
@@ -1212,15 +1230,16 @@ impl<'p> Pass<'p> {
     }
 
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
-    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side.
+    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side. In a form whose
+    /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
         if line.param.option().options_in_row() {
-            self.radio_group(ui, line, options, details, true);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             return;
         }
         if line.param.option().stacked_options() {
-            self.radio_group(ui, line, options, details, false);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
             return;
         }
         // A document dialog sets the caption and its options on one line, as production's do; the caption is left out
@@ -1236,7 +1255,7 @@ impl<'p> Pass<'p> {
             return;
         }
         Section::fixed(line.name.clone()).strength(HeaderStrength::Caption).id_salt(line.key).show(ui, |ui, _| {
-            self.radio_group(ui, line, options, details, false);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
 
