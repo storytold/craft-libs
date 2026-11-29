@@ -192,7 +192,6 @@ fn a_framed_gallery_paints_sunken_well_and_stepper_track() {
     assert!(stepper_track.is_some(), "a panel fill covers the stepper track column {column:?}: {seen:?}");
 }
 
-<<<<<<< HEAD
 /// The pointer resting on a tile fills it and shows the item's name, which an uncaptioned gallery does not paint.
 #[trial]
 fn a_tile_under_the_pointer_fills_and_names_its_item() {
@@ -225,7 +224,8 @@ fn a_tile_under_the_pointer_fills_and_names_its_item() {
     assert!(fills_over(&fixture.frame_shapes(), tile) > at_rest, "the tile under the pointer is filled");
     let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
     assert!(texts.iter().any(|text| text == "Tile 1"), "the tile's item names it: {texts:?}");
-=======
+}
+
 /// The current tile paints an `accent.soft` fill and a 1 pt `accent.solid` edge stroked inside it, and a non-current
 /// tile paints neither; nothing filled `accent.solid` lies under the tile's content (a translucent `accent.soft`
 /// would show it through); the fill stays under the focus ring, so a focused current tile still reads as current.
@@ -319,5 +319,4 @@ fn shapes_of_rendered(opt_out: bool) -> usize {
 fn a_rendered_gallery_tile_paints_a_checker_unless_it_opts_out() {
     let (with, without) = (shapes_of_rendered(false), shapes_of_rendered(true));
     assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
->>>>>>> 07a8c471ed
 }

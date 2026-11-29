@@ -530,7 +530,6 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
     }
 }
 
-<<<<<<< HEAD
 /// A wrapped caption shows a name too long for one line whole on two, centred under the picture and inside the tile,
 /// where the one-line caption cuts it; a short name keeps one line and the tile the same height.
 #[trial]
@@ -612,7 +611,8 @@ fn an_items_painted_tip_shows_after_the_pointer_rests_on_it() {
     let painted = fixture.texts().iter().find(|run| run.text == detail.as_str()).expect("the tooltip paints the ItemCx::tip content");
     assert_eq!(layer.get().map(|layer| layer.order), Some(egui::Order::Tooltip), "the rich content paints on the tooltip layer");
     assert!(!tile.rect.contains(painted.rect.center()), "the rich content is outside the tile's face");
-=======
+}
+
 /// A `PageTile` card paints a veil of the scrim at the theme's tint opacity over the whole card at rest, and a `Page`
 /// card paints no fill of its own.
 #[trial]
@@ -647,5 +647,4 @@ fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
     assert!(covering.iter().any(veil), "a page tile card rests on a veil of the scrim {scrim:?} at alpha {tint}: {covering:?}");
     let (_, covering) = shown(CardText::Page);
     assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
->>>>>>> 07a8c471ed
 }
