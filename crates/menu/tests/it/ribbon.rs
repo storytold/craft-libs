@@ -14,12 +14,12 @@ use craft_ui::buttons::{Arrangement, Button, SplitButton};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
-use craft_ui::text::NumberField;
 use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, trial};
+use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Ui, vec2};
 
 /// How collapsed a level is: 0 full, 1 compact, 2 collapsed.

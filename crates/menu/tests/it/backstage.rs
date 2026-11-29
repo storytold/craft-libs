@@ -41,31 +41,36 @@ fn fixture(keyboard: bool) -> (Fixture, Rc<Seen>) {
         let focus = out.focus.get();
         out.passes.set(out.passes.get() + 1);
         AppShell::embedded(WindowKey::main())
-            .page(true, BackstageCommands::SCOPE, |_| None, |ui, cx, _: &mut ()| {
-                let first = [BackstageEntry::page(HOME, "Home", IconId::new("home")), BackstageEntry::page(NEW, "New", IconId::new("file_plus"))];
-                let second = [
-                    BackstageEntry::action(SAVE, "Save", IconId::new("save")),
-                    BackstageEntry::page(DISABLED, "Unavailable", IconId::new("file")).enabled(false),
-                ];
-                let bottom = [BackstageEntry::page(ABOUT, "About", IconId::new("info"))];
-                let view: BackstageView<'_, u32> = BackstageView::new(out.shown.get())
-                    .back_look(out.back_look.get())
-                    .group(&first)
-                    .group(&second)
-                    .bottom(&bottom)
-                    .focus_shown(focus);
-                let shown = view.show(ui, cx, |ui, _| {
-                    TextField::new("Search", Bind::bound(&mut text)).show(ui);
-                    Button::new("Home").show(ui);
-                    Button::new("Back").show(ui);
-                });
-                if let Some(event) = shown.event {
-                    if let BackstageEvent::Show(key) = &event {
-                        out.shown.set(*key);
+            .page(
+                true,
+                BackstageCommands::SCOPE,
+                |_| None,
+                |ui, cx, _: &mut ()| {
+                    let first = [BackstageEntry::page(HOME, "Home", IconId::new("home")), BackstageEntry::page(NEW, "New", IconId::new("file_plus"))];
+                    let second = [
+                        BackstageEntry::action(SAVE, "Save", IconId::new("save")),
+                        BackstageEntry::page(DISABLED, "Unavailable", IconId::new("file")).enabled(false),
+                    ];
+                    let bottom = [BackstageEntry::page(ABOUT, "About", IconId::new("info"))];
+                    let view: BackstageView<'_, u32> = BackstageView::new(out.shown.get())
+                        .back_look(out.back_look.get())
+                        .group(&first)
+                        .group(&second)
+                        .bottom(&bottom)
+                        .focus_shown(focus);
+                    let shown = view.show(ui, cx, |ui, _| {
+                        TextField::new("Search", Bind::bound(&mut text)).show(ui);
+                        Button::new("Home").show(ui);
+                        Button::new("Back").show(ui);
+                    });
+                    if let Some(event) = shown.event {
+                        if let BackstageEvent::Show(key) = &event {
+                            out.shown.set(*key);
+                        }
+                        out.events.borrow_mut().push((ui.ctx().current_pass_index(), event));
                     }
-                    out.events.borrow_mut().push((ui.ctx().current_pass_index(), event));
-                }
-            })
+                },
+            )
             .page_kind(PageKind::BelowTitle)
             .show(ui, &mut ());
         if !craft_ui::testing::is_measuring(ui.ctx()) {

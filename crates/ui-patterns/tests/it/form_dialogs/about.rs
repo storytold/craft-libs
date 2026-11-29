@@ -4,8 +4,7 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout,
-    ModelCredit,
+    AboutAppTab, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout, ModelCredit,
 };
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};

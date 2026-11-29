@@ -351,7 +351,8 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
-        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } = self;
+        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } =
+            self;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();

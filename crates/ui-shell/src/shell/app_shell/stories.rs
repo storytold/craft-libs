@@ -295,20 +295,28 @@ fn page_kind_story(ui: &mut Ui, data: &mut StoryData, kind: PageKind) -> StoryOu
     let mut open = *data.value("page-open", false);
     let shown = open;
     let out = AppShell::embedded(WindowKey::new(format!("{kind:?}")))
-        .title_bar(|_| None, |ui, _, _| {
-            Text::new("Title").show(ui);
-        })
+        .title_bar(
+            |_| None,
+            |ui, _, _| {
+                Text::new("Title").show(ui);
+            },
+        )
         .body(|ui, _, open: &mut bool| {
             if crate::contract::clicked(&Button::new("Open page").show(ui).response) {
                 *open = true;
             }
         })
-        .page(shown, CommandScope::APP, |_| None, |ui, _, open| {
-            Text::new("Page").show(ui);
-            if crate::contract::clicked(&Button::new("Back").show(ui).response) {
-                *open = false;
-            }
-        })
+        .page(
+            shown,
+            CommandScope::APP,
+            |_| None,
+            |ui, _, open| {
+                Text::new("Page").show(ui);
+                if crate::contract::clicked(&Button::new("Back").show(ui).response) {
+                    *open = false;
+                }
+            },
+        )
         .page_kind(kind)
         .show_at(ui, room, &mut open);
     *data.value("page-open", false) = open;
