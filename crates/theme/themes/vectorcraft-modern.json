@@ -85,7 +85,7 @@
         "accent.soft": "#e8eff3",
         "accent.solid": "#0e7489",
         "accent.text": "#0e7489",
-        "state.pressed": "#bcd6dd",
+        "state.pressed": "#bcd7dd",
         "state.selected": "#c5dbe2",
         "state.text_selection": "#0e74898c"
       },
@@ -93,7 +93,7 @@
         "accent.soft": "#24444f",
         "accent.solid": "#4cc6de",
         "accent.text": "#4cc6de",
-        "state.pressed": "#284e5a",
+        "state.pressed": "#1e414f",
         "state.selected": "#24444f",
         "state.text_selection": "#4cc6de8c"
       }

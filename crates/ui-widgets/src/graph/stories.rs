@@ -380,6 +380,9 @@ fn selected_wires(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// How far a wire drag moves to end on empty canvas: down out of the first node into the gap between the rows.
 const TO_EMPTY: Vec2 = Vec2::new(-16.0, 60.0);
 
+/// How far a loose wire drag moves to end on empty canvas: straight down out of the first node.
+const TO_CANVAS: Vec2 = Vec2::new(0.0, 40.0);
+
 /// Drags a wire backwards from the first node's unfed input out to empty canvas.
 fn drag_from_input(fixture: &mut Fixture) {
     if let Some(input) = fixture.by_label("Input A") {
@@ -399,7 +402,7 @@ fn reverse_wire_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn release_loose(fixture: &mut Fixture) {
     let (Some(output), Some(input)) = (fixture.by_label("Output"), fixture.by_label("Input A")) else { return };
     let before = fixture.data().note("loose", Vec::<Pos2>::new()).len();
-    fixture.drag_at(output.center(), Vec2::new(0.0, 40.0));
+    fixture.drag_at(output.center(), TO_CANVAS);
     fixture.drag_at(output.center(), input.center() - output.center());
     let after = fixture.data().note("loose", Vec::<Pos2>::new()).len();
     // A disabled graph starts no wire, which the disabled case checks.
