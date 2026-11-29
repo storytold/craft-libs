@@ -33,8 +33,9 @@ pub struct UvGBuffer {
     pub tri: Vec<u32>,
     /// Barycentric weights of the triangle's second and third vertices.
     pub bary: Vec<[f32; 2]>,
-    /// Texels written by more than one triangle (overlapping UVs), counted once per extra write and
-    /// held at `u32::MAX` when the count is larger.
+    /// Texels hit by more than one triangle (overlapping UVs), counted once per extra hit, including
+    /// a hit within the edge slack that leaves a strict hit's triangle in place, and held at
+    /// `u32::MAX` when the count is larger.
     pub overlaps: u32,
 }
 
@@ -166,8 +167,11 @@ impl UvGBuffer {
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
             .enumerate()
-            .map(|(bi, (tri, bary))| {
+            .map(|(bi, (tri, bary))| -> Result<u32> {
                 let mut overlaps = 0u32;
+                // One bit per texel of the band: whether its triangle is a strict hit, with the
+                // center inside or on every edge.
+                let mut strict_hit = filled(tri.len().div_ceil(64), 0u64)?;
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
                 let band = match (start.get(bi), start.get(bi + 1)) {
@@ -258,20 +262,32 @@ impl UvGBuffer {
                                 if bound > 1e-8 * w.abs() { exact(i) } else { w }
                             });
                             let i = (y - row0) as usize * w as usize + x as usize;
-                            if let (Some(slot), Some(bw)) = (tri.get_mut(i), bary.get_mut(i)) {
+                            // A center inside or on every edge is a strict hit. A hit that only the
+                            // slack admits does not replace a strict one.
+                            let strict = (0..3).all(|i| stepped[i].0 >= 0.0);
+                            let bit = 1u64 << (i % 64);
+                            if let (Some(slot), Some(bw), Some(held)) = (tri.get_mut(i), bary.get_mut(i), strict_hit.get_mut(i / 64)) {
                                 if *slot != NO_TRI {
                                     overlaps = overlaps.saturating_add(1);
+                                    if *held & bit != 0 && !strict {
+                                        continue;
+                                    }
                                 }
                                 *slot = t;
+                                if strict {
+                                    *held |= bit
+                                } else {
+                                    *held &= !bit
+                                }
                                 let inv = 1.0 / area.abs();
                                 *bw = [(w1 * inv) as f32, (w2 * inv) as f32];
                             }
                         }
                     }
                 }
-                overlaps
+                Ok(overlaps)
             })
-            .reduce(|| 0, u32::saturating_add);
+            .try_reduce(|| 0, |a, b| Ok(a.saturating_add(b)))?;
         Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
     }
 
@@ -555,6 +571,24 @@ mod tests {
         let m = Mesh { uvs: uvs.iter().map(|&(x, y)| Vec2::new(x, y) / 128.0).collect(), ..m };
         let g = UvGBuffer::new(&m, 0, 128, 128).unwrap();
         assert!(!g.covered(5 * 128 + 1));
+        // A later triangle 2^-23 texel away, within the slack, does not replace a strict hit.
+        let (lo, hi) = (0.5 + 2f32.powi(-23), 0.5 + 2f32.powi(-23) + 2f32.powi(-12));
+        let uvs = [(0.0, 0.0), (8.0, 0.0), (0.0, 1.0), (-1.0, lo), (5.0, lo), (2.0, hi)];
+        let m = Mesh {
+            uvs: uvs.iter().map(|&(x, y)| Vec2::new(x / 4.0, y)).collect(),
+            indices: vec![0, 1, 2, 3, 4, 5],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 6 }],
+            positions: vec![Vec3::ZERO; 6],
+            ..m
+        };
+        let g = UvGBuffer::new(&m, 0, 4, 1).unwrap();
+        assert_eq!(&g.tri[..], &[0, 0, 0, 0]);
+        let m = Mesh {
+            indices: vec![0, 1, 2],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 3 }],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            ..m
+        };
         // A center exactly on a long edge far outside the buffer keeps a zero weight.
         let corners = [(-3e9, -3_000_005_632.0), (3e9, 2_999_994_368.0), (5632.0, 1.0 / 512.0)];
         let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 8192.0, y)).collect(), ..m };
