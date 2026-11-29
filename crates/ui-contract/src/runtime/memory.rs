@@ -19,7 +19,7 @@ use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A value kept in memory. `Clone` is required because egui's temp store clones on insert; large caches hold `Arc`s.
 pub trait Slot: Clone + Default + Send + Sync + 'static {}
@@ -198,13 +198,60 @@ fn persist_changed(entries: &[Entry]) {
     }
 }
 
-/// The last registration of an owner: the component id registered at step 3 whose pipeline opened a stage.
-struct OwnerRecord {
+/// The last registration of one owner or a stationary retained batch.
+#[derive(Clone, Copy, PartialEq)]
+struct OwnerStamp {
     viewport: ViewportId,
     pass: u64,
     at: f64,
-    /// The pass of the owner's registration before `pass`, in the same viewport.
     before: Option<u64>,
+}
+
+struct OwnerRecord {
+    stamp: OwnerStamp,
+    batch: Option<u64>,
+}
+
+struct RetainedOwners {
+    stamp: OwnerStamp,
+    members: usize,
+    valid: bool,
+}
+
+/// One immutable region's owner-registration identity. A rebuilt record gets a new identity.
+pub(crate) struct OwnerBatch(u64);
+
+impl Default for OwnerBatch {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+fn owner_stamp(reg: &Registry, record: &OwnerRecord) -> OwnerStamp {
+    record.batch.and_then(|id| reg.owner_batches.get(&id)).map_or(record.stamp, |batch| batch.stamp)
+}
+
+fn next_owner_stamp(last: Option<OwnerStamp>, viewport: ViewportId, pass: u64, at: f64) -> OwnerStamp {
+    let before = match last {
+        Some(last) if last.viewport == viewport && last.pass == pass => last.before,
+        Some(last) if last.viewport == viewport => Some(last.pass),
+        _ => None,
+    };
+    OwnerStamp { viewport, pass, at, before }
+}
+
+/// A real registration, transfer or removal invalidates the old region's fast path.
+/// The batch stays until its last owner leaves, preserving its stamp during eviction grace.
+fn detach_owner(reg: &mut Registry, record: &OwnerRecord) {
+    let Some(id) = record.batch else { return };
+    if let Some(batch) = reg.owner_batches.get_mut(&id) {
+        batch.valid = false;
+        batch.members -= 1;
+        if batch.members == 0 {
+            reg.owner_batches.remove(&id);
+        }
+    }
 }
 
 /// One entry the runtime keeps for a component, and the owner that is tested for its eviction.
@@ -216,6 +263,7 @@ struct SlotRecord {
 #[derive(Default)]
 pub(crate) struct Registry {
     owners: FastMap<Id, OwnerRecord>,
+    owner_batches: FastMap<u64, RetainedOwners>,
     /// Keyed by `(slot id, tier, type)`.
     slots: FastMap<(Id, u8, TypeId), SlotRecord>,
     /// Evicted slots, moved out inside the end hook; the first pipeline run of the next pass drops them.
@@ -268,18 +316,66 @@ impl Seen {
 /// Registers `owner`'s pass, at step 3: eviction tests only owners. Shown entries of an owner not registered
 /// for 3 passes of the viewport that last showed it and 0.5 s are evicted by `evict`.
 pub(crate) fn register_owner(ctx: &Context, owner: Id) {
-    crate::runtime::replay::journal(ctx, || owner, |ctx, &owner| register_owner(ctx, owner));
     crate::runtime::replay::note_owner(ctx, owner);
+    register_owners(ctx, &[owner]);
+}
+
+/// Registers a cached region's owners together, with one pass-state borrow.
+/// Owner registration has no ordering effect: repeated registrations in a pass
+/// keep the same previous-pass stamp.
+pub(crate) fn register_owners(ctx: &Context, owners: &[Id]) {
     let facts = frame::facts(ctx);
     pass_state::with::<Registry, _>(ctx, |reg| {
-        let before = match reg.owners.get(&owner) {
-            Some(last) if last.viewport == facts.viewport && last.pass == facts.pass_nr => last.before,
-            Some(last) if last.viewport == facts.viewport => Some(last.pass),
-            _ => None,
-        };
-        reg.owners.insert(owner, OwnerRecord { viewport: facts.viewport, pass: facts.pass_nr, at: facts.now, before });
-        reg.ended.remove(&owner);
+        for &owner in owners {
+            let last = reg.owners.remove(&owner);
+            let stamp = next_owner_stamp(last.as_ref().map(|last| owner_stamp(reg, last)), facts.viewport, facts.pass_nr, facts.now);
+            if let Some(last) = last {
+                detach_owner(reg, &last);
+            }
+            reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
+            reg.ended.remove(&owner);
+        }
     });
+}
+
+/// Keeps a stationary region's owners with one stamp update. Mixed previous-pass histories
+/// fall back to individual records; they must not change another owner's appearance state.
+pub(crate) fn retain_owners(ctx: &Context, key: &OwnerBatch, owners: &[Id]) {
+    if owners.is_empty() {
+        return;
+    }
+    let facts = frame::facts(ctx);
+    let retained = pass_state::with::<Registry, _>(ctx, |reg| {
+        if let Some(batch) = reg.owner_batches.get_mut(&key.0)
+            && batch.valid
+            && batch.members == owners.len()
+            && batch.stamp.viewport == facts.viewport
+        {
+            batch.stamp = next_owner_stamp(Some(batch.stamp), facts.viewport, facts.pass_nr, facts.now);
+            return true;
+        }
+        let next = |reg: &Registry, owner| {
+            next_owner_stamp(reg.owners.get(&owner).map(|last| owner_stamp(reg, last)), facts.viewport, facts.pass_nr, facts.now)
+        };
+        let stamp = next(reg, owners[0]);
+        if owners.iter().any(|&owner| next(reg, owner) != stamp) {
+            return false;
+        }
+        for &owner in owners {
+            if let Some(last) = reg.owners.remove(&owner) {
+                detach_owner(reg, &last);
+            }
+        }
+        reg.owner_batches.insert(key.0, RetainedOwners { stamp, members: owners.len(), valid: true });
+        for &owner in owners {
+            reg.owners.insert(owner, OwnerRecord { stamp, batch: Some(key.0) });
+            reg.ended.remove(&owner);
+        }
+        true
+    });
+    if !retained {
+        register_owners(ctx, owners);
+    }
 }
 
 /// Whether `owner` was registered in the pass before the running one of its viewport, by a run or a replay: its
@@ -287,7 +383,7 @@ pub(crate) fn register_owner(ctx: &Context, owner: Id) {
 pub(crate) fn shown_last_pass(ctx: &Context, owner: Id) -> bool {
     let facts = frame::facts(ctx);
     pass_state::with::<Registry, _>(ctx, |reg| {
-        reg.owners.get(&owner).filter(|last| last.viewport == facts.viewport).is_some_and(|last| {
+        reg.owners.get(&owner).map(|last| owner_stamp(reg, last)).filter(|last| last.viewport == facts.viewport).is_some_and(|last| {
             let shown = if last.pass == facts.pass_nr { last.before } else { Some(last.pass) };
             shown.is_some_and(|shown| shown + 1 >= facts.pass_nr)
         })
@@ -328,12 +424,19 @@ pub(crate) fn evict(ctx: &Context) {
     let live = pass::live_viewports(ctx);
     let running = frame::running(ctx);
     pass_state::with::<Registry, _>(ctx, |reg| {
-        let due = |r: &OwnerRecord| owner_due(r.pass, r.at, pass::pass_nr_beside(ctx, running, r.viewport), now, live.contains(&r.viewport));
+        let due = |record: &OwnerRecord| {
+            let r = owner_stamp(reg, record);
+            owner_due(r.pass, r.at, pass::pass_nr_beside(ctx, running, r.viewport), now, live.contains(&r.viewport))
+        };
         let dead: IdSet = reg.owners.iter().filter(|(_, r)| due(r)).map(|(id, _)| *id).collect();
         if dead.is_empty() {
             return;
         }
-        reg.owners.retain(|id, _| !dead.contains(id));
+        for id in &dead {
+            if let Some(record) = reg.owners.remove(id) {
+                detach_owner(reg, &record);
+            }
+        }
         end_lives(reg, dead.iter().copied());
         let moved = take_shown(ctx, reg, |owner| dead.contains(&owner));
         QUEUED.fetch_add(moved.len(), Ordering::Release);
@@ -348,7 +451,8 @@ pub(crate) fn evict(ctx: &Context) {
 /// `owner` has no record: its life ended already, or it never ran.
 pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
     let moved = pass_state::with::<Registry, _>(ctx, |reg| {
-        reg.owners.remove(&owner).map(|_| {
+        reg.owners.remove(&owner).map(|record| {
+            detach_owner(reg, &record);
             end_lives(reg, [owner]);
             take_shown(ctx, reg, |of| of == owner)
         })
@@ -483,7 +587,7 @@ pub(crate) fn records_written(ctx: &Context) -> usize {
 
 /// The pass of the viewport that last registered `owner` at step 3, `None` once the owner is evicted.
 pub(crate) fn owner_pass(ctx: &Context, owner: Id) -> Option<u64> {
-    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| record.pass))
+    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).pass))
 }
 
 /// Drops the evicted slots, outside every lock and hook, so a slot's `Drop` may touch the `Context`.
