@@ -1071,6 +1071,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, e
         access::hide(&ctx, id);
     }
     let session = member.filter(|_| e.keys().session);
+    let outset = e.paint_outset(&env.tokens);
     let core = e.core();
     core.node = node;
     // A hovered part's declared cursor, else the role's over the root's own shape.
@@ -1080,7 +1081,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, e
     core.rect = rect;
     core.content_rect = content_rect;
     core.flow = flow;
-    core.visible = rect.intersect(ui.clip_rect());
+    // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
+    // halves.
+    core.visible = rect.expand(outset).intersect(ui.clip_rect());
     // A read-only component takes no activation: the response reports no click either.
     if !steps::takes_activation(resolved) {
         response.flags.remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
