@@ -42,7 +42,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 rect: *rect,
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,
-                clickable: true,
+                clickable: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 active: false,
                 face: None,
                 label: "",
@@ -68,7 +68,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             rect,
             enabled: enabled && self.source.enabled(at),
             focusable: false,
-            clickable: true,
+            clickable: enabled && self.source.enabled(at),
             active: false,
             face: None,
             label: "",
@@ -77,10 +77,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         access::report_sub(ctx, &decl);
     }
 
-    /// AccessKit requests on an item row's node or on a section row's collection node (`report_section_node`): Focus
-    /// moves the lead to the row and key focus to the collection; Click also picks an item and activates it when the
-    /// collection activates on click, or activates a section it does not select. Expand and Collapse open and
-    /// close rows with children.
+    /// AccessKit requests on an item or section row's collection node (`report_section_node`), while the collection
+    /// and row are enabled: Focus moves the lead to the row and key focus to the collection; Click also picks an item
+    /// and activates it when the collection activates on click, or activates a section it does not select. Expand and
+    /// Collapse open and close rows with children. Scroll Into View brings the row into view without moving the lead or
+    /// focus. If the collection scrolls itself, the outer scroll owner then shows the row's visible piece.
     pub(super) fn node_by_access(
         &mut self,
         comp: &C,
@@ -90,6 +91,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
+        if !cx.core.resolved.enabled {
+            return;
+        }
         let (_, built) = self.built(layout, place.rect, place.offset);
         let rows: Vec<(u64, usize)> = built
             .into_iter()
@@ -132,6 +136,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         }
                     }
                 }
+                AccessAction::ScrollIntoView => {
+                    self.reveal_with(layout, at);
+                    if self.scrolls {
+                        self.reveal_around = Some(at);
+                    }
+                }
                 AccessAction::Expand | AccessAction::Collapse => {
                     let open = request.action == AccessAction::Expand;
                     if self.source.has_children(at) && self.source.open(at) != open {
@@ -145,13 +155,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
 
     /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does.
     pub(super) fn toggle_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement) {
+        if !cx.core.resolved.enabled {
+            return;
+        }
         let wanted = |request: &craft_behavior::AccessRequest| {
             request.action == craft_behavior::AccessAction::Click && request.target.is_some_and(|part| part.key == TOGGLE_CELL)
         };
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
             let (_, built) = self.built(layout, place.rect, place.offset);
-            let found = built.into_iter().find_map(|at| {
+            let found = built.into_iter().filter(|&at| self.source.enabled(at)).find_map(|at| {
                 let key = self.source.key(at);
                 self.header
                     .toggle_columns()

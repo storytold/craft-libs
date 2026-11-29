@@ -235,3 +235,33 @@ fn hindi_breaks_between_aksharas_within_the_limits() {
     assert_eq!(hi("«विद्यार्थी»"), "«वि-द्या-र्थी»", "punctuation around the word");
     assert_eq!(hi("Typography"), hyphenate_word_in("Typography", &lim, ProofLang::En));
 }
+
+/// storytold/vectorcraft#4947: Marathi, a pack language (`mr`), breaks between aksharas as Hindi
+/// does, within the paragraph's limits.
+#[test]
+fn marathi_breaks_between_aksharas() {
+    let mr = ProofLang::from_tag(Some("mr-IN"));
+    assert_eq!(hyphenate_word_in("महाराष्ट्र", &Limits::default(), mr), "महा-रा-ष्ट्र");
+    assert_eq!(word_breaks_in("महाराष्ट्र", mr).1, Source::Rules);
+}
+
+/// storytold/vectorcraft#4947: the other Indic pack languages break between aksharas within the
+/// paragraph's limits, where they used to fall to the English rules and get no break at all.
+#[test]
+fn indic_pack_languages_break_between_aksharas() {
+    let cases = [
+        ("bn-IN", "বিদ্যাল\u{09AF}\u{09BC}", "বি-দ্যা-ল\u{09AF}\u{09BC}"),
+        ("as", "অসমী\u{09AF}\u{09BC}া", "অস-মী-\u{09AF}\u{09BC}া"),
+        ("pa", "ਗੁਰਮੁਖੀ", "ਗੁ-ਰ-ਮੁ-ਖੀ"),
+        ("or", "ବିଦ୍ୟାଳୟ", "ବି-ଦ୍ୟା-ଳୟ"),
+        ("ta-IN", "தமிழ்நாடு", "தமிழ்-நா-டு"),
+        ("te", "తెలుగు", "తె-లు-గు"),
+        ("kn", "ಕನ್ನಡಿಗ", "ಕನ್ನ-ಡಿಗ"),
+        ("ml", "മലയാളം", "മല-യാ-ളം"),
+    ];
+    for (tag, word, want) in cases {
+        let lang = ProofLang::from_tag(Some(tag));
+        assert_eq!(hyphenate_word_in(word, &Limits::default(), lang), want, "{tag}");
+        assert_eq!(word_breaks_in(word, lang).1, Source::Rules, "{tag}");
+    }
+}
