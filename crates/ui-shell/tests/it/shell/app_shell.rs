@@ -932,6 +932,56 @@ fn popups_stop_above_the_bottom_slots_in_each_window() {
     }
 }
 
+/// A menu opened from the status bar opens right above its control, over the bottom slot inside the status bar, while
+/// a menu the body opens still ends above both bottom slots.
+#[trial]
+fn a_status_bar_menu_opens_over_the_bottom_slots_inside_it() {
+    let rects = Rc::new(RefCell::new((Rect::NOTHING, Rect::NOTHING)));
+    let seen = Rc::clone(&rects);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let opener = Button::new("Zoom").show(ui);
+                    Menu::new("Zoom levels").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                        for level in ["50%", "100%", "200%"] {
+                            MenuItem::new(level).show(ui);
+                        }
+                    });
+                },
+            )
+            .bottom(
+                Slot::new("helpBar"),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    Text::new("Hint").show(ui);
+                },
+            )
+            .body(|ui, _, _| button_menu(ui))
+            .show(ui, &mut ());
+        let rect_of = |name| shown.regions.slots.iter().find(|(key, _)| *key == name).map_or(Rect::NOTHING, |(_, rect)| *rect);
+        *seen.borrow_mut() = (rect_of(slots::STATUS), rect_of("helpBar"));
+    });
+    fixture.os(Os::Linux);
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+
+    let zoom = fixture.by_label("Zoom").expect("the status bar's control shows");
+    fixture.click(&zoom).settle();
+    let (status, help) = *rects.borrow();
+    assert!(help.height() > 0.0 && help.bottom() <= status.top() + 0.5, "the help slot {help:?} sits inside the status slot {status:?}");
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the status bar's menu opens");
+    assert!(menu.bottom() <= zoom.rect.top() + 0.5, "the menu {menu:?} opens above its control {:?}", zoom.rect);
+    assert!(menu.bottom() > help.top(), "the menu {menu:?} reaches over the help slot {help:?}, right above its control");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    let open = fixture.by_label("Open").expect("the body's opener shows");
+    fixture.click(&open).settle();
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the body's menu opens");
+    assert!(menu.bottom() <= help.top() + 0.5, "the body's menu {menu:?} ends above the help slot {help:?}");
+}
+
 thread_local! {
     /// The rect the options bar's button took when it last ran.
     static MEMO_BUTTON: Cell<Rect> = const { Cell::new(Rect::NOTHING) };
