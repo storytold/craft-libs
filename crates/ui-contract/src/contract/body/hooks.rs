@@ -189,7 +189,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.across = self.held && matches!(env.column, Some(ColumnSweep::Column(..)));
         self.in_column = label::in_column(ui, env);
         self.egui_cell = env.egui_cell;
-        self.content_capped = self.capped(props, env, at) && self.line_height(props, env, at).is_none();
+        self.content_capped = self.capped(props, env, at);
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
         let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
@@ -1987,7 +1987,7 @@ impl BodyHooks<'_> {
         };
         self.view_room = crate::layout::view_room(at.ui, at.place, craft_behavior::Axis::X).filter(|_| self.room.x.is_infinite());
         self.given = self.given_axes(&props, at.env, at.at);
-        self.content_capped = self.capped(&props, at.env, at.at) && self.line_height(&props, at.env, at.at).is_none();
+        self.content_capped = self.capped(&props, at.env, at.at);
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
         self.passes = self.passes_width(&props, at.env, at.at);

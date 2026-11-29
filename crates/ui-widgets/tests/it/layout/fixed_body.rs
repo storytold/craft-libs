@@ -270,6 +270,102 @@ fn a_filling_body_under_a_content_height_parent_shrinks_below_its_cap() {
 }
 
 #[trial]
+fn a_filling_body_in_a_content_height_row_follows_content_beyond_its_settled_line() {
+    let height = Rc::new(Cell::new(10.0_f32));
+    let shown = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let (asked, out) = (Rc::clone(&height), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill_width().show(ui, |ui, _| {
+            let mut body = Rect::NOTHING;
+            Row::new().fill_width().show(ui, |ui, _| {
+                body = Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| ui.add_space(asked.get())).output.rect;
+            });
+            let after = Button::new("After").show(ui);
+            if !ui.is_sizing_pass() {
+                out.set([body, after.rect]);
+            }
+        });
+    });
+    fixture.room(Vec2::new(200.0, 300.0)).settle();
+    fixture.idle(3);
+    let [short_body, short_after] = shown.get();
+    let mut previous = shown.get();
+    for (step, next) in [180.0, 10.0, 180.0, 10.0].into_iter().enumerate() {
+        height.set(next);
+        fixture.idle(1);
+        let [body, after] = shown.get();
+        let [previous_body, previous_after] = previous;
+        if next > 10.0 {
+            assert!(
+                body.height() >= next - SNAP && body.height() > previous_body.height() + SNAP,
+                "step {step}: the body grows from {previous_body:?} to fit its content of {next}: {body:?}"
+            );
+            assert!(after.top() > previous_after.top() + SNAP, "step {step}: the button moves down from {previous_after:?} to {after:?}");
+        } else {
+            assert!(
+                body.height() < previous_body.height() - SNAP && (body.height() - short_body.height()).abs() <= SNAP,
+                "step {step}: the body shrinks from {previous_body:?} to its original height {short_body:?}: {body:?}"
+            );
+            assert!(
+                after.top() < previous_after.top() - SNAP && (after.top() - short_after.top()).abs() <= SNAP,
+                "step {step}: the button moves up from {previous_after:?} to its original position {short_after:?}: {after:?}"
+            );
+        }
+        assert!(after.top() >= body.bottom() - SNAP, "step {step}: the button follows the body {body:?}: {after:?}");
+        previous = [body, after];
+        fixture.idle(2);
+    }
+}
+
+#[trial]
+fn a_filling_body_with_finite_room_in_a_vertically_scrolling_row_follows_its_content() {
+    let height = Rc::new(Cell::new(10.0_f32));
+    let shown = Rc::new(Cell::new([Rect::NOTHING; 2]));
+    let (asked, out) = (Rc::clone(&height), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill_width().show(ui, |ui, _| {
+            let mut body = Rect::NOTHING;
+            Row::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                body = Stack::new().sizing(Sizing::Fill).room_height(120.0).show(ui, |ui, _| ui.add_space(asked.get())).output.rect;
+            });
+            let after = Button::new("After").show(ui);
+            if !ui.is_sizing_pass() {
+                out.set([body, after.rect]);
+            }
+        });
+    });
+    fixture.room(Vec2::new(200.0, 500.0)).settle();
+    fixture.idle(3);
+    let [short_body, short_after] = shown.get();
+    let mut previous = shown.get();
+    for (step, next) in [400.0, 10.0, 400.0, 10.0].into_iter().enumerate() {
+        height.set(next);
+        fixture.idle(1);
+        let [body, after] = shown.get();
+        let [previous_body, previous_after] = previous;
+        if next > 120.0 {
+            assert!(
+                body.height() >= next - SNAP && body.height() > previous_body.height() + SNAP,
+                "step {step}: the body grows beyond its measuring room from {previous_body:?} to fit its content of {next}: {body:?}"
+            );
+            assert!(after.top() > previous_after.top() + SNAP, "step {step}: the button moves down from {previous_after:?} to {after:?}");
+        } else {
+            assert!(
+                body.height() < previous_body.height() - SNAP && (body.height() - short_body.height()).abs() <= SNAP,
+                "step {step}: the body shrinks from {previous_body:?} to its original height {short_body:?}: {body:?}"
+            );
+            assert!(
+                after.top() < previous_after.top() - SNAP && (after.top() - short_after.top()).abs() <= SNAP,
+                "step {step}: the button moves up from {previous_after:?} to its original position {short_after:?}: {after:?}"
+            );
+        }
+        assert!(after.top() >= body.bottom() - SNAP, "step {step}: the button follows the body {body:?}: {after:?}");
+        previous = [body, after];
+        fixture.idle(2);
+    }
+}
+
+#[trial]
 fn a_change_in_the_content_of_a_share_of_a_scrolling_view_moves_what_follows_it() {
     let height = Rc::new(Cell::new(10.0_f32));
     let shown = Rc::new(Cell::new([Rect::NOTHING; 2]));
