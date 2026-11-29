@@ -740,10 +740,20 @@ impl FooterBar {
         let content = std::mem::take(&mut self.content);
         let (enter, column, start) = (self.enter, self.column, self.start);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
-        if !matches!(content, Content::Body) && leading.is_none() && (start == 0 || all_start) {
-            // Actions or buttons that do not fit beside each other continue on a new line inside the bar. A bar whose
-            // start group leaves an end group places that group by its probes.
+        if !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
+            // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
+            // leading controls when every action is in the start group. A bar whose start group leaves an end group
+            // places that group by its probes.
             self.props.layout = self.props.layout.clone().wrap(true);
+        }
+        if matches!(content, Content::Actions(_)) {
+            if all_start {
+                // With no end group, the start group and any leading controls stay together at the start edge.
+                self.props.layout = self.props.layout.clone().align(RowAlign::Start);
+            } else if start == 0 && leading.is_none() {
+                // Actions that `at_start(0)` leaves all in the end group stay at the end edge.
+                self.props.layout = self.props.layout.clone().align(RowAlign::End);
+            }
         }
         let mut led = None;
         let probed = match &content {
@@ -769,7 +779,9 @@ impl FooterBar {
                         }
                     }
                     show_actions(ui, actions, 0..start, &mut shown, base);
-                    show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base));
+                    if start < actions.len() {
+                        show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base));
+                    }
                 } else {
                     show_actions(ui, actions, from_end(), &mut shown, None);
                 }
@@ -1021,7 +1033,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
         EndGroup::Probe(ran_past) => {
             let room = ui.max_rect();
             // In a room without an end, the group takes its one-line length.
-            let unbounded = Proposal::Size(Vec2::new(f32::INFINITY, room.height()));
+            let unbounded = Proposal::Width(f32::INFINITY);
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
