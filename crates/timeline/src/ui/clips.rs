@@ -150,7 +150,8 @@ impl TimelineTool {
     }
 }
 
-/// What a secondary click asked about, resolved transition, key, edge, body, then gap. Only the lane builds it; hosts
+/// What a secondary click asked about, resolved transition, key, edge, body, then gap. The lane builds it, and the
+/// panel builds [`ContextTarget::Room`]; hosts
 /// match the struct-like variants with `..` and end a match with a `_` arm.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -185,6 +186,9 @@ pub enum ContextTarget {
     },
     /// A transition, by its id.
     Transition(u64),
+    /// The time area's empty room above or below a pane's rows, where no track is: the panel builds it, and a host
+    /// opens the menu of its selected clips there.
+    Room,
 }
 
 /// What a value line belongs to.

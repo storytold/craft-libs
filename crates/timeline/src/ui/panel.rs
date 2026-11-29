@@ -500,22 +500,24 @@ impl Component for DropLayer<'_> {
     }
 }
 
-/// The header column's empty room below a pane's rows.
+/// A pane's empty room above or below its rows.
 const HEADER_ROOM: PartKey = PartKey::new("headerRoom");
 
-/// The header column's empty room below a pane's rows: a secondary click there asks for the panel's menu with no
-/// track and no target.
+/// A pane's empty room above or below its rows, in the header column or the time area: a secondary click there asks
+/// for the panel's menu with no track, and with `target` ([`ContextTarget::Room`] in the time area, none in the
+/// header column).
 #[derive(Component)]
 #[component(unregistered)]
 struct HeaderRoom {
     #[common]
     common: Common,
+    target: Option<ContextTarget>,
     asked: Option<(Rect, Option<Pos2>)>,
 }
 
 impl HeaderRoom {
-    fn new() -> Self {
-        HeaderRoom { common: Common::new(), asked: None }
+    fn new(target: Option<ContextTarget>) -> Self {
+        HeaderRoom { common: Common::new(), target, asked: None }
     }
 }
 
@@ -554,7 +556,8 @@ impl Component for HeaderRoom {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> LayerOutput {
-        let edits = self.asked.map(|(anchor, pointer)| TimelineEdit::ContextMenu { track: None, target: None, anchor, pointer });
+        let target = self.target;
+        let edits = self.asked.map(|(anchor, pointer)| TimelineEdit::ContextMenu { track: None, target, anchor, pointer });
         LayerOutput { response: cx.response.clone(), edits: edits.into_iter().collect() }
     }
 }
@@ -575,10 +578,10 @@ impl Outcome for LayerOutput {
 
 /// The empty part of the header column of a pane `pane` showed, `extent` wide: below its rows, or above them where they
 /// sit against the bottom (the video pane), whichever is larger; `None` when the rows fill the pane.
-fn header_room(pane: Rect, shown: &[ShownRow<TrackId>], extent: f32) -> Option<Rect> {
+fn empty_room(pane: Rect, shown: &[ShownRow<TrackId>], left: f32, right: f32) -> Option<Rect> {
     let first_top = shown.iter().map(|row| row.rect.top()).fold(pane.bottom(), f32::min);
     let last_bottom = shown.iter().map(|row| row.rect.bottom()).fold(pane.top(), f32::max);
-    let room = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(pane.left(), top), Pos2::new(pane.left() + extent, bottom));
+    let room = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
     [room(pane.top(), first_top), room(last_bottom, pane.bottom())]
         .into_iter()
         .filter(|room| room.is_positive())
@@ -1272,8 +1275,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     mapping.collect(&out, press.map(|press| press.origin), &mut edits, &mut memory, &mut reports);
                     mapping.label_menu(ui, &out.response, &mut memory, &mut edits);
                     mapping.action_menu(ui, &out.response, &mut memory, &mut edits);
-                    if let Some(room) = header_room(out.response.rect, &out.shown, header.extent()) {
-                        edits.extend(HeaderRoom::new().show_at(ui, room).edits);
+                    let (pane_rect, columns) = (out.response.rect, out.response.rect.left() + header.extent());
+                    if let Some(room) = empty_room(pane_rect, &out.shown, pane_rect.left(), columns) {
+                        edits.extend(HeaderRoom::new(None).show_at(ui, room).edits);
+                    }
+                    if let Some(room) = empty_room(pane_rect, &out.shown, columns, pane_rect.right()) {
+                        edits.extend(HeaderRoom::new(Some(ContextTarget::Room)).show_at(ui, room).edits);
                     }
                 };
                 // The video and audio panes are the two bodies of one split area: its divider shares the room.
