@@ -11,11 +11,15 @@ The crate is native only and is a dependency of an app's `xtask` package only.
 | `names` | always | `Policy`, `Input`, `scan`, `scan_source`, `literals`, `test_path`: the display-name scanner, which looks for the words an app lists in its string literals, `Cargo.toml` descriptions and text files |
 | `lock` | `lock` | `LockConfig`, `try_acquire`, `acquire`, `holders`: 1 to 64 slots held across processes through file locks in a directory the app chooses |
 | `report` | `report` | `write` and `to_json`: the per-step JSON report (schema 1), replaced atomically through `craft-atomic` |
+| `fetch` | `fetch` | `fetch_pinned`, `fetch_archive`, `extract`, `sha256_hex`: files of a pinned list downloaded over HTTPS and checked against SHA-256, and tar archives extracted under entry and size limits |
 | `stats` | `stats` | `run`, `collect` and `write_table`: files, lines and tests of Rust per workspace crate (`cargo xtask stats`) |
+| `icon` | always | `ico::pack`, `icns::pack`, `png_size`, `png_info`, `read_pngs`, `Limits`, and `ico::read_file` and `icns::read_file` for an app's test of its committed icons |
 | `version` | `version` | `run`, `run_with`, `Limits`, `lock_dirs`, `read`, `replace`, `validate`: `cargo xtask version [set X.Y.Z[-pre]]` on the root `Cargo.toml` |
 
 No feature is on by default. `report` adds `serde_json` and `craft-atomic`, and `stats` adds
-`serde_json`. `version` adds `craft-atomic` and `toml_edit` and turns on `lock`.
+`serde_json`. `fetch` adds `craft-atomic`, `sha2`, `tar`, `flate2` and
+`unicode-normalization`, and runs the system `curl`. `version` adds `craft-atomic` and `toml_edit` and
+turns on `lock`.
 
 ## Use
 
@@ -280,6 +284,111 @@ cancel while waiting) runs no step and writes no report. The report looks like t
 so a reader never sees a partial report, and a failed write leaves the previous report in place.
 Machine, GPU, corpus and skip details stay in the app's own report.
 
+## Fetch
+
+| Function | What it does |
+|---|---|
+| `fetch_pinned(dest, pins)` | puts each `Pin { name, url, sha256, max_bytes }` at `dest/name`: a regular file already there with the pinned SHA-256 is kept, any other file there is deleted, and the file is downloaded to a temporary file beside it, counted and hashed while it is written, and renamed into place only when its size stays within `max_bytes` and its SHA-256 matches |
+| `fetch_archive(dest, pin, options)` | downloads one pinned tar archive, plain or gzip-compressed, checks that its size stays within `max_bytes` and that its SHA-256 matches, and writes its regular files and folders under `dest` |
+| `extract(dest, name, bytes, options)` | the archive step of `fetch_archive`, for archive bytes the caller already holds |
+| `fetch_pinned_with`, `fetch_archive_with` | the same, through a caller's `Transport` instead of `curl` |
+| `sha256_hex(bytes)` | the lowercase hexadecimal SHA-256 |
+
+`fetch_pinned` checks every pin before anything is downloaded. The name of a pin given to
+`fetch_pinned`, and the path of every archive entry, follow these name rules: the name is a relative
+path with `/` between folders; it may not be empty or absolute, hold an empty, `.` or `..` part, a
+part longer than 255 bytes, a backslash, a control character or a character Windows does not allow
+in names (`:`, `<`, `>`, `"`, `|`, `?`, `*`), end a part with a dot or a space, or use a Windows
+device name (`CON`, `NUL`, `COM1` and the rest). Two pins may not name the same file ignoring case
+and Unicode normalization (a composed `é` and `e` followed by a combining accent are one name, and
+so are `ß`, `ẞ` and `ss`), and a file name may not also be used as a folder. The address starts with
+`https://`, the SHA-256 has 64 hexadecimal digits, and `max_bytes` is at least 1. The name of the
+pin given to `fetch_archive` only labels the archive and follows the rules below.
+
+`curl` runs with `-q` (no `.curlrc`), `--globoff` (brackets and braces in the address are sent as
+they are), `--path-as-is` (`.` and `..` parts of the address are sent as they are),
+`--proto =https` and `--proto-redir =https`, `--fail`, `--max-filesize` set to
+`max_bytes` (capped at `i64::MAX`, the largest value `curl` reads), a 10-second connect timeout, and a stop when a transfer stays under 1 KiB per second for
+60 seconds. The crate counts the bytes itself as well, so a response of unknown length stops at
+`max_bytes` with any version of `curl`. A body over `max_bytes` is reported as `TooLarge` whether
+`curl` refuses it from its advertised size or the crate stops it while counting; a `Transport`
+reports such a refusal with an error of kind `FileTooLarge`.
+
+Neither `dest` nor any path under it may be a link. A link, or a folder where a file goes, or a
+file where a folder goes, stops the fetch with `FetchError::NotRegular`. The folders above `dest`
+are followed like any other path, links included. The link checks run before the writes, not as
+part of them, so another process that replaces `dest` or a folder under it with a link after it was
+checked can redirect a write. Every folder on the way to a written file (`dest`, the folders above
+it and the folders under it) must be writable only by the user running the fetch or the system.
+
+The archive is held in memory. The pin's `max_bytes` limits the archive's downloaded size only;
+peak memory is higher, because the entries' file data is held as well, up to `max_expanded_bytes`.
+The pin's name labels the archive in messages and must not be empty, longer than 4096 bytes or hold
+a control character. A trailing `/` is accepted on a folder entry only, and only a folder entry may
+name the archive's root (`.` or `./`). Before anything is
+written, every entry is checked: a symbolic or hard link, a device, a FIFO or any other special
+entry, a path that is absolute, holds `..`, is not UTF-8 or fails the name rules above, and a file
+name repeated ignoring case and Unicode normalization each stop the extraction. `ExtractOptions` holds the limits:
+
+| Field | Default |
+|---|---|
+| `max_entries` | 1000, folders included |
+| `max_entry_bytes` | 4 MiB |
+| `max_expanded_bytes` | 16 MiB for all files together |
+| `strip_components` | 0; leading folders removed from every path, as `tar --strip-components`, except that leading `.` parts are not counted and the removed names must pass the name rules |
+
+The tar data, decompressed or plain, is bounded too: `max_expanded_bytes` plus 12 KiB for headers,
+padding and long-name records for each entry `max_entries` allows, plus one more. A gzip archive is
+read to its end, so a damaged checksum or a cut trailer stops the extraction. Each file is written through a temporary file and a rename, so an
+existing file at its name is replaced whole. Files are written one at a time, so a write error
+after the checks leaves the files written before it in place. Archives are not inferred from a file name: the
+caller chooses `fetch_archive` or `fetch_pinned`.
+
+The pins come from the caller. Reading a manifest file into pins is left to the caller.
+
+## Icons
+
+```rust,no_run
+use std::path::Path;
+use craft_xtask::icon::{self, Limits, ico};
+
+fn cmd_ico(out: &Path, inputs: &[&Path]) -> Result<(), icon::Error> {
+    let limits = Limits::default();
+    let pngs = icon::read_pngs(inputs, &limits)?;
+    let file = ico::pack(&pngs, &limits)?;
+    std::fs::write(out, &file).map_err(|e| icon::Error::io(out, &e))?;
+    Ok(())
+}
+```
+
+The app renders the PNGs and chooses the sizes, the paths and the command name. Both formats store
+each PNG as is; no image is decoded.
+
+- Every PNG is checked whole: the signature, each chunk's length and CRC, a first `IHDR` of 13 bytes
+  with valid fields, at most one `PLTE` before the first `IDAT`, at least one `IDAT` with no other
+  chunk between two of them, no other critical chunk, and a final empty `IEND` with nothing after
+  it. Images must be square and at least 1 px.
+- `ico::pack` takes 1 to 256 px images in 8-bit RGBA, the form a PNG entry of an `.ico` holds
+  ([ICO format, part 4](https://devblogs.microsoft.com/oldnewthing/20101022-00/?p=12473/)). A 256 px
+  side is written as 0.
+- `icns::pack` takes 16, 32, 64, 128, 256, 512 and 1024 px images and writes each into every slot of
+  its size: 16 `icp4`; 32 `icp5`, `ic11`; 64 `icp6`, `ic12`; 128 `ic07`; 256 `ic08`, `ic13`; 512
+  `ic09`, `ic14`; 1024 `ic10` ([ICNS format](https://hexbase.dev/formats/icns/)).
+- Both write the images in increasing size, whatever the input order. Two images of one size are an
+  error.
+- `Limits` bounds the image count (default 16), each PNG (16 MiB) and the packed file (128 MiB). The
+  formats' 32-bit offsets and lengths also cap a file at 4 GiB - 1 byte. Sizes are checked and the
+  file's memory reserved before any byte is written. `read_pngs` stops reading a file one byte past
+  the smaller of the PNG limit and what the total limit has left.
+- `ico::read_file` and `icns::read_file` read a file within the same limits and check its structure.
+  `ico::read` accepts only the entries `ico::pack` writes. Both readers hold each image to the PNG
+  limit. `icns::read` returns at most four elements for each image `Limits` allows, and returns
+  elements that are not PNGs as stored. An app's `committed_icon_is_valid` test passes its own icon
+  path, for example `assets/app-icon/<app>.ico`.
+
+Errors are `icon::Error`: `Empty`, `TooManyImages`, `InvalidPng`, `NotSquare`, `UnsupportedSize`,
+`DuplicateSize`, `TooLarge`, `Allocation`, `InvalidIcon` or `Io`.
+
 ## Stats
 
 `cargo xtask stats [--exact]` prints the `.rs` files, lines, `#[test]` attributes and `proptest!` blocks
@@ -376,6 +485,10 @@ fn version(rest: &[&str]) -> Result<(), String> {
 | `stats`: regular files only, and `a_walk_does_not_follow_directory_links` | WordCraft `xtask/src/stats.rs` at `6b163b33dc` |
 | `stats`: the entry budget that returns an error, and its two tests | CADCraft `xtask/src/stats.rs` at `ca87680fb0` |
 | `stats`: the per-file size limit, and its two tests | GridCraft `xtask/src/stats.rs` at `9e9f13114f` |
+| `icon::ico`: `pack`, `png_size` and the tests `packs_directory_and_payloads`, `rejects_bad_input`, `committed_icon_is_valid` | DeckCraft `xtask/src/ico.rs` at [ae9d525](https://github.com/storytold/deckcraft/blob/ae9d525bce365083bb62b4754bdd346feb2a79b0/xtask/src/ico.rs); CADCraft's copy differs only in its icon path |
+| `icon::icns`: `pack`, the slot table and the tests `fills_every_slot_of_each_size`, `rejects_bad_input`, `committed_icon_is_valid`, `packs_icns_elements` | craft-launcher `xtask/src/icns.rs` at [019330f](https://github.com/storytold/craft-launcher/blob/019330f99aa90a3d6501e134fc48df8d719e15a2/xtask/src/icns.rs); MaterialCraft `xtask/src/ico.rs` at [6e952a9](https://github.com/storytold/materialcraft/blob/6e952a9a10f9bce77f330e430a828c066be6ad9b/xtask/src/ico.rs) |
+| `icon`: the test `rejects_non_png` | VectorCraft `xtask/src/ico.rs` at [4373205](https://github.com/storytold/vectorcraft/blob/437320509da102f5d9aca44d411ffb254f071932/xtask/src/ico.rs) |
+| The whole-PNG check, the RGBA check for `.ico`, the size order and duplicate check, `Limits`, the checked lengths and offsets, `read_pngs` and the readers | written here |
 | The root and slot-count errors, the `--exclude` of the xtask package, cancellation, the bounded owner read and the atomic report; in `names`, the full escape decoder, byte and C strings as an option, every `#[cfg(test)]` item form and `#![cfg(test)]`, the syntax errors, the marker only in comments, word boundaries in every script, the limits, the sorted findings and the skipped folder links; in `stats`, the metadata, total-size, depth and `--list` output limits, the metadata checks and the line naming failed listings | written here |
 | `version`: `read`, `validate` with the overflow and prerelease checks, the restore after a failed update, and the tests `reads_the_workspace_version`, `replaces_only_the_workspace_version`, `keeps_crlf_line_endings`, `validates_versions`, `rejects_what_cargo_rejects`, `a_failed_update_restores_the_manifest` | SoundCraft `xtask/src/version.rs` at [6c84416](https://github.com/storytold/soundcraft/blob/6c84416c3cffb72d8d350ddfefc4fc9ee954ca1a/xtask/src/version.rs) |
 | `version`: the path dependency pins and the test `moves_the_workspace_crates_pins_with_it` | PdfCraft `xtask/src/version.rs` at [3e30645](https://github.com/storytold/pdfcraft/blob/3e3064532f04fd6ec769c6bd7b2c97464757970e/xtask/src/version.rs) |
@@ -386,6 +499,10 @@ fn version(rest: &[&str]) -> Result<(), String> {
 | `assets`: folder-only extensions and the tests in `assets::tests::gridcraft` | GridCraft `xtask/src/assets.rs` at [f204433](https://github.com/storytold/gridcraft/blob/f2044337c7e195bdf6bec1b3914937a3dd386749/xtask/src/assets.rs) |
 | `assets`: first-cell rows, folder patterns, forbidden extensions and names, the license column and the tests in `assets::tests::lightcraft` | LightCraft `xtask/src/assets.rs` at [25ffe3e](https://github.com/storytold/lightcraft/blob/25ffe3e5d4ac754829b99dd7368d94185adbf8d5/xtask/src/assets.rs) |
 | `assets`: the policy checks, the cell parser, bad-entry and near-row reports, the size limits, UTF-8 names, skipped folders and the regular-file test | written here |
+| `fetch`: a list of name, address and SHA-256; a file with another SHA-256 is deleted so the next run downloads it again | LightCraft `xtask/src/corpus.rs` (`fetch_pinned`) at [6b2b7e6](https://github.com/storytold/lightcraft/blob/6b2b7e6d1117e683a1701568e56f979d061e4699/xtask/src/corpus.rs) |
+| `fetch`: HTTPS-only `curl` arguments, a regular-file check before reuse, a per-file byte limit, and a download staged beside its destination and renamed after its check | VectorCraft `xtask/src/pngsuite.rs` at [ed96a12](https://github.com/storytold/vectorcraft/blob/ed96a1219620b5b6ab13e25369f7b55cddd664f6/xtask/src/pngsuite.rs) |
+| `fetch`: the archive limits (1 MiB archive, 1000 entries, 16 MiB extracted) | DesignCraft `xtask/src/main.rs` (PngSuite download) at [f5087ea](https://github.com/storytold/designcraft/blob/f5087eae963c6f8474abb45669ce2b7275761e6d/xtask/src/main.rs) |
+| `fetch`: the pin and entry name rules, the link checks, the bounded decompression and the in-process `Transport` | written here |
 
 ## Migration
 
@@ -397,9 +514,14 @@ No app uses this crate yet.
 | AniCraft, CADCraft, DeckCraft, FigCraft, GridCraft, LightCraft, PhotoCraft, WordCraft | Planned: the lexer and matcher of `display_names.rs` move to `names`, with `MatchCase::Exact`. `BANNED`, `ALLOWED`, `ROOTS`, the prefix exceptions (LightCraft, WordCraft), PhotoCraft's catalog test and the tests named after them stay in the app. |
 | VectorCraft | Planned: `cargo xtask brands` calls `names::scan` with `MatchCase::AsciiInsensitive`, byte and C strings, `brand-ok` and its desktop entry as `Input::text_mark_above`. The word list, the file selection from `git ls-files` and the message stay in the app. |
 | LightCraft | Planned: `ci_lock.rs` moves to `lock`, with `LIGHTCRAFT_CI_LOCK` and `LIGHTCRAFT_CI_SLOTS` read by the app. The machine, GPU, corpus and skip report stays in the app. |
+| DeckCraft | Planned: `xtask/src/ico.rs` moves to `icon::ico`. The `ico` command and `packaging/icons.sh` stay in the app. |
+| CADCraft | Planned: `xtask/src/ico.rs` moves to `icon::ico`. The `ico` command and `packaging/icons.sh` stay in the app. |
+| craft-launcher | Planned: `xtask/src/ico.rs` and `icns.rs` move to `icon`. The `ico` and `icns` commands stay in the app. |
+| MaterialCraft | Planned: `pack_ico` and `pack_icns` move to `icon`. The `ico` and `icns` commands stay in the app. |
 | CADCraft, DeckCraft, DesignCraft, GridCraft, LightCraft, PhotoCraft, VectorCraft, WordCraft | Planned: `xtask/src/stats.rs` moves to `stats`. Each app's switch lists its per-crate counts before and after in its pull request. |
 | SoundCraft, PdfCraft | Planned: `xtask/src/version.rs` moves to `version`, with the app's root and `CARGO` passed to `run`. `the_real_manifest_has_a_valid_version`, and PdfCraft's `workspace_rust_version_covers_the_ui_crate`, stay in the app. |
 | VectorCraft, DesignCraft, CADCraft, DeckCraft, WordCraft, GridCraft, LightCraft | Planned: `xtask/src/assets.rs` moves to `assets`, each with its own document, folders and row mode; LightCraft with `RowMode::Patterns`, its forbidden extensions and names, and `license_column: Some(4)`. The `cargo xtask assets` output stays in the app. |
+| LightCraft, VectorCraft, PhotoCraft, DesignCraft, WordCraft | Not switched: each app's own pinned-download code for its test corpora can move to `fetch`. |
 
 Maintainers: the craft-libs maintainers, until a responsible maintainer or team is agreed in the
 review of this crate's first pull request.

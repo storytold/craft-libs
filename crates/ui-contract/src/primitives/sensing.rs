@@ -81,6 +81,9 @@ pub struct TextOutcome<V> {
     pub value: Option<V>,
     /// The laid-out text, so an editor draws gutters and line numbers beside it.
     pub layout: Option<super::TextLayout>,
+    /// Where the origin of `layout` sits on screen this pass, the text's margin and scroll included: a row of the
+    /// layout is at its galley position moved by this. The rect's corner until the text is laid out.
+    pub origin: egui::Pos2,
     /// Whether the caret stroke shows this pass (the caret blink).
     pub caret_visible: bool,
     /// The draft is not a value of the codec.
@@ -103,6 +106,7 @@ impl<V> TextOutcome<V> {
             draft: None,
             value: None,
             layout: None,
+            origin: rect.min,
             caret_visible: true,
             invalid: false,
             committed: None,
@@ -792,6 +796,7 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
         std::iter::once(background).chain(own_shapes(spec.own, spec.id, read.target())),
     );
     let mut response = response;
+    response::restrict_enabled(&mut response, spec.enabled);
     let outcome = outcome_in(ctx, &read, arena, layer, spec.enabled);
     // The root is hovered while a shape of its arena shows hover (`pointer::Under`): its background, a part or a member;
     // it contains the pointer while any shape of the arena lies under it.
