@@ -157,7 +157,8 @@ impl<'a> Body<'a> {
         let typing = Rules { web: false, constrain: pass.rules.constrain.clone() };
         got.adopt_typed(edit, pass.shown, &|v, mine| *mine = mine.with_hex(*v, &typing), &|v, mine| {
             // The typed draft already shows unsnapped: its commit goes through the rules even when it is that colour.
-            *mine = mine.with_hex(*v, &pass.rules).through(&pass.rules);
+            // Either way the rules apply once, so a host constraint that is not idempotent does not apply twice.
+            *mine = if *v == mine.color.to_rgba() { mine.through(&pass.rules) } else { mine.with_hex(*v, &pass.rules) };
         });
     }
 
