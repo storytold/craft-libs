@@ -269,7 +269,7 @@ fn style_names(catalog: &Catalog, family: &str) -> Vec<String> {
 
 /// The style a pick of `family`'s row reports: a style row's own `style`. A family row reports the family's first
 /// listed style, the first row under its chevron, as the reference applications do, except for Enter or Tab on a
-/// typed query (`drafting`, no pointer press): that commits a typed name, which picks the family alone, as a name
+/// non-empty typed query (`drafting`, no pointer press): that commits a typed name, which picks the family alone, as a name
 /// typed without the list does.
 fn row_style(catalog: &Catalog, ctx: &egui::Context, drafting: bool, family: &str, style: Option<&str>) -> Option<String> {
     if let Some(style) = style {
@@ -865,7 +865,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         popup.close(cx);
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
-        picker.picked_style = row_style(catalog, &cx.response.ctx, drafting, family, style);
+        // A query typed and deleted again is no typed name: the family row is a row pick.
+        picker.picked_style = row_style(catalog, &cx.response.ctx, drafting && !query.trim().is_empty(), family, style);
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family.
         if cx.value().map(String::as_str) != Some(family) {

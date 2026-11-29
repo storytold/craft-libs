@@ -222,6 +222,26 @@ fn a_typed_name_picks_no_style_and_a_row_clicked_under_a_query_does() {
     assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "the clicked row picks its first style");
 }
 
+/// A query typed and then deleted leaves no typed name: Enter on the lead family row is a row pick, the family in
+/// its first listed style, as when no query was typed.
+#[trial]
+fn enter_on_a_family_row_after_the_query_was_deleted_picks_its_first_style() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+    fx.type_text("Int");
+    fx.settle();
+    for _ in 0..3 {
+        fx.key(Key::Backspace, Modifiers::NONE);
+    }
+    fx.settle();
+    assert!(fx.by_label("Inter").is_some(), "the list stays open on every family");
+    fx.key(Key::Enter, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(seen.borrow().picks, [("Inter".to_owned(), Some("Regular".to_owned()))], "an emptied query is no typed name");
+}
+
 #[trial]
 fn a_served_family_lists_without_a_sample_and_is_reported_rested_once() {
     let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR]), vec!["Gotham".to_owned()]);
