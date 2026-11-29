@@ -1,6 +1,6 @@
 //! `LabelColumn` rows: the label aligned to the control's first baseline from last pass.
 
-use crate::runtime::layout_memory;
+use crate::runtime::layout_memory::{self, baseline_kind, record_baseline};
 use crate::runtime::memory::sub;
 use craft_behavior::{Flow, LabelColumn, LabelPlacement};
 use craft_theme::ControlSize;
@@ -21,15 +21,6 @@ pub fn record_control_baseline(ui: &Ui, id: Id, size: ControlSize, baseline: f32
     record_baseline(ui.ctx(), id, Some(size), baseline);
 }
 
-/// `record_control_baseline` for the control of the row `id`; `size`: the control's size, when the row's label step
-/// knows it.
-pub(crate) fn record_baseline(ctx: &egui::Context, id: Id, size: Option<ControlSize>, baseline: f32) {
-    layout_memory::record(ctx, sub(id, "baseline"), Vec2::new(0.0, baseline));
-    if let Some(size) = size {
-        layout_memory::note_typical(ctx, baseline_kind(size), Vec2::new(0.0, baseline));
-    }
-}
-
 /// The first baseline of the control of `size` of the row `id`, from its top, as `record_control_baseline` stored it
 /// last pass. A control that paints no text stored its center line instead; the label's baseline then sits where its
 /// text is centered on that line. A row that stored neither (on its first appearance) takes the baseline the last
@@ -43,9 +34,4 @@ pub fn control_baseline(ctx: &egui::Context, id: Id, size: ControlSize, label: V
         layout_memory::assume(ctx, sub(id, "baseline"), typical);
         Some(typical.y)
     })
-}
-
-/// The key the baselines of the controls of `size` are noted under.
-fn baseline_kind(size: ControlSize) -> Id {
-    crate::runtime::memory::unique(("label control baseline", size))
 }
