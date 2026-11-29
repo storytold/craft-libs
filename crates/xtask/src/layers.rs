@@ -582,7 +582,7 @@ impl<'a> Checker<'a, '_> {
         if to < from {
             return;
         }
-        if to == from && class.same_layer_member().is_some() && self.policy.same_layer_allowed(&c.name, &d.name) {
+        if to == from && self.policy.same_layer_allowed(&c.name, &d.name) {
             if !format_rejected {
                 self.same_layer_edges.entry(&c.name).or_default().insert(&d.name);
             }
@@ -768,6 +768,8 @@ fn dep_kind(d: &Value, what: &str) -> Result<DepKind, Error> {
 /// A dependency is a workspace member when its `path` is the directory of a member's
 /// `manifest_path`; a registry or git dependency with a member's name, and a path dependency
 /// outside the workspace, are external. A renamed dependency is matched by its package `name`.
+/// A `[patch]` that redirects a registry dependency to a workspace member is not detected because
+/// `--no-deps` output does not resolve patches.
 /// Missing or unknown fields, a package that is not in `workspace_members` and a repeated package
 /// name are errors. The crates come back sorted by name.
 pub fn from_metadata(meta: &Value) -> Result<Vec<Crate>, Error> {
@@ -1258,6 +1260,27 @@ mod tests {
         let excepted = Policy { sideways: &[("app-compose", "app-images")], dev_exceptions: &[("app-images", "app-compose")], ..POLICY };
         let v = check_with(&excepted, &g);
         assert!(matches!(&v[..], [Violation::SameLayerCycle { .. }]), "{v:?}");
+    }
+
+    #[test]
+    fn testkit_same_layer_dependencies_follow_policy() {
+        for class in [Class::Layer(2), Class::Standalone(2)] {
+            let table = [("kit", Class::Testkit), ("member", class)];
+            let ordered = Policy { testkit_layer: 2, ..Policy::new(&table) };
+            let allowed = Policy { same_layer: SameLayer::Allowed, ..ordered };
+            let g = [c("kit", &[("member", Normal, true)]), c("member", &[])];
+            assert!(check_with(&allowed, &g).is_empty(), "{class:?}");
+            let v = check_with(&ordered, &g);
+            assert!(matches!(&v[..], [Violation::Upward { krate, dep, .. }] if krate == "kit" && dep == "member"), "{class:?}: {v:?}");
+
+            let cycle = [g[0].clone(), c("member", &[("kit", Dev, true)])];
+            let v = check_with(&allowed, &cycle);
+            assert!(matches!(&v[..], [Violation::SameLayerCycle { crates }] if crates == &["kit", "member"]), "{class:?}: {v:?}");
+
+            let limited = Policy { format_allowed: &[("kit", &[])], ..allowed };
+            let v = check_with(&limited, &cycle);
+            assert!(matches!(&v[..], [Violation::FormatDep { krate, dep, .. }] if krate == "kit" && dep == "member"), "{class:?}: {v:?}");
+        }
     }
 
     #[test]
