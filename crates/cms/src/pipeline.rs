@@ -87,6 +87,16 @@ impl Stage {
         Stage::Matrix { rows: 3, cols: 3, m: m.iter().flatten().copied().collect(), offset: vec![0.0; 3] }
     }
 
+    /// Returns the approximate memory footprint in bytes of lookup tables and buffers owned by this stage.
+    pub fn table_bytes(&self) -> usize {
+        match self {
+            Stage::Curves(cs) | Stage::InvCurves(cs) => cs.iter().map(Curve::table_bytes).sum(),
+            Stage::Matrix { m, offset, .. } => (m.len() + offset.len()) * std::mem::size_of::<f64>(),
+            Stage::Clut(c) => c.table_bytes(),
+            _ => 0,
+        }
+    }
+
     /// Runs the stage on `n` channels. `edges` holds, for inverse curves, each curve's
     /// [`Curve::inverse_edges`].
     #[inline]
@@ -223,6 +233,13 @@ impl Pipeline {
     /// The stages in execution order.
     pub fn stages(&self) -> &[Stage] {
         &self.stages
+    }
+
+    /// Returns the approximate memory footprint in bytes of lookup tables, stage buffers, and inverse-curve edge tables.
+    pub fn table_bytes(&self) -> usize {
+        let stage_bytes: usize = self.stages.iter().map(Stage::table_bytes).sum();
+        let edge_bytes: usize = self.edges.iter().map(|edges| std::mem::size_of_val(edges.as_slice())).sum();
+        stage_bytes + edge_bytes
     }
 
     /// Appends stages, checked as in [`Pipeline::new`]; on error the pipeline is unchanged.
