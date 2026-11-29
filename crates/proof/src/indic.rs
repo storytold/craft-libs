@@ -72,6 +72,9 @@ enum Kind {
     Mark,
     /// A zero-width joiner or non-joiner: shapes the conjunct around it, in the same akshara.
     Joiner,
+    /// Malayalam's dot reph: a RA written before the consonant it joins, so it starts an akshara
+    /// with that consonant and no break follows it.
+    Reph,
 }
 
 /// Is `c` a zero-width joiner or non-joiner (U+200D, U+200C)? Inside an Indic word it shapes a
@@ -172,10 +175,11 @@ impl Script {
             (Kannada, 0x55..=0x56 | 0x5D | 0x71..=0x73) => Kind::Mark,
             (Kannada, 0x5E) => Kind::Consonant,
             // The Vedic anusvara, the chillus (dead consonants), the AU length mark; TTTA; the
-            // vertical-bar and circular viramas and the dot reph, which join like a virama; II.
+            // vertical-bar and circular viramas; the dot reph; II.
             (Malayalam, 0x04 | 0x54..=0x57 | 0x7A..=0x7F) => Kind::Mark,
             (Malayalam, 0x3A) => Kind::Consonant,
-            (Malayalam, 0x3B..=0x3C | 0x4E) => Kind::Virama,
+            (Malayalam, 0x3B..=0x3C) => Kind::Virama,
+            (Malayalam, 0x4E) => Kind::Reph,
             (Malayalam, 0x5F) => Kind::Vowel,
             _ => return None,
         })
@@ -199,7 +203,8 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     // Has the akshara starting at `i` a vowel (independent, a sign, or the inherent one)? Only a
     // consonant cluster ending in a virama (`ક્`, `ન્ત્`, with or without a joiner) has none.
     let live = |i: usize| {
-        let mut j = i;
+        // A dot reph leads the cluster it joins.
+        let mut j = if at(i) == Some(Kind::Reph) { i + 1 } else { i };
         loop {
             if at(j) != Some(Kind::Consonant) {
                 return true;
@@ -224,15 +229,18 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     let starts = |i: usize| match script {
         Script::Tamil => at(i - 1) != Some(Kind::Joiner) && tamil_starts(word, &kinds, i),
         _ if chillu(i) => false,
-        _ => (i >= 3 && chillu(i - 3)) || (!matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner)) && live(i)),
+        _ => ((i >= 3 && chillu(i - 3)) || !matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner | Kind::Reph))) && live(i),
     };
-    (1..word.len()).filter(|&i| matches!(at(i), Some(Kind::Vowel | Kind::Consonant)) && starts(i)).collect()
+    (1..word.len()).filter(|&i| matches!(at(i), Some(Kind::Vowel | Kind::Consonant | Kind::Reph)) && starts(i)).collect()
 }
 
-/// Is a Malayalam chillu written the older way, as a consonant, the virama and a zero-width joiner
-/// (`ന്` U+200D), at `k`? Like a chillu letter (`ൻ`), it ends the syllable before.
+/// Is a Malayalam chillu written the older way, as the consonant of one of the six chillu letters
+/// (KA, NNA, NA, RA, LA, LLA), the virama and a zero-width joiner (`ന്` U+200D), at `k`? Like a
+/// chillu letter (`ൻ`), it ends the syllable before.
 fn legacy_chillu(word: &[char], kinds: &[Kind], k: usize) -> bool {
-    kinds.get(k) == Some(&Kind::Consonant) && kinds.get(k + 1) == Some(&Kind::Virama) && word.get(k + 2) == Some(&'\u{200D}')
+    matches!(word.get(k), Some('\u{0D15}' | '\u{0D23}' | '\u{0D28}' | '\u{0D30}' | '\u{0D32}' | '\u{0D33}'))
+        && kinds.get(k + 1) == Some(&Kind::Virama)
+        && word.get(k + 2) == Some(&'\u{200D}')
 }
 
 /// Does a syllable start at `i`, a consonant or vowel, in a Tamil word? Not at a consonant with a
@@ -390,6 +398,9 @@ mod tests {
         assert_eq!(ml("വന്\u{200D}മരം"), "വന്\u{200D}-മ-രം", "a chillu written with a joiner");
         assert_eq!(ml("അവന്\u{200D}"), "അ-വന്\u{200D}");
         assert_eq!(ml("കല\u{200D}മ"), "ക-ല\u{200D}മ", "a joiner after no virama still binds");
+        assert_eq!(ml("അസ്\u{200D}മ"), "അ-സ്\u{200D}മ", "SA has no chillu: a conjunct");
+        assert_eq!(ml("പാര്\u{200D}ക്ക്"), "പാര്\u{200D}ക്ക്", "nor is a dead cluster carried over");
+        assert_eq!(ml("ഭാ\u{0D4E}യ"), "ഭാ-\u{0D4E}യ", "a dot reph leads its akshara");
     }
 
     /// Tamil: the break goes after a pulli, never before a consonant that carries one; KSSA is
