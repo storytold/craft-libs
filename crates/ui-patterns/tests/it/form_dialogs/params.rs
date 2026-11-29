@@ -1236,6 +1236,30 @@ fn a_range_row_shows_a_length_in_the_shown_unit() {
     assert!(stepped.is_some_and(|points| (points - 144.0).abs() < 1e-6), "one step of 72 pt: {stepped:?}");
 }
 
+/// A range row with lengths and a set step, with a permanent slider and with a popup one: the step is in the stored
+/// unit, so Up on the field moves by it, and a typed value goes to its nearest multiple.
+#[trial]
+fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).step(144.0);
+    for popup in [false, true] {
+        let row = if popup { depth.clone().popup_slider() } else { depth.clone() };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![row], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let tree = fixture.tree();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some("Depth")).expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let stepped = values.borrow().number("depth");
+        assert!(stepped.is_some_and(|points| (points - 288.0).abs() < 1e-6), "one step of 144 pt, popup {popup}: {stepped:?}");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.4").key(Key::Enter, Modifiers::NONE).settle();
+        let typed = values.borrow().number("depth");
+        assert!(typed.is_some_and(|points| (points - 144.0).abs() < 1e-6), "1.4 in snaps to 2 in, 144 pt, popup {popup}: {typed:?}");
+    }
+}
+
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
 #[trial]
 fn a_row_beside_the_previous_one_shares_its_line() {
