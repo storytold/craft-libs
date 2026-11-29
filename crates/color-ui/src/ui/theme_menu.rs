@@ -147,29 +147,32 @@ impl<'a> ThemeColorMenu<'a> {
         let standard: Vec<_> = STANDARD_COLORS.iter().map(|(color, name)| (Label::from(*name), MenuColor::from(*color).swatch())).collect();
         let stack = Stack::new().id(cx.id.with("theme-color-menu")).gap(Gap::None).least_width(LeastWidth::Popup);
         let mut shown = stack.show(ui, |ui, _| {
-            let mut pick = None;
             let mut eyedropper = None;
-            Text::new(words.theme.clone()).role(TypeRole::BodyStrong).show(ui);
-            let table = SwatchTable::new(words.theme_table.fill(&[("label", label.as_str())]), &theme)
-                .per_row(slots.len())
-                .selection(Bind::given(Selection::default()))
-                .tips(true)
-                .spacing(SwatchSpacing::Spaced)
-                .show_all(ui);
-            if let Some(at) = table.selected {
-                pick = picks.get(at).cloned();
-            }
-            ui.add_space(Gap::Tight.points(ui));
-            Text::new(words.standard.clone()).role(TypeRole::BodyStrong).show(ui);
-            let table = SwatchTable::new(words.standard_table.fill(&[("label", label.as_str())]), &standard)
-                .per_row(STANDARD_COLORS.len())
-                .selection(Bind::given(Selection::default()))
-                .tips(true)
-                .spacing(SwatchSpacing::Spaced)
-                .show_all(ui);
-            if let Some((color, _)) = table.selected.and_then(|at| STANDARD_COLORS.get(at)) {
-                pick = Some(MenuColor::from(*color).pick());
-            }
+            // The two swatch sections stand a tight gap apart; each heading sits on its table.
+            let tables = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                let themed = Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                    Text::new(words.theme.clone()).role(TypeRole::BodyStrong).show(ui);
+                    let table = SwatchTable::new(words.theme_table.fill(&[("label", label.as_str())]), &theme)
+                        .per_row(slots.len())
+                        .selection(Bind::given(Selection::default()))
+                        .tips(true)
+                        .spacing(SwatchSpacing::Spaced)
+                        .show_all(ui);
+                    table.selected.and_then(|at| picks.get(at).cloned())
+                });
+                let standard = Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                    Text::new(words.standard.clone()).role(TypeRole::BodyStrong).show(ui);
+                    let table = SwatchTable::new(words.standard_table.fill(&[("label", label.as_str())]), &standard)
+                        .per_row(STANDARD_COLORS.len())
+                        .selection(Bind::given(Selection::default()))
+                        .tips(true)
+                        .spacing(SwatchSpacing::Spaced)
+                        .show_all(ui);
+                    table.selected.and_then(|at| STANDARD_COLORS.get(at)).map(|(color, _)| MenuColor::from(*color).pick())
+                });
+                standard.inner.flatten().or(themed.inner.flatten())
+            });
+            let mut pick = tables.inner.flatten();
             Divider::horizontal().show(ui);
             if let Some(none) = &self.none
                 && MenuItem::new(none.clone()).show(ui).ran
@@ -240,7 +243,8 @@ impl Outcome for ThemeColorMenuOutput {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ColorPick {
-    /// A style-alias scheme slot and the chosen tint or shade transforms.
+    /// A style-alias scheme slot and the chosen tint or shade transforms; [`ColorPick::scheme`] builds one.
+    #[non_exhaustive]
     Scheme {
         /// The scheme slot's style alias.
         slot: SchemeSlot,
@@ -251,4 +255,11 @@ pub enum ColorPick {
     Rgb(Rgba),
     /// No colour.
     None,
+}
+
+impl ColorPick {
+    /// A scheme slot with the chosen variant's transforms; empty `mods` is the base colour.
+    pub fn scheme(slot: SchemeSlot, mods: Vec<ColorTransform>) -> Self {
+        Self::Scheme { slot, mods }
+    }
 }
