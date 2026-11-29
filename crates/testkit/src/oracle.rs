@@ -8,7 +8,10 @@
 //!    [`OracleError::InvalidExplicitPath`] and does not search further.
 //! 2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is
 //!    resolved against the current directory at the time of the lookup. On Windows the search tries
-//!    `<name>.exe`, then each `.com`, `.bat` or `.cmd` suffix that `PATHEXT` lists, in its order.
+//!    `<name>` with each supported suffix in `PATHEXT` order, first in lowercase and then with
+//!    the suffix's original spelling when it differs. Suffixes are deduplicated without regard
+//!    to ASCII case; empty entries and unsupported suffixes are skipped. An unset or
+//!    empty `PATHEXT` uses `.COM;.EXE;.BAT;.CMD`.
 //!    Elsewhere it tries the bare name, then `<name>.exe`. A name that already has an extension is
 //!    tried as it is.
 //! 3. The install folders [`known_dirs`] lists.
@@ -596,25 +599,20 @@ fn candidate_names(program: &str, windows: bool, pathext: Option<&OsStr>) -> Vec
     if !windows {
         return vec![program.to_owned(), format!("{program}.exe")];
     }
-    let mut suffixes = vec![".exe".to_owned()];
+    let pathext = pathext.filter(|value| !value.is_empty()).map(OsStr::to_string_lossy).unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+    let mut names = Vec::new();
     let mut seen = HashSet::new();
-    for ext in pathext.map(OsStr::to_string_lossy).unwrap_or_default().split(';') {
+    for ext in pathext.split(';') {
         let ext = ext.trim();
         let lower = ext.to_ascii_lowercase();
         if WINDOWS_SUFFIXES.contains(&lower.as_str()) && seen.insert(lower.clone()) {
-            if !suffixes.contains(&lower) {
-                suffixes.push(lower);
-            }
-            if !suffixes.iter().any(|suffix| suffix == ext) {
-                if ext.eq_ignore_ascii_case(".exe") {
-                    suffixes.insert(1, ext.to_owned());
-                } else {
-                    suffixes.push(ext.to_owned());
-                }
+            names.push(format!("{program}{lower}"));
+            if ext != lower {
+                names.push(format!("{program}{ext}"));
             }
         }
     }
-    suffixes.iter().map(|ext| format!("{program}{ext}")).collect()
+    names
 }
 
 /// Whether the OS can start the file at `p`: on Windows a file whose extension, in any case, is one of
@@ -925,7 +923,8 @@ mod tests {
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+        std::fs::write(&p, format!("#!{shell}\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -1156,13 +1155,20 @@ mod tests {
     }
 
     #[test]
-    fn windows_exe_and_pathext_order_is_honored() {
+    fn windows_pathext_order_and_case_are_honored() {
         let pathext = OsStr::new(".COM;.EXE;.BAT;.CMD;.VBS;.cmd;;");
         assert_eq!(
             candidate_names("ffmpeg", true, Some(pathext)),
-            ["ffmpeg.exe", "ffmpeg.EXE", "ffmpeg.com", "ffmpeg.COM", "ffmpeg.bat", "ffmpeg.BAT", "ffmpeg.cmd", "ffmpeg.CMD"]
+            ["ffmpeg.com", "ffmpeg.COM", "ffmpeg.exe", "ffmpeg.EXE", "ffmpeg.bat", "ffmpeg.BAT", "ffmpeg.cmd", "ffmpeg.CMD"]
         );
-        assert_eq!(candidate_names("ffmpeg", true, None), ["ffmpeg.exe"]);
+        assert_eq!(candidate_names("ffmpeg", true, None), candidate_names("ffmpeg", true, Some(pathext)));
+        assert_eq!(candidate_names("ffmpeg", true, Some(OsStr::new(""))), candidate_names("ffmpeg", true, None));
+        assert_eq!(
+            candidate_names("ffmpeg", true, Some(OsStr::new(";.CMD;;.cmd;.BAT;.EXE;.COM;.bat;"))),
+            ["ffmpeg.cmd", "ffmpeg.CMD", "ffmpeg.bat", "ffmpeg.BAT", "ffmpeg.exe", "ffmpeg.EXE", "ffmpeg.com", "ffmpeg.COM"]
+        );
+        assert_eq!(candidate_names("ffmpeg", true, Some(OsStr::new(" .eXe ;.EXE;.cmd;.CMD"))), ["ffmpeg.exe", "ffmpeg.eXe", "ffmpeg.cmd"]);
+        assert!(candidate_names("ffmpeg", true, Some(OsStr::new(";.VBS;;"))).is_empty());
         assert_eq!(candidate_names("ffmpeg.exe", true, Some(pathext)), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg", false, Some(pathext)), ["ffmpeg", "ffmpeg.exe"]);
         let d = Scratch::new("pathext");
@@ -1171,11 +1177,23 @@ mod tests {
         s.windows = true;
         s.pathext = Some(pathext);
         assert_eq!(locate(&s).unwrap(), cmd);
-        std::fs::remove_file(&cmd).unwrap();
-        let upper = d.file("tool.CMD");
-        assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), upper.canonicalize().unwrap());
+        #[cfg(windows)]
+        let cmd = {
+            std::fs::remove_file(&cmd).unwrap();
+            let upper = d.file("tool.CMD");
+            assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), upper.canonicalize().unwrap());
+            upper
+        };
         let exe = d.file("tool.exe");
         assert_eq!(locate(&s).unwrap(), exe);
+        let com = d.file("tool.com");
+        assert_eq!(locate(&s).unwrap(), com);
+        std::fs::remove_file(&com).unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        let upper_exe = d.file("tool.EXE");
+        assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), upper_exe.canonicalize().unwrap());
+        s.pathext = Some(OsStr::new(".CMD;.COM;.EXE"));
+        assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), cmd.canonicalize().unwrap());
     }
 
     /// A file without an execute bit is skipped on the search path and refused as an explicit path.

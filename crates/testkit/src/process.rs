@@ -458,10 +458,11 @@ mod tests {
 
     const LIMITS: RunLimits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
 
-    /// `/bin/sh -c script`.
+    /// Run `script` with the platform's Unix shell.
     #[cfg(unix)]
     fn sh(script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
+        let shell = if cfg!(target_os = "android") { "/system/bin/sh" } else { "/bin/sh" };
+        let mut command = Command::new(shell);
         command.args(["-c", script]);
         command
     }
