@@ -544,7 +544,7 @@ impl Component for RasterDisplay<'_> {
         // at its texel extent, so it must read at a factor that divides the document; a document with none that fits
         // the side keeps the capped copies.
         let wrap = (self.uncapped && self.extent == Extent::Tiled && self.mapping.is_none())
-            .then(|| (factor..=size.width.min(size.height)).find(|f| size.width.is_multiple_of(*f) && size.height.is_multiple_of(*f)))
+            .then(|| wrap_factor(size.width, size.height, factor))
             .flatten()
             .map(|divisor| {
                 factor = divisor;
@@ -689,6 +689,21 @@ fn textured_quad(view: &CanvasView, texture: CachedTexture, factor: u32, region:
     mesh.vertices.extend(corners.iter().zip(uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
     mesh.indices.extend([0, 1, 2, 0, 2, 3]);
     Shape::mesh(mesh)
+}
+
+/// The smallest factor of at least `at_least` that divides both `width` and `height`, when one does: a divisor of their
+/// gcd, found in pairs `(d, gcd / d)` up to its square root, so a huge prime side costs a square root of checks.
+fn wrap_factor(width: u32, height: u32, at_least: u32) -> Option<u32> {
+    let (mut gcd, mut rest) = (width, height);
+    while rest != 0 {
+        (gcd, rest) = (rest, gcd % rest);
+    }
+    (1..=gcd)
+        .take_while(|d| u64::from(*d) * u64::from(*d) <= u64::from(gcd))
+        .filter(|d| gcd.is_multiple_of(*d))
+        .flat_map(|d| [d, gcd / d])
+        .filter(|d| *d >= at_least)
+        .min()
 }
 
 /// `texture`, the whole document of `size` pixels in a store whose textures repeat, as one quad over the document area
