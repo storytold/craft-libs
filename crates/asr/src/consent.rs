@@ -126,7 +126,8 @@ impl Consent {
     }
 
     /// Whether this consent allows `manifest` to be downloaded. True only when the user accepted
-    /// an identical manifest (same id, revision and every file's name, size, digest and URL).
+    /// an identical manifest: same id, revision, disclosed name and repository, licence, source
+    /// page, and every file's name, size, digest and URL.
     pub fn permits(&self, manifest: &ModelManifest) -> bool {
         let Some(acceptance) = &self.acceptance else { return false };
         if self.decision != Decision::Accepted || acceptance.id != manifest.id || acceptance.revision != manifest.revision {
@@ -150,14 +151,17 @@ impl Consent {
     }
 }
 
-/// A hex SHA-256 over everything that makes this manifest the one the user agreed to. The
-/// encoding is deterministic and versioned; it is not a file format.
+/// A hex SHA-256 over everything that makes this manifest the one the user agreed to: the id and
+/// revision, and every field [`Disclosure`] shows. The encoding is deterministic and versioned;
+/// it is not a file format.
 pub fn fingerprint(manifest: &ModelManifest) -> Result<String, ManifestError> {
     manifest.validate()?;
     let mut hasher = Sha256::new();
     field(&mut hasher, "craft-asr-manifest-v1");
     field(&mut hasher, &manifest.id);
     field(&mut hasher, &manifest.revision);
+    field(&mut hasher, &manifest.name);
+    field(&mut hasher, &manifest.repo);
     field(&mut hasher, &manifest.license);
     field(&mut hasher, &manifest.source_url);
     let mut files: Vec<&ModelFile> = manifest.files.iter().collect();
@@ -240,6 +244,12 @@ mod tests {
         let mut changed = original.clone();
         changed.source_url = "https://huggingface.co/owner/other".into();
         assert!(!consent.permits(&changed), "a changed source page");
+        let mut changed = original.clone();
+        changed.name = "Another Model".into();
+        assert!(!consent.permits(&changed), "a changed disclosed name");
+        let mut changed = original.clone();
+        changed.repo = "owner/another".into();
+        assert!(!consent.permits(&changed), "a changed disclosed repository");
         consent.revoke();
         assert!(!consent.permits(&original), "a revoked consent permits nothing");
     }

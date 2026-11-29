@@ -73,6 +73,8 @@ pub enum ManifestError {
     TooManyFiles { count: usize, max: usize },
     /// A file name is not one safe path component.
     UnsafeName(String),
+    /// A file name is the provenance sidecar's, which the harness writes after the download.
+    ReservedName { name: String },
     /// A file digest is not 64 hexadecimal digits.
     BadHash { name: String },
     /// A file size is zero or above [`MAX_FILE_BYTES`].
@@ -92,6 +94,7 @@ impl std::fmt::Display for ManifestError {
             ManifestError::NoFiles => f.write_str("the manifest lists no files"),
             ManifestError::TooManyFiles { count, max } => write!(f, "the manifest lists {count} files, above {max}"),
             ManifestError::UnsafeName(name) => write!(f, "unsafe model file name `{name}`"),
+            ManifestError::ReservedName { name } => write!(f, "`{name}` is reserved for the provenance sidecar"),
             ManifestError::BadHash { name } => write!(f, "`{name}` has no SHA-256"),
             ManifestError::BadSize { name, bytes, max } => write!(f, "`{name}` has an implausible size of {bytes} bytes (max {max})"),
             ManifestError::BadUrl { field } => write!(f, "the manifest's {field} is not HTTPS on an allowlisted host"),
@@ -190,6 +193,11 @@ impl ModelManifest {
         for (index, file) in self.files.iter().enumerate() {
             if file.safe_name().is_none() {
                 return Err(ManifestError::UnsafeName(file.name.clone()));
+            }
+            // `write_sidecar` replaces this name with provenance JSON, so a model file may not use
+            // it: the installed bytes would be overwritten after they verified.
+            if file.name.eq_ignore_ascii_case(SIDECAR) {
+                return Err(ManifestError::ReservedName { name: file.name.clone() });
             }
             if !file.has_valid_hash() {
                 return Err(ManifestError::BadHash { name: file.name.clone() });
@@ -464,8 +472,9 @@ pub fn check_dir_until(dir: &Path, manifest: &ModelManifest, cancel: &std::sync:
 /// Write the provenance sidecar (`manifest.json`) into a model directory.
 ///
 /// The directory is user-writable and may be a folder the user picked, so the temporary file is
-/// created exclusively (never through a pre-planted symlink), and an existing symlink at the
-/// final name is refused rather than followed.
+/// created exclusively (never through a pre-planted symlink) under a hidden, per-call name, and
+/// an existing symlink at the final name is refused rather than followed. A failure before the
+/// rename removes that temporary file; it is never left behind to block the next attempt.
 pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> std::io::Result<PathBuf> {
     use std::io::Write;
     manifest.validate().map_err(std::io::Error::other)?;
@@ -475,16 +484,65 @@ pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> std::io::Result<Pa
         return Err(std::io::Error::other("refusing to write through the sidecar symlink"));
     }
     let json = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("manifest.json.{}.tmp", std::process::id()));
-    if std::fs::symlink_metadata(&tmp).is_ok() {
-        return Err(std::io::Error::other("refusing to reuse the sidecar temporary file"));
-    }
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let (tmp, mut out) = create_temp(dir, SIDECAR, "tmp")?;
+    let mut guard = TempFileGuard::new(tmp.clone());
     out.write_all(&json)?;
     out.sync_all()?;
     drop(out);
     std::fs::rename(&tmp, &path)?;
+    guard.keep();
     Ok(path)
+}
+
+/// A hidden name for a temporary file beside `base`: the leading dot keeps
+/// [`ModelFile::safe_name`] from ever producing it, so no manifest entry can name a temporary
+/// file, and the per-process counter keeps two operations from sharing one.
+fn temp_path(dir: &Path, base: &str, suffix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!(".{base}.{}.{unique}.{suffix}", std::process::id()))
+}
+
+/// Create a temporary file no other call owns: exclusive creation under a fresh [`temp_path`],
+/// so an existing file is never truncated, shared or removed. A stale file a dead process left
+/// at a name this call would use is stepped over rather than deleted, because a live call may
+/// still own it.
+pub(crate) fn create_temp(dir: &Path, base: &str, suffix: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let mut last = std::io::Error::other("no temporary file name was free");
+    for _ in 0..8 {
+        let path = temp_path(dir, base, suffix);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => last = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
+}
+
+/// Remove a temporary file when the operation that created it unwinds before installing it.
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        TempFileGuard { path: Some(path) }
+    }
+
+    /// Disarm: the rename installed the file, so there is nothing to clean up.
+    fn keep(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -641,6 +699,46 @@ mod tests {
         let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
         manifest.source_url = "https://example.com/licence".into();
         assert!(matches!(manifest.validate(), Err(ManifestError::BadUrl { .. })), "a source page off the hub is refused");
+    }
+
+    #[test]
+    fn the_sidecar_name_is_reserved_for_provenance() {
+        for name in [SIDECAR, "MANIFEST.JSON", "Manifest.json"] {
+            let mut manifest = tiny_manifest(&[("a.bin", b"x")]);
+            manifest.files[0].name = name.into();
+            assert!(matches!(manifest.validate(), Err(ManifestError::ReservedName { .. })), "{name} was accepted");
+        }
+    }
+
+    #[test]
+    fn temporary_names_are_hidden_and_unique() {
+        let d = dir("temps");
+        let first = temp_path(&d, "model.bin", "part");
+        let second = temp_path(&d, "model.bin", "part");
+        assert_ne!(first, second, "each call gets its own name");
+        for path in [&first, &second] {
+            let name = path.file_name().and_then(|file| file.to_str()).expect("name");
+            assert!(name.starts_with('.'), "{name} is hidden");
+            let file = ModelFile { name: name.into(), bytes: 1, sha256: sha256_hex(b"x"), url: "https://huggingface.co/a".into() };
+            assert!(file.safe_name().is_none(), "a manifest entry cannot name {name}");
+        }
+        let (_path, _file) = create_temp(&d, "model.bin", "part").expect("create");
+        assert!(create_temp(&d, "model.bin", "part").is_ok(), "a live temporary file does not block another call");
+    }
+
+    #[test]
+    fn a_failed_sidecar_write_removes_its_temporary_file() {
+        let manifest = whisper_tiny();
+        let d = dir("sidecar-failed");
+        std::fs::create_dir_all(d.join(SIDECAR)).unwrap_or(());
+        std::fs::write(d.join(SIDECAR).join("blocker"), b"x").unwrap_or(());
+        assert!(write_sidecar(&d, &manifest).is_err(), "a directory at the final name refuses the rename");
+        let leftovers: Vec<_> = std::fs::read_dir(&d)
+            .unwrap_or_else(|_| std::fs::read_dir(".").expect("cwd"))
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "a failed write leaves no temporary file to block the next attempt");
     }
 
     #[test]

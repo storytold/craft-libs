@@ -1,8 +1,9 @@
 //! Whisper inference through candle, on the CPU.
 //!
-//! The model files are the user's: [`WhisperEngine::load`] verifies every file against
-//! [`crate::whisper_tiny`] before reading it, bounds each read by the manifest's size and checks
-//! the dimensions in `config.json` before they reach an allocation or a tensor shape.
+//! The model files are the user's: [`WhisperEngine::load`] reads each file once into a buffer
+//! bounded by its manifest size, verifies that exact buffer against [`crate::whisper_tiny`], and
+//! parses only those bytes; the dimensions in `config.json` are checked before they reach an
+//! allocation or a tensor shape.
 //!
 //! The encoder always takes a 30-second window of 16 kHz mono audio, so a decode keeps the last
 //! 30 seconds of the stream. The capture device and the worker thread stay with the app; this
@@ -11,7 +12,7 @@
 
 mod mel;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +22,7 @@ use candle_transformers::models::whisper::{self, Config, N_FRAMES, N_SAMPLES, au
 use tokenizers::Tokenizer;
 
 use crate::audio::{AudioBuffer, AudioError, Limits, TARGET_RATE};
-use crate::manifest;
+use crate::manifest::{ModelManifest, sha256_hex};
 use crate::provider::{AsrError, Recognizer, Segment, State, Status};
 
 /// The language tokens Whisper recognises. The tokenizer also knows special tokens that are not
@@ -53,23 +54,21 @@ pub struct WhisperEngine {
 impl WhisperEngine {
     /// Load `model.safetensors`, `config.json` and `tokenizer.json` from `dir`.
     ///
-    /// The directory may be one the user picked, so files are checked against the manifest
-    /// (size and SHA-256) before anything is parsed, and every read is bounded by the recorded
-    /// size.
+    /// The directory may be one the user picked, so each manifest file is read once into a
+    /// buffer bounded by the recorded size, that buffer's exact size and SHA-256 are checked
+    /// against the manifest, and the same verified bytes are parsed. A file replaced between
+    /// the read and the parse therefore cannot substitute unverified bytes.
     pub fn load(dir: &Path) -> Result<Self, AsrError> {
         let manifest = crate::whisper_tiny();
         manifest.validate().map_err(|error| AsrError::provider(format!("the model manifest is damaged: {error}")))?;
-        for file in &manifest.files {
-            manifest::verify_file(dir, file).map_err(|error| AsrError::provider(format!("the model files do not match the manifest: {error}")))?;
-        }
-        let limit = |name: &str| manifest.file(name).map_or(0, |file| file.bytes);
-        let config_bytes = bounded_read(&dir.join("config.json"), limit("config.json"))?;
+        let mut assets = verified_assets(dir, &manifest)?;
+        let config_bytes = asset(&mut assets, "config.json")?;
         let config: Config =
             serde_json::from_slice(&config_bytes).map_err(|error| AsrError::provider(format!("the model config is damaged: {error}")))?;
         validate_config(&config)?;
-        let tokenizer =
-            Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|error| AsrError::provider(format!("cannot read the tokenizer: {error}")))?;
-        let weights = bounded_read(&dir.join("model.safetensors"), limit("model.safetensors"))?;
+        let tokenizer_bytes = asset(&mut assets, "tokenizer.json")?;
+        let tokenizer = Tokenizer::from_bytes(tokenizer_bytes).map_err(|error| AsrError::provider(format!("cannot read the tokenizer: {error}")))?;
+        let weights = asset(&mut assets, "model.safetensors")?;
         if weights.is_empty() {
             return Err(AsrError::provider("the weights file is empty"));
         }
@@ -266,7 +265,9 @@ impl Recognizer for WhisperRecognizer {
                     self.status = Status::failed("the segment limit is zero");
                     return Err(AsrError::SegmentLimit { max: 0 });
                 }
-                self.queue.push_back(Segment::final_line(0.0, seconds, text));
+                // Only the retained window was decoded, so the line starts where that window does;
+                // a stream shorter than the window starts at zero.
+                self.queue.push_back(Segment::final_line(window_start(seconds), seconds, text));
             }
         }
         self.buffer.clear();
@@ -298,6 +299,12 @@ fn window(audio: &[f32]) -> Vec<f32> {
     pcm
 }
 
+/// Where the decoded window starts in the stream: the last [`N_SAMPLES`] of `seconds`, and zero
+/// for a stream no longer than one window.
+fn window_start(seconds: f64) -> f64 {
+    (seconds - N_SAMPLES as f64 / f64::from(TARGET_RATE)).max(0.0)
+}
+
 fn tensor_error(error: candle_core::Error) -> AsrError {
     AsrError::provider(format!("the model failed: {error}"))
 }
@@ -313,6 +320,31 @@ fn argmax(values: &[f32]) -> Option<u32> {
         }
     }
     best.map(|(_, index)| index)
+}
+
+/// Take the verified bytes of `name` out of `assets`, so a file is parsed exactly once.
+fn asset(assets: &mut HashMap<String, Vec<u8>>, name: &str) -> Result<Vec<u8>, AsrError> {
+    assets.remove(name).ok_or_else(|| AsrError::provider(format!("the model manifest has no {name}")))
+}
+
+/// Read every manifest file once into a buffer bounded by its recorded size, then check that
+/// buffer's exact length and SHA-256 against the manifest entry. These are the bytes that get
+/// parsed, so a file replaced after the read cannot slip unverified contents in.
+fn verified_assets(dir: &Path, manifest: &ModelManifest) -> Result<HashMap<String, Vec<u8>>, AsrError> {
+    let mut assets = HashMap::with_capacity(manifest.files.len());
+    for file in &manifest.files {
+        let name = file.safe_name().ok_or_else(|| AsrError::provider(format!("unsafe model file name `{}`", file.name)))?;
+        let path = dir.join(name);
+        let bytes = bounded_read(&path, file.bytes)?;
+        if bytes.len() as u64 != file.bytes {
+            return Err(AsrError::provider(format!("{} is not the size the manifest records", path.display())));
+        }
+        if sha256_hex(&bytes) != file.sha256.to_ascii_lowercase() {
+            return Err(AsrError::provider(format!("{} is not the file the manifest records", path.display())));
+        }
+        assets.insert(file.name.clone(), bytes);
+    }
+    Ok(assets)
 }
 
 /// Read at most `limit` bytes, refusing a file that claims more before allocating. The manifest's
@@ -453,6 +485,44 @@ mod tests {
         assert!(bounded_read(&file, 0).is_err(), "a file with no manifest entry is refused");
         assert!(bounded_read(&dir.path().join("missing"), 10).is_err());
         assert!(bounded_read(dir.path(), 10).is_err(), "a directory is not a file");
+    }
+
+    #[test]
+    fn a_decoded_line_starts_where_the_retained_window_does() {
+        assert_eq!(window_start(20.0), 0.0, "a stream shorter than the window starts at zero");
+        assert_eq!(window_start(30.0), 0.0);
+        assert_eq!(window_start(60.0), 30.0);
+        assert_eq!(window_start(61.5), 31.5);
+        assert_eq!(window_start(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn assets_are_verified_from_the_exact_bytes_that_are_parsed() {
+        use crate::manifest::ModelFile;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body = b"weights";
+        let manifest = ModelManifest {
+            id: "test-model".into(),
+            name: "Test".into(),
+            repo: "owner/test".into(),
+            revision: "1".into(),
+            license: "MIT".into(),
+            source_url: "https://huggingface.co/owner/test".into(),
+            files: vec![ModelFile {
+                name: "model.bin".into(),
+                bytes: body.len() as u64,
+                sha256: sha256_hex(body),
+                url: "https://huggingface.co/owner/test/model.bin".into(),
+            }],
+        };
+        std::fs::write(dir.path().join("model.bin"), body).expect("write");
+        let mut assets = verified_assets(dir.path(), &manifest).expect("verified assets");
+        assert_eq!(asset(&mut assets, "model.bin"), Ok(body.to_vec()));
+        assert!(asset(&mut assets, "model.bin").is_err(), "each asset is handed over once");
+        std::fs::write(dir.path().join("model.bin"), b"WEIGHTS").expect("write");
+        assert!(verified_assets(dir.path(), &manifest).is_err(), "a replaced file is refused");
+        std::fs::remove_file(dir.path().join("model.bin")).expect("remove");
+        assert!(verified_assets(dir.path(), &manifest).is_err(), "a missing file is refused");
     }
 
     #[test]

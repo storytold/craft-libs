@@ -2,9 +2,9 @@
 //!
 //! A download only starts after [`Consent::permits`] is true for the exact manifest being
 //! installed; the check runs before a directory is created or a transport is called. Every file
-//! is written beside its final name, bounded by the size the manifest records, checked against
-//! that size and SHA-256, and only then renamed. A failed or interrupted download leaves no file
-//! that looks installed and no provenance sidecar.
+//! is written to a hidden temporary file this call owns, bounded by the size the manifest
+//! records, checked against that size and SHA-256, and only then renamed. A failed or
+//! interrupted download leaves no file that looks installed and no provenance sidecar.
 //!
 //! The transport is a small trait so tests never touch the network. The `download` feature adds
 //! `HttpTransport`, a bounded-timeout HTTPS client; the manifest only accepts `https://` URLs
@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::consent::Consent;
-use crate::manifest::{ManifestError, ModelFile, ModelManifest, VerifyError, verify_file, verify_path, write_sidecar};
+use crate::manifest::{ManifestError, ModelFile, ModelManifest, VerifyError, create_temp, verify_file, verify_path, write_sidecar};
 
 /// A transport failure: DNS, TLS, an HTTP status, or a body that stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,13 +133,10 @@ pub fn download_with<T: Transport>(
         if std::fs::symlink_metadata(&destination).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(DownloadError::UnsafeDestination(destination.display().to_string()));
         }
-        let part = part_path(dir, name);
-        // A stale temporary from an interrupted run is replaced, but a symlink there is removed
-        // as a link (never followed) before the exclusive create.
-        if std::fs::symlink_metadata(&part).is_ok() {
-            std::fs::remove_file(&part)?;
-        }
-        let job = FileJob { transport, file, part: &part, destination: &destination, name, total };
+        // The temporary file belongs to this call alone: hidden, so no manifest entry can name
+        // it, and unique, so a concurrent download never shares, truncates or removes it.
+        let (part, out) = create_temp(dir, name, "part")?;
+        let job = FileJob { transport, file, part, destination, out, total };
         job.run(&mut done, progress)?;
     }
     write_sidecar(dir, manifest)?;
@@ -147,56 +144,55 @@ pub fn download_with<T: Transport>(
     Ok(())
 }
 
-fn part_path(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{name}.{}.part", std::process::id()))
-}
-
-/// One file of a download: fetch it into its temporary path, bound the body, verify it, rename.
+/// One file of a download: fetch it into the temporary file this call created, bound the body,
+/// verify that same file, rename.
 struct FileJob<'a, T> {
     transport: &'a T,
     file: &'a ModelFile,
-    part: &'a Path,
-    destination: &'a Path,
-    name: &'a str,
+    part: PathBuf,
+    destination: PathBuf,
+    out: std::fs::File,
     total: u64,
 }
 
 impl<T: Transport> FileJob<'_, T> {
     fn run(self, done: &mut u64, progress: &mut dyn FnMut(u64, u64)) -> Result<(), DownloadError> {
-        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(self.part)?;
+        let mut out = self.out;
         let mut sink = BoundedWriter { file: &mut out, limit: self.file.bytes, written: 0, exceeded: false };
         let fetched = self.transport.fetch(&self.file.url, &mut sink);
         let (written, exceeded) = (sink.written, sink.exceeded);
         let flushed = out.flush();
         drop(out);
         if exceeded {
-            let _ = std::fs::remove_file(self.part);
-            return Err(DownloadError::Oversized { file: self.name.to_string(), expected: self.file.bytes });
+            let _ = std::fs::remove_file(&self.part);
+            return Err(DownloadError::Oversized { file: self.file.name.clone(), expected: self.file.bytes });
         }
         if let Err(problem) = fetched {
-            let _ = std::fs::remove_file(self.part);
-            return Err(DownloadError::Transport { file: self.name.to_string(), problem });
+            let _ = std::fs::remove_file(&self.part);
+            return Err(DownloadError::Transport { file: self.file.name.clone(), problem });
         }
         if let Err(error) = flushed {
-            let _ = std::fs::remove_file(self.part);
+            let _ = std::fs::remove_file(&self.part);
             return Err(DownloadError::Io(error));
         }
         if written != self.file.bytes {
-            let _ = std::fs::remove_file(self.part);
-            return Err(DownloadError::Short { file: self.name.to_string(), expected: self.file.bytes, got: written });
+            let _ = std::fs::remove_file(&self.part);
+            return Err(DownloadError::Short { file: self.file.name.clone(), expected: self.file.bytes, got: written });
         }
-        if let Err(problem) = verify_path(self.part, self.file) {
-            let _ = std::fs::remove_file(self.part);
-            return Err(DownloadError::Verify { file: self.name.to_string(), problem });
+        // The temporary name is this call's alone, so the file verified here is the file the
+        // rename installs.
+        if let Err(problem) = verify_path(&self.part, self.file) {
+            let _ = std::fs::remove_file(&self.part);
+            return Err(DownloadError::Verify { file: self.file.name.clone(), problem });
         }
         // Re-check the destination after the body: a symlink planted while it was being read is
         // refused rather than followed by the rename.
-        if std::fs::symlink_metadata(self.destination).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            let _ = std::fs::remove_file(self.part);
+        if std::fs::symlink_metadata(&self.destination).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            let _ = std::fs::remove_file(&self.part);
             return Err(DownloadError::UnsafeDestination(self.destination.display().to_string()));
         }
-        if let Err(error) = std::fs::rename(self.part, self.destination) {
-            let _ = std::fs::remove_file(self.part);
+        if let Err(error) = std::fs::rename(&self.part, &self.destination) {
+            let _ = std::fs::remove_file(&self.part);
             return Err(DownloadError::Io(error));
         }
         *done = done.saturating_add(self.file.bytes).min(self.total);
@@ -413,6 +409,23 @@ mod tests {
         let target = dir.path().join("model");
         assert!(matches!(download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}), Err(DownloadError::Transport { .. })));
         assert!(!target.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn a_download_never_removes_a_file_it_did_not_create() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body = b"weights";
+        let manifest = manifest(body);
+        let consent = accepted(&manifest);
+        let transport = FakeTransport::new(&[("https://huggingface.co/owner/test/model.bin", body)]);
+        let target = dir.path().join("model");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        // A file named the way the old shared scheme named temporaries: another call may own it.
+        let owned = target.join(format!("model.bin.{}.part", std::process::id()));
+        std::fs::write(&owned, b"someone else").expect("write");
+        download_with(&consent, &manifest, &target, &transport, &mut |_, _| {}).expect("download");
+        assert_eq!(std::fs::read(&owned).expect("the file survives"), b"someone else", "a temporary file this call does not own is never removed");
+        assert_eq!(std::fs::read(target.join("model.bin")).expect("installed"), body);
     }
 
     #[cfg(unix)]

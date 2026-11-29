@@ -215,6 +215,9 @@ pub struct FakeRecognizer {
     script: VecDeque<String>,
     current: Option<String>,
     showing_partial: bool,
+    /// The interval of the partial line in `current`, reused when [`Recognizer::finish`]
+    /// turns that line into the final one.
+    partial_span: Option<(f64, f64)>,
     queue: VecDeque<Segment>,
     status: Status,
     start_error: Option<String>,
@@ -238,6 +241,7 @@ impl FakeRecognizer {
             script: VecDeque::new(),
             current: None,
             showing_partial: false,
+            partial_span: None,
             queue: VecDeque::new(),
             status: Status::idle(),
             start_error: None,
@@ -287,6 +291,8 @@ impl Recognizer for FakeRecognizer {
             return Err(AsrError::provider(message));
         }
         self.started = true;
+        // The cap applies to one session; starting again begins a fresh count.
+        self.emitted = 0;
         self.status = Status::running("fake", Some("en".into()));
         Ok(())
     }
@@ -308,17 +314,22 @@ impl Recognizer for FakeRecognizer {
             self.push(Segment::final_line(0.0, audio.duration_seconds(), line))?;
             self.current = None;
             self.showing_partial = false;
+            self.partial_span = None;
         } else {
-            self.push(Segment::partial(0.0, audio.duration_seconds(), line))?;
+            let end = audio.duration_seconds();
+            self.push(Segment::partial(0.0, end, line))?;
             self.showing_partial = true;
+            self.partial_span = Some((0.0, end));
         }
         Ok(())
     }
 
     fn finish(&mut self) -> Result<(), AsrError> {
         if self.started && self.showing_partial {
+            // A final line replaces the partial line it grew from, so it keeps that interval.
+            let (start, end) = self.partial_span.take().unwrap_or((0.0, 0.0));
             if let Some(line) = self.current.take()
-                && let Err(error) = self.push(Segment::final_line(0.0, 0.0, line))
+                && let Err(error) = self.push(Segment::final_line(start, end, line))
             {
                 self.status = Status::failed(error.to_string());
                 return Err(error);
@@ -419,6 +430,30 @@ mod tests {
         assert_eq!(fake.poll().len(), 1);
         assert_eq!(fake.feed(&one_second()), Err(AsrError::SegmentLimit { max: 1 }));
         assert!(fake.poll().is_empty());
+    }
+
+    #[test]
+    fn the_segment_cap_applies_to_one_session() {
+        let limits = Limits { max_segments: 2, ..Limits::default() };
+        let mut fake = FakeRecognizer::scripted(&["one", "two"]).with_limits(limits);
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll().len(), 2, "the partial and its final use the whole cap");
+        fake.finish().unwrap_or(());
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).expect("a new session starts with a fresh segment count");
+        assert_eq!(fake.poll().len(), 1);
+    }
+
+    #[test]
+    fn a_final_line_from_finish_keeps_the_partial_line_interval() {
+        let mut fake = FakeRecognizer::scripted(&["hello"]);
+        fake.start().unwrap_or(());
+        fake.feed(&one_second()).unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::partial(0.0, 1.0, "hello")]);
+        fake.finish().unwrap_or(());
+        assert_eq!(fake.poll(), vec![Segment::final_line(0.0, 1.0, "hello")], "the final keeps the recognized interval");
     }
 
     #[test]
