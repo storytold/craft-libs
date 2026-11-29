@@ -527,11 +527,7 @@ impl Lp {
             // The tree infers math classes from the contents of these wrappers.
             "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => {
                 let a = self.arg();
-                if a.len() > 1 && matches!(self.peek(), Some(Tok::Sup | Tok::Sub)) {
-                    one(group(a))
-                } else {
-                    a
-                }
+                if a.len() > 1 && matches!(self.peek(), Some(Tok::Sup | Tok::Sub)) { one(group(a)) } else { a }
             }
             "mathit" => {
                 let a = self.arg();
