@@ -2,7 +2,7 @@
 //! to. Painting, compositing, baking and padding all work from this one buffer, so they agree
 //! on which texel is which surface point.
 
-use glam::{DVec2, Vec2, Vec3, Vec4};
+use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
 use crate::{GeomError, Mesh, Result};
@@ -33,7 +33,8 @@ pub struct UvGBuffer {
     pub tri: Vec<u32>,
     /// Barycentric weights of the triangle's second and third vertices.
     pub bary: Vec<[f32; 2]>,
-    /// Texels written by more than one triangle (overlapping UVs).
+    /// Texels written by more than one triangle (overlapping UVs), counted once per extra write and
+    /// held at `u32::MAX` when the count is larger.
     pub overlaps: u32,
 }
 
@@ -50,22 +51,39 @@ pub struct Surface {
     pub tri: u32,
 }
 
-/// The edge function of `a → b` at `p`, `(b - a) × (p - a)`, rounded once from the exact value
-/// of its six products. Each product is split into its rounded value and its rounding error,
-/// and the twelve parts are added with Neumaier's compensation, so corners far from `p` do not
-/// cancel the digits that place `p` against the edge.
+/// The edge function of `a → b` at `p`, `(b - a) × (p - a)`, from the exact value of its six
+/// products. Each product is split into its rounded value and its rounding error, and the
+/// twelve parts are summed exactly into a nonoverlapping expansion (Shewchuk's Grow-Expansion),
+/// so corners far from `p` do not cancel the digits that place `p` against the edge. The result
+/// has the sign of the exact value and is zero only when the exact value is zero.
 fn edge(a: DVec2, b: DVec2, p: DVec2) -> f64 {
     let products = [(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)];
-    let (mut sum, mut compensation) = (0.0f64, 0.0f64);
+    let mut expansion = [0.0f64; 12];
+    let mut len = 0;
     for (x, y) in products {
         let high = x * y;
         for part in [high, x.mul_add(y, -high)] {
-            let next = sum + part;
-            compensation += if sum.abs() >= part.abs() { (sum - next) + part } else { (part - next) + sum };
-            sum = next;
+            let (mut q, mut kept) = (part, 0);
+            for i in 0..len {
+                let e = expansion[i];
+                let s = q + e;
+                let v = s - q;
+                let error = (q - (s - v)) + (e - v);
+                if error != 0.0 {
+                    expansion[kept] = error;
+                    kept += 1;
+                }
+                q = s;
+            }
+            if q != 0.0 {
+                expansion[kept] = q;
+                kept += 1;
+            }
+            len = kept;
         }
     }
-    sum + compensation
+    // The components grow in magnitude, so adding them in order keeps the sign of their sum.
+    expansion[..len].iter().fold(0.0, |sum, &c| sum + c)
 }
 
 /// Checks a requested G-buffer size against [`MAX_SIDE`] and [`MAX_TEXELS`] and returns its
@@ -101,13 +119,14 @@ impl UvGBuffer {
     pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> Result<UvGBuffer> {
         let n = checked_texels(width, height)?;
         let (w, h) = (width, height);
-        let size = Vec2::new(w as f32, h as f32);
+        // UVs are scaled in `f64`, which holds the product of an `f32` and a side exactly.
+        let size = DVec2::new(f64::from(w), f64::from(h));
         let bands = h.div_ceil(BAND) as usize;
         let span = |t: usize| -> Option<(usize, usize)> {
             let [a, b, c] = mesh.tri(t)?;
             let (ua, ub, uc) = (mesh.uvs.get(a)?, mesh.uvs.get(b)?, mesh.uvs.get(c)?);
-            let y0 = (ua.y.min(ub.y).min(uc.y) * size.y).floor().max(0.0) as i64;
-            let y1 = (ua.y.max(ub.y).max(uc.y) * size.y).ceil().min(size.y) as i64;
+            let y0 = (f64::from(ua.y.min(ub.y).min(uc.y)) * size.y).floor().max(0.0) as i64;
+            let y1 = (f64::from(ua.y.max(ub.y).max(uc.y)) * size.y).ceil().min(size.y) as i64;
             if y1 <= y0 || !ua.is_finite() || !ub.is_finite() || !uc.is_finite() {
                 return None;
             }
@@ -158,19 +177,18 @@ impl UvGBuffer {
                 for &t in band {
                     let Some([a, b, c]) = mesh.tri(t as usize) else { continue };
                     let (Some(&ua), Some(&ub), Some(&uc)) = (mesh.uvs.get(a), mesh.uvs.get(b), mesh.uvs.get(c)) else { continue };
-                    let (pa, pb, pc) = (ua * size, ub * size, uc * size);
-                    if !(pa.is_finite() && pb.is_finite() && pc.is_finite()) {
+                    let (qa, qb, qc) = (ua.as_dvec2() * size, ub.as_dvec2() * size, uc.as_dvec2() * size);
+                    if !(qa.is_finite() && qb.is_finite() && qc.is_finite()) {
                         continue;
                     }
-                    let (qa, qb, qc) = (pa.as_dvec2(), pb.as_dvec2(), pc.as_dvec2());
                     let area = edge(qa, qb, qc);
                     if area.abs() < 1e-12 {
                         continue;
                     }
-                    let x0 = pa.x.min(pb.x).min(pc.x).floor().max(0.0) as u32;
-                    let x1 = (pa.x.max(pb.x).max(pc.x).ceil().min(w as f32) as u32).min(w);
-                    let y0 = (pa.y.min(pb.y).min(pc.y).floor().max(row0 as f32) as u32).max(row0);
-                    let y1 = (pa.y.max(pb.y).max(pc.y).ceil() as u32).min(row0 + rows);
+                    let x0 = qa.x.min(qb.x).min(qc.x).floor().max(0.0) as u32;
+                    let x1 = (qa.x.max(qb.x).max(qc.x).ceil().min(size.x) as u32).min(w);
+                    let y0 = (qa.y.min(qb.y).min(qc.y).floor().max(f64::from(row0)) as u32).max(row0);
+                    let y1 = (qa.y.max(qb.y).max(qc.y).ceil() as u32).min(row0 + rows);
                     if y0 >= y1 || x0 >= x1 {
                         continue;
                     }
@@ -187,7 +205,7 @@ impl UvGBuffer {
                     let step = edges.map(|(a, b)| DVec2::new(a.y - b.y, b.x - a.x) * area.signum());
                     let lengths = edges.map(|(a, b)| (b - a).length());
                     let lowest = area.abs() / lengths.iter().copied().fold(0.0, f64::max);
-                    let slack = (1e-6 + 8.0 * f64::EPSILON * f64::from(size.max_element())).min(1e-3 * lowest);
+                    let slack = (1e-6 + 8.0 * f64::EPSILON * size.max_element()).min(1e-3 * lowest);
                     let eps = lengths.map(|length| -slack * length);
                     for y in y0..y1 {
                         for x in x0..x1 {
@@ -196,24 +214,29 @@ impl UvGBuffer {
                             // When that bound reaches the threshold, the edge is taken again at
                             // this center, so cancellation cannot erase its signed distance.
                             let center = start + d;
-                            let [w0, w1, w2] = [0, 1, 2].map(|i| {
+                            let exact = |i: usize| {
+                                let (a, b) = edges[i];
+                                edge(a, b, center) * area.signum()
+                            };
+                            let stepped = [0, 1, 2].map(|i| {
                                 let (sx, sy) = (step[i].x * d.x, step[i].y * d.y);
                                 let w = base[i] + (sx + sy);
                                 let bound = 4.0 * f64::EPSILON * (base[i].abs() + sx.abs() + sy.abs());
-                                if (w - eps[i]).abs() <= bound {
-                                    let (a, b) = edges[i];
-                                    edge(a, b, center) * area.signum()
-                                } else {
-                                    w
-                                }
+                                if (w - eps[i]).abs() <= bound { (exact(i), 0.0) } else { (w, bound) }
                             });
-                            if w0 < eps[0] || w1 < eps[1] || w2 < eps[2] {
+                            if (0..3).any(|i| stepped[i].0 < eps[i]) {
                                 continue;
                             }
+                            // A stored weight whose bound exceeds 1e-8 of the weight is taken again
+                            // too, so it is within one `f32` step of the exact weight.
+                            let [w1, w2] = [1, 2].map(|i| {
+                                let (w, bound) = stepped[i];
+                                if bound > 1e-8 * w.abs() { exact(i) } else { w }
+                            });
                             let i = (y - row0) as usize * w as usize + x as usize;
                             if let (Some(slot), Some(bw)) = (tri.get_mut(i), bary.get_mut(i)) {
                                 if *slot != NO_TRI {
-                                    overlaps += 1;
+                                    overlaps = overlaps.saturating_add(1);
                                 }
                                 *slot = t;
                                 let inv = 1.0 / area.abs();
@@ -224,7 +247,7 @@ impl UvGBuffer {
                 }
                 overlaps
             })
-            .sum();
+            .reduce(|| 0, u32::saturating_add);
         Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
     }
 
@@ -262,7 +285,32 @@ pub fn surface_at(mesh: &Mesh, t: u32, b1: f32, b2: f32) -> Option<Surface> {
     // In `f64` the edges between any two finite `f32` positions and their cross product neither
     // overflow nor round to zero.
     let (pa, pb, pc) = (mesh.positions.get(a)?.as_dvec3(), mesh.positions.get(b)?.as_dvec3(), mesh.positions.get(c)?.as_dvec3());
-    let geo_nrm = (pb - pa).cross(pc - pa).try_normalize().map_or(nrm, |n| n.as_vec3());
+    // Each component of (pb - pa) × (pc - pa) is an edge function of one coordinate plane. When
+    // the edge vectors are exact in `f64`, the plain component is kept if it exceeds 1e-7 of its
+    // two products, so its relative error stays under 1e-8. Otherwise `edge` takes it exactly, so
+    // nearly cancelling products neither flip the face nor tilt it.
+    let (d1, d2) = (pb - pa, pc - pa);
+    // Knuth's TwoSum error of `q - pa`, zero exactly when the difference is exact.
+    let error = |q: DVec3, s: DVec3| {
+        let v = s - q;
+        (q - (s - v)) + (-pa - v)
+    };
+    let (e1, e2) = (error(pb, d1), error(pc, d2));
+    let plane = |i: usize, j: usize| {
+        let exact = e1[i] == 0.0 && e1[j] == 0.0 && e2[i] == 0.0 && e2[j] == 0.0;
+        let (t1, t2) = (d1[i] * d2[j], d1[j] * d2[i]);
+        let fast = t1 - t2;
+        // Two products of exact differences that are equal with equal rounding errors make an
+        // exactly zero component.
+        let zero = t1 == t2 && d1[i].mul_add(d2[j], -t1) == d1[j].mul_add(d2[i], -t2);
+        if exact && (fast.abs() > 1e-7 * (t1.abs() + t2.abs()) || zero) {
+            fast
+        } else {
+            edge(DVec2::new(pa[i], pa[j]), DVec2::new(pb[i], pb[j]), DVec2::new(pc[i], pc[j]))
+        }
+    };
+    let cross = DVec3::new(plane(1, 2), plane(2, 0), plane(0, 1));
+    let geo_nrm = cross.try_normalize().map_or(nrm, |n| n.as_vec3());
     let tan = *mesh.tangents.get(a)? * b0 + *mesh.tangents.get(b)? * b1 + *mesh.tangents.get(c)? * b2;
     let uv = *mesh.uvs.get(a)? * b0 + *mesh.uvs.get(b)? * b1 + *mesh.uvs.get(c)? * b2;
     // Take the tangent component perpendicular to the returned normal.
@@ -362,6 +410,17 @@ mod tests {
         let m = Mesh { positions: vec![Vec3::ZERO, Vec3::X * tiny, Vec3::Y * tiny], ..m };
         let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
         assert!((surface.geo_nrm - Vec3::Z).length() < 1e-6, "{}", surface.geo_nrm);
+        // Nearly collinear corners whose cross products cancel to a few units keep the +Z winding.
+        let (b, c) = (2f32.powi(36), 2f32.powi(50));
+        let positions = vec![Vec3::new(1.0, 9.0 + 2f32.powi(-20), 0.0), Vec3::new(b, 9.0 * b, 0.0), Vec3::new(c, 9.0 * c, 0.0)];
+        let m = Mesh { positions, ..m };
+        let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((surface.geo_nrm - Vec3::Z).length() < 1e-6, "{}", surface.geo_nrm);
+        // Cancelling products keep the magnitude of each component: the normal is (1, -1, 1) / √3.
+        let (big, d) = (2f32.powi(31), 401.0 * 2f32.powi(-23));
+        let m = Mesh { positions: vec![Vec3::new(big, big, 0.0), Vec3::new(2.0 * big, 2.0 * big, 0.0), Vec3::new(1.0, 1.0 + d, d)], ..m };
+        let surface = surface_at(&m, 0, 0.25, 0.25).unwrap();
+        assert!((surface.geo_nrm - Vec3::new(1.0, -1.0, 1.0).normalize()).length() < 1e-6, "{}", surface.geo_nrm);
     }
 
     #[test]
@@ -417,6 +476,41 @@ mod tests {
         let s = surface_at(&m, 0, 0.5, 0.0).unwrap();
         assert_eq!(s.nrm, Vec3::Y);
         assert!((s.tangent.truncate() - Vec3::Z).length() < 1e-6, "{}", s.tangent);
+    }
+
+    #[test]
+    fn uvs_scaled_without_f32_rounding_keep_an_edge_texel() {
+        // The center of texel (63, 63) of a 127 × 127 buffer lies on the edge u + v = 1. Scaling the
+        // corners in `f32` moved that edge about 2.7e-6 texel inward, past the 1e-6 texel slack.
+        let q = 30_001.0 / 262_144.0;
+        let m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            uvs: vec![Vec2::ZERO, Vec2::new(q, 1.0 - q), Vec2::new(1.0 - q, q)],
+            indices: vec![0, 1, 2],
+            submeshes: vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: 3 }],
+            ..Mesh::default()
+        };
+        let g = UvGBuffer::new(&m, 0, 127, 127).unwrap();
+        assert!(g.covered(63 * 127 + 63));
+        // Collinear UVs far apart have an area of exactly zero and cover nothing.
+        let s = [-0.1f32, -1e15, 1e15];
+        let m = Mesh { uvs: s.iter().map(|&s| Vec2::splat(s)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 7, 7).unwrap();
+        assert_eq!(g.covered_count(), 0);
+        // A sliver far longer than the box keeps an exact weight at a center its edges step to.
+        let corners = [(16.5, 0.5 - 2f32.powi(-25)), (0.0, -(2f32.powi(23))), (16.5, 0.5 + 2f32.powi(-24))];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 64.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 64, 1).unwrap();
+        assert!(g.covered(16));
+        assert!((g.bary[16][1] - 1.0 / 3.0).abs() < 1e-5, "{:?}", g.bary[16]);
+        // A center exactly on a long edge far outside the buffer keeps a zero weight.
+        let corners = [(-3e9, -3_000_005_632.0), (3e9, 2_999_994_368.0), (5632.0, 1.0 / 512.0)];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 8192.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 8192, 1).unwrap();
+        assert!(g.covered(5632));
+        assert!(g.bary[5632][1].abs() < 1e-7, "{:?}", g.bary[5632]);
+        let (a, b, p) = (DVec2::splat(f64::from(-0.1f32) * 7.0), DVec2::splat(f64::from(-1e15f32) * 7.0), DVec2::splat(f64::from(1e15f32) * 7.0));
+        assert_eq!(edge(a, b, p), 0.0);
     }
 
     #[test]
