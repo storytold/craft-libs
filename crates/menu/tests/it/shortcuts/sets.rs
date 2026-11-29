@@ -123,22 +123,35 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
     edit(&mut rig);
     rig.choose("Set:", "Other");
     assert!(rig.has(question), "a switch away from unsaved edits asks first");
-    rig.named(title, Role::DIALOG);
+    let prompt = rig.named(title, Role::DIALOG);
     let tree = rig.fixture.tree();
+    assert!(tree.is_modal(prompt.node), "the accessibility tree marks the prompt modal");
     assert_eq!(tree.name_of(tree.focused_key()), Some("Yes"), "the prompt receives keyboard focus");
     assert!(
         rig.fixture.by_role(Role::COMBO_BOX).iter().all(|node| tree.name_of(node.node) != Some("Set:") || tree.is_disabled_key(node.node)),
         "the set row is inaccessible or disabled while the question is open"
     );
-    rig.press(Modifiers::NONE, Key::Tab);
-    let tree = rig.fixture.tree();
-    assert!(matches!(tree.name_of(tree.focused_key()), Some("Yes" | "No" | "Cancel")), "Tab stays inside the prompt");
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        rig.press(Modifiers::NONE, Key::Tab);
+        let tree = rig.fixture.tree();
+        let focused = tree.focused_key();
+        let name = tree.name_of(focused);
+        assert!(
+            std::iter::successors(Some(focused), |node| tree.parent_of_key(*node)).any(|node| node == prompt.node),
+            "Tab stays inside the prompt, found {:?} {name:?}",
+            tree.role_of(focused)
+        );
+        visited.extend(name.map(str::to_owned));
+    }
+    assert!(["Yes", "No", "Cancel"].into_iter().all(|answer| visited.iter().any(|name| name == answer)), "Tab reached {visited:?}");
     rig.press(Modifiers::NONE, Key::Escape);
     assert!(rig.is_open() && !rig.has(title), "Escape closes the prompt and keeps the editor");
     assert_eq!(rig.active_set().as_deref(), Some("Mine"));
     assert_eq!(rig.bindings("file.save"), ["F2"]);
 
     rig.choose("Set:", "Other");
+    assert!(rig.has(title), "the prompt reopens after Escape");
     rig.answer("Cancel");
     assert!(rig.is_open() && !rig.has(title), "Cancel answers the question and keeps the editor");
     assert_eq!(rig.active_set().as_deref(), Some("Mine"));

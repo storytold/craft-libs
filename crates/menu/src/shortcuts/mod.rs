@@ -728,7 +728,9 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     }
     if state.asking_to_switch() {
         let words = env.text.words();
+        let mut open = true;
         let shown = Prompt::new(words.save_shortcut_changes.clone(), words.save_before_switching.clone())
+            .opened(Bind::bound(&mut open))
             .answers([
                 FooterButton::new(words.yes.clone(), DialogRole::Accept),
                 FooterButton::new(words.no.clone(), DialogRole::Alternate),
