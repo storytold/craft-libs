@@ -1812,11 +1812,22 @@ fn retained_owner_batches_survive_nested_rebuilds_and_release_hidden_children() 
     assert_eq!(peek_retained_owner(&frames, "retained-owner-parent"), 42);
     assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), 84);
 
+    let retained_value = peek_retained_owner(&frames, "retained-owner-child") + 1;
+    {
+        use craft_ui::runtime::memory::Remember as _;
+        let mut stage = craft_ui::testing::memory::Stage::open_peek(&frames.ctx, Id::unique("retained-owner-child"));
+        *stage.memory::<u32>() = retained_value;
+        stage.finish();
+    }
     for revision in 1..5 {
         frames.frame(vec![], |ui| draw(ui, true, revision));
     }
     frames.idle(60, |ui| draw(ui, true, 4));
-    assert_eq!(peek_retained_owner(&frames, "retained-owner-child"), 84, "a child's memory survives transfers between retained records");
+    assert_eq!(
+        peek_retained_owner(&frames, "retained-owner-child"),
+        retained_value,
+        "a child's edited memory survives transfers between retained records"
+    );
 
     frames.idle(60, |ui| draw(ui, false, 5));
     craft_ui::testing::memory::dispose_evicted(&frames.ctx);
