@@ -681,6 +681,7 @@ fn sound_info(d: &Set) -> SoundInfo {
     SoundInfo {
         sample_rate: d.rational(tag::AUDIO_SAMPLING_RATE).filter(Rational::is_valid).or_else(|| d.rational(tag::SAMPLE_RATE)).unwrap_or_default(),
         channels: d.u(tag::CHANNEL_COUNT).unwrap_or(1) as u32,
+        channels_declared: d.get(tag::CHANNEL_COUNT).is_some_and(|value| value.len() == 4),
         bits: d.u(tag::QUANTIZATION_BITS).unwrap_or(16) as u32,
         block_align: d.u(tag::BLOCK_ALIGN).unwrap_or(0) as u32,
         locked: d.u(tag::LOCKED).map(|v| v != 0),
@@ -1303,7 +1304,7 @@ impl MxfFile {
     /// this single-channel lookup requires a mono descriptor.
     pub fn op_atom_track_by_package(&self, uid: &[u8; 32], kind: TrackKind) -> Option<&EssenceTrack> {
         let [track] = self.tracks.as_slice() else { return None };
-        let mono = kind != TrackKind::Sound || track.sound.as_ref().is_some_and(|s| s.channels == 1);
+        let mono = kind != TrackKind::Sound || track.sound.as_ref().is_some_and(|s| s.channels_declared && s.channels == 1);
         (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && track.file_package_uid.as_ref() == Some(uid) && mono)
             .then_some(track)
     }
