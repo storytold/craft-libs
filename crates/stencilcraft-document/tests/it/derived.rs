@@ -193,3 +193,24 @@ fn operation_id_allocation_avoids_a_duplicate_at_the_upper_limit() -> Result<(),
     doc.validate_model()?;
     Ok(())
 }
+
+#[test]
+fn duplicate_memberships_fail_validation_but_save_repairs_them() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.layers[0].members.push(1);
+    assert!(matches!(doc.validate_model(), Err(DocError::Model(message)) if message.contains("layer 0") && message.contains("duplicate member 1")));
+    doc.layers[0].members.pop();
+    doc.operations[0].members.push(1);
+    assert!(
+        matches!(doc.validate_model(), Err(DocError::Model(message)) if message.contains("operation 0") && message.contains("duplicate member 1"))
+    );
+    doc.layers[0].members.push(1);
+    let back = Document::load_json(&doc.save_json()?)?;
+    assert_eq!(back.layers[0].members, vec![1, 2]);
+    assert_eq!(back.operations[0].members, vec![1, 2]);
+    // Membership in two different operations is intentional, not a duplicate.
+    let mut shared = back;
+    shared.operations[1].members.push(1);
+    shared.validate_model()?;
+    Ok(())
+}

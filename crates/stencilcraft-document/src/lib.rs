@@ -532,7 +532,7 @@ impl Document {
     }
 
     /// Model-level invariants: a sane board and kerf, sane images, unique object ids with
-    /// `next_shape_id` above them all, memberships referencing existing shapes, and valid
+    /// `next_shape_id` above them all, unique memberships referencing existing shapes, and valid
     /// operation settings on every operation.
     pub fn validate_model(&self) -> Result<(), DocError> {
         check_finite_mm(self.board.width_mm, "board width")?;
@@ -566,9 +566,13 @@ impl Document {
             return Err(DocError::Model(format!("next_shape_id {}: not above the highest object id {max}", self.next_shape_id)));
         }
         for (i, layer) in self.layers.iter().enumerate() {
+            let mut seen = std::collections::BTreeSet::new();
             for id in &layer.members {
                 if !ids.contains(id) {
                     return Err(DocError::Model(format!("layer {i} ({}): member {id} is not a shape", layer.name)));
+                }
+                if !seen.insert(*id) {
+                    return Err(DocError::Model(format!("layer {i} ({}): duplicate member {id}", layer.name)));
                 }
             }
         }
@@ -577,9 +581,13 @@ impl Document {
             if !op_ids.insert(op.id) {
                 return Err(DocError::Model(format!("operation {}: duplicate id {}", i, op.id)));
             }
+            let mut seen = std::collections::BTreeSet::new();
             for id in &op.members {
                 if !ids.contains(id) {
                     return Err(DocError::Model(format!("operation {i} ({}): member {id} is not a shape", op.name)));
+                }
+                if !seen.insert(*id) {
+                    return Err(DocError::Model(format!("operation {i} ({}): duplicate member {id}", op.name)));
                 }
             }
             op.validate().map_err(|e| match e {
