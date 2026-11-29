@@ -9,6 +9,37 @@ type EdgePositions = ([u32; 3], [u32; 3]);
 /// A vertex's position, normal and UV bits, or its index (second field) when one is missing.
 type VertexKey = ([u32; 8], u32);
 
+type WireEdge = ((u32, u32), bool, (usize, u8));
+
+fn tangent_normal(normal: Vec3) -> Vec3 {
+    normal.is_finite().then(|| normal / normal.abs().max_element()).and_then(Vec3::try_normalize).unwrap_or(Vec3::Y)
+}
+
+pub(crate) fn tangent_split_groups(splits: &[(u32, u32)]) -> std::collections::BTreeMap<u32, u32> {
+    fn root(parents: &mut std::collections::HashMap<u32, u32>, vertex: u32) -> u32 {
+        parents.entry(vertex).or_insert(vertex);
+        let mut group = vertex;
+        while parents[&group] != group {
+            group = parents[&group];
+        }
+        let mut current = vertex;
+        while current != group {
+            let parent = parents[&current];
+            parents.insert(current, group);
+            current = parent;
+        }
+        group
+    }
+    let mut parents = std::collections::HashMap::new();
+    for &(a, b) in splits {
+        let a = root(&mut parents, a);
+        let b = root(&mut parents, b);
+        parents.insert(b, a);
+    }
+    let vertices: Vec<_> = parents.keys().copied().collect();
+    vertices.into_iter().map(|v| (v, root(&mut parents, v))).collect()
+}
+
 #[cfg(test)]
 thread_local! {
     static WIRE_CORNER_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -95,42 +126,28 @@ impl Mesh {
     /// split it from its twin), per material in `0..materials.len().max(1)`.
     /// Tangent-split copies with matching position, normal and UV count as one vertex.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
-        let any_hidden = self.diagonals.iter().any(|d| *d != 0);
-        let paired = if any_hidden { self.tangent_sources() } else { std::collections::HashMap::new() };
+        let paired = self.tangent_sources();
         let vertex = |v: u32| paired.get(&v).copied().unwrap_or(v);
         (0..self.materials.len().max(1))
             .map(|m| {
-                // Edge → (real in some triangle, use counter of its edge with tangent-split copies
-                // mapped to their pair), in first-seen order.
-                let mut edges: Vec<((u32, u32), bool, usize)> = Vec::new();
+                // Edge, real in some triangle, (first triangle, distinct-triangle count capped at two).
+                let mut edges: Vec<WireEdge> = Vec::new();
                 let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
-                // Each edge stores its first triangle index and a distinct-triangle count capped at two.
-                let mut uses: Vec<(usize, u8)> = Vec::new();
-                let mut same: std::collections::HashMap<[u32; 2], usize> = std::collections::HashMap::new();
                 for t in self.triangles_of(m) {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
                     let hidden = self.diagonals.get(t).copied().unwrap_or(0);
                     for (i, (a, b)) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])].into_iter().enumerate() {
                         let key = (a.min(b), a.max(b));
+                        let (ka, kb) = (vertex(a), vertex(b));
+                        let canonical = (ka.min(kb), ka.max(kb));
                         let real = hidden >> i & 1 == 0;
-                        let e = *at.entry(key).or_insert_with(|| {
-                            // Without hidden edges every edge is drawn; skip the attribute keys.
-                            if !any_hidden {
-                                edges.push((key, false, 0));
-                                return edges.len() - 1;
-                            }
-                            let (ka, kb) = (vertex(key.0), vertex(key.1));
-                            let attributes = if ka <= kb { [ka, kb] } else { [kb, ka] };
-                            let u = *same.entry(attributes).or_insert_with(|| {
-                                uses.push((t, 0));
-                                uses.len() - 1
-                            });
-                            edges.push((key, false, u));
+                        let e = *at.entry(canonical).or_insert_with(|| {
+                            edges.push((key, false, (t, 0)));
                             edges.len() - 1
                         });
-                        if let Some((_, r, u)) = edges.get_mut(e) {
+                        if let Some((_, r, (first, count))) = edges.get_mut(e) {
                             *r |= real;
-                            if let Some((first, count)) = uses.get_mut(*u).filter(|(_, count)| *count < 2) {
+                            if *count < 2 {
                                 #[cfg(test)]
                                 WIRE_CORNER_WORK.with(|work| work.set(work.get() + usize::from(*count)));
                                 if *count == 0 || *first != t {
@@ -140,16 +157,18 @@ impl Mesh {
                         }
                     }
                 }
-                edges.into_iter().filter(|(_, real, u)| *real || uses.get(*u).is_some_and(|(_, count)| *count == 1)).map(|(k, ..)| k).collect()
+                edges.into_iter().filter(|(_, real, (_, count))| *real || *count == 1).map(|(k, ..)| k).collect()
             })
             .collect()
     }
 
     fn tangent_sources(&self) -> std::collections::HashMap<u32, u32> {
         let mut sources = std::collections::HashMap::new();
-        for &(original, copy) in &self.tangent_splits {
-            if self.vertex_key(original) == self.vertex_key(copy) {
-                sources.insert(copy, sources.get(&original).copied().unwrap_or(original));
+        let mut representatives = std::collections::HashMap::new();
+        for (vertex, group) in tangent_split_groups(&self.tangent_splits) {
+            let representative = *representatives.entry((group, self.vertex_key(vertex))).or_insert(vertex);
+            if vertex != representative {
+                sources.insert(vertex, representative);
             }
         }
         sources
@@ -329,10 +348,10 @@ impl Mesh {
     /// MikkTSpace tangents (falls back to per-triangle tangents if generation fails or a position,
     /// normal or UV is not finite). A vertex whose corners get distinct tangent frames is split.
     pub fn compute_tangents(&mut self) {
-        self.tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); self.positions.len()];
         if self.normals.len() != self.positions.len() {
             self.compute_normals();
         }
+        self.tangents = self.normals.iter().map(|n| tangent_normal(*n).any_orthonormal_vector().extend(1.0)).collect();
         if self.uvs.len() != self.positions.len() {
             self.uvs = vec![Vec2::ZERO; self.positions.len()];
         }
@@ -349,24 +368,8 @@ impl Mesh {
             let Some(end) = t.checked_mul(3).and_then(|s| s.checked_add(3)) else { continue };
             for k in end - 3..end {
                 let (Some(&v), Some(&tangent)) = (self.indices.get(k), corners.get(k)) else { continue };
-                let w = if tangent.w < 0.0 { -1.0 } else { 1.0 };
                 let list = variants.entry(v).or_default();
-                // Corners of one handedness share a vertex while their tangents point less than
-                // 90 degrees apart; their sum is the vertex tangent.
-                let target = if let Some(entry) = list.iter_mut().find(|(_, sign, sum)| *sign == w && sum.dot(tangent.truncate()) > 0.0) {
-                    entry.2 += tangent.truncate();
-                    entry.0
-                } else {
-                    let i = if list.is_empty() {
-                        v
-                    } else {
-                        let copy = self.duplicate_vertex(v as usize);
-                        self.tangent_splits.push((v, copy));
-                        copy
-                    };
-                    list.push((i, w, tangent.truncate()));
-                    i
-                };
+                let target = self.tangent_variant(v, tangent, list);
                 if let Some(i) = self.indices.get_mut(k) {
                     *i = target;
                 }
@@ -376,18 +379,32 @@ impl Mesh {
         for (vertex, sign, sum) in variants.into_values().flatten() {
             // A zero or non-finite normal projects against +Y instead. Scaling by the largest
             // component first keeps a tiny or huge finite normal's direction.
-            let n = self
-                .normals
-                .get(vertex as usize)
-                .filter(|n| n.is_finite())
-                .and_then(|n| (*n / n.abs().max_element()).try_normalize())
-                .unwrap_or(Vec3::Y);
+            let n = tangent_normal(self.normals.get(vertex as usize).copied().unwrap_or(Vec3::Y));
             // Orthonormalize against the normal; repair degenerate results.
             let o = (sum - n * n.dot(sum)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
             if let Some(t) = self.tangents.get_mut(vertex as usize) {
                 *t = o.extend(sign);
             }
         }
+    }
+
+    fn tangent_variant(&mut self, vertex: u32, tangent: Vec4, variants: &mut Vec<(u32, f32, Vec3)>) -> u32 {
+        let w = if tangent.w < 0.0 { -1.0 } else { 1.0 };
+        if let Some(entry) =
+            variants.iter_mut().find(|(_, sign, sum)| *sign == w && sum.normalize_or_zero().dot(tangent.truncate().normalize_or_zero()) > 1.0 - 1e-4)
+        {
+            entry.2 += tangent.truncate();
+            return entry.0;
+        }
+        let target = if variants.is_empty() {
+            vertex
+        } else {
+            let copy = self.duplicate_vertex(vertex as usize);
+            self.tangent_splits.push((vertex, copy));
+            copy
+        };
+        variants.push((target, w, tangent.truncate()));
+        target
     }
 
     /// One tangent per index (face corner) of `triangles`: MikkTSpace's when it can run, else the
@@ -622,20 +639,40 @@ impl Mesh {
             }
         }
 
-        let splits: Vec<_> = self
-            .tangent_splits
-            .iter()
-            .filter_map(|&(a, b)| {
-                let original = duplicates.get(&a).copied().unwrap_or(a);
-                let copy = duplicates.get(&b).copied().unwrap_or(b);
-                ((original != a || copy != b) && self.vertex_key(original) == self.vertex_key(copy)).then_some((original, copy))
-            })
-            .collect();
-        self.tangent_splits.extend(splits);
+        self.link_uv_copies(&duplicates, &results);
 
         // The old tangents follow the old UVs; only this material's vertices get new ones.
         if self.tangents.len() == self.positions.len() && self.normals.len() == self.positions.len() {
             self.generate_tangents_for(&material_triangles);
+        }
+    }
+
+    fn link_uv_copies(&mut self, duplicates: &std::collections::HashMap<u32, u32>, results: &std::collections::HashMap<(usize, [u32; 2]), u32>) {
+        let groups = tangent_split_groups(&self.tangent_splits);
+        let mut copies = Vec::new();
+        let mut copied_groups = std::collections::HashMap::new();
+        for (&vertex, &group) in &groups {
+            copies.push((vertex, group));
+            let copy = duplicates.get(&vertex).copied().unwrap_or(vertex);
+            copied_groups.insert(copy as usize, group);
+            copies.push((copy, group));
+        }
+        for (&(vertex, _), &copy) in results {
+            if let Some(&group) = copied_groups.get(&vertex) {
+                copies.push((copy, group));
+            }
+        }
+        copies.sort_unstable();
+        let mut representatives = std::collections::HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        for (vertex, group) in copies {
+            if !seen.insert(vertex) {
+                continue;
+            }
+            let representative = *representatives.entry((group, self.vertex_key(vertex))).or_insert(vertex);
+            if vertex != representative && !groups.contains_key(&vertex) {
+                self.tangent_splits.push((representative, vertex));
+            }
         }
     }
 
@@ -1258,6 +1295,46 @@ mod tests {
     }
 
     #[test]
+    fn disconnected_fans_keep_sixty_degree_tangent_split() {
+        let (sin, cos) = std::f32::consts::FRAC_PI_3.sin_cos();
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(cos, sin, 0.0), Vec3::new(-sin, cos, 0.0)],
+            normals: vec![Vec3::Z; 5],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::X, Vec2::Y],
+            indices: vec![0, 1, 2, 0, 3, 4],
+            ..Mesh::default()
+        };
+        let generated = mesh.corner_tangents(&[0, 1]);
+        assert_eq!(generated[0].w, generated[3].w);
+        assert!((generated[0].truncate().dot(generated[3].truncate()) - cos).abs() < 1e-4);
+        mesh.compute_tangents();
+        assert_ne!(mesh.indices[0], mesh.indices[3]);
+        for (k, expected) in generated.iter().enumerate() {
+            let actual = mesh.tangents[mesh.indices[k] as usize];
+            assert!(actual.truncate().dot(expected.truncate()) > 1.0 - 1e-4);
+            assert_eq!(actual.w, expected.w);
+        }
+    }
+
+    #[test]
+    fn unused_vertex_gets_an_orthogonal_tangent_only_on_full_generation() {
+        let mut mesh = quad();
+        let unused = mesh.positions.len();
+        mesh.positions.push(Vec3::splat(10.0));
+        mesh.normals.push(Vec3::X);
+        mesh.uvs.push(Vec2::ZERO);
+        let sentinel = Vec4::new(0.0, 0.0, -1.0, -1.0);
+        mesh.tangents.push(sentinel);
+        mesh.map_material_uvs_with(0, |_, uv| uv * 0.5);
+        assert_eq!(mesh.tangents[unused], sentinel);
+        mesh.compute_tangents();
+        let tangent = mesh.tangents[unused];
+        assert!(tangent.is_finite());
+        assert!(tangent.truncate().dot(mesh.normals[unused]).abs() < 1e-6);
+        assert!((tangent.truncate().length() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn stacked_tangent_splits_keep_polygon_diagonals_hidden() {
         let mut mesh = Mesh {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
@@ -1301,6 +1378,46 @@ mod tests {
         assert_eq!(crate::unwrap::auto_unwrap(&mut m, 4.0, 256).unwrap(), 1);
         m.validate().unwrap();
         assert_eq!(m.wire_edges()[0].len(), 4);
+    }
+
+    #[test]
+    fn tangent_split_shared_real_edge_is_drawn_once() {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::X];
+        let mut mesh = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 0, 2, 3], "a").unwrap();
+        assert!(mesh.positions.len() > 4);
+        for diagonals in [Vec::new(), vec![1, 0]] {
+            mesh.diagonals = diagonals;
+            let edges = &mesh.wire_edges()[0];
+            let diagonal = edges.iter().filter(|&&(a, b)| {
+                let (a, b) = (mesh.positions[a as usize], mesh.positions[b as usize]);
+                a.x == a.y && b.x == b.y
+            });
+            assert_eq!(diagonal.count(), 1);
+            assert_eq!(edges.len(), 5);
+            for &(a, b) in edges {
+                assert!(mesh.indices.as_chunks::<3>().0.iter().any(|tri| tri.contains(&a) && tri.contains(&b)));
+            }
+        }
+    }
+
+    #[test]
+    fn piecewise_uv_copies_keep_tangent_split_diagonals_hidden() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y, Vec3::ZERO, Vec3::NEG_X, Vec3::NEG_Y],
+            normals: vec![Vec3::Z; 7],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y, Vec2::ZERO, Vec2::X * 3.0, Vec2::new(3.0, 1.0)],
+            indices: vec![0, 5, 6, 0, 1, 2, 4, 2, 3],
+            tangent_splits: vec![(0, 4)],
+            diagonals: vec![0, 0b100, 0b001],
+            submeshes: vec![SubMesh { name: "a".into(), material: 0, start: 0, count: 9 }],
+            ..Mesh::default()
+        };
+        assert_eq!(mesh.wire_edges()[0].len(), 7);
+        mesh.map_material_uvs_with(0, |c, uv| if c.x > 1.0 { uv + Vec2::X } else { uv });
+        assert_ne!(mesh.indices[0], mesh.indices[3]);
+        assert_eq!(mesh.uvs[mesh.indices[3] as usize], mesh.uvs[mesh.indices[6] as usize]);
+        assert_eq!(mesh.wire_edges()[0].len(), 7);
     }
 
     #[test]

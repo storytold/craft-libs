@@ -134,6 +134,8 @@ struct BoundaryHits {
     first: Option<BoundaryHit>,
     corners: std::collections::HashMap<[u64; 2], std::collections::BTreeMap<Direction, BoundaryHit>>,
     edges: Vec<BoundaryHit>,
+    spatial: Vec<Option<BoundaryTree>>,
+    center: DVec2,
 }
 
 impl BoundaryHits {
@@ -145,19 +147,16 @@ impl BoundaryHits {
             return false;
         }
         let key = (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits);
-        for (corner, wedges) in &self.corners {
-            if hit.corner && *corner == key {
-                let start = Direction(hit.wedge.0);
-                let before = wedges.range(..=start).next_back().or_else(|| wedges.last_key_value());
-                let after = wedges.range(start..).next().or_else(|| wedges.first_key_value());
-                if before.into_iter().chain(after).any(|(_, earlier)| earlier.overlaps(hit)) {
-                    return true;
-                }
-            } else if wedges.values().any(|earlier| earlier.overlaps(hit)) {
+        if let Some(wedges) = self.corners.get(&key).filter(|_| hit.corner) {
+            let start = Direction(hit.wedge.0);
+            let before = wedges.range(..=start).next_back().or_else(|| wedges.last_key_value());
+            let after = wedges.range(start..).next().or_else(|| wedges.first_key_value());
+            if before.into_iter().chain(after).any(|(_, earlier)| earlier.overlaps(hit)) {
                 return true;
             }
         }
-        if self.edges.iter().any(|earlier| earlier.overlaps(hit)) {
+        let ranges = spatial_ranges(hit, self.center);
+        if self.spatial.iter().flatten().any(|tree| tree.overlaps(hit, ranges)) {
             return true;
         }
         self.store(hit);
@@ -171,6 +170,106 @@ impl BoundaryHits {
         } else {
             self.edges.push(hit);
         }
+        let mut entries = vec![(spatial_ranges(hit, self.center), hit)];
+        for level in &mut self.spatial {
+            if let Some(tree) = level.take() {
+                entries.extend(tree.entries);
+            } else {
+                *level = Some(BoundaryTree::new(entries));
+                return;
+            }
+        }
+        self.spatial.push(Some(BoundaryTree::new(entries)));
+    }
+}
+
+type SpatialRanges = [(f64, f64); 2];
+
+fn spatial_ranges(hit: BoundaryHit, center: DVec2) -> SpatialRanges {
+    let sides = std::array::from_fn::<_, 3, _>(|i| orientation(hit.triangle[i], hit.triangle[(i + 1) % 3], center));
+    let pi = std::f64::consts::PI;
+    if sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0) {
+        return [(-pi, pi); 2];
+    }
+    let mut angles = hit.triangle.map(|p| (p - center).y.atan2((p - center).x));
+    angles.sort_unstable_by(f64::total_cmp);
+    let margin = 32.0 * f64::EPSILON;
+    for i in 0..2 {
+        if angles[i + 1] - angles[i] > pi {
+            return [(-pi, angles[i] + margin), (angles[i + 1] - margin, pi)];
+        }
+    }
+    let (lo, hi) = (angles[0] - margin, angles[2] + margin);
+    if lo < -pi {
+        [(-pi, hi), (lo + std::f64::consts::TAU, pi)]
+    } else if hi > pi {
+        [(-pi, hi - std::f64::consts::TAU), (lo, pi)]
+    } else {
+        [(lo, hi); 2]
+    }
+}
+
+struct BoundaryNode {
+    ranges: SpatialRanges,
+    corner: Option<[u64; 2]>,
+    children: Option<(usize, usize)>,
+    entry: usize,
+}
+
+struct BoundaryTree {
+    entries: Vec<(SpatialRanges, BoundaryHit)>,
+    nodes: Vec<BoundaryNode>,
+}
+
+impl BoundaryTree {
+    fn new(mut entries: Vec<(SpatialRanges, BoundaryHit)>) -> Self {
+        let mut nodes = Vec::with_capacity(entries.len() * 2);
+        Self::build(&mut entries, 0, &mut nodes);
+        Self { entries, nodes }
+    }
+
+    fn build(entries: &mut [(SpatialRanges, BoundaryHit)], offset: usize, nodes: &mut Vec<BoundaryNode>) -> usize {
+        let mut ranges = entries[0].0;
+        let key = |hit: BoundaryHit| hit.corner.then(|| (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits));
+        let mut corner = key(entries[0].1);
+        for &(bounds, hit) in &entries[1..] {
+            for i in 0..2 {
+                ranges[i] = (ranges[i].0.min(bounds[i].0), ranges[i].1.max(bounds[i].1));
+            }
+            if corner != key(hit) {
+                corner = None;
+            }
+        }
+        let index = nodes.len();
+        nodes.push(BoundaryNode { ranges, corner, children: None, entry: offset });
+        if entries.len() > 1 {
+            let mid = entries.len() / 2;
+            entries.select_nth_unstable_by(mid, |a, b| (a.0[0].0 + a.0[0].1).total_cmp(&(b.0[0].0 + b.0[0].1)));
+            let (left, right) = entries.split_at_mut(mid);
+            let children = (Self::build(left, offset, nodes), Self::build(right, offset + mid, nodes));
+            nodes[index].children = Some(children);
+        }
+        index
+    }
+
+    fn overlaps(&self, hit: BoundaryHit, ranges: SpatialRanges) -> bool {
+        let corner = hit.corner.then(|| (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits));
+        let mut pending = vec![0];
+        while let Some(index) = pending.pop() {
+            let node = &self.nodes[index];
+            if corner.is_some() && node.corner == corner {
+                continue;
+            }
+            if !ranges.iter().any(|a| node.ranges.iter().any(|b| a.0 <= b.1 && b.0 <= a.1)) {
+                continue;
+            }
+            if let Some((left, right)) = node.children {
+                pending.extend([left, right]);
+            } else if self.entries[node.entry].1.overlaps(hit) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -429,7 +528,7 @@ impl UvGBuffer {
                                 if first {
                                     *seen = match hit {
                                         Some(wedge) => {
-                                            wedges.entry(i).or_default().insert(wedge);
+                                            wedges.entry(i).or_insert_with(|| BoundaryHits { center: p, ..BoundaryHits::default() }).insert(wedge);
                                             Contact::Boundary
                                         }
                                         None => Contact::Interior,
@@ -646,6 +745,47 @@ mod tests {
             assert_eq!(hits.edges.capacity(), 0);
             assert!(hits.insert(first));
             assert!(hits.first.is_none());
+        }
+    }
+
+    #[test]
+    fn distinct_corner_fan_bounds_exact_boundary_comparisons() {
+        let count = 512;
+        let center = Vec2::splat(0.5);
+        let step = std::f32::consts::TAU / count as f32;
+        let direction = |angle: f32| Vec2::new(angle.cos(), angle.sin());
+        let mut uvs = Vec::new();
+        for i in 0..count {
+            let angle = i as f32 * step;
+            uvs.extend([
+                center + direction(angle) * 0.001,
+                center + direction(angle - step * 0.2) * 10_000.0,
+                center + direction(angle + step * 0.2) * 10_000.0,
+            ]);
+        }
+        let tips: std::collections::HashSet<_> = uvs.iter().step_by(3).map(|uv| uv.to_array().map(f32::to_bits)).collect();
+        assert_eq!(tips.len(), count);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        for reverse in [false, true] {
+            let mut mesh = Mesh {
+                uvs: uvs.clone(),
+                submeshes: vec![crate::SubMesh { name: "fan".into(), material: 0, start: 0, count: (count * 3) as u32 }],
+                ..Mesh::default()
+            };
+            for k in (0..count).step_by(2).chain((1..count).step_by(2)) {
+                let i = if reverse { count - 1 - k } else { k };
+                mesh.indices.extend([i as u32 * 3, i as u32 * 3 + 1, i as u32 * 3 + 2]);
+            }
+            let (g, work) = pool.install(|| {
+                BOUNDARY_WORK.with(|work| work.set(0));
+                let g = UvGBuffer::new(&mesh, 0, 1, 1).unwrap();
+                (g, BOUNDARY_WORK.with(std::cell::Cell::get))
+            });
+            assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+            assert!(work <= 2 * count, "{work} comparisons for {count} distinct tips");
+            mesh.indices.extend([0, 1, 2]);
+            mesh.submeshes[0].count += 3;
+            assert_eq!(UvGBuffer::new(&mesh, 0, 1, 1).unwrap().overlaps, 1);
         }
     }
 
