@@ -610,9 +610,13 @@ fn startable(p: &Path, windows: bool) -> bool {
     }
     if windows {
         let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()));
-        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str())) && !windows_path_ambiguous(p, Path::exists);
+        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str())) && !windows_path_ambiguous(p, path_entry_exists);
     }
     executable(p)
+}
+
+fn path_entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 fn windows_path_ambiguous(path: &Path, exists: impl FnOnce(&Path) -> bool) -> bool {
@@ -625,7 +629,7 @@ fn windows_path_ambiguous(path: &Path, exists: impl FnOnce(&Path) -> bool) -> bo
 }
 
 fn command_for_path(path: &Path) -> Result<Command, OracleError> {
-    if cfg!(windows) && windows_path_ambiguous(path, Path::exists) {
+    if cfg!(windows) && windows_path_ambiguous(path, path_entry_exists) {
         return Err(OracleError::AmbiguousPath { path: path.to_path_buf() });
     }
     Ok(Command::new(path))
