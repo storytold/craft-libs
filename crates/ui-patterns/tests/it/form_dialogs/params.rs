@@ -334,6 +334,30 @@ fn a_radio_row_in_a_row_stands_its_options_side_by_side_without_a_caption() {
     assert_eq!(values.borrow().text("layout"), Some("horizontal"));
 }
 
+// In a form whose rows share a label column, the options of a radio row start where the label of a check box row
+// starts, past the label column, in each of the row's layouts.
+#[trial]
+fn a_radio_rows_options_start_in_the_control_column() {
+    let pages = || ParamKind::radio(vec![("all".into(), "All".into()), ("range".into(), "Range".into())], Some("all".into()));
+    let layouts = [
+        ("captioned", Param::new("pages", "Pages", pages())),
+        ("stacked", Param::new("pages", "Pages", pages()).stacked_options()),
+        ("in a row", Param::new("pages", "Pages", pages()).options_in_row()),
+    ];
+    for (layout, radio) in layouts {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let params = vec![Param::new("title", "A long caption", ParamKind::text("")), Param::new("keep", "Keep", ParamKind::bool(false)), radio];
+        let fixture = rows(params, &values);
+        let left = |text: &str| {
+            let painted = fixture.texts().iter().find(|painted| painted.text == text).unwrap_or_else(|| panic!("{layout}: the text {text}"));
+            painted.rect.left()
+        };
+        let (caption, check, option) = (left("A long caption"), left("Keep"), left("All"));
+        assert!(check > caption + 1.0, "{layout}: the check box row starts past the label column: {check} against {caption}");
+        assert!((option - check).abs() < 0.5, "{layout}: the first option starts where the check box row starts: {option} against {check}");
+    }
+}
+
 // A text row with `field_chars` asks for that many characters instead of the field length: a wide row's field is wider
 // than a plain row's, and `0` keeps the field length.
 #[trial]
