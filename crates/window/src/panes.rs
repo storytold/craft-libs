@@ -19,8 +19,9 @@
 //!   commands, window commands and repaint requests are merged in. Each pane's accessibility tree becomes a
 //!   subtree of the window's, in Tab order, with its own node ids and a transform from its points to the window's.
 //!
-//! Panes belong to the root viewport; the window's other viewports are left alone. Apps that make no pane are
-//! not affected.
+//! A pane belongs to the viewport it is made in, and each viewport's panes are routed and merged on their own, so
+//! every window of an app can have its panes. A viewport with no pane (a dialog's window) and apps that make no
+//! pane are not affected.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -191,6 +192,16 @@ pub struct Pane {
     index: usize,
 }
 
+/// Where the panes of `viewport` are kept in the window context's data.
+fn shared_id(viewport: ViewportId) -> Id {
+    Id::unique(("craft-window panes", viewport))
+}
+
+/// The panes of `viewport`, if it has any.
+fn shared_of(ctx: &Context, viewport: ViewportId) -> Option<Arc<Mutex<Shared>>> {
+    ctx.data(|d| d.get_temp(shared_id(viewport)))
+}
+
 /// A place in no context's layers, where a click is one elsewhere.
 const ELSEWHERE: Pos2 = Pos2::new(-1.0e5, -1.0e5);
 
@@ -199,7 +210,7 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 }
 
 impl Pane {
-    /// Makes a pane for the window whose context is `window`, named `name` (unique in the window), coming at
+    /// Makes a pane for the viewport of `window` being drawn, named `name` (unique in the window), coming at
     /// `place` in the window's Tab order and accessibility tree. A window can have several panes; one made later
     /// lies over one made earlier.
     pub fn new(window: &Context, name: &str, place: Place) -> Self {
@@ -211,11 +222,12 @@ impl Pane {
         });
         ctx.enable_accesskit();
         let host = window.clone();
-        ctx.set_request_repaint_callback(move |info| host.request_repaint_after(info.delay));
-        let shared =
-            window.data_mut(|d| d.get_temp_mut_or_insert_with(Id::unique("craft-window panes"), || Arc::new(Mutex::new(Shared::default()))).clone());
-        // egui keeps one plugin of a type per context: the first pane adds it, and it serves them all.
-        window.add_plugin(Plugin { shared: shared.clone() });
+        let viewport = window.viewport_id();
+        // Repaints the pane's own window, whichever viewport's pass is running when the pane asks.
+        ctx.set_request_repaint_callback(move |info| host.request_repaint_after_for(info.delay, viewport));
+        let shared = window.data_mut(|d| d.get_temp_mut_or_insert_with(shared_id(viewport), || Arc::new(Mutex::new(Shared::default()))).clone());
+        // egui keeps one plugin of a type per context: the first pane adds it, and it serves every viewport's panes.
+        window.add_plugin(Plugin);
         let index = {
             let mut shared = lock(&shared);
             shared.slots.push(Slot {
@@ -256,7 +268,7 @@ impl Pane {
     /// Runs the pane's UI for this pass of `window` at `zoom` over the window's native scale, and draws it over
     /// the window when the pass ends. The pane's top left corner is at `origin` (window points) and it reaches the
     /// window's bottom right corner; `strip` (pane points) is where it always takes the pointer.
-    /// Call it in every pass of the window. `add_contents` runs again if the pane's pass is discarded.
+    /// Call it in every pass of the pane's viewport. `add_contents` runs again if the pane's pass is discarded.
     pub fn show(&self, window: &Context, zoom: f32, origin: Pos2, strip: Rect, mut add_contents: impl FnMut(&mut Ui)) {
         let native = window.native_pixels_per_point().unwrap_or(1.0);
         let window_ppp = window.pixels_per_point();
@@ -399,10 +411,9 @@ fn surrender(ctx: &Context) {
     });
 }
 
-/// The window context's side of its panes: routes input before the pass and merges the panes' output after it.
-struct Plugin {
-    shared: Arc<Mutex<Shared>>,
-}
+/// The window context's side of its panes: routes each viewport's input to its panes before the pass and merges
+/// their output after it.
+struct Plugin;
 
 impl egui::plugin::Plugin for Plugin {
     fn debug_name(&self) -> &'static str {
@@ -410,10 +421,8 @@ impl egui::plugin::Plugin for Plugin {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
-        if input.viewport_id != ViewportId::ROOT {
-            return;
-        }
-        let mut shared = lock(&self.shared);
+        let Some(shared) = shared_of(ctx, input.viewport_id) else { return };
+        let mut shared = lock(&shared);
         let mut window_events = Vec::with_capacity(input.events.len());
         for event in input.events.drain(..) {
             let to = match &event {
@@ -560,10 +569,9 @@ impl egui::plugin::Plugin for Plugin {
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
-        if ctx.viewport_id() != ViewportId::ROOT {
-            return;
-        }
-        let mut shared = lock(&self.shared);
+        let viewport_id = ctx.viewport_id();
+        let Some(shared) = shared_of(ctx, viewport_id) else { return };
+        let mut shared = lock(&shared);
         shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
         let (hover, capture, keyboard) = (shared.hover, shared.capture, shared.keyboard);
         let mut drag = false;
@@ -588,7 +596,7 @@ impl egui::plugin::Plugin for Plugin {
             }
             platform.commands.extend(pane.platform.commands);
             if let Some(viewport) = pane.viewport
-                && let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT)
+                && let Some(root) = output.viewport_output.get_mut(&viewport_id)
             {
                 // The system takes the pointer for a window drag and may never report the release.
                 if viewport.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)) {
@@ -1001,5 +1009,49 @@ mod tests {
         w.frame(vec![key(true)]);
         assert!(w.ctx.input(|i| i.key_pressed(Key::Escape)), "Escape reaches the window");
         w.frame(vec![key(false)]);
+    }
+
+    #[test]
+    fn each_viewport_routes_only_its_own_panes_and_a_viewport_without_any_is_left_alone() {
+        let ctx = Context::default();
+        let (other, dialog) = (ViewportId::from_hash_of("other window"), ViewportId::from_hash_of("dialog"));
+        let mut panes: HashMap<ViewportId, Pane> = HashMap::new();
+        let mut clicked = Vec::new();
+        let at = egui::pos2(10.0, 10.0);
+        let mut frame = |viewport: ViewportId, events: Vec<Event>| {
+            let mut raw = RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            raw.viewports.insert(viewport, egui::ViewportInfo::default());
+            let mut pressed = false;
+            let mut out = ctx.run_ui(raw, |ui| {
+                pressed = ui.input(|i| i.pointer.any_pressed());
+                if viewport != dialog {
+                    let pane = panes.entry(viewport).or_insert_with(|| Pane::new(ui.ctx(), "title", Place::Before));
+                    pane.show(ui.ctx(), 1.0, Pos2::ZERO, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 40.0)), |ui| {
+                        if ui.button("Title").clicked() {
+                            clicked.push(viewport);
+                        }
+                    });
+                }
+            });
+            out.textures_delta.clear();
+            (out, pressed)
+        };
+        let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for viewport in [ViewportId::ROOT, other] {
+            frame(viewport, Vec::new());
+        }
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()] {
+            frame(other, events);
+        }
+        let (out, pressed) = frame(dialog, vec![Event::PointerMoved(at), press(true)]);
+        assert_eq!(clicked, vec![other], "the press clicks only the other window's own pane");
+        assert!(pressed, "a viewport with no pane keeps its press");
+        assert!(out.shapes.is_empty(), "and draws no pane");
+        assert!(lock(&panes[&ViewportId::ROOT].shared).slots.iter().all(|s| s.events.is_empty()), "the root's pane gets none of it");
     }
 }
