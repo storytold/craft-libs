@@ -446,7 +446,7 @@ impl Updater {
 
     /// The check at start, once. Later calls do nothing. It first reads what the last update came
     /// to, once: [`Self::status`] is then [`Status::Updated`] or [`Status::InstallFailed`], and
-    /// the app shows its [`UpdateCheckDialog`](crate::stack_dialogs::UpdateCheckDialog) while the
+    /// the app shows its [`UpdateCheckDialog`] while the
     /// status is not [`Status::Idle`]. The check itself stays quiet unless it finds a release.
     pub fn check_at_start(&mut self) {
         if !std::mem::replace(&mut self.started, true) {
