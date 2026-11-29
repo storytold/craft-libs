@@ -274,7 +274,8 @@ struct Session {
     hovering_next: Vec<OsFile>,
     /// The root frame the session started in, the only one in which [`amend`] changes its payload.
     began: u64,
-    /// The last pointer position the source viewport saw, where a release outside that window is placed.
+    /// The last pointer position the source viewport saw up to the release, where the release is placed (outside
+    /// that window, its last position there).
     last_pointer: Option<Pos2>,
     /// What the topmost target under the release refused, which a release no target took reports.
     refused: Option<Arc<dyn Any + Send + Sync>>,
@@ -971,7 +972,8 @@ pub(crate) fn end_pass(ctx: &Context) {
     let release = pointer::frame_raw(ctx).pos;
     let running = board(ctx, |board| {
         if let Some(session) = &mut board.session {
-            if is_source {
+            // Kept from the release on: a session a target in another window holds reports where it was let go.
+            if is_source && session.released.is_none() {
                 session.last_pointer = release.or(session.last_pointer);
             }
             if let Some((_, refused)) = refused {
@@ -983,7 +985,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                 // A release no target took: the source reads it as a drag that ended where it was let go.
                 if !session.taken && !session.os {
                     let values = std::iter::once(&session.payload).chain(&session.also).cloned().collect();
-                    let at = release.or(session.last_pointer).unwrap_or_default();
+                    let at = session.last_pointer.unwrap_or_default();
                     board.ended = Some(Ended { source: session.source, values, op: None, at, refused: session.refused.clone(), frame });
                 }
                 let next = std::mem::take(&mut session.hovering_next);
