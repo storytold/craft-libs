@@ -82,6 +82,12 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     (value * scale).round() / scale
 }
 
+/// `value` cut toward zero to `decimals` decimal places.
+fn truncate_to(value: f64, decimals: usize) -> f64 {
+    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
+    (value * scale).trunc() / scale
+}
+
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's
 /// decimals show that share (`fine_shows`), both together one.
 pub(super) fn key_scale(mods: MoveMods, fine_shows: bool) -> f64 {
@@ -107,6 +113,8 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    /// A typed number is cut toward zero to `decimals` instead of rounded.
+    pub(super) truncate: bool,
     pub(super) decimals: Option<usize>,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
@@ -125,6 +133,7 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            truncate: self.truncate,
             decimals: self.decimals,
             mixed: self.mixed,
             positive_only: self.positive_only,
@@ -157,6 +166,10 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn held(&self, number: f64) -> f64 {
+        let number = match self.decimals {
+            Some(decimals) if self.truncate => truncate_to(number, decimals),
+            _ => number,
+        };
         let snapped = if self.snap { self.rule.snap(number) } else { number };
         self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
     }
