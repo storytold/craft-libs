@@ -21,7 +21,7 @@ use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::text::{Adornment, place, reserve};
-use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Selection, Sense};
+use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
 use egui::{Rect, Response, Vec2};
 
@@ -191,14 +191,16 @@ impl Component for ComboBox<'_> {
     }
 
     /// The widest of the current text, the placeholder and the options, and the room of the chevron: the field keeps
-    /// its size whichever option is picked.
+    /// its size whichever option is picked. At its least, as a text field, it shows a short part of its text and
+    /// scrolls the rest, so only the chevron's room counts.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let current = cx.value().map_or("", String::as_str);
         let placeholder = self.placeholder.as_ref().map_or("", Label::as_str);
         let texts = self.options.iter().filter_map(|option| option.value().map(String::as_str)).chain([current, placeholder]);
         let widest = texts.map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+        let text = if cx.proposal == Proposal::Min { 0.0 } else { widest.x };
         let name = cx.words::<PickerWords>().combo_options.clone();
-        Vec2::new(widest.x + reserve(cx.style, &[], &Self::trailing(name, cx.env.get())), widest.y)
+        Vec2::new(text + reserve(cx.style, &[], &Self::trailing(name, cx.env.get())), widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
