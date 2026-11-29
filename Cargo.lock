@@ -1905,6 +1905,7 @@ dependencies = [
  "craft-pst",
  "craft-quit",
  "craft-raster-codecs",
+ "craft-raster3d",
  "craft-raw",
  "craft-review",
  "craft-rtf",
@@ -2799,6 +2800,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa 0.47.0",
+ "write-fonts 0.54.1",
 ]
 
 [[package]]
@@ -2958,6 +2960,7 @@ name = "craft-gpu-wgpu"
 version = "0.1.0"
 dependencies = [
  "craft-gpu",
+ "craft-gpu-device",
  "craft-gpu-providers",
  "pollster 0.4.0",
  "wgpu",
@@ -3253,9 +3256,11 @@ dependencies = [
  "craft-ui-macros",
  "craft-xml",
  "egui",
+ "global-hotkey",
  "serde",
  "serde_json",
  "tempfile",
+ "x11rb",
 ]
 
 [[package]]
@@ -3508,6 +3513,7 @@ dependencies = [
 name = "craft-nightly"
 version = "0.1.0"
 dependencies = [
+ "uds_windows",
  "winsafe",
 ]
 
@@ -3802,6 +3808,7 @@ dependencies = [
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-testkit",
  "craft-theme",
  "fmv-macos-events",
  "futures-lite",
@@ -4013,6 +4020,14 @@ dependencies = [
  "craft-dds",
  "craft-image-codecs",
  "image",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-raster3d"
+version = "0.1.0"
+dependencies = [
+ "rayon",
  "thiserror 2.0.21",
 ]
 
@@ -4353,7 +4368,9 @@ name = "craft-testkit"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "log",
  "png 0.18.1",
+ "proptest",
  "rustix 1.1.6",
  "serde_json",
  "sha2 0.10.9",
@@ -4746,6 +4763,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "craft-host",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "dunce",
@@ -6941,6 +6959,23 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "global-hotkey"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adda8c76a5139df3bae0eb0413c2cd746f66594e0bb66231a4daa0be3172da70"
+dependencies = [
+ "crossbeam-channel",
+ "keyboard-types",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "once_cell",
+ "thiserror 2.0.21",
+ "windows-sys 0.59.0",
+ "x11rb",
+ "xkeysym",
+]
 
 [[package]]
 name = "glow"
