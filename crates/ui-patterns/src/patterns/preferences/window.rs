@@ -85,7 +85,8 @@ pub struct PreferencesState {
 ///   applying again. Closing the window does not cancel changes. A failed apply shows its message until another edit.
 /// - **Page steps.** [`page_steps`](PreferencesWindow::page_steps) adds Previous and Next to the footer. They pick the
 ///   page before and after the shown one among the pages the search lists, and each is disabled at its end of the
-///   list. A window of cards, which scrolls from page to page, does not show them.
+///   list. A window of cards, which scrolls from page to page, does not show them, and [`PreferencesLayout::Classic`]
+///   shows its own Prev and Next instead.
 /// - **Nested dialogs.** While [`PreferencesModel::nested_open`] is true the window takes no input and refuses to
 ///   close; [`PreferencesModel::nested`] draws the nested dialogs with the body's `Ui`, inside the window's own
 ///   viewport.
@@ -116,7 +117,7 @@ pub struct PreferencesWindow<'a> {
     /// The size the window opens at until the user resizes it, in place of the layout's own ([`DEFAULT_SIZE`] for
     /// pages, a narrower one for cards). A size under the layout's least ([`MIN_SIZE`] for pages) opens at the least;
     /// a size that is not finite is ignored.
-    #[prop]
+    #[prop(quantity = "points, the window's opening size")]
     size: Option<Vec2>,
     /// Escape keeps the typing in the focused field ([`Dialog::escape_keeps_typing`]): in [`PreferencesMode::Live`]
     /// the typed value stays applied when Escape closes the window. Off by default: Escape cancels the typing.
