@@ -58,7 +58,7 @@ impl BlendIfRange {
     }
 }
 
-/// A Blend If slider: a black-to-white ramp with a black and a white handle under it, each split into two halves by
+/// A Blend If slider: a tone ramp with a black and a white handle under it, each split into two halves by
 /// Alt (the layer fades between them). A split pair shows two half triangles; a pair whose halves coincide, one whole
 /// triangle. The readout ("0 / 20    255": a split side as "low / high") sits above the bar at the trailing end. The
 /// bar never mirrors: it is a tone scale.
@@ -75,17 +75,24 @@ impl BlendIfRange {
 pub struct BlendIfBar<'a> {
     label: Label,
     range: Bind<'a, BlendIfRange>,
+    ramp_end: Color32,
 }
 
 impl<'a> BlendIfBar<'a> {
     /// A bar named `label` ("This Layer", "Underlying Layer") over `range`.
     pub fn new(label: impl Into<Label>, range: Bind<'a, BlendIfRange>) -> Self {
-        Self { label: label.into(), range }
+        Self { label: label.into(), range, ramp_end: Color32::WHITE }
+    }
+
+    /// The right end of the ramp. The left end is black and the handles keep their own colours.
+    pub fn ramp_end(mut self, color: Color32) -> Self {
+        self.ramp_end = color;
+        self
     }
 
     /// Shows the readout and the bar and returns this pass's edit.
     pub fn show(self, ui: &mut Ui) -> EditResponse<BlendIfRange> {
-        let Self { label, mut range } = self;
+        let Self { label, mut range, ramp_end } = self;
         let env = Env::of(ui);
         let words = env.words::<BlendIfWords>();
         let units = env.units();
@@ -118,7 +125,7 @@ impl<'a> BlendIfBar<'a> {
                 Thumb::new(named(words.white_low.as_str())).face(gray(WHITE_FACE)).split().order(ordered(Some(1), None)),
                 Thumb::new(named(words.white_high.as_str())).face(gray(WHITE_FACE)).order(ordered(Some(1), None)),
             ];
-            let ramp = [gray(0), gray(255)];
+            let ramp = [gray(0), DataColor::new(ramp_end)];
             let shown = ThumbRow::new(Bind::bound(&mut row), LEVELS)
                 .step(1.0)
                 .thumbs(thumbs)
