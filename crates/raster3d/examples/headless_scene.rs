@@ -5,13 +5,13 @@
 //! list and runs the module without a browser or JavaScript. The exit status is 0 when the shadow
 //! texels and the image match `SHADOW_HASH` and `IMAGE_HASH`, 1 when the shadow texels differ and
 //! 2 when the image differs. The program also leaves both hashes in its memory after
-//! `HASHES_MARKER`, where the test reads and compares them. A render error stops the program (a trap in the module). On targets
-//! other than wasm32 and x86_64 Linux, where the hashes were not measured, the program renders the
+//! `HASHES_MARKER`, where the test reads and compares them. A render error stops the program (a
+//! trap in the module). On targets other than wasm32 and x86_64 Linux, where the hashes were not measured, the program renders the
 //! scene and exits with 0.
 //!
 //! The test requires a module at least as new as every file in `src`, craft-pbr's sources in
-//! `../pbr/src`, this example, `tests/it/headless/scene.rs`, the workspace and crate `Cargo.toml`
-//! manifests, and the workspace `Cargo.lock`. Rebuild the example after changing any of those files.
+//! `../pbr/src`, this example, and `tests/it/headless/scene.rs`. Rebuild the example after changing
+//! any of those files.
 //!
 //! `cargo build -p craft-raster3d --release --target wasm32-unknown-unknown --example headless_scene`
 // Unwrapping and panicking on failure is fine here, unlike in shipped code (AGENTS.md › Robustness).

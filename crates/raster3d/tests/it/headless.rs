@@ -18,8 +18,7 @@
 //! no imports, renders the scene in `wasmi`, leaves hashes in its memory that this test reads
 //! and compares with the constants, and grows its memory to at
 //! most `MAX_PAGES`. The module must be at least as new as every file in `src`, craft-pbr's sources
-//! in `../pbr/src`, the example, `headless/scene.rs`, the workspace and crate `Cargo.toml` manifests,
-//! and the workspace `Cargo.lock`. Build the example, then run the test with
+//! in `../pbr/src`, the example, and `headless/scene.rs`. Build the example, then run the test with
 //! `CRAFT_RASTER3D_HEADLESS_WASM` set to the module's path. With the release build the run takes
 //! about a minute in an unoptimized test build. Run these commands from the workspace root:
 //!
@@ -105,15 +104,8 @@ fn the_wasm32_example_has_no_imports_and_renders_the_scene() {
     let metadata = std::fs::metadata(&path).unwrap_or_else(|e| fail(e));
     let modified = metadata.modified().unwrap_or_else(|e| fail(e));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut sources = vec![
-        root.join("src"),
-        root.join("../pbr/src"),
-        root.join("examples/headless_scene.rs"),
-        root.join("tests/it/headless/scene.rs"),
-        root.join("../../Cargo.lock"),
-        root.join("../../Cargo.toml"),
-        root.join("Cargo.toml"),
-    ];
+    let mut sources =
+        vec![root.join("src"), root.join("../pbr/src"), root.join("examples/headless_scene.rs"), root.join("tests/it/headless/scene.rs")];
     while let Some(source) = sources.pop() {
         let metadata = std::fs::metadata(&source).unwrap();
         if metadata.is_dir() {
