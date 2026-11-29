@@ -93,7 +93,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The position of `key`: the lead's last position is tried first, so the common lookups of a pass do not scan.
     pub(super) fn index_of(&self, key: &C::Key) -> Option<usize> {
         let hint = self.lead.at;
-        if hint < self.source.len() && self.source.key(hint) == *key { Some(hint) } else { self.source.index_of(key) }
+        let at = if hint < self.source.len() && self.source.key(hint) == *key { Some(hint) } else { self.source.index_of(key) };
+        at.filter(|&at| !self.source.inert(at))
     }
 
     pub(super) fn anchor_at(&self, lead: usize) -> usize {
@@ -317,7 +318,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.lead.key = Some(key);
                 self.lead.at = at;
             } else if len > 0 {
-                self.place_lead(self.lead.at.min(len - 1), LeadSource::Keys);
+                let start = self.lead.at.min(len - 1);
+                if let Some(at) = (start..len).chain((0..start).rev()).find(|&at| !self.source.inert(at)) {
+                    self.place_lead(at, LeadSource::Keys);
+                }
             }
         } else if let Some(at) = self.lead.key.as_ref().and_then(|key| self.index_of(key)) {
             self.lead.at = at;

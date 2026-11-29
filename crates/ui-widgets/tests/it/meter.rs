@@ -248,6 +248,28 @@ fn the_rounded_level_stays_within_a_scale_that_is_not_whole_tenths() {
 }
 
 #[trial]
+fn screen_readers_get_exact_custom_scale_endpoints_and_rounded_interior_levels() {
+    let scale = MeterScale::new(-59.94, -0.06).unwrap();
+    for (level, expected) in [
+        (f32::NEG_INFINITY, f64::from(scale.floor_db())),
+        (f32::NAN, f64::from(scale.floor_db())),
+        (scale.floor_db(), f64::from(scale.floor_db())),
+        (scale.ceiling_db(), f64::from(scale.ceiling_db())),
+        (0.0, f64::from(scale.ceiling_db())),
+        (f32::INFINITY, f64::from(scale.ceiling_db())),
+        (-12.345, -12.3),
+    ] {
+        let (_, output) = run_with_style(
+            |_, _| style().scale(MeterScale::new(-59.94, -0.06).unwrap()),
+            |ui| LevelMeter::new("Custom scale", vec2(120.0, 6.0)).level_db(level).show(ui),
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let (_, node) = tree.nodes.iter().find(|(_, node)| node.label() == Some("Custom scale")).unwrap();
+        assert_eq!(node.numeric_value(), Some(expected), "level: {level}");
+    }
+}
+
+#[trial]
 fn a_silent_meter_reports_the_floor_and_a_bad_size_takes_no_space() {
     let (_, output) = run(|ui| LevelMeter::new("Desktop audio", vec2(8.0, 80.0)).orientation(MeterOrientation::Vertical).show(ui));
     let tree = output.platform_output.accesskit_update.unwrap();

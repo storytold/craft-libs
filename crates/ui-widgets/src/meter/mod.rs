@@ -378,7 +378,11 @@ impl Component for LevelMeter {
 /// A level rounded to 0.1 dB, so a screen reader is not sent a new value for every small change,
 /// and kept within the scale when the floor or ceiling is not a whole tenth.
 fn accessible_value(scale: &MeterScale, db: f32) -> f64 {
-    let rounded = (f64::from(scale.clamp(db)) * 10.0).round() / 10.0;
+    let db = scale.clamp(db);
+    if db == scale.floor_db() || db == scale.ceiling_db() {
+        return f64::from(db);
+    }
+    let rounded = (f64::from(db) * 10.0).round() / 10.0;
     rounded.clamp(f64::from(scale.floor_db()), f64::from(scale.ceiling_db()))
 }
 

@@ -342,6 +342,30 @@ fn an_explicitly_inert_modal_does_not_block_the_control_behind_it() {
 }
 
 #[trial]
+fn an_explicitly_inert_inline_dialog_does_not_take_tab_focus() {
+    use craft_ui::runtime::focus::FocusPolicy;
+    use craft_ui::testing::focus::is_focused;
+    use craft_ui::testing::input::key_press;
+
+    let mut frames = Frames::new();
+    let log = Log::default();
+    let live = egui::Id::unique("live control");
+    let hidden = egui::Id::unique("inert dialog");
+    let seen = RefCell::new(Seen::default());
+    let mut show = |ui: &mut egui::Ui| {
+        let mut dialog = Hooked::new(&log).id(hidden);
+        dialog.inert = true;
+        dialog.props = dialog.props.focus(FocusPolicy::DIALOG);
+        dialog.show(ui, |_, _| panic!("an inert dialog must not run its body"));
+        Probe::new(&seen).id(live).sense(Sense::FOCUS | Sense::CLICK).show(ui);
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+    assert!(!is_focused(&frames.ctx, hidden));
+    assert!(is_focused(&frames.ctx, live));
+}
+
+#[trial]
 fn hooks_run_in_pipeline_order_with_the_body_between_paint_and_paint_over() {
     let mut frames = Frames::new();
     let log: Log = RefCell::new(Vec::new());

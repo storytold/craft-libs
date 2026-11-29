@@ -679,6 +679,7 @@ struct Pass<'p, 'r, 'a> {
     size: Vec2,
     /// The parent `Ui`: a host that runs the pass in a `Ui` of its own gives the room the root fills there.
     parent: Id,
+    explicitly_inert: bool,
     inert: bool,
     /// The row around the leaf gave it no width: it takes no place in the flow (`layout::shrink_cap`).
     dropped: bool,
@@ -905,7 +906,7 @@ fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role) -> bool
 /// step, `paint`, the content and `paint_over`; each step group is its own function, so during a child's run this
 /// level keeps only its `HostStep`, on the heap.
 fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, host_env: Option<&Env>) {
-    let scope = enter_scope(p, ui);
+    let scope = if p.explicitly_inert { None } else { enter_scope(p, ui) };
     let env = host_env.unwrap_or(p.env);
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
@@ -1730,7 +1731,7 @@ fn measure_step(
     let env = begun.env();
     let style = &*begun.style;
     let Room { room, in_flow, fill_body, shrink, cap, dropped } = *room;
-    if dropped {
+    if begun.inert {
         begun.trace().mark(Step::Measure);
         return Sizes { room, measured: Vec2::ZERO, size: Vec2::ZERO, inert: true, dropped };
     }
@@ -1906,6 +1907,7 @@ fn passes<'a>(
         measured: sizes.measured,
         size: sizes.size,
         parent: ui.scope_id(),
+        explicitly_inert: begun.inert,
         inert: sizes.inert || sizes.dropped,
         dropped: sizes.dropped,
         sizing: begun.sizing,
