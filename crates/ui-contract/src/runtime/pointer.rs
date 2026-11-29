@@ -446,7 +446,10 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let captured = press_captured(ctx);
     let hover_widgets = hover_at.and_then(|at| ctx.widgets_at(viewport, at));
     if std::thread::current().name().and_then(|name| name.rsplit("::").next()) == Some("icon_view_hover_scrub_sets_in_and_out") {
-        eprintln!("DIAG icon_view_hover_scrub_sets_in_and_out: pass {pass_nr} hover {hover:?} layer {:?}", hover_at.and_then(|at| ctx.layer_id_at(at)));
+        eprintln!(
+            "DIAG icon_view_hover_scrub_sets_in_and_out: pass {pass_nr} hover {hover:?} layer {:?}",
+            hover_at.and_then(|at| ctx.layer_id_at(at))
+        );
     }
     PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
         shapes.hover = hover;
@@ -1355,7 +1358,9 @@ fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTarge
                 let near: Vec<_> = others
                     .iter()
                     .filter(|&&index| entry.shapes[index].shape.bounds().expand(40.0).contains(point))
-                    .map(|&index| (entry.shapes[index].shape.bounds(), entry.placed[index].clip, entry.shapes[index].hits(point), entry.shapes[index].part))
+                    .map(|&index| {
+                        (entry.shapes[index].shape.bounds(), entry.placed[index].clip, entry.shapes[index].hits(point), entry.shapes[index].part)
+                    })
                     .take(4)
                     .collect();
                 eprintln!(

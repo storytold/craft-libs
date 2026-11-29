@@ -1488,7 +1488,10 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
         frame::take_output(fixture.ctx());
         fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]);
         let fired = frame::take_output(fixture.ctx()).fired;
-        eprintln!("DIAG space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding: momentary {momentary} fired {:?}", fired.iter().map(|f| f.command.id.to_string()).collect::<Vec<_>>());
+        eprintln!(
+            "DIAG space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding: momentary {momentary} fired {:?}",
+            fired.iter().map(|f| f.command.id.to_string()).collect::<Vec<_>>()
+        );
         fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
         fired.iter().any(|fired| {
             craft_ui::runtime::commands::ChromeCommand::from_ref(&fired.command) == Some(craft_ui::runtime::commands::ChromeCommand::TogglePanels)
