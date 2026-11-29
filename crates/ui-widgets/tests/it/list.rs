@@ -1704,6 +1704,43 @@ fn a_revealed_row_past_unbuilt_rows_taller_than_the_estimate_shows_wholly_in_one
     assert!(in_view(&fixture, "Photo 00"), "the first row scrolls back wholly into view");
 }
 
+/// A row that comes back just above the first row in view (an undo that restores it) and is revealed in the same pass
+/// shows: the reveal names it as the anchor, so the anchor rule does not keep the row that was first in view in place
+/// and push the revealed row out above the view.
+#[trial]
+fn a_row_restored_above_the_view_and_revealed_stays_in_view() {
+    use std::cell::{Cell, RefCell};
+    const ROWS: usize = 40;
+    let keys = Rc::new(RefCell::new((0..ROWS).filter(|&at| at != 20).collect::<Vec<usize>>()));
+    let reveal = Rc::new(Cell::new(None::<usize>));
+    let (shown, asked) = (keys.clone(), reveal.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = shown.borrow().clone();
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut list = List::new("Slides");
+        if let Some(key) = asked.take() {
+            list = list.reveal(key);
+        }
+        list.show_items(ui, &source, &mut |key, _| ListRow::new(format!("Slide {key:02}")));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let view = |fixture: &Fixture| fixture.by_label("Slides").expect("the list's node").rect;
+    let in_view = |fixture: &Fixture, name: &str| fixture.by_label(name).is_some_and(|row| view(fixture).contains_rect(row.rect));
+    // A reveal from below puts Slide 21 at the top of the view.
+    reveal.set(Some(ROWS - 1));
+    fixture.idle(2);
+    reveal.set(Some(21));
+    fixture.idle(2);
+    let top = fixture.by_label("Slide 21").expect("the revealed row").rect;
+    assert!((top.top() - view(&fixture).top()).abs() <= 2.0 && !in_view(&fixture, "Slide 19"), "Slide 21 is first in view");
+
+    keys.borrow_mut().insert(20, 20);
+    reveal.set(Some(20));
+    fixture.idle(3);
+    assert!(in_view(&fixture, "Slide 20"), "the restored and revealed row shows");
+}
+
 /// One disclosure glyph: a section's disclosure and a row's trailing disclosure each paint one filled triangle, the
 /// same size, and no stroked chevron.
 #[trial]
