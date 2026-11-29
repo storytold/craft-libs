@@ -1451,3 +1451,23 @@ fn the_color_guide_end_labels_sit_at_the_two_sides_of_the_grid() {
     assert!(shades.left() <= grid.left() + 1.0 && shades.right() < grid.center().x, "Shades {shades:?} starts at the left edge of {grid:?}");
     assert!(tints.right() >= grid.right() - 1.0 && tints.left() > grid.center().x, "Tints {tints:?} ends at the right edge of {grid:?}");
 }
+
+/// The Color Guide's variation cells stand apart: each cell's left edge lies right of the cell before it on its row,
+/// and each row's top lies below the row above it.
+#[trial]
+fn the_color_guide_variation_cells_stand_apart() {
+    let mut fixture = Fixture::new(|ui| {
+        let (mut state, mut picked) = (HarmonyPanelState::default(), HarmonyPicked::default());
+        let _ = HarmonyPanel::new(Bind::bound(&mut state), Bind::bound(&mut picked), RED).show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let grid = fixture.by_label("Variations").expect("the variations grid");
+    let cells: Vec<egui::Rect> =
+        fixture.tree().children_of(grid.node).into_iter().filter_map(|key| fixture.target(key)).map(|cell| cell.rect).collect();
+    assert!(cells.len() >= 4, "the grid holds its cells: {cells:?}");
+    let (first, next) = (cells[0], cells[1]);
+    assert!((first.center().y - next.center().y).abs() < 0.5, "the first two cells share a row: {cells:?}");
+    assert!(next.left() >= first.right() + 1.0, "a gap lies between two cells of a row: {first:?}, {next:?}");
+    let below = cells.iter().find(|cell| cell.top() > first.center().y).expect("a second row of cells");
+    assert!(below.top() >= first.bottom() + 1.0, "a gap lies between two rows: {first:?}, {below:?}");
+}
