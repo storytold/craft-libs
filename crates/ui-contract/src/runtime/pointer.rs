@@ -102,7 +102,8 @@ pub struct PassPointer {
     pub primary_down: bool,
     pub press_targets: PressTargets,
     pub focus_lost: bool,
-    /// Whether the real pointer moved or entered, or a held modifier or key changed, in the pass.
+    /// Whether the real pointer moved to a new position or entered, a pen or touch reading arrived with a move, or a
+    /// held modifier or key changed, in the pass.
     pub stirred: bool,
     /// A pointer move or entry in this pass's events; false on a rerun even while a position is held.
     pub moved: bool,
@@ -129,6 +130,8 @@ pub(crate) struct Memory {
     withheld: IdMap<u64>,
     /// The touch under way, for the multi-finger tap.
     taps: Taps,
+    /// Where the pointer's last move went, until the pointer leaves the window.
+    last_move: Option<Pos2>,
 }
 
 /// What one pass's finger events made of the touch.
@@ -229,6 +232,8 @@ type BodyRecord = HashMap<Layer, (Id, Layer)>;
 pub(crate) struct Shapes {
     this: LayerRecord,
     last: LayerRecord,
+    // One older pass supplies buffers only: never hit-tested, replaced at every begin.
+    spare: LayerRecord,
     this_bodies: BodyRecord,
     last_bodies: BodyRecord,
     /// The egui widgets components made for their own text (a field's text, a selection part) in the running pass and
@@ -270,6 +275,30 @@ pub(crate) struct Shapes {
     made_lookups: u32,
 }
 
+impl Shapes {
+    /// Reuse only this root's old buffers. Unused records leave with the spare pass,
+    /// and clearing before insertion keeps a disappeared shape or widget out of hit testing.
+    fn root(&mut self, layer: Layer, root: Id) -> &mut RootRecord {
+        let spare = &mut self.spare;
+        self.this.entry(layer).or_default().entry(root).or_insert_with(|| {
+            let mut entry = spare.get_mut(&layer).and_then(|roots| roots.remove(&root)).unwrap_or_default();
+            // A root that becomes small must not retain an old large allocation forever.
+            fn clear<T>(items: &mut Vec<T>) {
+                let keep = items.len().max(8).saturating_mul(2);
+                if items.capacity() > keep {
+                    items.shrink_to(keep);
+                }
+                items.clear();
+            }
+            clear(&mut entry.shapes);
+            clear(&mut entry.placed);
+            clear(&mut entry.widgets);
+            entry.click = false;
+            entry
+        })
+    }
+}
+
 /// The begin hook (H5): converts the pass's pointer input.
 pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let viewport = pass::current_viewport(ctx);
@@ -288,7 +317,20 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let hits = input::hit_targets(ctx);
     let other_pressed =
         read.events.iter().any(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Middle | PointerButton::Secondary, .. }));
-    let (events, targets, touched) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+    let (events, targets, touched, moved) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+        // A move stirs the pass when it goes somewhere other than the last move, or carries a pen or touch reading. A
+        // move that repeats the pointer's position does not.
+        let mut moved = false;
+        for event in &read.events {
+            match event {
+                PointerEvent::Moved { at, sample, .. } => {
+                    moved |= memory.last_move != Some(*at) || sample.is_some();
+                    memory.last_move = Some(*at);
+                }
+                PointerEvent::Gone => memory.last_move = None,
+                _ => {}
+            }
+        }
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
@@ -315,7 +357,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         if read.primary_pressed || other_pressed {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
-        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time))
+        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved)
     });
     // Where a modal holds the wheel off the canvas, a tap is not reported and a touch under way is dropped, by the
     // wheel's own rule.
@@ -352,7 +394,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     };
     // input::pointer_read emits Moved for Event::PointerMoved, including entry into the window. Its event
     // list is empty on a rerun; a button or modifier at a held position cannot become movement.
-    let moved = read.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }));
+    let move_event = read.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }));
     let pass_pointer = PassPointer {
         frame: Some(frame),
         events,
@@ -360,8 +402,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         primary_down: read.primary_down,
         press_targets: targets,
         focus_lost: read.focus_lost,
-        stirred: read.stirred,
-        moved,
+        stirred: read.stirred || moved,
+        moved: move_event,
         gesture: touched.landed,
     };
     let hover_at = pass_pointer.hover;
@@ -394,7 +436,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     }
     PerViewport::<Stamped<Arc<PassPointer>>>::with_pass(ctx, viewport, pass_nr, |_, _| {}, |record| *record = Arc::new(pass_pointer));
     PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
-        shapes.last = std::mem::take(&mut shapes.this);
+        let finished = std::mem::take(&mut shapes.this);
+        shapes.spare = std::mem::replace(&mut shapes.last, finished);
         shapes.last_bodies = std::mem::take(&mut shapes.this_bodies);
         shapes.last_texts = std::mem::take(&mut shapes.this_texts);
         shapes.this_made.clear();
@@ -659,6 +702,7 @@ pub(crate) fn take_multi_tap(ctx: &Context, id: Id, accepts: impl FnOnce(Pos2) -
 /// Writes `shapes` of the arena rooted at `root`, shown through `clip` (layer space), into the running pass's shape
 /// record under `layer`, above every shape recorded before them in the pass. Stack positions are per arena, so each
 /// root's shapes stay apart.
+#[cfg(feature = "testing")]
 pub(crate) fn record_shapes(ctx: &Context, layer: Layer, root: Id, clip: Rect, shapes: impl IntoIterator<Item = Shape<Id>>) {
     record_shapes_in(ctx, pass::current_viewport(ctx), layer, root, clip, shapes);
 }
@@ -669,7 +713,7 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
     crate::runtime::replay::journal(
         ctx,
         || (layer, root, crate::runtime::Clip::new(clip), shapes.clone()),
-        |ctx, (layer, root, clip, shapes)| record_shapes(ctx, *layer, *root, clip.rect(), shapes.iter().cloned()),
+        |ctx, (layer, root, clip, shapes)| replay_shapes(ctx, *layer, *root, clip.rect(), shapes),
     );
     add_shapes_in(ctx, viewport, layer, root, clip, shapes);
 }
@@ -678,11 +722,22 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
 /// stack positions a replay takes from the arena it joins (`sensing`), not from the recorded run.
 pub(crate) fn add_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: Vec<Shape<Id>>) {
     crate::runtime::replay::note_sensors(ctx, shapes.iter().map(|shape| shape.owner));
+    extend_shapes_in(ctx, viewport, layer, root, clip, shapes);
+}
+
+/// Replay already holds an immutable journal: copy directly into this pass's root
+/// instead of collecting another temporary vector or journaling the replay again.
+fn replay_shapes(ctx: &Context, layer: Layer, root: Id, clip: Rect, shapes: &[Shape<Id>]) {
+    crate::runtime::replay::note_sensors(ctx, shapes.iter().map(|shape| shape.owner));
+    extend_shapes_in(ctx, pass::current_viewport(ctx), layer, root, clip, shapes.iter().cloned());
+}
+
+fn extend_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: impl IntoIterator<Item = Shape<Id>>) {
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let order = record.next;
         record.next += 1;
         record.this_made.insert(root);
-        let entry = record.this.entry(layer).or_default().entry(root).or_default();
+        let entry = record.root(layer, root);
         entry.shapes.extend(shapes);
         entry.placed.resize(entry.shapes.len(), Placed { order, clip });
     });
@@ -820,7 +875,7 @@ pub(crate) fn record_widgets_in(ctx: &Context, viewport: ViewportId, layer: Laye
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record.this_made.insert(root);
         record.this_made.extend(widgets.iter().copied());
-        let entry = record.this.entry(layer).or_default().entry(root).or_default();
+        let entry = record.root(layer, root);
         entry.widgets.extend_from_slice(widgets);
         entry.click |= click;
     });

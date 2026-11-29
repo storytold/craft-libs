@@ -4,6 +4,7 @@
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::form::SliderField;
+use craft_ui::runtime::env::{LengthUnits, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Pos2, Rect, vec2};
 use std::cell::RefCell;
@@ -48,6 +49,21 @@ fn a_slider_field_scrubs_its_value_at_the_rate_it_is_given() {
     assert_eq!((count(true), count(false)), (1, 1), "the scrub is one gesture: {seen:?}");
     scrub_value(&mut fixture, -400.0);
     assert_eq!(*value.borrow(), -5.0, "a scrub stops at the range");
+}
+
+/// A field over points that shows inches scrubs by its rate in inches: 40 points at 0.03 in a point add 1.2 in.
+#[trial]
+fn a_length_slider_field_scrubs_its_value_at_the_rate_it_is_given() {
+    let value = Rc::new(RefCell::new(72.0));
+    let held = Rc::clone(&value);
+    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = held.borrow_mut();
+        SliderField::new("Depth", Bind::bound(&mut *current), 0.0..=720.0).lengths(lengths).scrub_step(0.03).show_at(ui, ROW);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    scrub_value(&mut fixture, 40.0);
+    assert!((*value.borrow() - 158.4).abs() < 1e-6, "1.2 in over 72 pt is 158.4 pt: {}", value.borrow());
 }
 
 #[trial]
