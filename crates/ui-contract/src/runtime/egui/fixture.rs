@@ -1,5 +1,7 @@
 //! The egui calls `craft_ui::testing` needs: frames, raw input and options that apps reach only through the runtime.
 
+use egui::emath::TSTransform;
+use egui::epaint::ClippedShape;
 use egui::{Context, Event, Key, Modifiers, Pos2, Rect, Shape, Ui, Vec2, ViewportCommand};
 use std::sync::Arc;
 
@@ -282,21 +284,19 @@ pub(crate) fn run_frame(
     }
     let mut flat = Vec::new();
     for clipped in &output.shapes {
-        let mut shapes = Vec::new();
-        flatten_ref(&clipped.shape, &mut shapes);
-        flat.extend(shapes.into_iter().map(|shape| (shape, clipped.clip_rect)));
+        flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, &mut flat);
     }
     // A shape shows only inside its clip rect.
     let (bounds, overshoot): (Vec<Rect>, Vec<f32>) = flat
         .iter()
-        .filter(|(shape, _)| !is_shadow(shape) && shape.visual_bounding_rect().is_finite())
-        .map(|(shape, clip)| (shape.visual_bounding_rect().intersect(*clip), stroke_width(shape) / 2.0))
+        .filter(|(shape, _, _)| !is_shadow(shape) && shape.visual_bounding_rect().is_finite())
+        .map(|(shape, transform, clip)| ((*transform * shape.visual_bounding_rect()).intersect(*clip), stroke_width(shape) * transform.scaling / 2.0))
         .filter(|(rect, _)| rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y)
         .unzip();
     let mut painted_before: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let texts = flat
         .iter()
-        .filter_map(|(shape, clip)| match shape {
+        .filter_map(|(shape, transform, clip)| match shape {
             Shape::Text(text) => {
                 let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
                 let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
@@ -306,8 +306,8 @@ pub(crate) fn run_frame(
                     None => placed.pos.y + placed.row.size.y,
                 });
                 Some(PaintedText {
-                    rect: text.galley.rect.translate(text.pos.to_vec2()),
-                    baseline: text.pos.y + baseline,
+                    rect: *transform * text.galley.rect.translate(text.pos.to_vec2()),
+                    baseline: transform.scaling * (text.pos.y + baseline) + transform.translation.y,
                     elided: full.is_some(),
                     text: full.unwrap_or_else(|| text.galley.job.text.clone()),
                     clip: *clip,
@@ -467,9 +467,9 @@ pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl 
     output.textures_delta.clear();
     let mut flat = Vec::new();
     for clipped in output.shapes {
-        flatten(clipped.shape, &mut flat);
+        flatten(clipped, &mut flat);
     }
-    flat
+    flat.into_iter().map(|(shape, _)| shape).collect()
 }
 
 /// A blurred rect: the shadow of a surface.
@@ -488,19 +488,37 @@ fn stroke_width(shape: &Shape) -> f32 {
     }
 }
 
-fn flatten_ref<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
+/// Pushes each shape in `shape`, nested shapes flattened, with the transform and clip rect egui paints it under: a paint
+/// chunk's member moves by its own transform after the chunk's and shows only inside its own clip rect within the chunk's.
+fn flatten_ref<'a>(shape: &'a Shape, transform: TSTransform, clip: Rect, out: &mut Vec<(&'a Shape, TSTransform, Rect)>) {
     match shape {
-        Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, out)),
-        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten_ref(&clipped.shape, out)),
-        other => out.push(other),
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, transform, clip, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
+            flatten_ref(&clipped.shape, transform * clipped.transform_after_tessellation, clip.intersect(transform * clipped.clip_rect), out);
+        }),
+        other => out.push((other, transform, clip)),
     }
 }
 
-pub(crate) fn flatten(shape: Shape, out: &mut Vec<Shape>) {
+/// Pushes each shape in `clipped`, nested shapes flattened as [`flatten_ref`] lists them, moved by its transform, with
+/// the clip rect it shows inside.
+pub(crate) fn flatten(clipped: ClippedShape, out: &mut Vec<(Shape, Rect)>) {
+    flatten_owned(clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, out);
+}
+
+fn flatten_owned(shape: Shape, transform: TSTransform, clip: Rect, out: &mut Vec<(Shape, Rect)>) {
     match shape {
-        Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(shape, out)),
-        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(clipped.shape.clone(), out)),
-        other => out.push(other),
+        Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten_owned(shape, transform, clip, out)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
+            let (transform, clip) = (transform * clipped.transform_after_tessellation, clip.intersect(transform * clipped.clip_rect));
+            flatten_owned(clipped.shape.clone(), transform, clip, out);
+        }),
+        mut other => {
+            if transform != TSTransform::IDENTITY {
+                other.transform(transform);
+            }
+            out.push((other, clip));
+        }
     }
 }
 
