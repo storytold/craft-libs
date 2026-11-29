@@ -299,13 +299,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         let lead_at = self.lead.key.as_ref().and_then(|key| self.index_of(key));
         let props = comp.items().clone();
-        if cx.core.resolved.enabled
-            && props.deletable
-            && props.delete_target == crate::contract::DeleteTarget::FocusOrHover
-            && !cx.core.memory.is_peek()
-            && !crate::runtime::measure::active(&cx.core.ctx)
-        {
-            crate::runtime::keys::register_hover_delete(&cx.core.ctx, cx.core.id);
+        // The keys the collection has no use for are not taken under the pointer.
+        let hover = crate::contract::HoverKeys {
+            delete: props.hover_keys.delete && props.deletable,
+            rename: props.hover_keys.rename && props.rename,
+            activate: props.hover_keys.activate,
+        };
+        if cx.core.resolved.enabled && hover.any() && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
+            crate::runtime::keys::register_hover_keys(&cx.core.ctx, cx.core.id, hover);
         }
         // A clone, not a take: the steps below read `self.layout` too (a free layout's picks add without a range).
         let Some(layout) = self.layout.clone() else { return };

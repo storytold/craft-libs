@@ -236,6 +236,28 @@ impl LeastWidth {
     }
 }
 
+/// A size that sets the least height of an unwrapped `Row` body's line: points, or a role from the theme's tokens, so
+/// the line follows the size set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum LeastHeight {
+    /// This many points.
+    Points(f32),
+    /// `size.plot.height` under `size.panel_header`, with `space.pad.control` above and below: a row of titled panels
+    /// under a view (a 2D view's information and histogram panels), tall enough for a plot in its panel.
+    ViewPanels,
+}
+
+impl LeastHeight {
+    /// The height the size names in `tokens`.
+    pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
+        match self {
+            LeastHeight::Points(points) => points,
+            LeastHeight::ViewPanels => tokens.size.plot.height + tokens.size.panel_header + 2.0 * tokens.space.pad.control,
+        }
+    }
+}
+
 /// The most height of a container's body, as a share of the room its flow offers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -900,10 +922,10 @@ pub struct ContainerProps {
     pub least_width: Option<LeastWidth>,
     /// The most width of the content of a container sized from its content, from a size role; wider content is cut to it.
     pub most_width: Option<LeastWidth>,
-    /// The least height of an unwrapped `Row` body's line, in points: the line is at least this high, as if a child of
-    /// more than one line this high stood in it, so the children that fill the line's height take at least it. Other
-    /// layouts ignore it.
-    pub least_height: Option<f32>,
+    /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
+    /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
+    /// ignore it.
+    pub least_height: Option<LeastHeight>,
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
     pub wrap_width: Option<WrapWidth>,
     /// A divider along the inner edge of a container mounted as an edge pane (`Mount::Pane` at an edge): the edge that
@@ -1188,8 +1210,8 @@ impl ContainerProps {
     }
 
     /// The least height of an unwrapped `Row` body's line ([`least_height`](Self::least_height)).
-    pub const fn least_height(mut self, points: f32) -> Self {
-        self.least_height = Some(points);
+    pub const fn least_height(mut self, least: LeastHeight) -> Self {
+        self.least_height = Some(least);
         self
     }
 

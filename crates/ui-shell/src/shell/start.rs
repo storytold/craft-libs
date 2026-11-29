@@ -1274,7 +1274,7 @@ fn column_link(ui: &mut Ui, cx: &mut BodyCx<'_>, at: usize, link: &StartLink) {
     };
     let mut activated = false;
     let row = Row::new().align(RowAlign::Center).fill_width();
-    let row = if link.primary { row } else { row.least_height(Env::of(ui).tokens.size.page.link) };
+    let row = if link.primary { row } else { row.least_height(crate::contract::LeastHeight::Points(Env::of(ui).tokens.size.page.link)) };
     let _ = row.show(ui, |ui, _| {
         activated = if link.primary {
             let mut button = Button::new(link.label.clone()).id_salt(("start-link", at)).variant(Variant::Custom(CALL_TO_ACTION_LOOK));

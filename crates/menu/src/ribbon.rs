@@ -317,13 +317,17 @@ fn show_row<T: Clone + Eq + Hash + Send + Sync + Debug + 'static>(
                 .show(ui, |ui, _| {
                     // The row's line is as high as its tallest group, at least the body's least height over a title line:
                     // every group fills the line, so the titles at the groups' feet share one line.
-                    let row = Row::new().scroll(Scroll::horizontal()).fill_width().least_height(least + title_line).show(ui, |ui, _| {
-                        // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
-                        craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
-                        let mut row = RibbonRow { ui, base, groups: Vec::new(), title_line, icons, launcher: launcher.clone() };
-                        body(&mut row, key);
-                        row.groups
-                    });
+                    let row = Row::new()
+                        .scroll(Scroll::horizontal())
+                        .fill_width()
+                        .least_height(craft_ui::contract::LeastHeight::Points(least + title_line))
+                        .show(ui, |ui, _| {
+                            // The groups start a regular pad in from the row's start edge, as the old ribbon's did.
+                            craft_ui::layout::place_in_flow(ui, Vec2::new(start, 0.0));
+                            let mut row = RibbonRow { ui, base, groups: Vec::new(), title_line, icons, launcher: launcher.clone() };
+                            body(&mut row, key);
+                            row.groups
+                        });
                     (row.output.id, row.output.rect, row.inner.unwrap_or_default())
                 })
                 .inner;
