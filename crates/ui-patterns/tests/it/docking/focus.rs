@@ -1,10 +1,11 @@
-//! The host's focus request: `DockArea::focus` moves key focus to the group that shows a panel, as a press on the group's
-//! body does.
+//! The host's focus request: `DockArea::focus` moves key focus into the body of the panel it names, else to the group
+//! that shows it, as a press on the group's empty body does.
 
 use super::Numbered;
 use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Node, SplitSize, Workspace};
 use craft_behavior::{Axis, PartKey};
-use craft_ui::contract::{Bind, BodyCx, Tracked};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, BodyCx, Show as _, Tracked, clicked};
 use craft_ui::docking::{DockConfig, DockPanels};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, trial};
@@ -86,6 +87,46 @@ fn the_hosts_focus_request_moves_key_focus_to_the_panels_group_and_picks_its_tab
     fixture.key(Key::Space, Modifiers::NONE).idle(1);
     let picked = seen.borrow().iter().find_map(|pass| pass.picked);
     assert!(matches!(picked, Some(1 | 2)), "the keys reach B's tabs, not A's: {picked:?}");
+}
+
+/// Panel 0's body is a Play button that counts its activations; the other bodies are empty.
+struct PlayBody(Rc<Cell<u32>>);
+
+impl DockPanels<usize> for PlayBody {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel == 0 && clicked(&Button::new("Play").show(ui)) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+}
+
+/// With the user's focus on group B, the host's request for panel 0 puts key focus in 0's body, so a key reaches the
+/// body's control and not A's tabs. Guards against a request that focused the group's tab row, where the body's keys
+/// (a monitor's Space) never arrive.
+#[trial]
+fn the_hosts_focus_request_puts_key_focus_in_the_panels_body() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1, 2], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let (request, plays) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let (asked, played, specs) = (Rc::clone(&request), Rc::clone(&plays), Tracked::new(Numbered));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = PlayBody(Rc::clone(&played));
+        let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
+        if let Some(panel) = asked.take() {
+            area = area.focus(panel);
+        }
+        let _ = area.show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let tab = fixture.by_label("Panel 1").expect("B's tab").rect;
+    fixture.click_at(Pos2::new(tab.center().x, tab.bottom() + 200.0)).idle(1);
+    let b_stop = fixture.focused_stop().expect("a press on B's body focuses B's stop");
+
+    request.set(Some(0));
+    fixture.idle(2);
+    assert_ne!(fixture.focused_stop(), Some(b_stop), "the request moves key focus out of B");
+    fixture.key(Key::Space, Modifiers::NONE).idle(1);
+    assert!(plays.get() > 0, "Space reaches the control in 0's body");
 }
 
 /// A titled header has no tab row: the request moves key focus to its drag band, the group's stop, and the group

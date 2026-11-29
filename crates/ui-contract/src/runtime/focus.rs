@@ -898,6 +898,17 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
     true
 }
 
+/// Runs `content` and moves key focus, as [`request`] does, to the first stop of those `content` registers in the
+/// running pass that Tab and a request reach: a host that focuses a region it shows (a dock's panel body) wraps the
+/// region's content in it, so the keys of the next pass route through the region. Returns `content`'s result and
+/// whether a stop took the focus; with no such stop, or in a measuring run, focus stays where it is.
+pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bool) {
+    let from = stop_count(ctx);
+    let out = content();
+    let took = first_stop_in(ctx, from..stop_count(ctx)).is_some_and(|target| request(ctx, target));
+    (out, took)
+}
+
 /// Takes the one-shot request of the component `id` (`Props::request_focus`) right after its stops registered in the
 /// running pass: its own stop, else its first part stop, takes the focus as a layer's initial stop does, so the press
 /// of the pass does not take it back. A component with no stop this pass (a disabled one) takes none, and a

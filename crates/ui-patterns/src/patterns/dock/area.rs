@@ -178,9 +178,10 @@ pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// a held press, when no window holds the panel, or when the window has shown in an OS window, it does nothing.
     #[prop(quantity = "panel and grab point")]
     continue_move: Option<(P, Vec2)>,
-    /// Moves key focus to the group that shows the panel, as a press on the group's body does, and picks its tab, as a
-    /// click on the tab does (which leaves key focus where it was): the group's stop takes focus in this pass, and the
-    /// pick is one of the pass's `actions`. A floating window that holds the panel comes to the front of the windows it
+    /// Moves key focus into the panel's body and picks its tab, as a click on the tab does (which leaves key focus
+    /// where it was): the first stop of the body takes focus in the pass the body shows, so the keys of the panel's
+    /// scope (`PanelSpec::command_scope`) and its controls reach it; a body with no stop leaves focus on the group's
+    /// stop, as a press on the group's empty body does. The pick is one of the pass's `actions`. A floating window that holds the panel comes to the front of the windows it
     /// overlaps (`FloatingGroup::raise`); that order is the view's, and the workspace does not keep it. A request of
     /// the pass: a host that focuses a panel itself (it opened something in it) sets it for one pass. A panel the area
     /// does not show in this pass (hidden, pruned by a maximize, in a closed flyout, or in a group the host's
@@ -1535,12 +1536,20 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(_) => None,
                     None => {
                         let group = make(active, look.minimized);
+                        // The host's focus request puts key focus in the panel's body, on its first stop; a body with
+                        // none, or another panel's that shows until the pick, leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
+                        let into_body = focus == Some(shown);
                         Some(
                             group
                                 .show_at(ui, rect, |ui, body| {
                                     pressed.set(pressed.get() || body.pressed_within(ui));
-                                    panel_body(scene, panels, shown, ui, body);
+                                    if into_body {
+                                        let ctx = ui.ctx().clone();
+                                        crate::runtime::focus::request_first_in(&ctx, || panel_body(scene, panels, shown, ui, body));
+                                    } else {
+                                        panel_body(scene, panels, shown, ui, body);
+                                    }
                                 })
                                 .output,
                         )
