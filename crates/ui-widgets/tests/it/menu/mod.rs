@@ -29,7 +29,11 @@ pub(crate) mod rows;
 pub(crate) mod runs_per_row;
 pub(crate) mod search;
 
+pub(crate) mod steady_pass;
+
 pub(crate) mod submenus;
+
+pub(crate) mod tab_exits;
 
 use craft_behavior::IconId;
 use craft_ui::contract::{Show as _, ShowContainer as _};

@@ -6,7 +6,7 @@ use craft_ui::buttons::IconButton;
 use craft_ui::choice::{ChoiceWords, Swatch, SwatchMetrics, SwatchStyle};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
-    Meta as _, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
+    Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
 use craft_ui::primitives::{Glyph, IconSpec, PaintShape, StrokeWidth, WellFill};
 use craft_ui::runtime::commands::FireSource;
@@ -440,8 +440,13 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             flags.set(Flags::MIXED, self.wells[i].paint.same().is_none());
             flags.set(Flags::CHECKED, well == active);
             let shape = if cx.style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) };
-            let part =
-                cx.part(WELL.at(i as u64), shape).sense(sense).priority(HitPriority::new(HitLevel::Body, u8::from(front))).flags(flags).focusable();
+            let part = cx
+                .part(WELL.at(i as u64), shape)
+                .sense(sense)
+                .priority(HitPriority::new(HitLevel::Body, u8::from(front)))
+                .flags(flags)
+                .focusable()
+                .tooltip(self.wells[i].label.clone());
             // Focus arrives at the active well, so arriving makes no other well active.
             let part = if well == active { part.selected() } else { part };
             if self.popover {
@@ -449,10 +454,10 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             }
         }
         let buttons = self.button_rects(cx.style);
-        for (key, button, shown) in [(DEFAULT, buttons[0], self.default_button.is_some()), (SWAP, buttons[1], self.swap_button.is_some())] {
-            if shown {
+        for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
+            if let Some(name) = name {
                 let at = flow.to_physical(button.translate(rect.min.to_vec2()));
-                cx.part(key, at).sense(Sense::CLICK).pointer_only("The host's Default Colours and Swap Colours commands");
+                cx.part(key, at).sense(Sense::CLICK).tooltip(name.clone()).pointer_only("The host's Default Colours and Swap Colours commands");
             }
         }
         cx.roving(Roving::new(NavShape::Flat));
@@ -566,8 +571,11 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 Some(paint) => paint_value(&cx.words::<PaintWords>(), paint),
                 None => cx.words::<ChoiceWords>().swatch_mixed.as_str().to_owned(),
             };
-            // The two wells are a choice of the active colour: radios, the front one checked, with the colour as value.
-            access.node(WELL.at(i as u64), Role::RADIO_BUTTON).value(value);
+            // The two wells are a choice of the active colour: radios, the front one checked, with the colour as value,
+            // each named by its own label ("Fill", "Stroke"), not the pair's.
+            let node = access.node(WELL.at(i as u64), Role::RADIO_BUTTON);
+            node.name = Name::Text(cx.env.resolve(&well.label).as_str().to_owned());
+            node.value(value);
         }
     }
 
