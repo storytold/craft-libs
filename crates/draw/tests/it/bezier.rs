@@ -466,6 +466,24 @@ fn a_press_in_the_fill_moves_the_whole_path_only_when_body_drag_is_on() {
     assert!(h.state.borrow().pressed_empty);
 }
 
+// With body drag on, a press outside every fill is still the Direct tool's marquee: the rectangle selects the anchors
+// inside it on the path it sweeps, leaves the anchors outside it alone and moves nothing.
+#[trial]
+fn with_body_drag_on_a_drag_from_outside_the_fills_marquees_the_anchors_inside() {
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let from = h.screen(p(40.0, 180.0));
+    let to = h.screen(p(150.0, 280.0));
+    h.drag(from, to - from);
+    let st = h.state.borrow();
+    assert_eq!(st.selection.path, Some(2), "the swept path is the one edited: {:?}", st.selection);
+    let square = [(0, 0), (0, 1), (0, 2), (0, 3)].map(|(s, k)| KnotRef::new(s, k));
+    assert!(square.iter().all(|k| st.selection.anchors.contains(k)), "every anchor inside is selected: {:?}", st.selection);
+    let line = [(1, 0), (1, 1)].map(|(s, k)| KnotRef::new(s, k));
+    assert!(!line.iter().any(|k| st.selection.anchors.contains(k)), "the anchors outside are not: {:?}", st.selection);
+    assert!(st.changes.is_empty(), "the marquee moves nothing: {:?}", st.changes);
+}
+
 // `hit_test` answers what a press takes, without a pass: handles, then anchors, then segments, in a rotated and
 // flipped view, as the overlay's own press does.
 #[trial]

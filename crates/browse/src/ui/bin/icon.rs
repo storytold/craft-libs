@@ -146,6 +146,7 @@ pub(super) fn stamp_of<K: Hash>(shown: Option<&K>, search: &str, sort: Option<&C
 /// items, In and Out bars, and its events as `BinEvent`s.
 ///
 /// - Enter and a double click open a bin or activate an item (as the List view).
+/// - A drag from the space between tiles selects with a marquee.
 /// - A drag of the bin's own tiles reorders in User Order only; a drag from another list onto a bin tile is a
 ///   `Drop` into it.
 /// - F2 and `MediaBin::start_rename` open the caption's rename field (`Rename` on commit).
@@ -193,6 +194,7 @@ where
     let grid = TileGrid::<K>::new(words.icon_view.clone())
         .id(id)
         .select(SelectMode::Multi)
+        .marquee(true)
         .selection(selection)
         .caption(CaptionPlace::Below)
         .detail_line()

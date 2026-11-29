@@ -96,7 +96,7 @@ impl<'a> ChannelStrip<'a> {
     pub fn show(mut self, ui: &mut Ui) -> Response {
         let name = self.name.clone();
         let label = self.label.clone();
-        Row::new()
+        let output = Row::new()
             .sizing(Sizing::FillHeight)
             .gap(Gap::None)
             .show(ui, |ui, _| {
@@ -142,7 +142,9 @@ impl<'a> ChannelStrip<'a> {
                 );
                 Divider::vertical().show(ui);
             })
-            .output
+            .output;
+        eprintln!("DIAG surround_panner_puck_and_six_channel_meters: strip rect {:?}", output.rect);
+        output
     }
 }
 

@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::ColumnKey;
 use craft_behavior::keyed;
+use craft_behavior::{ColumnKey, Selection};
 use craft_browse::ui::bin::{BinEntry, BinItem, BinModel, BinView, OpenHow};
 use craft_browse::ui::{BinEvent, BinState, MediaBin};
 use craft_ui::contract::{Bind, ListDrag, ShowCollection as _};
@@ -163,6 +163,27 @@ fn a_foreign_drop_off_the_bins_goes_into_the_shown_bin() {
             assert!(matches!(into, Some(None | Some(1))), "{view:?}, a drop on {place}: {into:?}");
         }
     }
+}
+
+/// A drag in the Icon view begun in the space beside the first tile selects the tiles its rectangle sweeps, and only
+/// those.
+#[trial]
+fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
+    let selection: Rc<RefCell<Selection<u32>>> = Rc::default();
+    let held = selection.clone();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::Icon;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut selected = held.borrow_mut();
+        let _ = MediaBin::new("Project", Bind::bound(&mut state), &Project).selection(Bind::bound(&mut *selected)).show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let first = fixture.by_label("Footage").expect("the first tile").rect;
+    let from = first.left_top() - vec2(2.0, 2.0);
+    fixture.drag_at(from, first.center() - from).settle();
+    let selected = selection.borrow();
+    assert!(selected.items.contains(&1), "the swept tile is selected: {:?}", selected.items);
+    assert!(!selected.items.contains(&2), "a tile outside the rectangle is not: {:?}", selected.items);
 }
 
 /// Three items at the root: one offline, one whose picture failed, one fine.

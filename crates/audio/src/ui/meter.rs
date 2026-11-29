@@ -408,6 +408,13 @@ impl Component for MeterBridge<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let parts = self.arrange(cx.content_rect, cx.style, cx.flow.is_rtl());
+        eprintln!(
+            "DIAG surround_panner_puck_and_six_channel_meters: meter {:?} rect {:?} channels {} bars {:?}",
+            cx.resolved.automation_key,
+            cx.content_rect,
+            self.channels.len(),
+            parts.bars.iter().map(|bar| bar.width()).collect::<Vec<_>>()
+        );
         let range = self.scale.as_ref().map_or(-60.0..=0.0, |s| s.range.clone());
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());

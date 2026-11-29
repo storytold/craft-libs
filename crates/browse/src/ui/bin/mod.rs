@@ -530,7 +530,7 @@ type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
 /// - **List view** (`list.rs`): a tree `Table`, bins before items, every bin a group so an empty bin has
 ///   its disclosure triangle, open bins' children under them; header sort is the table's.
 /// - **Icon view** (`icon.rs`): a `TileGrid` of 16:9 tiles, bins as folder tiles before the items, hover
-///   scrub, In and Out bars.
+///   scrub, In and Out bars; a drag from the space between tiles selects with a marquee.
 /// - **Freeform view** (`free_view.rs`): a `FreeBin` of the host's [`FreeformCard`] positions.
 /// - **Drag and drop.** Rows and cards drag the selection (`Drag`); a bin takes a drag from another list
 ///   (`Drop { into: Some(bin) }`), the view background takes drops into the shown bin (`into: None`). A
