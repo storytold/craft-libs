@@ -462,6 +462,50 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_upload_to_a_destroyed_device_fails_when_the_loss_waits_for_pending_work() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let work_pending = Arc::new(AtomicBool::new(true));
+        let delivered = Arc::new(AtomicBool::new(false));
+        let loss_pending = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&loss_pending);
+        // The noop queue finishes immediately. This gate emulates work that stays pending
+        // through every upload poll, with loss delivery controlled by the test.
+        opened.device.set_device_lost_callback(move |_, _| {
+            flag.store(true, Ordering::Release);
+        });
+        let deliver_loss = || {
+            if !work_pending.load(Ordering::Acquire) && loss_pending.swap(false, Ordering::AcqRel) {
+                let health = opened.health.clone();
+                let delivered = Arc::clone(&delivered);
+                opened.queue.on_submitted_work_done(move || {
+                    health.mark(Fault::Lost("destroyed".into()));
+                    delivered.store(true, Ordering::Release);
+                });
+            }
+        };
+        opened.queue.submit([]);
+        opened.device.destroy();
+        assert!(!delivered.load(Ordering::Acquire));
+        deliver_loss();
+        assert_eq!(ctx.device_status(), Ok(()));
+        assert!(matches!(ctx.upload_buffer("after-destroy", b"abcd"), Err(GpuFault::DeviceLost(_))));
+        assert!(opened.health.device_lost());
+        assert!(work_pending.load(Ordering::Acquire));
+        assert!(!delivered.load(Ordering::Acquire), "the upload must detect loss before callback delivery");
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.buffers.is_empty(), "no handle is kept for the failed upload");
+        work_pending.store(false, Ordering::Release);
+        assert!(loss_pending.load(Ordering::Acquire), "the device-lost callback must run");
+        deliver_loss();
+        assert!(!delivered.load(Ordering::Acquire));
+        ctx.poll_reads();
+        assert!(delivered.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn no_work_goes_to_a_device_whose_health_recorded_an_error() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
