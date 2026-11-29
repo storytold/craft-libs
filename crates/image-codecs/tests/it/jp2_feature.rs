@@ -1,4 +1,4 @@
-//! JPEG 2000 decode is opt-in: without the `jp2` feature a JP2 file is detected and refused with a
+//! JPEG 2000 decode is default-on: without the `jp2` feature a JP2 file is detected and refused with a
 //! named reason rather than decoded, so a crate that only reads SVG keeps no JPEG 2000 decoder.
 
 use craft_image_codecs::*;

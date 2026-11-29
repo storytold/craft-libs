@@ -95,12 +95,12 @@ use crate::codecs::exr;
 use crate::codecs::fits;
 #[cfg(feature = "iff")]
 use crate::codecs::iff;
+#[cfg(feature = "jp2")]
+use crate::codecs::jp2;
 #[cfg(feature = "jpegls")]
 use crate::codecs::jpegls;
 #[cfg(feature = "pnm")]
 use crate::codecs::pnm;
-#[cfg(feature = "jp2")]
-use crate::codecs::jp2;
 #[cfg(feature = "sgi")]
 use crate::codecs::sgi;
 #[cfg(feature = "sunraster")]
