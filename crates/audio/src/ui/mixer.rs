@@ -194,8 +194,8 @@ impl StripRow {
 
     /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`.
     pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) {
-        // An unseen strip is estimated at a strip's width until it runs.
-        let estimate = Env::of(ui).tokens.size.length.strip;
+        // An unseen strip is a column of fields, so estimate its width by the field-width token until it runs.
+        let estimate = Env::of(ui).tokens.size.length.field.md;
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
         // whichever is taller.
         let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
