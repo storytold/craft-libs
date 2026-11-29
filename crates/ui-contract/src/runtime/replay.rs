@@ -265,6 +265,11 @@ pub(crate) fn recording(ctx: &Context) -> bool {
     any_open() && pass_state::with::<Recorder, _>(ctx, |recorder| !recorder.open.is_empty())
 }
 
+/// DIAG: a replay is adding its journal now.
+pub(crate) fn diag_replaying(ctx: &Context) -> bool {
+    any_open() && pass_state::with::<Recorder, _>(ctx, |recorder| recorder.replaying)
+}
+
 /// Opens a record around the real run of a region, which `close` ends. A run inside an open label scope cannot be
 /// replayed: the scope's patches reach nodes the record would not hold.
 pub(crate) fn open(ctx: &Context) {

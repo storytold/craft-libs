@@ -44,6 +44,17 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             std::mem::take(&mut stage.hover_deletes),
         )
     });
+    if let Some(test) = super::diag_test() {
+        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        let (all, in_record, bare, replayed) = super::diag_take_registers();
+        let requests: Vec<(u64, bool)> = batch.access.iter().map(|request| (request.node(), nodes.contains_key(&request.node()))).collect();
+        eprintln!(
+            "DIAG {test}: begin {viewport:?} pass {} frame {} nodes {} registered {all} measured_in_record {in_record} measured_bare {bare} by_replay {replayed} requests {requests:?}",
+            crate::runtime::egui::pass::pass_nr(ctx, viewport),
+            ctx.cumulative_frame_nr_for(viewport),
+            nodes.len(),
+        );
+    }
     let alt_tapped = alt_claims.first().copied().filter(|_| batch.alt_tap);
     let modal = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let hover_delete = if !modal
