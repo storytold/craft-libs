@@ -431,6 +431,11 @@ impl GpuContext for WgpuContext {
                     d.health.caught(&d.device, &err);
                     return Err(GpuFault::Operation(format!("upload_buffer: device reported an allocation error writing the buffer: {err}")));
                 }
+                // A caller that shares the device can destroy it at any time. wgpu delivers the
+                // loss callback only on a later poll, and the scopes above do not catch a loss,
+                // so poll once and fail the upload when the device is gone.
+                d.health.probe(&d.device);
+                d.health.device_status()?;
                 let id = u32::try_from(d.buffers.len()).map_err(|_| GpuFault::Operation("too many buffers".into()))?;
                 d.buffers.push(Some((buffer, true_len)));
                 Ok(HandleId(id))
