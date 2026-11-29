@@ -39,7 +39,7 @@ pub(super) enum Kind {
     Int { value: i64, range: RangeInclusive<i64>, unit: Option<UnitKind>, unit_text: Option<Label> },
     Float { value: f64, range: RangeInclusive<f64>, decimals: u8, step: Option<f64>, unit: Option<UnitKind>, unit_text: Option<Label> },
     Length { value: f64, range: RangeInclusive<f64>, lengths: LengthUnits },
-    Text(String),
+    Text { value: String, placeholder: Option<Label> },
     Custom,
     CustomRows,
 }
@@ -72,7 +72,7 @@ impl ShownRow {
                 unit_text: unit_text.map(|text| Label::from(text.to_owned())),
             },
             RowKind::Length { value, range, lengths } => Kind::Length { value: *value, range: range.clone(), lengths: *lengths },
-            RowKind::Text(text) => Kind::Text((*text).to_owned()),
+            RowKind::Text(text) => Kind::Text { value: (*text).to_owned(), placeholder: row.placeholder.map(|text| Label::from(text.to_owned())) },
             RowKind::Custom => Kind::Custom,
             RowKind::CustomRows => Kind::CustomRows,
         };
@@ -104,12 +104,14 @@ pub(super) fn step_for(range: &RangeInclusive<f64>, decimals: u8) -> f64 {
     if decimals == 0 || range.end() - range.start() >= 10.0 { 1.0 } else { 10f64.powi(-i32::from(decimals)) }
 }
 
-/// A number field over `value`. A counted `unit` wins over `unit_text`, which is for quantities with no `UnitKind`.
+/// A number field over `value` that reads the spellings of `unit` and shows its symbol after the number, or else
+/// `unit_text`. A counted `unit` wins over `unit_text`, which is for quantities with no `UnitKind`.
 fn number(units: &Units, label: &Label, value: f64, unit: Option<UnitKind>, unit_text: Option<&Label>, decimals: usize) -> NumberField<'static> {
     let field = NumberField::new(label.clone(), Bind::given(Some(value))).codec(NumberCodec::new(units.reader(unit), decimals));
-    match unit_text {
-        Some(text) if unit.is_none() => field.unit(text.clone()),
-        _ => field,
+    match (unit, unit_text) {
+        (Some(kind), _) => field.unit_kind(kind),
+        (None, Some(text)) => field.unit(text.clone()),
+        (None, None) => field,
     }
 }
 
@@ -227,10 +229,14 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             });
             record(next.map(PrefValue::Float));
         }
-        Kind::Text(value) => {
+        Kind::Text { value, placeholder } => {
             let mut next = None;
             control(ui, row, cards, |ui| {
-                next = TextField::new(label.clone(), Bind::given(value.clone())).show(ui).events.landed().cloned();
+                let mut field = TextField::new(label.clone(), Bind::given(value.clone()));
+                if let Some(placeholder) = placeholder {
+                    field = field.placeholder(placeholder.clone());
+                }
+                next = field.show(ui).events.landed().cloned();
             });
             record(next.map(PrefValue::Text));
         }
