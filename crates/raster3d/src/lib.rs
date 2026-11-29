@@ -22,10 +22,12 @@
 //! - **Textures.** [`Scene::texels`] holds linear straight RGBA, row-major from the top row;
 //!   [`TexInfo`] gives each texture's span and wrap modes.
 //!
-//! Every `try_` function checks the scene against [`Limits`] and returns a [`RenderError`]
-//! before it allocates the target: malformed indices, references and spans, values that are not
-//! finite, sizes, triangle counts, light counts and coverage work over the limits. Rows run on
-//! several threads with rayon.
+//! [`try_render`], [`try_render_cpu`] and [`try_shadow_maps`] check the scene against [`Limits`] and return a
+//! [`RenderError`] before they allocate a target: malformed indices, references and spans,
+//! values that are not finite, sizes, triangle counts, light counts and the coverage work of
+//! setup. A pass that runs over `max_work` while rendering also returns
+//! [`RenderError::TooMuchWork`]. [`try_resolve`], [`try_encode`] and [`try_env_shadow_map`] check
+//! their own inputs and sizes before they allocate. Rows run on several threads with rayon.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

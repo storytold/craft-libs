@@ -911,10 +911,9 @@ fn a_depth_distance_that_overflows_is_clipped_in_f64() {
 
 #[test]
 fn a_discarded_pixel_gives_way_only_to_fragments_inside_the_depth_range() {
-    // A white triangle on the near plane (ndc z 1) over a blue background. At pixel (6, 5) the
-    // white triangle's interpolated depth rounds to 1 + 2^-23, outside the depth range, and the
-    // pixel shows the background. A masked, fully transparent triangle at z 0.9 is visible there
-    // and discarded, and the pixel still shows the background.
+    // A white triangle on the near plane (ndc z 1) over a blue background. At pixel (6, 5) its
+    // depth is interpolated from three corners at 1 and stays 1, so the pixel shows white. A
+    // masked, fully transparent triangle at z 0.9 lies behind it and leaves the pixel white.
     let mut plain = clip_space_triangle([[0.795, -0.932, 1.0], [0.436, 0.251, 1.0], [-0.323, 0.723, 1.0]]);
     let blue = Material { base: [0.0, 0.0, 1.0, 1.0], unlit: true, double_sided: true, ..Material::default() };
     let hole = Material { alpha_mode: 1, base: [1.0, 1.0, 1.0, 0.0], double_sided: true, ..Material::default() };
@@ -937,8 +936,43 @@ fn a_discarded_pixel_gives_way_only_to_fragments_inside_the_depth_range() {
         s.opaque_count = s.indices.len() as u32;
     }
     let (a, b) = (try_render(&plain, &Limits::default()).unwrap(), try_render(&covered, &Limits::default()).unwrap());
+    assert_eq!(a.color[5 * 8 + 6], WHITE);
+    assert_eq!(bits4(&b.color), bits4(&a.color));
+    // Without the white triangle, the discarded fragment at 0.9 lies in front of the blue one
+    // at 0.5, and the pixel falls back to blue.
+    let keep = |s: &Scene| {
+        let mut s = s.clone();
+        s.indices.drain(0..3);
+        s.opaque_count = s.indices.len() as u32;
+        s
+    };
+    let (a, b) = (try_render(&keep(&plain), &Limits::default()).unwrap(), try_render(&keep(&covered), &Limits::default()).unwrap());
     assert_eq!(a.color[5 * 8 + 6], [0.0, 0.0, 1.0, 1.0]);
     assert_eq!(bits4(&b.color), bits4(&a.color));
+
+    // The near-plane intersections round to w = 8796093022208, with ndc x about 1.000444
+    // and depth about 1.250555. At pixel (7, 4), ndc x is 0.875 and depth is about 1.09375:
+    // clip z / clip x stays 1.25 across the triangle. Fallback must reject this white fragment.
+    let mut outside = clip_space_triangle([[8.8e12, 0.0, -1e20], [8.8e12, -1e20, 1e20], [8.8e12, 1e20, 1e20]]);
+    outside.clip[2] = [0.0, 0.0, 0.0, 1.1e13];
+    outside.clip[3] = [0.0, 0.0, 1.0, 0.0];
+    outside.materials.extend([blue, hole]);
+    for (depth, material) in [(0.5, 1), (0.9, 2)] {
+        let w = 1.1e13 / depth;
+        outside.vertices.extend(cover_all(w, material).map(|mut v| {
+            v.pos[0] *= w;
+            v.pos[1] *= w;
+            v
+        }));
+    }
+    outside.indices.extend([3, 4, 5]);
+    outside.opaque_count = outside.indices.len() as u32;
+    let a = try_render(&outside, &Limits::default()).unwrap();
+    outside.indices.extend([6, 7, 8]);
+    outside.opaque_count = outside.indices.len() as u32;
+    let b = try_render(&outside, &Limits::default()).unwrap();
+    assert_eq!(a.color[4 * 8 + 7], [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(b.color[4 * 8 + 7], a.color[4 * 8 + 7]);
 }
 
 #[test]

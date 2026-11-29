@@ -44,6 +44,22 @@ fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
+/// `a − b` in f64, where the difference of finite `f32` positions cannot overflow.
+#[inline]
+fn sub_f64(a: [f32; 3], b: [f32; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| f64::from(a[i]) - f64::from(b[i]))
+}
+/// The unit direction from `b` to `a`, taken in f64 when the f32 difference overflows.
+#[inline]
+fn norm_dir(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    let d = sub(a, b);
+    if d.iter().all(|c| c.is_finite()) || !a.iter().chain(&b).all(|c| c.is_finite()) {
+        return norm(d);
+    }
+    let d = sub_f64(a, b);
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    d.map(|c| (c / l) as f32)
+}
 #[inline]
 fn scale(a: [f32; 3], k: f32) -> [f32; 3] {
     [a[0] * k, a[1] * k, a[2] * k]
@@ -222,6 +238,24 @@ fn equirect_uv(d: [f32; 3], rot: f32) -> (f32, f32) {
     (u - u.floor(), v)
 }
 
+/// `a` to `b` at `t`, returning an endpoint as is and mixing in f64 when the f32 difference
+/// overflows.
+#[inline]
+fn mix_levels(a: f32, b: f32, t: f32) -> f32 {
+    let m = mix(a, b, t);
+    if m.is_finite() || !(a.is_finite() && b.is_finite()) {
+        return m;
+    }
+    if t == 0.0 {
+        return a;
+    }
+    if t == 1.0 {
+        return b;
+    }
+    let (a, b, t) = (f64::from(a), f64::from(b), f64::from(t));
+    (a + (b - a) * t) as f32
+}
+
 /// Diffuse (irradiance) and roughness-filtered specular radiance of the environment.
 fn env_light(s: &Scene, e: &EnvInfo, n: [f32; 3], r: [f32; 3], rough: f32) -> ([f32; 3], [f32; 3]) {
     let (u, v) = equirect_uv(n, e.rotation);
@@ -233,7 +267,7 @@ fn env_light(s: &Scene, e: &EnvInfo, n: [f32; 3], r: [f32; 3], rough: f32) -> ([
     let f = lv - l0 as f32;
     let a = s.textures.get((e.radiance + l0) as usize).map_or([0.0; 4], |t| sample(t, &s.texels, u, v));
     let b = s.textures.get((e.radiance + l1) as usize).map_or([0.0; 4], |t| sample(t, &s.texels, u, v));
-    let spec = [mix(a[0], b[0], f), mix(a[1], b[1], f), mix(a[2], b[2], f)];
+    let spec = [mix_levels(a[0], b[0], f), mix_levels(a[1], b[1], f), mix_levels(a[2], b[2], f)];
     (scale([irr[0], irr[1], irr[2]], e.intensity), scale(spec, e.intensity))
 }
 
@@ -330,7 +364,10 @@ fn shadow_factor(m: &ShadowMap, texels: &[f32], p: [f32; 3], ng: [f32; 3], n_l: 
     // 1 where texel (xi, yi) does not occlude the receiver plane at the texel's center. The
     // perspective compare runs on 1/depth, which is linear across the map; a plane whose inverse
     // depth reaches 0 is behind the light and cannot be occluded.
-    let (iz, iq) = (1.0 / z, 1.0 / (m.focal * z));
+    // When `focal * z` overflows, `iq` rounds to 0 and the plane would read as flat, so the f64
+    // compare runs instead.
+    let fz = m.focal * z;
+    let (iz, iq) = (1.0 / z, 1.0 / fz);
     let open = |xi: i64, yi: i64| -> f32 {
         let t = at(xi, yi);
         if t == f32::INFINITY {
@@ -342,20 +379,27 @@ fn shadow_factor(m: &ShadowMap, texels: &[f32], p: [f32; 3], ng: [f32; 3], n_l: 
             (s.is_finite() && g.is_finite() && texel.is_finite()).then_some(z - g * texel <= s)
         } else {
             let inv = iz + g * iq;
-            (s.is_finite() && inv.is_finite()).then_some(inv <= 0.0 || inv * s >= 1.0)
+            (s.is_finite() && inv.is_finite() && fz.is_finite()).then_some(inv <= 0.0 || inv * s >= 1.0)
         };
         let lit = fast.unwrap_or_else(|| {
-            let (z, focal) = (f64::from(z), f64::from(m.focal));
+            let z = if z.is_finite() {
+                f64::from(z)
+            } else {
+                f64::from(w[2][0]) * f64::from(p[0]) + f64::from(w[2][1]) * f64::from(p[1]) + f64::from(w[2][2]) * f64::from(p[2]) + f64::from(w[2][3])
+            };
+            let focal = f64::from(m.focal);
             let texel = if m.ortho { 1.0 / focal } else { z.abs() / focal };
             let bias = f64::from(m.bias) * texel * (1.0 + 3.0 * (1.0 - f64::from(n_l.clamp(0.0, 1.0))));
-            let s = f64::from(t) + bias;
+            let t = f64::from(t);
             let g = f64::from(tx) * (xi as f64 + 0.5 - f64::from(u)) + f64::from(ty) * (yi as f64 + 0.5 - f64::from(v));
-            if m.ortho {
-                z - g * texel <= s
+            if t == f64::NEG_INFINITY {
+                !m.ortho && g <= -focal
+            } else if m.ortho {
+                z - t <= bias + g * texel
+            } else if g == 0.0 {
+                z - t <= bias
             } else {
-                let iz = 1.0 / z;
-                let inv = iz + g * (iz / focal);
-                inv <= 0.0 || inv * s >= 1.0
+                g <= -focal || z - t <= bias + g * (t / focal) + g * (bias / focal)
             }
         });
         if lit { 1.0 } else { 0.0 }
@@ -407,7 +451,9 @@ fn light_shadow(s: &Scene, l: &Light, p: [f32; 3], ng: [f32; 3], n_l: f32) -> f3
     let m = if cube_maps(l) {
         // Point light, or a spot light wider than one map: the cube face of the major axis of
         // the light → point direction.
+        // In f64 when the f32 difference of far-apart positions overflows.
         let d = sub(p, l.pos);
+        let d = if d.iter().all(|c| c.is_finite()) { d.map(f64::from) } else { sub_f64(p, l.pos) };
         let (ax, ay, az) = (d[0].abs(), d[1].abs(), d[2].abs());
         let face = if ax >= ay && ax >= az {
             if d[0] > 0.0 { 0 } else { 1 }
@@ -448,9 +494,10 @@ fn to_light(l: &Light, p: [f32; 3]) -> ([f32; 3], f32) {
     }
     let d = sub(l.pos, p);
     let len = dot(d, d).sqrt();
-    // The squared distance to a far light overflows f32; such a direction is taken in f64.
-    if len.is_infinite() && d.iter().all(|c| c.is_finite()) {
-        let d = d.map(f64::from);
+    // The squared distance to a far light, or the displacement itself, overflows f32; such a
+    // direction is taken in f64 from the original positions.
+    if len.is_infinite() && l.pos.iter().chain(&p).all(|c| c.is_finite()) {
+        let d = sub_f64(l.pos, p);
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         return (d.map(|c| (c / len) as f32), len as f32);
     }
@@ -569,7 +616,7 @@ pub(crate) fn shade(s: &Scene, f: &Frag) -> Option<[f32; 4]> {
         Some(t) => 1.0 + m.occlusion_strength * (t[0] - 1.0),
         None => 1.0,
     };
-    let v = if s.ortho { scale(s.cam_fwd, -1.0) } else { norm(sub(s.eye, f.pos)) };
+    let v = if s.ortho { scale(s.cam_fwd, -1.0) } else { norm_dir(s.eye, f.pos) };
     let mut out = [0.0f32; 3];
     for l in &s.lights {
         let (to_l, dist) = to_light(l, f.pos);
@@ -635,8 +682,65 @@ fn shadow_only(s: &Scene, m: &Material, f: &Frag, alpha: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{shadow_coord, shadow_factor};
-    use crate::scene::ShadowMap;
+    use super::{mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
+    use crate::scene::{Light, ShadowMap};
+
+    #[test]
+    fn overflowing_perspective_compare_preserves_slope_at_equal_depths() {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 16.0, ortho: false, size: 8, offset: 0, bias: 0.0, radius: 0.0 };
+        let wide = ShadowMap { focal: 1e20, ..m };
+        for normal in [[1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [0.0, 0.0, -1.0]] {
+            let expected = shadow_factor(&m, &[1.0; 64], [0.0, 0.0, 1.0], normal, 1.0);
+            for depth in [1e20, 1.001e20] {
+                let actual = shadow_factor(&wide, &[depth; 64], [0.0, 0.0, depth], normal, 1.0);
+                assert_eq!(actual, expected, "normal {normal:?}, depth {depth}");
+            }
+        }
+    }
+
+    #[test]
+    fn overflowing_perspective_compare_preserves_bias_at_equal_depths() {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 16.0, ortho: false, size: 8, offset: 0, bias: 8.0, radius: 0.0 };
+        let wide = ShadowMap { focal: 1e20, ..m };
+        for normal in [[1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [0.0, 0.0, -1.0]] {
+            let expected = shadow_factor(&m, &[1.0; 64], [0.0, 0.0, 1.0], normal, 1.0);
+            for depth in [1e20, 1.001e20] {
+                let actual = shadow_factor(&wide, &[depth; 64], [0.0, 0.0, depth], normal, 1.0);
+                assert_eq!(actual, expected, "normal {normal:?}, depth {depth}");
+            }
+        }
+    }
+
+    #[test]
+    fn overflowing_light_space_depth_preserves_biased_sloped_receivers() {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0]];
+        let m = ShadowMap { view, focal: 16.0, ortho: false, size: 8, offset: 0, bias: 32.0, radius: 0.0 };
+        let p = [0.0, 0.0, 2e38];
+        assert_eq!(shadow_coord(&m, p).unwrap().2, f32::INFINITY);
+        for normal in [[1.0, 0.0, -1.0], [-1.0, 0.0, -1.0]] {
+            let expected = shadow_factor(&m, &[1.0; 64], [0.0, 0.0, 1.0], normal, 1.0);
+            assert_eq!(expected, 1.0);
+            assert_eq!(shadow_factor(&m, &[2e38; 64], p, normal, 1.0), expected, "normal {normal:?}");
+        }
+    }
+
+    #[test]
+    fn wide_shadow_comparisons_preserve_negative_infinity_occlusion() {
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let texels = [f32::NEG_INFINITY; 64];
+        for ortho in [true, false] {
+            let m = ShadowMap { view, focal: 16.0, ortho, size: 8, offset: 0, bias: 0.0, radius: 0.0 };
+            let wide = ShadowMap { focal: if ortho { f32::from_bits(1 << 19) } else { 1e20 }, ..m };
+            let depth = if ortho { 1.0 } else { 1e20 };
+            for normal in [[1.0, 0.0, -1.0], [-1.0, 0.0, -1.0], [0.0, 0.0, -1.0]] {
+                let expected = shadow_factor(&m, &[0.5; 64], [0.0, 0.0, 1.0], normal, 1.0);
+                let actual = shadow_factor(&wide, &texels, [0.0, 0.0, depth], normal, 1.0);
+                assert_eq!(actual, expected, "ortho {ortho}, normal {normal:?}");
+            }
+        }
+    }
 
     #[test]
     fn overflowing_footprints_preserve_populated_shadow_comparisons() {
@@ -659,5 +763,33 @@ mod tests {
         let m = ShadowMap { view, focal: 400.0, ortho: false, size: 512, offset: 0, bias: 1.5, radius: 1.0 };
         let (u, v, z) = shadow_coord(&m, [1e37, 0.0, 1e38]).unwrap_or((f32::NAN, f32::NAN, f32::NAN));
         assert!((u - 296.0).abs() < 1e-3 && v == 256.0 && z == 1e38, "{u} {v} {z}");
+    }
+
+    #[test]
+    fn mip_levels_far_apart_mix_without_nan() {
+        assert_eq!(mix_levels(3e38, -3e38, 0.0), 3e38);
+        assert_eq!(mix_levels(3e38, -3e38, 1.0), -3e38);
+        assert_eq!(mix_levels(3e38, -3e38, 0.5), 0.0);
+    }
+
+    #[test]
+    fn directions_between_far_apart_points_are_taken_in_f64() {
+        let l = Light {
+            kind: 2,
+            pos: [2e38, 0.0, 0.0],
+            dir: [0.0, 0.0, 1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 1.0,
+            falloff: 0,
+            radius: 0.0,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 1.0,
+            shadow_diffusion: 0.0,
+        };
+        assert_eq!(to_light(&l, [-2e38, 0.0, 0.0]), ([1.0, 0.0, 0.0], f32::INFINITY));
+        assert_eq!(norm_dir([0.0, 2e38, 0.0], [0.0, -2e38, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(sub_f64([-2e38, 0.0, 0.0], [2e38, 0.0, 0.0])[0], -2.0 * f64::from(2e38f32));
     }
 }

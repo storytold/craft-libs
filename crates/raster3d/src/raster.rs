@@ -38,7 +38,8 @@ pub struct Target {
 struct STri {
     p: [[f64; 2]; 3],
     z: [f32; 3],
-    inv_w: [f32; 3],
+    inv_w: [f64; 3],
+    wide: bool,
     w: [[f32; 3]; 3],
     tri: u32,
     front: bool,
@@ -49,7 +50,7 @@ struct STri {
 type Corner = ([f32; 4], [f32; 3]);
 
 /// A screen-space corner: position, ndc z, 1/w and weights.
-type ScreenCorner = ([f64; 2], f32, f32, [f32; 3]);
+type ScreenCorner = ([f64; 2], f32, f64, [f32; 3]);
 
 #[inline]
 fn mat_mul(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 4] {
@@ -168,9 +169,24 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
     p
 }
 
+/// The ndc depth of a corner clipped to `0 ≤ z ≤ w`, moved back to the end of the range when the
+/// division by `w` rounds past it by a few ulps (a corner on the near plane can give 1 + 2^-23). A
+/// depth further out is kept, and the depth test rejects it.
+#[inline]
+fn ndc_z(z: f32) -> f32 {
+    const ROUNDING: f32 = 4.0 * f32::EPSILON;
+    if (1.0..=1.0 + ROUNDING).contains(&z) {
+        1.0
+    } else if (-ROUNDING..0.0).contains(&z) {
+        0.0
+    } else {
+        z
+    }
+}
+
 /// The clipped polygon of triangle `t` (the index of its first index) projected to the screen,
 /// or `None` when nothing of it is left or a corner is not finite.
-fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<Vec<ScreenCorner>> {
+fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>, bool)> {
     let (w, h) = (s.width as f64, s.height as f64);
     let ids = [s.indices[t] as usize, s.indices[t + 1] as usize, s.indices[t + 2] as usize];
     let tri = vec![(clip[ids[0]], [1.0, 0.0, 0.0]), (clip[ids[1]], [0.0, 1.0, 0.0]), (clip[ids[2]], [0.0, 0.0, 1.0])];
@@ -186,15 +202,16 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<Vec<ScreenCorner>> 
         .map(|(c, wt)| {
             let iw = 1.0 / c[3];
             let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], c[2] * iw, iw, *wt)
+            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], ndc_z(c[2] * iw), f64::from(iw), *wt)
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
     if scr.iter().all(ok) {
-        return Some(scr);
+        return Some((scr, false));
     }
     // A tiny w overflows 1/w in f32: project in f64, with 1/w scaled by a common factor so the
-    // largest is 1 (the interpolation weights use only their ratios).
+    // largest is 1 (the interpolation weights use only their ratios). The scaled values stay in
+    // f64, since a ratio below the f32 range would round to 0 and drop the corner's weight.
     let iw: Vec<f64> = poly.iter().map(|(c, _)| 1.0 / f64::from(c[3])).collect();
     let top = iw.iter().fold(0.0f64, |a, &b| a.max(b));
     let scr: Vec<ScreenCorner> = poly
@@ -202,15 +219,15 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<Vec<ScreenCorner>> 
         .zip(&iw)
         .map(|((c, wt), &iw)| {
             let (nx, ny) = (f64::from(c[0]) * iw, f64::from(c[1]) * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], (f64::from(c[2]) * iw) as f32, (iw / top) as f32, *wt)
+            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((f64::from(c[2]) * iw) as f32), iw / top, *wt)
         })
         .collect();
-    scr.iter().all(ok).then_some(scr)
+    scr.iter().all(ok).then_some((scr, true))
 }
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
 /// viewport, appended to `out`.
-fn fan(s: &Scene, scr: &[ScreenCorner], tri: u32, out: &mut Vec<STri>) {
+fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) {
     // Facing from the polygon's screen-space winding (y down: negative = front).
     let mut area = 0.0;
     for i in 0..scr.len() {
@@ -248,6 +265,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], tri: u32, out: &mut Vec<STri>) {
             p: [c[0].0, c[1].0, c[2].0],
             z: [c[0].1, c[1].1, c[2].1],
             inv_w: [c[0].2, c[1].2, c[2].2],
+            wide,
             w: [c[0].3, c[1].3, c[2].3],
             tri,
             front,
@@ -266,9 +284,9 @@ fn setup(s: &Scene, clip: &[[f32; 4]], range: std::ops::Range<usize>, work: &mut
         if !s.materials.get(mat).is_some_and(|m| m.visible) {
             continue;
         }
-        if let Some(scr) = project(s, clip, t) {
+        if let Some((scr, wide)) = project(s, clip, t) {
             let first = out.len();
-            fan(s, &scr, (t / 3) as u32, &mut out);
+            fan(s, &scr, wide, (t / 3) as u32, &mut out);
             for st in &out[first..] {
                 let area = (st.bbox[2] - st.bbox[0]) as u64 * (st.bbox[3] - st.bbox[1]) as u64;
                 *work = work.saturating_add(area + 1);
@@ -301,16 +319,28 @@ fn cover(t: &STri, px: f64, py: f64) -> Option<(f32, [f32; 3])> {
     if !(inside(e0, b, c) && inside(e1, c, a) && inside(e2, a, b)) {
         return None;
     }
-    let (l0, l1, l2) = ((e0 / area) as f32, (e1 / area) as f32, (e2 / area) as f32);
+    let (l0, l1, l2) = (e0 / area, e1 / area, e2 / area);
     // Back to the stored corner order.
     let l = if swap { [l0, l2, l1] } else { [l0, l1, l2] };
-    let z = l[0] * t.z[0] + l[1] * t.z[1] + l[2] * t.z[2];
-    let q = [l[0] * t.inv_w[0], l[1] * t.inv_w[1], l[2] * t.inv_w[2]];
+    let lf = l.map(|v| v as f32);
+    // The depth stays inside the corners' depth range, where rounding of the weights could carry
+    // it past (three corners at 1 can give 1 + 2^-23).
+    let (zlo, zhi) = (t.z[0].min(t.z[1]).min(t.z[2]), t.z[0].max(t.z[1]).max(t.z[2]));
+    let z = (lf[0] * t.z[0] + lf[1] * t.z[1] + lf[2] * t.z[2]).clamp(zlo, zhi);
+    if !t.wide {
+        let q = [0, 1, 2].map(|k| lf[k] * t.inv_w[k] as f32);
+        let sum = q[0] + q[1] + q[2];
+        if sum > 0.0 && sum.is_finite() {
+            return Some((z, [q[0] / sum, q[1] / sum, q[2] / sum]));
+        }
+    }
+    // A 1/w ratio below the f32 range rounds to 0: the weights are taken in f64.
+    let q = [0, 1, 2].map(|k| l[k] * t.inv_w[k]);
     let sum = q[0] + q[1] + q[2];
-    if sum <= 0.0 {
+    if sum.is_nan() || sum <= 0.0 {
         return None;
     }
-    Some((z, [q[0] / sum, q[1] / sum, q[2] / sum]))
+    Some((z, [(q[0] / sum) as f32, (q[1] / sum) as f32, (q[2] / sum) as f32]))
 }
 
 /// Interpolate the original triangle's vertex attributes at screen-corner weights `l`.
@@ -570,7 +600,26 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::f32_crossing;
+    use super::{cover, f32_crossing, fan, project};
+    use crate::scene::Scene;
+
+    #[test]
+    fn wide_projection_preserves_subnormal_weights_on_an_included_edge() {
+        let s = Scene { width: 8, height: 8, indices: vec![0, 1, 2], ..Scene::default() };
+        for (small, large) in [(1.0, 1.0), (f32::from_bits(1 << 21), 2097152.0)] {
+            let clip = [
+                [-0.875 * small, -0.125 * small, 0.5 * small, small],
+                [-0.875 * large, 0.875 * large, 0.5 * large, large],
+                [0.125 * large, 0.875 * large, 0.5 * large, large],
+            ];
+            let (scr, wide) = project(&s, &clip, 0).unwrap();
+            let mut tris = Vec::new();
+            fan(&s, &scr, wide, 0, &mut tris);
+            assert_eq!(tris.len(), 1);
+            let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
+            assert_eq!(weights, [0.0, 0.75, 0.25]);
+        }
+    }
 
     #[test]
     fn a_crossing_whose_distance_difference_overflows_is_taken_in_f64() {
