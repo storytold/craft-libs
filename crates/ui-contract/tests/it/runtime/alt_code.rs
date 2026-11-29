@@ -250,6 +250,107 @@ fn an_alt_numpad_code_types_its_character_once() {
     assert!(!option.lone_alt, "macOS has no lone Alt either");
 }
 
+/// The press, text and release that winit on Windows reports a composed Alt code's character with: the press has no
+/// physical key, and its key is the one egui names the character by.
+fn composed_on_key(key: Key, composed: &str) -> Vec<Event> {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    vec![event(true), text(composed), event(false)]
+}
+
+/// On Windows the platform's character for a code can come on a key press of its own, with no physical key, after
+/// the Alt release: in the release's frame or in the next one. For a character egui has a key for (`\` is
+/// `Key::Backslash`, `A` is `Key::A`), that press is the platform's carrier of the character, not a key the user
+/// pressed: the character is typed once and the press does not reach egui, where a single-key shortcut could take
+/// it. Above 255 the carried character is the one of the byte Windows reduces the code to, and ours stays. A key the
+/// user presses after a code still types as normal, also one with no physical key in egui.
+#[trial]
+fn a_composed_character_on_a_key_press_of_its_own_is_typed_once() {
+    let typed = Rc::new(RefCell::new(String::new()));
+    let reached = Rc::new(RefCell::new(Vec::<(Key, bool)>::new()));
+    let mut show = {
+        let (typed, reached) = (Rc::clone(&typed), Rc::clone(&reached));
+        move |ui: &mut egui::Ui| {
+            let keys: Vec<(Key, bool)> = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::Key { key, pressed, .. } => Some((*key, *pressed)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            reached.borrow_mut().extend(keys);
+            Probe::new(&typed).label("Text").id_salt("alt_code_field").show_at(ui, AT);
+        }
+    };
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, Os::Windows);
+    frames.root(RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)));
+    frames.idle(3, &mut show);
+    // Plays `sequence`, then a frame with none; returns the field's text and the key events that reached egui, each
+    // with whether it is a press.
+    let send = |frames: &mut Frames, show: &mut dyn FnMut(&mut egui::Ui), sequence: Vec<Vec<Event>>| {
+        reached.borrow_mut().clear();
+        typed.borrow_mut().clear();
+        for events in sequence {
+            frames.frame(events, &mut *show);
+        }
+        frames.frame(Vec::new(), &mut *show);
+        (typed.take(), reached.take())
+    };
+    let next_frame = || {
+        let mut frames = code("0092");
+        frames.push(composed_on_key(Key::Backslash, "\\"));
+        frames
+    };
+    let same_frame = || {
+        let mut frames = code("65");
+        if let Some(release) = frames.last_mut() {
+            release.extend(composed_on_key(Key::A, "A"));
+        }
+        frames
+    };
+    let then_pressed = || {
+        let mut frames = code("0233");
+        frames.push(vec![key_press(Key::A, Modifiers::NONE), text("a"), key_release(Key::A, Modifiers::NONE)]);
+        frames
+    };
+    // Above 255 Windows reduces the code to a byte: 321 is 65, `A`, while ours is U+0141.
+    let reduced = || {
+        let mut frames = code("321");
+        frames.push(composed_on_key(Key::A, "A"));
+        frames
+    };
+    // A key egui has no physical key for (a JIS key typing `\`) pressed after a code whose character is `A`.
+    let unmapped = || {
+        let mut frames = code("65");
+        frames.push(composed_on_key(Key::Backslash, "\\"));
+        frames
+    };
+
+    // With nothing focused, egui's input holds every key event no component took. The digits' releases reach it too.
+    let of = |keys: Vec<(Key, bool)>, key: Key| keys.into_iter().filter(|(k, _)| *k == key).collect::<Vec<_>>();
+    let (_, keys) = send(&mut frames, &mut show, next_frame());
+    assert_eq!(of(keys, Key::Backslash), [], "a carrier press and its release in the next frame do not reach egui");
+    let (_, keys) = send(&mut frames, &mut show, same_frame());
+    assert_eq!(of(keys, Key::A), [], "a carrier press and its release in the release's frame do not reach egui");
+    let (_, keys) = send(&mut frames, &mut show, then_pressed());
+    assert_eq!(of(keys, Key::A), [(Key::A, true), (Key::A, false)], "a key the user presses after a code reaches egui");
+    let (_, keys) = send(&mut frames, &mut show, reduced());
+    assert_eq!(of(keys, Key::A), [], "the carrier of the byte a code above 255 reduces to does not reach egui");
+    let (_, keys) = send(&mut frames, &mut show, unmapped());
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "another key with no physical key reaches egui");
+
+    click(&mut frames, AT.center(), &mut show);
+    frames.idle(1, &mut show);
+    assert_eq!(send(&mut frames, &mut show, reduced()).0, "\u{141}", "above 255 ours stays and the carried byte is dropped");
+    assert_eq!(send(&mut frames, &mut show, unmapped()).0, "A\\", "another key with no physical key types as normal");
+    assert_eq!(send(&mut frames, &mut show, next_frame()).0, "\\", "a carrier press in the next frame types nothing more");
+    assert_eq!(send(&mut frames, &mut show, same_frame()).0, "A", "a carrier press in the release's frame types nothing more");
+    assert_eq!(send(&mut frames, &mut show, then_pressed()).0, "éa", "a key the user presses after a code types as normal");
+}
+
 /// Alt with the digit 3, which the host canvas of the next trial claims.
 const ALT_3: craft_keymap::Chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::Num3);
 
