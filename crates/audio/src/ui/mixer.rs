@@ -134,12 +134,6 @@ impl<'a> ChannelStrip<'a> {
                     if let Some(region) = self.fader_meter.as_mut() {
                         Stack::new().fill().show(ui, |ui, cx| {
                             // PLAN: Fader exposes no least-length measurement; use the control size until audio-w2 exposes it.
-                            eprintln!(
-                                "DIAG surround_panner_puck_and_six_channel_meters: strip {:?} fader room {:?} measuring {}",
-                                self.label,
-                                ui.available_rect_before_wrap(),
-                                craft_ui::runtime::measure::active(ui.ctx())
-                            );
                             if ui.available_height() >= Env::of(ui).tokens.size.control.md {
                                 region(ui, cx);
                             }
@@ -200,11 +194,6 @@ impl StripRow {
         // whichever is taller.
         let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
         row.show(ui, |ui, _| {
-            eprintln!(
-                "DIAG surround_panner_puck_and_six_channel_meters: row room {:?} measuring {}",
-                ui.available_rect_before_wrap(),
-                craft_ui::runtime::measure::active(ui.ctx())
-            );
             for (index, id) in ids.iter().enumerate() {
                 Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
             }
