@@ -4,7 +4,7 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
-use craft_ui::contract::{Props as _, Role, ShowContainer as _, SizeLimits};
+use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::FrameRules;
 use craft_ui::docking::{DockCommands, DockScene, DockSizes, FloatSpace, actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
