@@ -81,6 +81,41 @@ fn tab_stays_in_a_menu_by_default() {
     assert_ne!(rig.fixture.focused_stop().map(|(id, _)| id), rig.after.get(), "the focus stays in the menu");
 }
 
+/// The outer menu lets Tab leave, but the default submenu keeps both traversal directions inside itself.
+#[trial]
+fn tab_stays_in_a_trapping_submenu_of_a_tab_exits_menu() {
+    let nested_first = Rc::new(Cell::new(None));
+    let nested_last = Rc::new(Cell::new(None));
+    let (first, last) = (nested_first.clone(), nested_last.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Button::new("Before presets").show(ui);
+        let opener = Button::new("Choose preset").show(ui);
+        Menu::new("Presets").opened_by(&opener, Trigger::Click).tab_exits().show(ui, |ui, _| {
+            Menu::submenu_row(ui, "Built-in presets", |ui, _| {
+                first.set(Some(MenuItem::new("Soft preset").show(ui).response.id));
+                last.set(Some(MenuItem::new("Strong preset").show(ui).response.id));
+            });
+        });
+        Button::new("After presets").show(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Choose preset").expect("the outer menu's opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label("Built-in presets").expect("the outer menu shows its submenu row");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(row.center())]).settle();
+    assert!(fixture.by_label("Soft preset").is_some(), "the real submenu is open");
+    let first = nested_first.get().expect("the first submenu stop was shown");
+    let last = nested_last.get().expect("the last submenu stop was shown");
+    for (start, modifiers) in [(last, Modifiers::NONE), (first, Modifiers::SHIFT)] {
+        focus::request(fixture.ctx(), FocusTarget::Id(start));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(start), "traversal starts inside the submenu");
+        fixture.key(Key::Tab, modifiers).settle();
+        assert!(fixture.focused_stop().is_some_and(|(id, _)| id == first || id == last), "the inner trap keeps focus for {modifiers:?}");
+        assert!(fixture.by_label("Soft preset").is_some(), "the submenu stays open for {modifiers:?}");
+    }
+}
+
 #[trial]
 fn tab_leaves_a_tab_exits_menu_for_the_stop_after_its_opener() {
     let mut rig = rig(true);
