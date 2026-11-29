@@ -244,6 +244,8 @@ struct WrapTook {
     line: LineTook,
     /// The top of the last child's slot.
     top: Option<f32>,
+    /// The widths of the children's slots, added up.
+    widths: f32,
     /// In a real run, each child's line and that line's height in this pass's measuring run, while every child so far
     /// went on the line it went on there: `None` in a measuring run, without one, and once a child did not.
     planned: Option<Vec<(usize, f32)>>,
@@ -260,10 +262,11 @@ fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id) {
 
 /// Ends the children of the wrapping `Row` body `id`, `room` wide; a measuring run records each child's line and the
 /// height of its tallest child. A measuring run returns how many children the row placed and what they took about a
-/// line when every one of them sits on its first line and the row's `content`, how far below its top everything in it
-/// reaches (direct egui allocations included), is no taller than its tallest child: egui sets anything it wraps below
-/// the first line.
-fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, content: f32) -> Option<(usize, LineTook)> {
+/// line when every one of them sits on its first line and the row's `content`, the size of everything in it (direct
+/// egui allocations included), is no taller than its tallest child and no wider than the children with `gap` between
+/// them: egui sets anything it wraps below the first line, and a row whose line also holds a direct allocation keeps
+/// it in sequence with the children.
+fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, (content, gap): (Vec2, f32)) -> Option<(usize, LineTook)> {
     let took = pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
     if !sizing {
         return None;
@@ -280,7 +283,8 @@ fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, content: f
         found(ctx, true, sub(id, ("wrap", i)), room, Vec2::new(line as f32, heights.get(line).copied().unwrap_or_default()));
     }
     let first = heights.first().copied().unwrap_or_default();
-    (heights.len() <= 1 && content <= first + ONE_LINE_SLACK).then_some((took.children.len(), took.line))
+    let children = took.widths + took.children.len().saturating_sub(1) as f32 * gap;
+    (heights.len() <= 1 && content.y <= first + ONE_LINE_SLACK && content.x <= children + ONE_LINE_SLACK).then_some((took.children.len(), took.line))
 }
 
 /// Whether egui puts the next child `width` wide in `ui`, a wrapping row's block, on a new line (`Layout::next_frame`):
@@ -317,11 +321,16 @@ fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> 
     })
 }
 
-/// Notes the top of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the children
-/// under `env`.
+/// Notes the top and the width of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the
+/// children under `env`.
 fn wrap_took(ui: &Ui, env: &Env, slot: Rect) {
     if let Some(body) = env.flow_body.filter(|_| ui.layout().main_wrap) {
-        pass_state::with::<WrapRows, _>(ui.ctx(), |rows| rows.0.get_mut(&body).map(|took| took.top = Some(slot.top())));
+        pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
+            if let Some(took) = rows.0.get_mut(&body) {
+                took.top = Some(slot.top());
+                took.widths += slot.width();
+            }
+        });
     }
 }
 
@@ -2188,9 +2197,9 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         if let Some((_, own)) = first_target {
             open_first_lines(&ctx, &[own]);
         }
-        // How far below the row's top its content reaches, direct egui allocations included, which the children's
-        // lines (`close_wraps`) do not count.
-        let mut content = 0.0;
+        // The size of the row's content, direct egui allocations included, which the children's lines (`close_wraps`)
+        // do not count, and the gap egui leaves after each allocation.
+        let mut content = (Vec2::ZERO, 0.0);
         let inner = if wrap && align == RowAlign::SpaceBetween {
             // In a child, as the spread row runs its children (`run_spread`): they take the same ids whether the real
             // run spreads them on one line or wraps them, and keep their state when the row starts or stops wrapping.
@@ -2198,7 +2207,8 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
             child::block(ui, None, layout, |ui| {
                 let top = ui.max_rect().top();
                 let inner = Env::run_in(ui, row.clone(), &mut body);
-                content = (ui.min_rect().bottom() - top).max(0.0);
+                let size = Vec2::new(ui.min_rect().width(), (ui.min_rect().bottom() - top).max(0.0));
+                content = (size, ui.spacing().item_spacing.x);
                 inner
             })
             .0
