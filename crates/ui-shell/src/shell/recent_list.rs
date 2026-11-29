@@ -19,7 +19,6 @@ use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{IconSpec, ThumbSource, Thumbnails};
 use crate::runtime::commands::{self, CommandSet as _, Commands as _};
 use crate::runtime::env::{Env, Label};
-use crate::sections::Section;
 use crate::tile_grid::{Tile, TilePartEvent};
 use craft_behavior::{IconId, keyed};
 use craft_theme::variant::Tone;
@@ -55,6 +54,7 @@ pub struct RecentList<'a> {
     thumbnails: Option<ThumbHost<'a>>,
     picture: (u16, u16),
     remove: RecentRemove,
+    heading_sections: bool,
 }
 
 impl<'a> RecentList<'a> {
@@ -70,6 +70,7 @@ impl<'a> RecentList<'a> {
             thumbnails: None,
             picture: (PICTURE_WIDE, PICTURE_HIGH),
             remove: RecentRemove::default(),
+            heading_sections: false,
         }
     }
 
@@ -82,6 +83,14 @@ impl<'a> RecentList<'a> {
     /// The title of the existing section, in place of its localized Recent title.
     pub fn heading(mut self, heading: impl Into<Label>) -> Self {
         self.heading = Some(heading.into());
+        self
+    }
+
+    /// The heading in the heading strength with no rule above it, as `StartScreen::heading_sections` shows its
+    /// sections: a list that is a page's own section (DeckCraft's Open page). By default the heading is a panel
+    /// section's, under a rule.
+    pub fn heading_sections(mut self) -> Self {
+        self.heading_sections = true;
         self
     }
 
@@ -126,7 +135,7 @@ impl<'a> RecentList<'a> {
 
     /// Shows the rows in their own section and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> StartOutput {
-        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove } = self;
+        let RecentList { recent, heading, controls, max_recent, empty, now, thumbnails, picture, remove, heading_sections } = self;
         let env = Env::of(ui);
         let words = env.words::<ShellWords>();
         let actions = RefCell::new(Vec::new());
@@ -146,13 +155,13 @@ impl<'a> RecentList<'a> {
             templates_title: None,
             new_label: None,
             open_label: None,
-            heading_sections: false,
+            heading_sections,
             remove,
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());
         let section =
-            Section::fixed(heading.unwrap_or_else(|| words.recent.clone())).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE);
+            page.section(heading.unwrap_or_else(|| words.recent.clone())).header_gap(Gap::Section).command_scope(StartRecentCommands::SCOPE);
         let section = match controls {
             Some(controls) => section.controls(controls),
             None => section,

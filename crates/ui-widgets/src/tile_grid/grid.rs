@@ -14,7 +14,7 @@ use super::layout::{
     normalize_columns, slot_at,
 };
 use super::tile::AroundPicture;
-use super::{CaptionPlace, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
+use super::{CaptionPlace, CaptionType, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
@@ -233,13 +233,21 @@ struct GridSizes {
 }
 
 impl GridSizes {
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, rows: RowHeight, regular_card_padding: bool, action_place: TileActionPlace) -> GridSizes {
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        rows: RowHeight,
+        regular_card_padding: bool,
+        action_place: TileActionPlace,
+    ) -> GridSizes {
         let spacing =
             ArrangeSpacing::new(if card { cx.tokens.space.gap.section } else { cx.tokens.space.gap.stack }, cx.tokens.space.gap.inline, rows.of(cx));
         GridSizes {
             card: cx.tokens.size.thumb.card,
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(cx, card, text, regular_card_padding, action_place),
+            around: Tile::around(cx, card, text, caption_type, regular_card_padding, action_place),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
@@ -349,6 +357,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// name of a preset.
     #[prop]
     card_text: CardText,
+    /// The type of every tile's name when the tiles are not cards: small print by default, or body text.
+    #[prop]
+    caption_type: CaptionType,
     /// Framed cards use the theme's regular padding around their picture and caption.
     #[prop(flag)]
     regular_card_padding: bool,
@@ -507,6 +518,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             detail_line: false,
             card: false,
             card_text: CardText::File,
+            caption_type: CaptionType::Small,
             regular_card_padding: false,
             picture_edge: PictureEdge::Open,
             groups: &[],
@@ -633,7 +645,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// A card is the picture plus what the tile adds around it in every tiling.
     fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
-        let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style =
+            GridSizes::of(cx, self.card, self.card_text, self.caption_type, self.items.row_height, self.regular_card_padding, self.action_place);
         let ruled = self.group_heads == GroupHeads::Rule;
         let mut spacing = style.spacing(self.caption).ruled(ruled);
         let around = style.around.get(self.caption, self.detail_line);
@@ -1281,14 +1294,25 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn dress_inputs(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (self.caption, self.detail_line, self.card, self.card_text, self.regular_card_padding, self.picture_edge, self.action_place, self.checks)
+        (
+            self.caption,
+            self.detail_line,
+            self.card,
+            self.card_text,
+            self.caption_type,
+            self.regular_card_padding,
+            self.picture_edge,
+            self.action_place,
+            self.checks,
+        )
             .hash(&mut hasher);
         hasher.finish()
     }
 
     /// The width of the requested card columns, their gaps and the content inset.
     fn ideal_width(&self, item: Option<Vec2>, _rows: usize, cx: &StyleCx<'_>) -> f32 {
-        let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style =
+            GridSizes::of(cx, self.card, self.card_text, self.caption_type, self.items.row_height, self.regular_card_padding, self.action_place);
         let around = style.around.get(self.caption, self.detail_line);
         let aspect = self.picture_aspect(item, around);
         let card = style.card(self.picture_side(&style, item, around), aspect, around).x;
@@ -1318,6 +1342,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
         let tile = tile
             .caption(self.caption)
+            .caption_type(self.caption_type)
             .detail_line(self.detail_line)
             .picture_edge(self.picture_edge)
             .action_place(self.action_place)
