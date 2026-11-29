@@ -898,10 +898,14 @@ impl<P: 'static, T: DropTarget<P>> DropTarget<dyn Any + Send + Sync> for Typed<'
     }
 }
 
+/// A finished drag: the drop's operation (`None` when no target took it), the release point in screen space, the
+/// payload, and what the topmost target under a release no target took refused.
+pub(crate) type Ended<P> = (Option<DropOperation>, Pos2, P, Option<Arc<dyn Any + Send + Sync>>);
+
 /// How the drag of `source`'s payload of type `P` ended at a release in the previous frame: the operation of the drop
 /// (`None` when no target took it), the release point in screen space, the payload and what the topmost target under a
 /// release no target took refused. `None` after a cancel.
-pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<(Option<DropOperation>, Pos2, P, Option<Arc<dyn Any + Send + Sync>>)> {
+pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Ended<P>> {
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.source == source && ended.frame + 1 == frame)?;

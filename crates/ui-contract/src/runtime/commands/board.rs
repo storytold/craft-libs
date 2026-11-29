@@ -672,7 +672,7 @@ impl Board {
     }
 
     /// Whether `command` is the frame's app catalog's own: no linked set defines it.
-    fn from_catalog(&self, command: &CommandRef) -> bool {
+    fn in_app_catalog(&self, command: &CommandRef) -> bool {
         self.registry.get(&command.id).is_none() && self.app.as_ref().is_some_and(|app| app.get(command).is_some())
     }
 
@@ -802,7 +802,7 @@ impl Board {
             Some(Declaration::Instance(id)) => self.numbers.get(command.id.as_str()).map(|&number| (number, Some(id))),
             Some(Declaration::Focused { .. }) => None,
             // The app's states (`CommandInput::states`) enable its catalog's commands; the instance only routes them.
-            None if self.from_catalog(command) => self.state_key(command, None),
+            None if self.in_app_catalog(command) => self.state_key(command, None),
             None => self.state_key(command, instance),
         };
         // An app-scope state is the app's held one; an instance's is this frame's publish, else last frame's.
@@ -1803,7 +1803,7 @@ fn queue(ctx: &Context, fired: Fired) {
         return;
     }
     // An app catalog's command goes to the app (`FrameOutput.fired`), with the instance it was routed to as its target.
-    let to_app = with(ctx, |board| fired.target.is_none() || board.from_catalog(&fired.command));
+    let to_app = with(ctx, |board| fired.target.is_none() || board.in_app_catalog(&fired.command));
     // A command a chord fires at the app sees the focused field's typed text: its draft commits in this pass, before
     // the app reads it. A command the focused part or an instance takes itself keeps the draft; a release runs none.
     if to_app && fired.source == FireSource::Key && fired.phase != FirePhase::Release {
@@ -2263,7 +2263,7 @@ pub(crate) fn begin(ctx: &Context) {
     let reached = |command: &CommandRef| {
         with(ctx, |board| {
             let scope = board.scope_of(command);
-            !board.from_catalog(command) || board.to_app(scope) || keys.scopes.contains(&scope)
+            !board.in_app_catalog(command) || board.to_app(scope) || keys.scopes.contains(&scope)
         })
     };
     let enabled = |command: &CommandRef| {
