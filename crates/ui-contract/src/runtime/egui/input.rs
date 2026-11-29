@@ -546,21 +546,43 @@ pub(crate) fn hit_targets(ctx: &Context) -> (Option<Id>, Option<Id>) {
     ctx.viewport(|viewport| (viewport.hits.click.map(|widget| widget.id), viewport.hits.drag.map(|widget| widget.id)))
 }
 
+/// The events of a pass that `pass_held_mods` reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldSpan {
+    /// Every event, and the modifiers held at the pass's end.
+    Pass,
+    /// The events from the first wheel or zoom onward, and the modifiers held at the pass's end.
+    FromWheel,
+    /// The events up to and including the first primary press; no modifiers when the pass has no such press.
+    ToPress,
+}
+
 /// The modifiers held at any point of the pass: those held at its end and those each key, button, wheel and
 /// modifier event of the pass carries, so a key pressed and released within the pass counts, and an Alt key's press.
-/// With `from_wheel`, only events from the first wheel or zoom onward count.
-pub(crate) fn pass_held_mods(ctx: &Context, from_wheel: bool) -> Mods {
+/// `span` narrows the events that count.
+pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
     let os = crate::runtime::windows::os_of(ctx);
     let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.folded_mods);
     ctx.input(|input| {
-        let events = &input.raw.events;
-        let events = if from_wheel {
-            &events[events.iter().position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_))).unwrap_or(events.len())..]
-        } else {
-            events.as_slice()
+        let all = input.raw.events.as_slice();
+        let (events, mut held) = match span {
+            HeldSpan::Pass => (all, Mods::from_egui(&(input.modifiers | folded), os)),
+            HeldSpan::FromWheel => {
+                let from = all.iter().position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_))).unwrap_or(all.len());
+                (&all[from..], Mods::from_egui(&(input.modifiers | folded), os))
+            }
+            HeldSpan::ToPress => {
+                let Some(press) =
+                    all.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }))
+                else {
+                    return Mods::NONE;
+                };
+                (&all[..=press], Mods::NONE)
+            }
         };
-        let mut held = Mods::from_egui(&(input.modifiers | folded), os);
-        held.alt |= events
+        // The first Alt event from the span's start onward tells whether Alt was down there.
+        let rest = if span == HeldSpan::ToPress { all } else { events };
+        held.alt |= rest
             .iter()
             .find_map(|event| match event {
                 Event::Key { key: Key::AltLeft | Key::AltRight, pressed, repeat, .. } => Some(!*pressed || *repeat),

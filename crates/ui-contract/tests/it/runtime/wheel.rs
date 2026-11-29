@@ -448,6 +448,42 @@ fn a_wheel_gesture_carries_the_keys_held_during_it_and_whether_it_began_under_a_
     assert!(!fresh.modal, "a turn begun after the gap: {fresh:?}");
 }
 
+#[trial]
+fn the_end_share_of_a_pressed_wheel_gesture_carries_a_key_tapped_before_the_press_in_its_pass() {
+    let slider = Id::unique("press_held_slider");
+    let rect = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(100.0, 20.0));
+    let end: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        register(ui.ctx(), WheelTaker::new(slider, rect).vertical(true).value(true));
+        if let Some(share) = take_share(ui.ctx(), slider).filter(|share| share.phase == WheelPhase::End) {
+            end.set(Some(share));
+        }
+    };
+    let (on_slider, beside) = (Pos2::new(70.0, 60.0), Pos2::new(300.0, 300.0));
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    // Turns the wheel on the slider, then ends the gesture with a pass of `events` that holds a press.
+    let pressed = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui), events: Vec<Event>| {
+        frames.frame(vec![pointer::moved(on_slider)], &mut *show_frame);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        end.set(None);
+        frames.frame(events, &mut *show_frame);
+        let share = end.take().expect("the press ends the slider's gesture in its pass");
+        frames.frame(vec![pointer::release(beside)], &mut *show_frame);
+        frames.advance(GESTURE_GAP);
+        frames.idle(2, &mut *show_frame);
+        share
+    };
+    let tap = || [Event::ModifiersChanged(Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)];
+
+    let plain = pressed(&mut frames, &mut show_frame, vec![pointer::press(beside)]);
+    assert_eq!(plain.held, craft_keymap::Mods::NONE, "a plain press: {plain:?}");
+    let before = pressed(&mut frames, &mut show_frame, tap().into_iter().chain([pointer::press(beside)]).collect());
+    assert!(before.held.shift, "Shift tapped before the press was held during the gesture: {before:?}");
+    let after = pressed(&mut frames, &mut show_frame, [pointer::press(beside)].into_iter().chain(tap()).collect());
+    assert_eq!(after.held, craft_keymap::Mods::NONE, "Shift tapped after the press came after the gesture: {after:?}");
+}
+
 /// What the view under the pointer took over one step: the summed scroll, the product of the zooms and the number of
 /// shares.
 #[derive(Clone, Copy, Debug, PartialEq)]
