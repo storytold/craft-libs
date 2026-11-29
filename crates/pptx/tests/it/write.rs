@@ -124,6 +124,30 @@ fn a_smartart_font_size_survives_writing_and_reading() {
 }
 
 #[test]
+fn a_smartart_font_colour_survives_writing_and_reading() {
+    let colour = craft_pptx::ColorRef::scheme(craft_pptx::SchemeSlot::Accent2);
+    let mut p = deck();
+    let mut node = Shape { name: "Node".into(), xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() };
+    node.id = ShapeId(p.alloc_id().unwrap());
+    add(
+        &mut p,
+        Shape {
+            xfrm: Some(Xfrm::new(10.0, 20.0, 300.0, 100.0)),
+            kind: ShapeKind::Group { children: vec![node], child: Xfrm::new(0.0, 0.0, 300.0, 100.0) },
+            diagram: Some(craft_pptx::Diagram {
+                kind: "process".into(),
+                nodes: vec![craft_pptx::DiagramNode { text: "A".into(), ..Default::default() }],
+                text_color: Some(colour.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let q = round_trip(&p);
+    assert_eq!(q.slides[0].shapes[0].diagram.as_ref().expect("a SmartArt graphic").text_color, Some(colour));
+}
+
+#[test]
 fn a_deck_without_masters_gets_the_callers() {
     let mut p = Presentation::default();
     p.slides.push(Arc::new(Slide { id: SlideId(1), ..Default::default() }));

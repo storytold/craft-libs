@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::diagram::{Diagram, DiagramNode};
+use crate::style::ColorRef;
 
 use craft_xml::{El, Local, Writer, value};
 
@@ -276,8 +277,8 @@ fn guid(seed: u32, n: usize) -> String {
     format!("{{{seed:08X}-D1A6-4C0A-9E5B-{n:012X}}}")
 }
 
-/// A point's text. `d` is the diagram for a node's own text, whose runs carry the size set for
-/// every node (`Diagram::font_size`); None for the other points.
+/// A point's text. `d` is the diagram for a node's own text, whose runs carry the size and colour
+/// set for every node (`Diagram::font_size`, `Diagram::text_color`); None for the other points.
 fn text(w: &mut Writer, t: &str, d: Option<&Diagram>) {
     w.open("dgm:t", &[]);
     w.empty("a:bodyPr", &[]);
@@ -285,11 +286,22 @@ fn text(w: &mut Writer, t: &str, d: Option<&Diagram>) {
     w.open("a:p", &[]);
     // ST_TextFontSize: hundredths of a point, 1 to 4000 pt.
     let sz = d.and_then(|d| d.font_size).filter(|v| v.is_finite()).map(|v| (v * 100.0).round().clamp(100.0, 400_000.0));
-    if t.is_empty() {
-        w.tag("a:endParaRPr").attr("lang", "en-US").attr_opt("sz", sz).empty();
+    let tag = if t.is_empty() {
+        "a:endParaRPr"
     } else {
         w.open("a:r", &[]);
-        w.tag("a:rPr").attr("lang", "en-US").attr_opt("sz", sz).empty();
+        "a:rPr"
+    };
+    let pr = w.tag(tag).attr("lang", "en-US").attr_opt("sz", sz);
+    match d.and_then(|d| d.text_color.as_ref()) {
+        Some(c) => {
+            pr.open();
+            crate::write::solid(w, c);
+            w.close();
+        }
+        None => pr.empty(),
+    }
+    if !t.is_empty() {
         w.leaf("a:t", &[], t);
         w.close();
     }
@@ -303,36 +315,32 @@ fn text_carriers(p: &El) -> Vec<&El> {
     p.elements().filter(|e| (e.is(Local("r")) || e.is(Local("fld"))) && e.child(Local("t")).is_some_and(|t| !t.text().is_empty())).collect()
 }
 
-/// The size (points) set for every node's text in a data part, as [`data_xml`] writes it: from
-/// every run and field that carries text in the paragraphs [`outline`] keeps, or from the paragraph
-/// ends of a node with no text, and only when all of them agree. Line breaks and the end marks of
-/// paragraphs with text do not count. Sizes that agree are a set size only where the text is marked
-/// customised (`custT` on the node's own properties, ECMA-376 21.4.3.4, where PowerPoint writes it):
-/// without the mark, layout still sizes the text, so the graphic stays automatic. The mark on a
-/// presentation point is about that shape's own text, so it does not count.
-pub fn text_size(data: &El) -> Option<f64> {
-    let pts = data.child(Local("ptLst"))?;
+/// The size and colour every node's text shares in a data part ([`text_size`], [`text_color`]):
+/// each from every run and field that carries text in the paragraphs [`outline`] keeps, or from
+/// the paragraph ends of a node with no text, and only when all of them agree.
+fn text_look(data: &El) -> (Option<f64>, Option<ColorRef>) {
+    let Some(pts) = data.child(Local("ptLst")) else { return (None, None) };
     let custom = |pr: Option<&El>| pr.and_then(|p| p.attr_local("custT")).is_some_and(|v| v == "1" || v == "true");
+    let mut marked = true;
     let mut sizes = vec![];
+    let mut colors = vec![];
     for pt in pts.children(Local("pt")).take(MAX_NODES * 4) {
         if !matches!(pt.attr_local("type").unwrap_or("node"), "node" | "asst") {
             continue;
         }
-        let t = pt.child(Local("t"))?;
+        let Some(t) = pt.child(Local("t")) else { return (None, None) };
         let paras: Vec<&El> = t.children(Local("p")).collect();
         if paras.is_empty() {
-            return None;
+            return (None, None);
         }
-        if !custom(pt.child(Local("prSet"))) {
-            return None;
-        }
+        marked &= custom(pt.child(Local("prSet")));
         // `outline` drops paragraphs whose text is blank.
         let kept: Vec<&El> = paras
             .iter()
             .copied()
             .filter(|p| !text_carriers(p).iter().filter_map(|r| r.child(Local("t"))).map(|t| t.text()).collect::<String>().trim().is_empty())
             .collect();
-        // A run without `a:rPr` inherits its size, so it counts as unsized like one without `sz`.
+        // A run without `a:rPr` inherits its size and colour, so it counts as unsized and uncoloured.
         let rprs: Vec<Option<&El>> = if kept.is_empty() {
             // A whitespace-only node is a styled run with no paragraph end mark.
             paras.iter().map(|p| p.child(Local("endParaRPr")).or_else(|| text_carriers(p).first().and_then(|r| r.child(Local("rPr"))))).collect()
@@ -341,10 +349,32 @@ pub fn text_size(data: &El) -> Option<f64> {
         };
         for r in rprs {
             sizes.push(r.and_then(|r| r.attr_f64("sz")).map(|v| v / 100.0).filter(|v| (1.0..=4000.0).contains(v)));
+            colors.push(r.and_then(|r| r.child(Local("solidFill"))).and_then(crate::read::color));
         }
     }
-    let first = (*sizes.first()?)?;
-    sizes.iter().all(|x| *x == Some(first)).then_some(first)
+    fn uniform<T: PartialEq + Clone>(v: &[Option<T>]) -> Option<T> {
+        let first = v.first()?.clone()?;
+        v.iter().all(|x| x.as_ref() == Some(&first)).then_some(first)
+    }
+    (if marked { uniform(&sizes) } else { None }, uniform(&colors))
+}
+
+/// The size (points) set for every node's text in a data part, as [`data_xml`] writes it: from
+/// every run and field that carries text in the paragraphs [`outline`] keeps, or from the paragraph
+/// ends of a node with no text, and only when all of them agree. Line breaks and the end marks of
+/// paragraphs with text do not count. Sizes that agree are a set size only where the text is marked
+/// customised (`custT` on the node's own properties, ECMA-376 21.4.3.4, where PowerPoint writes it):
+/// without the mark, layout still sizes the text, so the graphic stays automatic. The mark on a
+/// presentation point is about that shape's own text, so it does not count.
+pub fn text_size(data: &El) -> Option<f64> {
+    text_look(data).0
+}
+
+/// The colour set for every node's text in a data part, as [`data_xml`] writes it: read like
+/// [`text_size`], from the same runs and paragraph ends, but on its own, so nodes of different
+/// sizes keep the colour they share. It needs no customised-text mark.
+pub fn text_color(data: &El) -> Option<ColorRef> {
+    text_look(data).1
 }
 
 /// `ppt/diagrams/dataN.xml` for the outline. `drawing_rel` is the slide's relationship id of the
@@ -952,6 +982,35 @@ mod tests {
         let only_field = xml.replacen("<a:r>", "<a:fld id=\"{1}\" type=\"x\">", 1).replacen("</a:r>", "</a:fld>", 1);
         assert_eq!(size(&only_field), Some(18.5));
         assert_eq!(size(&only_field.replacen("sz=\"1850\"", "sz=\"2000\"", 1)), None);
+    }
+
+    /// The colour set for every node is inside each node's run properties (the paragraph end for an
+    /// empty node) and read back when every run and field with text agrees, whatever the sizes.
+    #[test]
+    fn a_colour_for_every_node_survives_the_data_model() {
+        use crate::color::SchemeSlot;
+        use crate::style::ColorRef;
+        let color = |xml: &str| text_color(&crate::xmlx::parse(xml.as_bytes()).unwrap());
+        let mut d = Diagram { kind: "process".into(), nodes: nodes(&[("A", 0), ("B", 0), ("", 0)]), ..Default::default() };
+        assert_eq!(color(&String::from_utf8(data_xml(&d, 4, "rId1", &[])).unwrap()), None, "automatic");
+        d.text_color = Some(ColorRef::scheme(SchemeSlot::Accent2));
+        let xml = String::from_utf8(data_xml(&d, 4, "rId1", &[])).unwrap();
+        assert_eq!(xml.matches("<a:solidFill>").count(), 3, "{xml}");
+        assert_eq!(color(&xml), d.text_color);
+        assert_eq!(text_size(&crate::xmlx::parse(xml.as_bytes()).unwrap()), None, "a colour alone sets no size");
+        assert_eq!(outline(&crate::xmlx::parse(xml.as_bytes()).unwrap()), d.nodes);
+        // A run with no `a:rPr`, or with none of its own colour, inherits it: no shared colour.
+        assert_eq!(color(&xml.replacen("</a:r>", "</a:r><a:r><a:t>x</a:t></a:r>", 1)), None);
+        assert_eq!(color(&xml.replacen("</a:r>", "</a:r><a:r><a:rPr lang=\"en-US\"/><a:t>x</a:t></a:r>", 1)), None);
+        // A node in another colour is no shared colour either.
+        assert_eq!(color(&xml.replacen("accent2", "accent3", 1)), None);
+        // With a size too, each is read on its own: nodes whose sizes differ keep the colour they share.
+        d.font_size = Some(18.5);
+        let both = String::from_utf8(data_xml(&d, 4, "rId1", &[])).unwrap();
+        let doc = crate::xmlx::parse(both.as_bytes()).unwrap();
+        assert_eq!((text_size(&doc), text_color(&doc)), (d.font_size, d.text_color.clone()));
+        let mixed = crate::xmlx::parse(both.replacen("sz=\"1850\"", "sz=\"2000\"", 1).as_bytes()).unwrap();
+        assert_eq!((text_size(&mixed), text_color(&mixed)), (None, d.text_color.clone()));
     }
 
     #[test]
