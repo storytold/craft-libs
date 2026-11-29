@@ -176,6 +176,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         }
     }
 
+    crate::custom_xml::sync_on_write(doc, &mut wr.embeds);
     wr.embeds.custom_xml_rels("D", &mut rels);
     wr.embeds.custom_xml_rels("P", &mut root);
     wr.embeds.unmodelled_rels("D", &mut rels);

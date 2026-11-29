@@ -229,6 +229,21 @@ pub fn open(w: &mut W, c: &ContentControl) {
     }
     on(w, "w:temporary", c.temporary);
     on(w, "w:showingPlcHdr", c.showing_placeholder);
+    if let Some(db) = &c.data_binding {
+        let mut attrs = Vec::new();
+        if !db.xpath.is_empty() {
+            attrs.push(("w:xpath", db.xpath.as_str()));
+        }
+        if !db.store_item_id.is_empty() {
+            attrs.push(("w:storeItemID", db.store_item_id.as_str()));
+        }
+        if !db.prefix_mappings.is_empty() {
+            attrs.push(("w:prefixMappings", db.prefix_mappings.as_str()));
+        }
+        if !attrs.is_empty() {
+            w.empty("w:dataBinding", &attrs);
+        }
+    }
     // Kept elements of the schema's sequence before the type, then the type, then the rest.
     let early = |x: &&String| {
         ["<w:dataBinding", "<w:label", "<w:tabIndex"].iter().any(|n| x.strip_prefix(n).is_some_and(|rest| rest.starts_with([' ', '/', '>'])))

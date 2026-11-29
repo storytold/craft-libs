@@ -1,16 +1,24 @@
 //! Content control properties (`w:sdtPr`, ECMA-376 §17.5.2; check boxes and repeating
 //! sections from the [MS-DOCX] `w14`/`w15` extensions).
 
-use craft_wordmodel::control::{CHECKED, ContentControl, ControlKind, ControlLock, ListItem, MAX_CONTROL_TEXT, MAX_LIST_ITEMS, UNCHECKED};
+use craft_wordmodel::control::{
+    CHECKED, ContentControl, ControlKind, ControlLock, DataBinding, ListItem, MAX_CONTROL_TEXT, MAX_LIST_ITEMS, UNCHECKED,
+};
 
 use crate::xml::El;
 
 /// Most bytes of `w:sdtPr` children kept verbatim per control.
 const MAX_EXTRA: usize = 64 * 1024;
+/// Longest XPath or prefix-mapping attribute kept on `w:dataBinding`.
+const MAX_BINDING_TEXT: usize = 16 * 1024;
 
 fn text(v: Option<&str>) -> String {
+    text_bounded(v, MAX_CONTROL_TEXT)
+}
+
+fn text_bounded(v: Option<&str>, limit: usize) -> String {
     let v = v.unwrap_or("");
-    v.chars().filter(|c| *c != craft_wordmodel::para::OBJ && !c.is_control()).take(MAX_CONTROL_TEXT).collect()
+    v.chars().filter(|c| *c != craft_wordmodel::para::OBJ && !c.is_control()).take(limit).collect()
 }
 
 /// An on/off element: on unless its value (`w:val`, or the extension's own) says off.
@@ -50,6 +58,14 @@ pub fn sdt_pr(pr: Option<&El>, block: bool) -> ContentControl {
             "w:placeholder" => c.placeholder = text(k.child("w:docPart").and_then(|d| d.attr("w:val"))),
             "w:temporary" => c.temporary = on(k),
             "w:showingPlcHdr" => c.showing_placeholder = on(k),
+            "w:dataBinding" => {
+                let xpath = text_bounded(k.attr("w:xpath"), MAX_BINDING_TEXT);
+                let store_item_id = text(k.attr("w:storeItemID"));
+                let prefix_mappings = text_bounded(k.attr("w:prefixMappings"), MAX_BINDING_TEXT);
+                if !xpath.is_empty() || !store_item_id.is_empty() || !prefix_mappings.is_empty() {
+                    c.data_binding = Some(DataBinding { xpath, store_item_id, prefix_mappings });
+                }
+            }
             "w:richText" => c.kind = ControlKind::RichText,
             "w:text" => c.kind = ControlKind::Text { multi_line: k.attr("w:multiLine").is_some_and(|v| !matches!(v, "0" | "false" | "off")) },
             "w14:checkbox" => {

@@ -230,6 +230,21 @@ pub struct RadioState {
     pub default_selected: bool,
 }
 
+/// Custom XML data binding (`w:dataBinding`, ECMA-376 §17.5.2.6).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DataBinding {
+    /// XPath 1.0 expression (`w:xpath`) targeting the bound XML node.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub xpath: String,
+    /// Target store GUID (`w:storeItemID`) matching `ds:datastoreItem/@ds:itemID`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub store_item_id: String,
+    /// Namespace prefix bindings (`w:prefixMappings`), e.g. `xmlns:ns0='urn:...'`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prefix_mappings: String,
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -256,6 +271,9 @@ pub struct ContentControl {
     pub placeholder_text: String,
     /// Around whole paragraphs rather than inside one.
     pub block: bool,
+    /// Custom XML data binding (`w:dataBinding`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_binding: Option<DataBinding>,
     /// The run properties of `w:sdtPr` (`w:rPr`), kept verbatim (XML).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rpr_xml: String,

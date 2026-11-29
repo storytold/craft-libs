@@ -380,6 +380,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     }
     let (left, bytes, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.graphic, pkg.elements_left());
     let mut doc = r.doc;
+    crate::custom_xml::apply_on_read(&mut doc);
     doc.skipped_parts.extend(pkg.skipped().iter().cloned());
     doc.ensure_nonempty();
     Ok((doc, left, bytes, graphic, elements))

@@ -177,3 +177,155 @@ fn reserved_part_targets_are_renamed_instead_of_shadowing_or_looping() {
         assert!(text(out, "docProps/core.xml").contains("coreProperties"));
     });
 }
+
+fn bound_pkg(doc_body: &str, item_xml: &str) -> BTreeMap<String, Vec<u8>> {
+    let doc = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>{doc_body}</w:body></w:document>"#
+    );
+    let mut p = fixture();
+    p.insert("word/document.xml".into(), doc.into_bytes());
+    p.insert("customXml/item1.xml".into(), item_xml.as_bytes().to_vec());
+    p
+}
+
+fn replace_control_text(doc: &mut craft_wordmodel::Document, idx: usize, new_text: &str) {
+    let r = doc.control_ranges(StoryRef::Body).into_iter().nth(idx).unwrap();
+    let start = r.content_start();
+    doc.delete_range(&start, &r.end).unwrap();
+    if !new_text.is_empty() {
+        doc.insert_text(&start, new_text, &Default::default()).unwrap();
+    }
+    if let Some(c) = doc.control_mut(&r.start) {
+        c.showing_placeholder = new_text.is_empty();
+    }
+}
+
+#[test]
+fn edited_xml_bound_plain_text_updates_store_in_docx_and_flat_opc() {
+    let body = r#"<w:p><w:r><w:t>Keep me.</w:t></w:r></w:p><w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/c:customer/c:name" w:prefixMappings="xmlns:c='urn:original:customer'" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Bound sample</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let item = r#"<?xml version="1.0"?><c:customer xmlns:c="urn:original:customer"><c:name>Bound sample</c:name><c:ref>CASE-17</c:ref></c:customer>"#;
+    let mut doc = craft_docx::read(&zip(&bound_pkg(body, item))).unwrap();
+
+    replace_control_text(&mut doc, 0, "Bound updated");
+
+    // DOCX round trip updates customXml/item1.xml while preserving sibling nodes.
+    let docx_bytes = craft_docx::write(&doc).unwrap();
+    let out_parts = unzip(&docx_bytes);
+    let item_out = text(&out_parts, "customXml/item1.xml");
+    assert!(item_out.contains("<c:name>Bound updated</c:name>"), "got {item_out}");
+    assert!(item_out.contains("<c:ref>CASE-17</c:ref>"));
+    let reopened = craft_docx::read(&docx_bytes).unwrap();
+    let r = &reopened.control_ranges(StoryRef::Body)[0];
+    assert_eq!(reopened.control_text(r), "Bound updated");
+
+    // Flat OPC round trip also updates customXml/item1.xml and preserves on reopen.
+    let flat_bytes = craft_docx::write_flat(&doc).unwrap();
+    let flat_str = String::from_utf8(flat_bytes.clone()).unwrap();
+    assert!(flat_str.contains("<c:name>Bound updated</c:name>"));
+    let flat_reopened = craft_docx::read_xml(&flat_bytes).unwrap();
+    let r2 = &flat_reopened.control_ranges(StoryRef::Body)[0];
+    assert_eq!(flat_reopened.control_text(r2), "Bound updated");
+}
+
+#[test]
+fn opening_syncs_stale_or_placeholder_bound_controls_from_custom_xml() {
+    let body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/c:customer/c:name" w:prefixMappings="xmlns:c='urn:original:customer'" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Stale cached</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:showingPlcHdr/><w:dataBinding w:xpath="/c:customer/c:ref" w:prefixMappings="xmlns:c='urn:original:customer'" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Type here.</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let doc = craft_docx::read(&zip(&bound_pkg(body, DATA))).unwrap();
+    let ranges = doc.control_ranges(StoryRef::Body);
+    assert_eq!(doc.control_text(&ranges[0]), "Atlas Studios");
+    assert!(!ranges[0].control.showing_placeholder);
+    assert_eq!(doc.control_text(&ranges[1]), "CASE-17");
+    assert!(!ranges[1].control.showing_placeholder);
+}
+
+#[test]
+fn checkbox_dropdown_date_attribute_and_predicate_bindings_round_trip() {
+    let body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/root/items/item[2]/label/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Second</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/root/@code" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>A1</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="3"/><w:dataBinding w:xpath="/root/agree" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w14:checkbox><w14:checked w14:val="0"/><w14:checkedState w14:val="2612"/><w14:uncheckedState w14:val="2610"/></w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:t>☐</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="4"/><w:dataBinding w:xpath="/*[local-name()='root']/*[local-name()='choice']" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:dropDownList w:lastValue="a"><w:listItem w:displayText="Alpha" w:value="a"/><w:listItem w:displayText="Beta" w:value="b"/></w:dropDownList></w:sdtPr><w:sdtContent><w:r><w:t>Alpha</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="5"/><w:dataBinding w:xpath="/root/when" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date w:fullDate="2026-10-11T00:00:00Z"><w:storeMappedDataAs w:val="date"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>2026-10-11</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let item = r#"<root code="A1"><items><item><label>First</label></item><item><label>Second</label></item></items><agree>false</agree><choice>a</choice><when/></root>"#;
+    let mut doc = craft_docx::read(&zip(&bound_pkg(body, item))).unwrap();
+
+    // Edit each control in memory.
+    replace_control_text(&mut doc, 0, "Second & <Updated>");
+    replace_control_text(&mut doc, 1, "B2\"");
+    let cb = doc.control_ranges(StoryRef::Body)[2].clone();
+    if let craft_wordmodel::control::ControlKind::CheckBox { checked, .. } = &mut doc.control_mut(&cb.start).unwrap().kind {
+        *checked = true;
+    }
+    replace_control_text(&mut doc, 3, "Beta");
+    let dt = doc.control_ranges(StoryRef::Body)[4].clone();
+    if let craft_wordmodel::control::ControlKind::Date { full_date, .. } = &mut doc.control_mut(&dt.start).unwrap().kind {
+        *full_date = "2026-11-29T00:00:00Z".into();
+    }
+
+    let bytes = craft_docx::write(&doc).unwrap();
+    let out = unzip(&bytes);
+    let xml = text(&out, "customXml/item1.xml");
+    assert!(xml.contains("<label>First</label>"), "{xml}");
+    assert!(xml.contains("<label>Second &amp; &lt;Updated&gt;</label>"), "{xml}");
+    assert!(xml.contains(r#"code="B2&quot;""#), "{xml}");
+    assert!(xml.contains("<agree>true</agree>"), "{xml}");
+    assert!(xml.contains("<choice>b</choice>"), "{xml}");
+    assert!(xml.contains("<when>2026-11-29</when>"), "{xml}");
+
+    // Reopen and verify all synced values survive.
+    let back = craft_docx::read(&bytes).unwrap();
+    let ranges = back.control_ranges(StoryRef::Body);
+    assert_eq!(back.control_text(&ranges[0]), "Second & <Updated>");
+    assert_eq!(back.control_text(&ranges[1]), "B2\"");
+    assert!(matches!(ranges[2].control.kind, craft_wordmodel::control::ControlKind::CheckBox { checked: true, .. }));
+    assert_eq!(back.control_text(&ranges[3]), "Beta");
+    assert!(matches!(&ranges[4].control.kind, craft_wordmodel::control::ControlKind::Date { full_date, .. } if full_date == "2026-11-29"));
+}
+
+#[test]
+fn sibling_bound_controls_and_utf16_store_sync_cleanly() {
+    let body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/customer/name" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Atlas Studios</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/customer/name" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Atlas Studios</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let mut p = bound_pkg(body, "");
+    let utf16: Vec<u8> = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><customer><name>Atlas Studios</name></customer>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(utf16);
+    p.insert("customXml/item1.xml".into(), bytes);
+
+    let mut doc = craft_docx::read(&zip(&p)).unwrap();
+    // Edit only the first sibling; the unedited second sibling must not clobber the edit.
+    replace_control_text(&mut doc, 0, "Updated Name");
+    let saved = craft_docx::write(&doc).unwrap();
+    let out = unzip(&saved);
+    let raw = &out["customXml/item1.xml"];
+    assert_eq!(&raw[..2], &[0xff, 0xfe]);
+    let reopened = craft_docx::read(&saved).unwrap();
+    let ranges = reopened.control_ranges(StoryRef::Body);
+    assert_eq!(reopened.control_text(&ranges[0]), "Updated Name");
+    assert_eq!(reopened.control_text(&ranges[1]), "Updated Name");
+}
+
+#[test]
+fn unsupported_xpath_and_clearing_bound_control_are_safe() {
+    let body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="//name" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Old</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/c:customer/c:name" w:prefixMappings="xmlns:c='urn:original:customer'" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Atlas Studios</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let mut doc = craft_docx::read(&zip(&bound_pkg(body, DATA))).unwrap();
+    replace_control_text(&mut doc, 0, "Ignored");
+    // Clearing control 2 sets its bound element to empty string instead of leaving stale text.
+    replace_control_text(&mut doc, 1, "");
+    let saved = craft_docx::write(&doc).unwrap();
+    let item_out = text(&unzip(&saved), "customXml/item1.xml");
+    assert!(item_out.contains("<c:name></c:name>"), "{item_out}");
+    assert!(item_out.contains("<c:ref>CASE-17</c:ref>"));
+}
