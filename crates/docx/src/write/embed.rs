@@ -237,6 +237,16 @@ impl<'d> EmbedWriter<'d> {
         })
     }
 
+    /// Replace the bytes written for a kept part (`orig` package part path) on this save.
+    pub fn override_part(&mut self, orig: String, bytes: Vec<u8>) {
+        self.scrubbed.insert(orig, bytes);
+    }
+
+    /// Current bytes of a kept part (including any pending [`Self::override_part`]).
+    pub fn kept_bytes(&self, orig: &str) -> Option<&[u8]> {
+        self.scrubbed.get(orig).map(Vec::as_slice).or_else(|| self.passthrough.get(orig).map(|b| b.as_slice()))
+    }
+
     /// Have the main document's kept glossary, and the parts it reaches, written without the
     /// personal information (`names`) and dates the privacy settings remove (#3692). False when a
     /// part's markup can't be rewritten: the glossary is then written from the model.
