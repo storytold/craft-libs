@@ -14,7 +14,7 @@ use crate::runtime::measure::Resolve;
 use crate::runtime::pass_state;
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler};
-use craft_behavior::{EditCommand, KeyOwner, OwnerClass, pick_instance, resolve_flags};
+use craft_behavior::{EditCommand, KeyOwner, OwnerClass, CommandFlags, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press, PressKind,
     Problem, Scopes, Trigger, TypingRule,
@@ -153,9 +153,9 @@ pub(crate) struct Board {
     /// The app-scope states of the app's `Tracked<CommandStates>`, by command number, and the revision they are of.
     app_states: HashMap<AppStateKey, CommandState>,
     app_revision: Option<Revision>,
-    /// The states instances published this frame and last frame; a resolution reads this frame's, else last frame's.
-    this: HashMap<StateKey, CommandState>,
-    last: HashMap<StateKey, CommandState>,
+    /// The state each instance last published, kept while the instance is live: a settled or kept region does not run
+    /// to publish again, and its instance's state holds until it publishes another or leaves (`end`).
+    published: HashMap<StateKey, CommandState>,
     /// The revision of each state key that has changed: the value of `state_seq` when it last did.
     revisions: HashMap<StateKey, u64>,
     /// Moves with every state change.
@@ -803,14 +803,13 @@ impl Board {
             Some(Declaration::Focused { .. }) => None,
             None => self.state_key(command, instance),
         };
-        // An app-scope state is the app's held one; an instance's is this frame's publish, else last frame's.
-        let (this, last) = match key {
-            Some((number, None)) => (self.app_state(number, command), None),
-            Some(key) => (self.this.get(&key), self.last.get(&key)),
-            None => (None, None),
+        // An app-scope state is the app's held one; an instance's is the one it last published.
+        let state = match key {
+            Some((number, None)) => self.app_state(number, command),
+            Some(key) => self.published.get(&key),
+            None => None,
         };
-        let state = this.or(last);
-        let flags = resolve_flags(this.map(CommandState::flags), last.map(CommandState::flags));
+        let flags = state.map_or(CommandFlags::DEFAULT, CommandState::flags);
         // The focused part answers for a declared edit's flags, but its title and icon stay the app's, so the edit's
         // label does not change language with the focus (#3569). The hint stays the part's: the app's hint describes
         // the app's own enable state, which the part's flags override.
@@ -1140,7 +1139,7 @@ fn platform(ctx: &Context) -> Platform {
     crate::runtime::windows::os_of(ctx)
 }
 
-/// Before each frame: the states instances published last frame are the fallback, the app's states are read again
+/// Before each frame: the app's states are read again
 /// when their revision moved, the gate and the catalog are this frame's, and the keymap follows the user's overrides
 /// and the catalog's generation. The readers of an input that changed run from `begin`, which resolves again what each
 /// was shown.
@@ -1149,13 +1148,6 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
     let generation = input.catalog.as_ref().map(AppCatalog::generation);
     let holds = input.holds.is_some();
     let shadowed = with(ctx, |board| {
-        // A published state resolves from this frame's, else the last frame's: one published last frame and not again
-        // is gone now.
-        let gone: Vec<StateKey> = board.last.keys().filter(|key| !board.this.contains_key(key)).copied().collect();
-        board.last = std::mem::take(&mut board.this);
-        for key in gone {
-            board.bump_state(key);
-        }
         if board.modal_published_last.iter().any(|key| !board.modal_published.contains(key)) {
             board.gens.shared += 1;
         }
@@ -1958,16 +1950,6 @@ fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &Com
             Some(at) => board.instance_around(at, chain, scope),
             None => board.innermost(chain, scope),
         };
-        if command.id.as_str() == "canvasMomentary.hand"
-            && std::thread::current().name().is_some_and(|name| name.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
-        {
-            eprintln!(
-                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: publish at {:?} instance {:?} enabled {}",
-                at.map(|at| at.short_debug_format()),
-                instance.map(|at| at.short_debug_format()),
-                state.flags().enabled
-            );
-        }
         let instance = instance?;
         let number = board.number(&command.id);
         let key = (number, Some(instance));
@@ -1976,8 +1958,8 @@ fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &Com
         if in_modal && board.modal_published.insert(key) && !board.modal_published_last.contains(&key) {
             board.gens.shared += 1;
         }
-        let changed = !same_state(board.this.get(&key).or_else(|| board.last.get(&key)), Some(&state));
-        board.this.insert(key, state);
+        let changed = !same_state(board.published.get(&key), Some(&state));
+        board.published.insert(key, state);
         if changed {
             board.bump_state(key);
         }
@@ -2283,22 +2265,7 @@ pub(crate) fn begin(ctx: &Context) {
     // or of its next chord candidate, as if the disabled one were unbound.
     let enabled = |command: &CommandRef| {
         let (_, instance) = with(ctx, |board| board.target_of(ctx, command, &board.here));
-        let resolved = resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled;
-        if command.id.as_str().starts_with("canvasMomentary")
-            && std::thread::current().name().is_some_and(|name| name.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
-        {
-            let published = with(ctx, |board| {
-                let number = board.numbers.get(command.id.as_str()).copied();
-                number.map(|number| {
-                    (board.this.get(&(number, instance)).map(|s| s.flags().enabled), board.last.get(&(number, instance)).map(|s| s.flags().enabled))
-                })
-            });
-            eprintln!(
-                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: accept {command} instance {:?} enabled {resolved} published (this, last) {published:?}",
-                instance.map(|at| at.short_debug_format())
-            );
-        }
-        resolved
+        resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled
     };
     // Whether a text component has the keys for `shortcut`'s press; one that lets command keys through leaves their
     // presses to the app's commands.
@@ -2364,17 +2331,6 @@ pub(crate) fn begin(ctx: &Context) {
                     .filter(|_| !typing && !modal_at_start)
                     .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
-                if std::thread::current().name().is_some_and(|name| name.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it")) {
-                    eprintln!(
-                        "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: press {:?} typing {typing} scopes {:?} held {:?} hold {} tap {:?} focused {:?}",
-                        key,
-                        keys.scopes,
-                        keys.held,
-                        hold.is_some(),
-                        tap.as_ref().map(|tap| tap.command.key_text().into_owned()),
-                        focus::focused_rec(ctx).map(|rec| (rec.stop.id, rec.stop.root)),
-                    );
-                }
                 match (hold, tap) {
                     (Some((key, hold)), tap) => wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport }),
                     (None, Some(tap)) => {
@@ -2463,6 +2419,7 @@ pub(crate) fn end(ctx: &Context) {
         // that holds one stale first.
         if !gone.is_empty() {
             board.revisions.retain(|(_, instance), _| instance.is_none_or(|id| !gone.contains(&id)));
+            board.published.retain(|(_, instance), _| instance.is_none_or(|id| !gone.contains(&id)));
         }
         if dies || !gone.is_empty() {
             board.gens.shared += 1;

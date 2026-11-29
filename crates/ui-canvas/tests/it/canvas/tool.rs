@@ -19,7 +19,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::commands::{CommandGate, CommandSet as _};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandSet as _, Scope};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
@@ -1461,10 +1461,12 @@ fn a_queued_space_whose_hand_the_gate_refuses_leaves_the_press_to_the_selected_t
 }
 
 /// Space with the key focus in a canvas is the momentary Hand only where the canvas's host runs the momentary set: at
-/// a canvas whose host runs none (a monitor's picture), the key reaches the window's own binding of Space.
+/// a canvas whose host runs none (a monitor's picture), the key reaches the app's own binding of Space, also on a
+/// press that comes once the canvas's region has settled and its host no longer runs.
 #[trial]
 fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
-    let space_runs_the_window_command = |momentary: bool| {
+    const PLAY: &str = "spaceTrial.play";
+    let space_runs_the_app_command = |momentary: bool| {
         let log = Log::default();
         let mut main = Probe::new("main", &log);
         let mut set = Momentary::new(NavigationOptions::default());
@@ -1480,25 +1482,17 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
             });
             shown_canvas.set(shown.output.response.id);
         });
-        let mut overrides = craft_keymap::Overrides::default();
-        overrides.insert(craft_ui::runtime::commands::ChromeCommand::TogglePanels.id(), vec!["Space".to_string()]);
-        fixture.overrides(Arc::new(overrides)).settle();
-        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let space = Binding::parse("Space").expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
         assert_eq!(fixture.focused(), Some(canvas.get()), "Tab focuses the canvas");
         frame::take_output(fixture.ctx());
-        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]);
-        let fired = frame::take_output(fixture.ctx()).fired;
-        eprintln!(
-            "DIAG space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding: momentary {momentary} fired {:?}",
-            fired.iter().map(|f| f.command.id.to_string()).collect::<Vec<_>>()
-        );
-        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
-        fired.iter().any(|fired| {
-            craft_ui::runtime::commands::ChromeCommand::from_ref(&fired.command) == Some(craft_ui::runtime::commands::ChromeCommand::TogglePanels)
-        })
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
     };
-    assert!(!space_runs_the_window_command(true), "with the momentary set Space is the canvas's Hand");
-    assert!(space_runs_the_window_command(false), "without the momentary set Space reaches the window's binding");
+    assert!(!space_runs_the_app_command(true), "with the momentary set Space is the canvas's Hand");
+    assert!(space_runs_the_app_command(false), "without the momentary set Space reaches the app's binding");
 }
 
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.

@@ -21,8 +21,8 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::allocate;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
-use egui::{Event, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
-use std::cell::RefCell;
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
+use std::cell::{Cell, RefCell};
 
 /// The app's command on Alt+F7.
 const SPELLING: &str = "chordTrial.spelling";
@@ -182,6 +182,66 @@ fn alt_f7_in_a_floating_window_moves_it_by_default() {
 #[trial]
 fn a_disabled_binding_leaves_its_chord_to_the_next_one() {
     assert_eq!(alt_f7(true, false), (vec![SPELLING.to_owned()], false), "the disabled Move passes Alt+F7 to the app's command");
+}
+
+/// Alt+F7 pressed with the focus on `target`, after which the window shows two more frames: the commands it fired
+/// into the output, and whether a keyboard move began.
+fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell<Vec<PlacementChange>>, target: Option<Id>) -> (Vec<String>, bool) {
+    if let Some(target) = target {
+        request(&frames.ctx, FocusTarget::Id(target));
+        frames.idle(2, &mut *show);
+    }
+    assert_eq!(frames.ctx.memory(|memory| memory.focused()), target, "the window's control has the focus");
+    take_output(&frames.ctx);
+    log.borrow_mut().clear();
+    frames.frame(vec![key_press(Key::F7, Modifiers::ALT)], &mut *show);
+    frames.idle(2, &mut *show);
+    let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    let began = log.borrow().iter().any(|change| change.kind == PlacementKind::Keyboard && change.phase == GesturePhase::Begin);
+    (fired, began)
+}
+
+/// A state an instance published holds while the instance stays live, though what published it no longer runs (a
+/// settled region's body does not run again): the disabled Move still passes Alt+F7 to the app. The state goes with
+/// the instance: the window, gone for a frame and shown again with nothing published, keeps Alt+F7 for its Move.
+#[trial]
+fn a_published_state_holds_while_its_instance_lives_and_goes_when_it_leaves() {
+    let binding = Binding::parse("Alt+F7").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let (publish, shown) = (Cell::new(true), Cell::new(true));
+    let mut show = |ui: &mut Ui| {
+        if !shown.get() {
+            return;
+        }
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(Overlay::floating().movable(true).placed(START)))
+            .sizing(Sizing::Content)
+            .header(HeaderRegion::new().band(DragBand::Move))
+            .command_scope(<WindowCommand as CommandSet>::SCOPE);
+        Floating { common: Common::new(), props, move_disabled: publish.get(), log: &log }.id_salt("floating").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    publish.set(false);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    assert_eq!(alt_f7_now(&mut frames, &mut show, &log, inside), (vec![SPELLING.to_owned()], false), "the Move published disabled stays disabled");
+
+    shown.set(false);
+    frames.idle(2, &mut show);
+    shown.set(true);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    let (fired, _) = alt_f7_now(&mut frames, &mut show, &log, inside);
+    if cfg!(target_os = "macos") {
+        assert_eq!(fired, vec![SPELLING.to_owned()], "on macOS Alt+F7 is the app's");
+    } else {
+        assert!(!fired.contains(&SPELLING.to_owned()), "the window shown again has none of the state it left with: its Move takes Alt+F7: {fired:?}");
+    }
 }
 
 /// An app that drops `window.move`'s default chords through its catalog gets Alt+F7 for its own command, even where
