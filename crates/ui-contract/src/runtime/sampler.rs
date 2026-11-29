@@ -151,7 +151,7 @@ impl Hole {
     pub(crate) fn admits(&self, event: &Event, pointer: Option<Pos2>) -> bool {
         match event {
             Event::PointerButton { pos, button, pressed: true, modifiers } => self.admits_press(*button, modifiers, *pos),
-            Event::MouseWheel { .. } | Event::Zoom(_) => pointer.is_some_and(|at| self.answers(at)),
+            Event::MouseWheel { .. } => pointer.is_some_and(|at| self.answers(at)),
             _ => false,
         }
     }
