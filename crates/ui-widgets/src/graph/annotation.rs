@@ -496,7 +496,7 @@ impl<'a> Layers<'a> {
                 events.push(AnnotationEvent::ContextMenu { key, at: origin + zoom.to_layer((pos - origin).to_pos2()).to_vec2() });
             }
             // Only a press that passed the slop began a gesture.
-            PressPhase::Cancel { start, reason, .. } if start.button == PointerButton::Primary && press.dragged() => {
+            PressPhase::Cancel { start, reason, .. } if start.button == PointerButton::Primary && press.passed_slop() => {
                 events.push(report(EditEvent::cancel(gesture_of(start), reason.into(), Some(before()))));
             }
             _ => {}

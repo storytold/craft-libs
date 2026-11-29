@@ -34,8 +34,8 @@ pub struct NodeStyle {
     title_height: f32,
     /// The edge at rest and hovered, thin: the Card's surface border and the Dot's circle.
     edge: Stateful<StyleColor>,
-    /// The selected edge, one weight wider than `edge`: clear at rest, so it is painted always.
-    selected_edge: Stateful<StyleColor>,
+    /// The ring one weight wider than `edge`, the accent when selected: clear otherwise, so it is painted always.
+    ring: Stateful<StyleColor>,
     /// How far a port's name stands from the port.
     label_gap: f32,
     /// The plate's margin around a port's name.
@@ -94,7 +94,9 @@ pub struct Node<'r, E: 'static = ()> {
     fed: Vec<Option<(u64, PortRef)>>,
     /// When the ports' names show.
     port_labels: PortLabels,
-    /// The node's top left in document units, which maps a release in the node's layer to the document.
+    /// The node's top left in document units, from the graph's `positions`: `WireEnded::loose` is the release
+    /// mapped through it.
+    #[prop(name = "placed", vis = "pub(super)")]
     place: Pos2,
 }
 
@@ -124,12 +126,6 @@ impl<'r, E: 'static> Node<'r, E> {
     /// port, and `port_labels` says when the ports' names show.
     pub(super) fn in_graph(self, fed: Vec<Option<(u64, PortRef)>>, port_labels: PortLabels) -> Self {
         Node { fed, port_labels, ..self }
-    }
-
-    /// The node's top left in document units, from the graph's `positions`: `WireEnded::loose` is the release
-    /// mapped through it.
-    pub(super) fn placed(self, place: Pos2) -> Self {
-        Node { place, ..self }
     }
 
     /// The node's key.
@@ -268,11 +264,11 @@ impl<E: 'static> Component for Node<'_, E> {
                 .border(edge.clone(), cx.tokens.stroke.thin)
         };
         let handle = cx.handle();
-        let selected_edge = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::SELECTED, cx.color(color.accent.solid));
+        let ring = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::SELECTED, cx.color(color.accent.solid));
         NodeStyle {
             label_gap: handle.side / 2.0 + control.pad_x,
             label_pad: control.pad_x / 2.0,
-            selected_edge,
+            ring,
             metrics: Metrics::new().padding(Insets::uniform(control.pad_x)).min_size(Vec2::splat(control.height)).gap(control.gap),
             surface,
             role: TypeRole::Label,
@@ -386,7 +382,7 @@ impl<E: 'static> Component for Node<'_, E> {
                     draw.stroke(&circle, StrokeWidth::Thick, style.failed);
                 } else {
                     draw.stroke(&circle, StrokeWidth::Thin, cx.resolve(&style.edge));
-                    draw.stroke(&circle, StrokeWidth::Medium, cx.resolve(&style.selected_edge));
+                    draw.stroke(&circle, StrokeWidth::Medium, cx.resolve(&style.ring));
                 }
             } else {
                 match &header {
@@ -421,7 +417,7 @@ impl<E: 'static> Component for Node<'_, E> {
                 if self.failed {
                     draw.stroke(&edge, StrokeWidth::Thick, style.failed);
                 } else {
-                    draw.stroke(&edge, StrokeWidth::Medium, cx.resolve(&style.selected_edge));
+                    draw.stroke(&edge, StrokeWidth::Medium, cx.resolve(&style.ring));
                 }
             }
             if self.bypassed {

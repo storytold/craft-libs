@@ -293,7 +293,11 @@ pub struct RasterDisplay<'a> {
     read: PixelRect,
     shown: Option<Shown>,
     mapping: Option<Mapping>,
-    /// A tiled source picture covers the whole view by texture wrap ([`uncapped`](Self::uncapped)).
+    /// With `uncapped` and [`Extent::Tiled`] the display tiles the whole view by texture wrap, with no limit on copies:
+    /// the document's texture is drawn once over the whole view, repeating, so the cost does not grow with the copies.
+    /// By default the copies per axis stay capped at 31. A painted or [mapped](Self::mapped) picture keeps the cap: each
+    /// of its copies is a paint or a mesh of its own.
+    #[prop]
     uncapped: bool,
 }
 
@@ -385,16 +389,6 @@ impl<'a> RasterDisplay<'a> {
         if let Some(mapping) = self.mapping.as_mut() {
             mapping.placed = placed;
         }
-        self
-    }
-
-    /// With `uncapped` and [`Extent::Tiled`] the display tiles the whole view by texture wrap, with no limit on copies:
-    /// the document's texture is drawn once over the whole view, repeating, so the cost does not grow with the copies.
-    /// By default the copies per axis stay capped at 31. A painted or [mapped](Self::mapped) picture keeps the cap: each
-    /// of its copies is a paint or a mesh of its own.
-    #[must_use]
-    pub fn uncapped(mut self, uncapped: bool) -> Self {
-        self.uncapped = uncapped;
         self
     }
 
