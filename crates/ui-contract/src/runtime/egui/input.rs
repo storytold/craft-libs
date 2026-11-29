@@ -175,6 +175,25 @@ pub(crate) enum KeyEvent {
     Other,
 }
 
+/// A raw event as a host that reads what nothing took (`keys::leftover_events`) sorts it.
+pub(crate) enum Leftover {
+    /// A key press (an auto-repeat when `repeat`) or release.
+    Key { pressed: bool, repeat: bool },
+    /// Text or a clipboard event (a pasted image too), which stands for itself.
+    Plain,
+    /// Any other event, which that host does not read.
+    Other,
+}
+
+/// How `leftover_events` sorts `event`.
+pub(crate) fn leftover(event: &Event) -> Leftover {
+    match event {
+        Event::Key { pressed, repeat, .. } => Leftover::Key { pressed: *pressed, repeat: *repeat },
+        Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => Leftover::Plain,
+        _ => Leftover::Other,
+    }
+}
+
 /// The key stage's reading of `event`. `latin` is the raw input's Latin-layout characters; `held` are the modifiers
 /// held at the event, which a clipboard event carries.
 pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held: Mods) -> KeyEvent {
@@ -256,6 +275,24 @@ impl Action {
         matches!(self.0.action, A::ScrollIntoView | A::ScrollUp | A::ScrollDown | A::ScrollLeft | A::ScrollRight | A::SetScrollOffset)
     }
 
+    /// Whether the request acts on its node: activates, opens or closes it, shows its context menu, steps or sets its
+    /// value, edits its text or runs one of its custom actions. A disabled node takes none of these.
+    pub(crate) fn acts(&self) -> bool {
+        use accesskit::Action as A;
+        matches!(
+            self.0.action,
+            A::Click
+                | A::Expand
+                | A::Collapse
+                | A::ShowContextMenu
+                | A::Increment
+                | A::Decrement
+                | A::SetValue
+                | A::ReplaceSelectedText
+                | A::CustomAction
+        )
+    }
+
     /// The request as an `Intent::Access` payload for the sub-node `part`.
     pub(crate) fn request(&self, part: Option<craft_behavior::PartRef>) -> craft_behavior::AccessRequest {
         craft_behavior::AccessRequest::new(self.0.action, part, self.0.data.clone())
@@ -301,7 +338,7 @@ pub(crate) struct PointerRead {
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
-    /// Whether the real pointer moved or entered, or a held modifier or key changed, in this pass.
+    /// Whether a held modifier or key changed in this pass. The begin hook adds the pass's moves to a new position.
     pub stirred: bool,
     /// The pass's finger events, in arrival order.
     pub touches: Vec<Finger>,
@@ -395,7 +432,6 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     }
                 }
                 Event::PointerMoved(pos) => {
-                    stirred = true;
                     moves.push(events.len());
                     events.push(PointerEvent::moved(*pos, None));
                 }

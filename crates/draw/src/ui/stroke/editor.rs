@@ -85,6 +85,8 @@ impl Outcome for StrokeEditorOutput {
 /// - While the style fails [`StrokeStyle::validate`], the invalid word shows at the end and nothing is reported.
 /// - [`mixed`](Self::mixed): a mixed field shows the mixed state and lights no button or preset; the first edit sets it
 ///   for all.
+/// - [`host_labels`](Self::host_labels): shown in a host's [`FieldGroup`], the labeled rows read that group's label
+///   column, so their controls start where the controls of the host's rows start.
 ///
 /// ```ignore
 /// let out = StrokeEditor::new("Stroke", Bind::bound(&mut style)).sections(StrokeSections::PANEL).show(ui);
@@ -100,6 +102,7 @@ pub struct StrokeEditor<'a> {
     corners: bool,
     mixed: StrokeMixed,
     rows: &'a [StrokeChoiceRow<'a>],
+    host_labels: bool,
 }
 
 impl<'a> StrokeEditor<'a> {
@@ -114,6 +117,7 @@ impl<'a> StrokeEditor<'a> {
             corners: true,
             mixed: StrokeMixed::default(),
             rows: &[],
+            host_labels: false,
         }
     }
 
@@ -155,9 +159,17 @@ impl<'a> StrokeEditor<'a> {
         self
     }
 
+    /// Whether the editor's labeled rows read the label column of the [`FieldGroup`] the host shows the editor in, so
+    /// their controls start where the controls of the host's rows in that group start. False by default: the rows
+    /// then share a label column of their own.
+    pub fn host_labels(mut self, on: bool) -> Self {
+        self.host_labels = on;
+        self
+    }
+
     /// Shows the editor.
     pub fn show(self, ui: &mut Ui) -> StrokeEditorOutput {
-        let StrokeEditor { label, mut value, sections, closed, caps_on_closed, corners, mixed, rows } = self;
+        let StrokeEditor { label, mut value, sections, closed, caps_on_closed, corners, mixed, rows, host_labels } = self;
         let env = Env::of(ui);
         let words = env.words::<StrokeWords>();
         let name: Arc<str> = label.as_str().into();
@@ -173,7 +185,7 @@ impl<'a> StrokeEditor<'a> {
                 Some((base, draft)) if base == held => draft,
                 _ => held.clone(),
             };
-            let body = Body { words: &words, style: &style, sections, closed, caps_on_closed, corners, mixed, rows, name: name.clone() };
+            let body = Body { words: &words, style: &style, sections, closed, caps_on_closed, corners, mixed, rows, host_labels, name: name.clone() };
             body.show(ui, &mut found);
             if !found.events.is_empty() {
                 for event in &found.events {
@@ -264,11 +276,33 @@ struct Body<'a> {
     corners: bool,
     mixed: StrokeMixed,
     rows: &'a [StrokeChoiceRow<'a>],
+    /// The labeled rows read the label column of the group around the editor.
+    host_labels: bool,
     /// The name of the edits, for the host's undo.
     name: Arc<str>,
 }
 
 impl Body<'_> {
+    /// Shows `body`'s labeled rows as a group named `label`: a [`FieldGroup`] with a label column of its own, or with
+    /// `host_labels` a stack as wide, whose rows read the label column of the group around the editor.
+    fn group(&self, ui: &mut Ui, label: &Label, salt: Option<&'static str>, mut body: impl FnMut(&mut Ui)) {
+        if self.host_labels {
+            let stack = Stack::new().label(label.clone()).sizing(Sizing::FillWidth);
+            match salt {
+                Some(salt) => stack.id_salt(salt),
+                None => stack,
+            }
+            .show(ui, |ui, _| body(ui));
+        } else {
+            let group = FieldGroup::new(label.clone());
+            match salt {
+                Some(salt) => group.id_salt(salt),
+                None => group,
+            }
+            .show(ui, |ui, _| body(ui));
+        }
+    }
+
     /// Reports the one-step change to `next`.
     fn set(&self, found: &mut Found, field: StrokeField, next: StrokeStyle) {
         let event = EditEvent::set(Mixed::Same(self.style.clone()), next, self.name.clone(), None);
@@ -337,7 +371,7 @@ impl Body<'_> {
         let (style, mixed, words) = (self.style, self.mixed, self.words);
         let solid_closed = self.closed && !self.caps_on_closed && style.dashes.is_empty() && !mixed.dashes;
         let icons = self.sections.contains(StrokeSections::ICONS);
-        FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+        self.group(ui, &words.title, None, |ui| {
             let align = [
                 (StrokeAlign::Inside, "stroke_align_inside", &words.inside),
                 (StrokeAlign::Center, "stroke_align_center", &words.center),
@@ -453,7 +487,7 @@ impl Body<'_> {
                 }
             });
         }
-        FieldGroup::new(words.dash_offset.clone()).id_salt("offset").show(ui, |ui, _| {
+        self.group(ui, &words.dash_offset, Some("offset"), |ui| {
             let range = -f64::from(StrokeStyle::DASH_OFFSET_MAX)..=f64::from(StrokeStyle::DASH_OFFSET_MAX);
             let event =
                 number(ui, &words.dash_offset, "dash-offset", f64::from(style.dash_offset), self.mixed.dash_offset, range, self.dash_unit(), true);

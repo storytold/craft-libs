@@ -398,6 +398,32 @@ fn zoom_field_fits_a_narrow_host_slot() {
     assert!((kept.zoom() - 200.0).abs() < 0.01, "the field remains editable");
 }
 
+/// An app's own status-bar zoom field draws in the status bar's look: unlike a plain zoom field, it shows no outline
+/// while it does not have the focus.
+#[trial]
+fn an_apps_status_bar_zoom_field_draws_without_an_outline() {
+    let outlines = |status_bar: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+            let field = ZoomField::new(ZOOM, Some(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0)), DOCUMENT);
+            let field = if status_bar { field.status_bar() } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label(ZOOM).expect("the zoom field").rect;
+        fixture
+            .frame_shapes()
+            .iter()
+            .filter(|shape| match shape {
+                egui::Shape::Rect(rect) => rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.intersects(field),
+                _ => false,
+            })
+            .count()
+    };
+    assert!(outlines(false) > 0, "a plain zoom field draws its outline");
+    assert_eq!(outlines(true), 0, "the status-bar zoom field draws none");
+}
+
 /// A rail-width field shows all of a three-digit zoom and its percent sign.
 #[trial]
 fn rail_width_zoom_shows_its_whole_value() {
