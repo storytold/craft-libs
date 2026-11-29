@@ -298,7 +298,8 @@ impl std::os::fd::AsFd for PipeOf {
 #[cfg(unix)]
 fn wait_readable(pipe: &PipeOf, stop: &AtomicBool) -> Result<(), ReadFail> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let pause = Timespec { tv_sec: 0, tv_nsec: READER_POLL_MS * 1_000_000 };
+    // `tv_nsec` is 32 bits on some targets; 20 ms in nanoseconds fits either width.
+    let pause = Timespec { tv_sec: 0, tv_nsec: (READER_POLL_MS * 1_000_000) as _ };
     loop {
         if stop.load(Ordering::Acquire) {
             return Err(ReadFail::Io(io::Error::other("the pipe reader was stopped after the child was killed")));
