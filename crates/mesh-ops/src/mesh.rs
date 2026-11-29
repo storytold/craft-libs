@@ -43,6 +43,7 @@ pub(crate) fn tangent_split_groups(splits: &[(u32, u32)]) -> std::collections::B
 #[cfg(test)]
 thread_local! {
     static WIRE_CORNER_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SPLIT_MID_INSERTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A contiguous index range drawn with one material.
@@ -760,10 +761,16 @@ impl Mesh {
                     m.colors.push((self.colors[i] + self.colors[j]) * 0.5);
                 }
                 let vertex = (m.positions.len() - 1) as u32;
-                let (a, b) = (sources.get(&a).copied().unwrap_or(a), sources.get(&b).copied().unwrap_or(b));
-                let source = *split_mids.entry((a.min(b), a.max(b))).or_insert(vertex);
-                if source != vertex {
-                    m.tangent_splits.push((source, vertex));
+                if !sources.is_empty() {
+                    let (a, b) = (sources.get(&a).copied().unwrap_or(a), sources.get(&b).copied().unwrap_or(b));
+                    let source = *split_mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                        #[cfg(test)]
+                        SPLIT_MID_INSERTIONS.with(|count| count.set(count.get() + 1));
+                        vertex
+                    });
+                    if source != vertex {
+                        m.tangent_splits.push((source, vertex));
+                    }
                 }
                 vertex
             })
@@ -1042,6 +1049,23 @@ mod tests {
         assert_eq!(m.uvs.len(), 9);
         assert_eq!((m.submeshes[0].start, m.submeshes[0].count), (0, 24));
         m.validate().unwrap();
+    }
+
+    #[test]
+    fn subdivision_tracks_split_midpoints_only_with_tangent_splits() {
+        let mut mesh = quad();
+        assert!(mesh.tangent_splits.is_empty());
+        SPLIT_MID_INSERTIONS.with(|count| count.set(0));
+        mesh.subdivided();
+        SPLIT_MID_INSERTIONS.with(|count| assert_eq!(count.get(), 0));
+
+        let copy = mesh.duplicate_vertex(0);
+        mesh.tangent_splits.push((0, copy));
+        mesh.indices[3] = copy;
+        let subdivided = mesh.subdivided();
+        SPLIT_MID_INSERTIONS.with(|count| assert!(count.get() > 0));
+        assert!(subdivided.tangent_splits.len() > mesh.tangent_splits.len());
+        subdivided.validate().unwrap();
     }
 
     #[test]
