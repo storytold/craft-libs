@@ -212,6 +212,8 @@ impl DeviceBacking {
     }
 
     fn check_device_valid(&self) -> Result<(), GpuFault> {
+        self.health.probe(&self.device);
+        self.health.device_status()?;
         // wgpu-core 30.0.1 checks device validity before rejecting empty buffer usage.
         // A valid device produces a scoped validation error; device loss bypasses the scope.
         // Both paths return before HAL allocation or fence waits.
@@ -226,8 +228,6 @@ impl DeviceBacking {
             }));
             pollster::block_on(scope.pop())
         }));
-        self.health.probe(&self.device);
-        self.health.device_status()?;
         match result {
             Ok(None) => {
                 self.health.confirm_device_lost("the device was destroyed or lost".into());

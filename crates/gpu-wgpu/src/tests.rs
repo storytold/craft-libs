@@ -541,6 +541,34 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_empty_read_detects_destruction_by_a_poll_callback() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("empty", b"").expect("upload");
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+        assert!(!destroyed.load(Ordering::Acquire));
+        assert_eq!(opened.health.device_status(), Ok(()));
+        let next_request = ctx.next_request;
+
+        let result = ctx.request_read(handle);
+        assert!(destroyed.load(Ordering::Acquire));
+        assert!(matches!(result, Err(GpuFault::DeviceLost(_))), "{result:?}");
+        assert_eq!(ctx.next_request, next_request);
+        assert!(ctx.ready.is_empty());
+        assert!(opened.health.device_lost());
+    }
+
+    #[test]
     fn a_nonempty_read_detects_loss_before_the_callback_updates_health() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
@@ -942,11 +970,12 @@ mod device_from_craft_gpu_device {
         let first = ctx.request_read(handle).expect("first read");
         let second = ctx.request_read(handle).expect("second read");
         let third = ctx.request_read(handle).expect("third read");
+        assert_eq!(ctx.wait_between_reads(third), None);
         let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
         for pending in &mut d.pending {
-            pending.state = std::sync::Arc::new(std::sync::Mutex::new(None));
+            pending.state = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(()))));
         }
-        *d.pending[1].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        *d.pending[0].state.lock().expect("map state") = Some(Err("mapping failed".into()));
         opened.device.set_device_lost_callback(|_, _| {});
         opened.device.destroy();
         assert_eq!(opened.health.device_status(), Ok(()));
