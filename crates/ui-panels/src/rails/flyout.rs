@@ -519,7 +519,7 @@ struct TearOffBar {
 }
 
 impl TearOffBar {
-    /// A bar `height` tall.
+    /// A bar `height` tall, and never shorter than its grip.
     fn new(height: f32) -> Self {
         TearOffBar { common: Common::new(), height, torn: None }
     }
@@ -547,8 +547,10 @@ impl Component for TearOffBar {
         }
     }
 
+    /// At least as tall as the grip. In the popup's measuring run the rows report no height yet, and a bar measured with
+    /// none left its width out of the flyout's size, so the flyout cut the bar off at its edge.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.width, self.height)
+        Vec2::new(cx.style.width, self.height.max(cx.style.grip))
     }
 
     fn sense(&self) -> Sense {

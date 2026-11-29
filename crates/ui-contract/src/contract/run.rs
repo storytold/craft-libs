@@ -872,7 +872,9 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         if rtl { Rect::from_min_size(Pos2::new(flowed.max.x - across.x, flowed.min.y), across) } else { Rect::from_min_size(flowed.min, across) }
     } else {
         let fill = p.p.fills_width() && !p.p.fills_width_only();
-        let size = if inert { Vec2::ZERO } else { size };
+        // An inert leaf that measured zero on one side still takes its other side, so the body it sits in counts it
+        // as well as the gap before it. A size the guard rejects for any shape takes no room.
+        let size = if inert && !steps::guard(size, ShapeKind::Body) { Vec2::ZERO } else { size };
         let placed = steps::place(ui, place, at, size, InFlow { fill, first: first(size.y), line: p.p.first_is_row_line() });
         // A picture its measure held (`MeasureCx::picture_size`) reports its placed width, padding included.
         if let Some(ColumnSweep::Count(column)) = env.column
