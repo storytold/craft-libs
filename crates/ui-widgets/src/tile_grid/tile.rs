@@ -8,7 +8,7 @@
 
 use super::layout::Around;
 use super::words::TileWords;
-use super::{BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, TileBadge, TileFlag, TileMark, TileStatus};
+use super::{BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, TileBadge, TileFlag, TileMark, TileStatus};
 use crate::buttons::IconButton;
 use crate::choice::{Checkbox, ChoiceWords, Rating};
 use crate::contract::{
@@ -183,9 +183,16 @@ pub(super) struct AroundPicture {
 }
 
 impl AroundPicture {
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, regular_card_padding: bool, action_place: TileActionPlace) -> AroundPicture {
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        regular_card_padding: bool,
+        action_place: TileActionPlace,
+    ) -> AroundPicture {
         let around = |place: CaptionPlace, detail: bool| {
-            let sizes = Sizes::of(cx, card, text, place, regular_card_padding);
+            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding);
             let mut around = sizes.around(place, detail);
             if action_place == TileActionPlace::Band {
                 around.start = sizes.glyph + sizes.column(place);
@@ -221,7 +228,7 @@ impl AroundPicture {
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
-    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, place: CaptionPlace, regular_card_padding: bool) -> Sizes {
+    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, caption_type: CaptionType, place: CaptionPlace, regular_card_padding: bool) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
         let line = tokens.typography.get(TypeRole::Caption).line_height;
         let name_lines = match (place, card) {
@@ -229,7 +236,8 @@ impl Sizes {
             (_, true) => text.name_lines(),
             (_, false) => 1,
         };
-        let name_line = f32::from(name_lines) * if card { tokens.typography.get(text.name_role()).line_height } else { line };
+        let name_role = if card { text.name_role() } else { caption_type.role() };
+        let name_line = f32::from(name_lines) * tokens.typography.get(name_role).line_height;
         let inset = match (card, place) {
             (true, _) if regular_card_padding => tokens.space.pad.regular,
             (true, _) => tokens.space.pad.control,
@@ -441,6 +449,10 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     card_text: CardText,
+    /// The type of the name of a tile that is not a card; the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    caption_type: CaptionType,
     /// Draws the preview directly on the tile so a small symbol has no separate background or selection frame.
     #[style_key]
     #[prop(flag)]
@@ -563,6 +575,7 @@ impl<'a> Tile<'a> {
             detail_line: false,
             card: false,
             card_text: CardText::File,
+            caption_type: CaptionType::Small,
             flat_thumbnail: false,
             picture_edge: PictureEdge::Open,
             paper: None,
@@ -686,12 +699,19 @@ impl<'a> Tile<'a> {
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
     /// reading start. A tile grid sizes a tile as the picture plus this.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
-        Sizes::of(cx, false, CardText::File, place, false).around(place, detail)
+        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false).around(place, detail)
     }
 
     /// What a tile adds around its picture for every caption arrangement.
-    pub(super) fn around(cx: &StyleCx<'_>, card: bool, text: CardText, regular_card_padding: bool, action_place: TileActionPlace) -> AroundPicture {
-        AroundPicture::of(cx, card, text, regular_card_padding, action_place)
+    pub(super) fn around(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        regular_card_padding: bool,
+        action_place: TileActionPlace,
+    ) -> AroundPicture {
+        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, action_place)
     }
 
     /// Whether the caption band holds a detail line.
@@ -909,7 +929,7 @@ impl Component for Tile<'_> {
         let (state, text) = (&colors.state, &colors.text);
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
-        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption, key.regular_card_padding);
+        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding);
         // Band tiles use the collection's selection fill over the whole tile. Otherwise selection and hover are rings
         // around the picture; only a card has a fill of its own.
         let fill = if key.action_place == TileActionPlace::Band {
@@ -990,12 +1010,12 @@ impl Component for Tile<'_> {
                 ))
                 .gap(sizes.tight),
             focus: cx.focus_look(),
-            name: if key.card {
-                TextLook::new(key.card_text.name_role(), ink(c(text.normal)))
-            } else {
-                TextLook::new(TypeRole::Caption, ink(c(text.muted)))
+            name: match (key.card, key.caption_type) {
+                (true, _) => TextLook::new(key.card_text.name_role(), ink(c(text.normal))),
+                (false, CaptionType::Body) => TextLook::new(CaptionType::Body.role(), ink(c(text.normal))),
+                (false, _) => TextLook::new(CaptionType::Small.role(), ink(c(text.muted))),
             },
-            name_failed: TextLook::new(if key.card { key.card_text.name_role() } else { TypeRole::Caption }, ink(cx.tone(Tone::Bad))),
+            name_failed: TextLook::new(if key.card { key.card_text.name_role() } else { key.caption_type.role() }, ink(cx.tone(Tone::Bad))),
             glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
