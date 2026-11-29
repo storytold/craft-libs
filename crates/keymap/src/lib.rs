@@ -62,6 +62,10 @@
 //! assert_eq!(press("M", &editing), Lookup::None, "plain keys go to the text field");
 //! ```
 //!
+//! A command whose keys the app runs itself keeps its bindings and shows their chords, and the keymap matches none of
+//! them: `CommandDef::new(..).with_dispatch(Dispatch::App)` tells the surfaces what to show for a command whose keys
+//! the app's own key handling takes (a canvas's tool keys), so the menus and the shortcut editor still read the catalog.
+//!
 //! # Storing overrides
 //!
 //! [`Overrides`] is a field of the app's craft-settings type, marked
@@ -150,14 +154,16 @@ pub mod reserved;
 pub mod scope;
 
 pub use chord::foreign::Flavor;
-pub use chord::{Chord, Key, MAX_CHORD_TEXT, Mods, ParseError, Platform, Trigger};
+pub use chord::{Chord, Key, MAX_CHORD_TEXT, Mods, ParseError, Platform, PressKind, Trigger};
 pub use command::{CommandRef, MAX_KEY};
 pub use commands::KeymapCommands;
 pub use editor::{DOUBLE_PRESS, EditSession, MAX_UNDO, MAX_UNDO_BYTES, Recorded, Recorder};
-pub use import::{ContextRule, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportPlan, ImportReport, NoneDefined, Start, plan};
+pub use import::{
+    ContextRule, DecodedCode, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, ImportPlan, ImportReport, NoneDefined, NotRead, Start, plan,
+};
 pub use keymap::{
-    AssignError, Assigned, Binding, BindingError, CommandDef, CommandKind, Conflict, ConflictKind, DropReason, Holder, Keymap, Lookup,
-    MAX_BINDING_TEXT, MAX_BINDINGS, MAX_COMMANDS, MAX_CONFLICTS, ModalRule, Overrides, Policy, Problem, TypingRule, text_editing_chords,
+    AssignError, Assigned, Binding, BindingError, CommandDef, CommandKind, Conflict, ConflictKind, DeleteKeys, Dispatch, DropReason, Holder, Keymap,
+    Lookup, MAX_BINDING_TEXT, MAX_BINDINGS, MAX_COMMANDS, MAX_CONFLICTS, ModalRule, Overrides, Policy, Problem, TypingRule, text_editing_chords,
 };
 pub use layout::{COMMON_SYMBOLS, KeyInput, Layout, SYMBOL_TABLE, SymbolLayout};
 pub use matcher::{Hit, Matcher, Press};

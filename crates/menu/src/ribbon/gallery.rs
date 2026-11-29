@@ -19,7 +19,7 @@ use craft_ui::primitives::textures::{Revision, ThumbSource, Thumbnails};
 use craft_ui::primitives::{ContentPainterCx, HAlign, PaintShape, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, TypeRole};
 use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
@@ -189,7 +189,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Gallery<'a, K> {
 
     fn sizes(&self, cx: &MeasureCx<'_, Self>) -> Sizes {
         let words = cx.env.words::<GalleryWords>();
-        let button = cx.face(IconButton::new(IconId::new("more")).label(words.more.clone()));
+        let button = cx.face(IconButton::new(IconId::new("more")).label(words.more.clone()).glyphs(GlyphRole::Compact));
         Sizes { tile: cx.face(GalleryTile::blank(self.aspect, self.thumb_size, self.captioned())), button, gap: cx.gap() }
     }
 }
@@ -226,6 +226,8 @@ pub enum GalleryFace<'a> {
         thumbnails: &'a Thumbnails<u64>,
         /// What renders the thumbnail.
         source: &'a dyn ThumbSource<u64>,
+        /// Whether the transparency grid shows behind transparent pixels.
+        checker: bool,
     },
     /// A tile painted directly.
     Paint(&'a dyn Fn(&ContentPainterCx, Rect)),
@@ -250,7 +252,17 @@ impl<'a> GalleryFace<'a> {
 
     /// A thumbnail under `key`, rendered by `source` into `thumbnails`.
     pub fn rendered(key: u64, thumbnails: &'a Thumbnails<u64>, source: &'a dyn ThumbSource<u64>) -> Self {
-        GalleryFace::Rendered { key, thumbnails, source }
+        GalleryFace::Rendered { key, thumbnails, source, checker: true }
+    }
+
+    /// Whether a rendered thumbnail shows the transparency grid behind its transparent pixels (default on). Off for a
+    /// thumbnail that is a mask on the surface it sits on, such as an equation symbol. Other faces ignore it.
+    #[must_use]
+    pub fn checker(mut self, on: bool) -> Self {
+        if let GalleryFace::Rendered { checker, .. } = &mut self {
+            *checker = on;
+        }
+        self
     }
 
     /// The picture this face shows, `size` high and `aspect` times as wide. It is decoration: the tile that holds it
@@ -258,7 +270,9 @@ impl<'a> GalleryFace<'a> {
     fn picture(&self, aspect: ThumbAspect, size: ThumbSize) -> Picture<'a> {
         let picture = match self {
             GalleryFace::Image { key, revision, image } => Picture::new(Label::default(), *key, *image).revision(*revision),
-            GalleryFace::Rendered { key, thumbnails, source } => Picture::rendered(Label::default(), *key, thumbnails, *source),
+            GalleryFace::Rendered { key, thumbnails, source, checker } => {
+                Picture::rendered(Label::default(), *key, thumbnails, *source).checker(*checker)
+            }
             GalleryFace::Paint(paint) => {
                 let paint = *paint;
                 Picture::painter(Label::default(), aspect, move |cx: &ContentPainterCx<'_>, rect: Rect| paint(cx, rect))
@@ -341,7 +355,7 @@ fn grid<K>(ui: &mut Ui, label: &Label, items: &[GalleryItem<'_, K>], current: Op
     for event in out.response.events {
         match event {
             CollectionEvent::Activate(key) => result.picked = Some(key),
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(key) = keys.last() {
                     result.picked = Some(*key);
                 }
@@ -356,7 +370,7 @@ fn grid<K>(ui: &mut Ui, label: &Label, items: &[GalleryItem<'_, K>], current: Op
 // ---------------------------------------------------------------------------------------------------------------
 // The tile.
 
-/// The style of a gallery tile: the theme's selection fill and edge while it is the current one.
+/// The style of a gallery tile: the accent fill and edge while it is the current one.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 struct GalleryTileStyle {
@@ -366,14 +380,14 @@ struct GalleryTileStyle {
     focus: FocusLook,
     /// Between the tile's edge and its picture.
     pad: f32,
-    /// The selection edge's width.
-    stroke: f32,
-    /// The current tile's fill.
+    /// The current tile's fill: `accent.soft`, so the tile still reads as current under the focus ring.
     fill: StyleColor,
-    /// The current tile's edge.
+    /// The current tile's edge: `accent.solid`, not the translucent `accent.border`.
     edge: StyleColor,
     /// The ink of the item's name under the picture, in a captioned gallery.
     caption: StyleColor,
+    /// The caption's ink on the current tile's `accent.soft` fill: `accent.on_soft`.
+    caption_current: StyleColor,
     /// Between the picture and the caption.
     gap: f32,
     /// The picture's height at each thumbnail size, small, medium and large (`size.thumb.sm`, `md`, `lg`), as `thumb`
@@ -443,10 +457,10 @@ impl Component for GalleryTile<'_> {
             metrics: Metrics::new().padding(Insets::new(pad, pad, pad, pad)),
             focus: cx.focus_look(),
             pad,
-            stroke: cx.tokens.stroke.thin,
-            fill: cx.color(colors.state.selected),
-            edge: cx.color(colors.line.control_edge),
+            fill: cx.color(colors.accent.soft),
+            edge: cx.color(colors.accent.solid),
             caption: cx.color(colors.text.normal),
+            caption_current: cx.color(colors.accent.on_soft),
             gap: cx.tokens.space.gap.tight,
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
         }
@@ -473,8 +487,11 @@ impl Component for GalleryTile<'_> {
         if self.selected {
             let outer = area.expand(cx.style.pad);
             let draw = ui.draw();
-            draw.fill(&PaintShape::Rect(outer, CornerRadius::ZERO), cx.style.edge);
-            draw.fill(&PaintShape::Rect(outer.shrink(cx.style.stroke), CornerRadius::ZERO), cx.style.fill);
+            // The fill goes under the edge, not inside it: `accent.soft` is translucent in some themes, and a solid
+            // edge-coloured fill under it would show through. A rect stroke paints inside its rect.
+            let shape = PaintShape::Rect(outer, CornerRadius::ZERO);
+            draw.fill(&shape, cx.style.fill);
+            draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.edge);
         }
         // A captioned tile keeps the picture's height at the top and shows the name in the rest under it.
         let (area, caption) = match self.caption {
@@ -489,7 +506,11 @@ impl Component for GalleryTile<'_> {
             let _ = ui.child("picture", area, picture);
         }
         if let (Some(rect), Some(name)) = (caption, self.caption.as_ref()) {
-            let run = TextRun::new(name.as_str()).role(CAPTION).color(cx.style.caption).align(HAlign::Center).elide();
+            let run = TextRun::new(name.as_str())
+                .role(CAPTION)
+                .color(if self.selected { cx.style.caption_current } else { cx.style.caption })
+                .align(HAlign::Center)
+                .elide();
             let _ = ui.draw().text(rect, &run);
         }
     }
@@ -723,9 +744,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
             draw.rule(craft_ui::style::RuleKind::Divider, egui::pos2(self.column.left(), y1), egui::pos2(self.column.right(), y1));
             draw.rule(craft_ui::style::RuleKind::Divider, egui::pos2(self.column.left(), y2), egui::pos2(self.column.right(), y2));
         }
-        ui.face(UP, IconButton::new(IconId::new("chevron_up")).label(words.up.clone()).enabled(start > 0));
-        ui.face(DOWN, IconButton::new(IconId::new("chevron_down")).label(words.down.clone()).enabled(start < last));
-        ui.face(MORE, IconButton::new(IconId::new("more")).label(words.more.clone()));
+        ui.face(UP, IconButton::new(IconId::new("chevron_up")).label(words.up.clone()).enabled(start > 0).glyphs(GlyphRole::Compact));
+        ui.face(DOWN, IconButton::new(IconId::new("chevron_down")).label(words.down.clone()).enabled(start < last).glyphs(GlyphRole::Compact));
+        ui.face(MORE, IconButton::new(IconId::new("more")).label(words.more.clone()).glyphs(GlyphRole::Compact));
     }
 
     /// The context request is recorded after `update`, so `finish` reads it: a secondary click on a tile, or the Menu

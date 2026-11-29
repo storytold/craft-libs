@@ -16,10 +16,10 @@ use crate::runtime::env::Label;
 use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 
-pub use grid::{GridEvent, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
+pub use grid::{GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
 pub use layout::{Around, ArrangeSpacing, GridLayout, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
 pub use slider::{ThumbnailSlider, ThumbnailSliderStyle, TileZoom, ZoomStep};
-pub use tile::{Tile, TileOutput, TilePartEvent, TileStyle};
+pub use tile::{StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
 pub use words::TileWords;
 
 /// Where a tile's caption goes.
@@ -44,22 +44,42 @@ pub enum CardText {
     /// reading start.
     #[default]
     File,
-    /// For cards of presets (New Document): a regular name and the detail under it, both centred.
+    /// For cards of presets (New Document): the body type's name and the detail under it, both centred.
     Preset,
+    /// For cards of presets whose name stands out (`PresetCardLook::OutlineStrong`): a strong name and the detail under
+    /// it, both centred.
+    PresetStrong,
+    /// For cards of page presets (`Tile::page`: VectorCraft's New Document and start page): a strong name on up to two
+    /// lines and the detail right under it, all centred, on a flat card: no fill of its own at rest, the hover fill
+    /// under the pointer, and the hover fill with an accent edge while selected.
+    Page,
+    /// `Page`'s name, detail, hover fill and selection edge on a resting tile: at rest the card lays a light veil of
+    /// `surface.scrim` over the surface under it.
+    PageTile,
 }
 
 impl CardText {
     /// The type role of the name.
     pub(super) fn name_role(self) -> craft_theme::TypeRole {
         match self {
-            CardText::File => craft_theme::TypeRole::BodyStrong,
+            CardText::File | CardText::PresetStrong | CardText::Page | CardText::PageTile => craft_theme::TypeRole::BodyStrong,
             CardText::Preset => craft_theme::TypeRole::Body,
         }
     }
 
     /// Whether the name and detail are centred in the card.
     pub(super) fn centred(self) -> bool {
-        self == CardText::Preset
+        matches!(self, CardText::Preset | CardText::PresetStrong | CardText::Page | CardText::PageTile)
+    }
+
+    /// The lines the card keeps for the name.
+    pub(super) fn name_lines(self) -> u8 {
+        if self.page() { 2 } else { 1 }
+    }
+
+    /// Whether the card is a page card (`Page` or `PageTile`).
+    pub(super) fn page(self) -> bool {
+        matches!(self, CardText::Page | CardText::PageTile)
     }
 }
 

@@ -62,6 +62,11 @@ pub trait Codec {
         true
     }
 
+    /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
+    fn whole_paste(&self, _pasted: &str) -> bool {
+        false
+    }
+
     /// The text the field shows after committing `v`, which was parsed from `text`.
     fn normalise(&self, _text: &str, v: &Self::Value) -> String {
         self.format(v)
@@ -101,6 +106,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn whole_paste(&self, pasted: &str) -> bool {
+        (**self).whole_paste(pasted)
     }
 
     fn normalise(&self, text: &str, v: &Self::Value) -> String {
@@ -145,10 +154,10 @@ impl Codec for PlainText {
     }
 }
 
-/// A reader a caller adds for words that stand for numbers.
+/// A caller's text-to-number reader.
 type Custom = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
 
-/// An optional number: empty text is `None`; anything else reads through a [`Reader`].
+/// An optional number: empty text is `None`; anything else reads through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
 #[derive(Clone)]
 pub struct NumberCodec {
     reader: Reader,
@@ -156,8 +165,13 @@ pub struct NumberCodec {
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
     custom: Option<Custom>,
+    /// An authoritative reader for the complete, trimmed, non-empty input.
+    primary: Option<Custom>,
     /// Typing rules of a zoom field ([`NumberCodec::zoom_typing`]).
     zoom: bool,
+    /// A lone percentage is that share of the start value ([`NumberCodec::share_of_start`]).
+    share: bool,
+    signed_zoom: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -167,7 +181,10 @@ impl fmt::Debug for NumberCodec {
             .field("decimals", &self.decimals)
             .field("fixed", &self.fixed)
             .field("zoom", &self.zoom)
+            .field("share", &self.share)
+            .field("signed_zoom", &self.signed_zoom)
             .field("custom", &self.custom.is_some())
+            .field("primary", &self.primary.is_some())
             .finish()
     }
 }
@@ -179,7 +196,19 @@ impl PartialEq for NumberCodec {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
-        self.reader == other.reader && self.decimals == other.decimals && self.fixed == other.fixed && self.zoom == other.zoom && same_custom
+        let same_primary = match (&self.primary, &other.primary) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        self.reader == other.reader
+            && self.decimals == other.decimals
+            && self.fixed == other.fixed
+            && self.zoom == other.zoom
+            && self.share == other.share
+            && self.signed_zoom == other.signed_zoom
+            && same_custom
+            && same_primary
     }
 }
 
@@ -213,7 +242,7 @@ const NUMBER_SAMPLE: &str = "0000.00";
 impl NumberCodec {
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
-        NumberCodec { reader, decimals, fixed: false, custom: None, zoom: false }
+        NumberCodec { reader, decimals, fixed: false, custom: None, primary: None, zoom: false, share: false, signed_zoom: false }
     }
 
     /// The same codec writing every decimal place, trailing zeros included ("1.00"), as a field of a quantity shown
@@ -230,8 +259,14 @@ impl NumberCodec {
         self
     }
 
+    /// Allow a leading minus in zoom input so the field can reject negative values instead of discarding the sign.
+    pub fn signed_zoom(mut self) -> Self {
+        self.signed_zoom = true;
+        self
+    }
+
     /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` as a
-    /// percentage or a plain number. The filter keeps `+`, `-` and `*` out, so the reader's expressions never run.
+    /// percentage or a plain number. The filter keeps `+` and `*` out, so the reader's expressions never run.
     fn read_zoom(&self, text: &str) -> Result<(f64, ParseNote), NotAValue> {
         let separator = self.reader.decimal_separator();
         let second = text.char_indices().filter(|&(_, c)| c == separator).nth(1).map(|(at, _)| at);
@@ -239,6 +274,9 @@ impl NumberCodec {
             Some(at) => (&text[..at], true),
             None => (text, false),
         };
+        if kept.strip_prefix('-').unwrap_or(kept).contains('-') {
+            return Err(NotAValue);
+        }
         let number = match kept.split_once('/') {
             Some((part, whole)) => {
                 let part = self.reader.read(part, None)?;
@@ -253,6 +291,14 @@ impl NumberCodec {
         Ok((number, ParseNote { cut, ..ParseNote::default() }))
     }
 
+    /// The same codec reading a lone percentage (`50%`, [`Reader::share`]) as that share of the value the edit
+    /// started from, as a size field does: every pass of the edit reads the same value. With no start value it is no
+    /// value, so it never applies as it is typed; it applies on commit.
+    pub fn share_of_start(mut self) -> Self {
+        self.share = true;
+        self
+    }
+
     /// The same codec writing at most `decimals` decimal places.
     pub fn at_most(mut self, decimals: usize) -> Self {
         self.decimals = self.decimals.min(decimals);
@@ -263,6 +309,16 @@ impl NumberCodec {
     /// field's context ("Auto") can stand for numbers.
     pub fn or_parse(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
         self.custom = Some(Arc::new(parse));
+        self
+    }
+
+    /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
+    /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
+    /// input without fallback. Empty text still means `None`. Formatting and the character filter are unchanged.
+    ///
+    /// Use this when a domain's existing grammar must own the whole value, rather than adding a word with `or_parse`.
+    pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
+        self.primary = Some(Arc::new(parse));
         self
     }
 
@@ -330,8 +386,16 @@ impl Codec for NumberCodec {
         if trimmed.is_empty() {
             return Ok((None, ParseNote::default()));
         }
+        if let Some(parse) = &self.primary {
+            return parse(trimmed).filter(|number| number.is_finite()).map(|number| (Some(number), ParseNote::default())).ok_or(NotAValue);
+        }
         if self.zoom {
             return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
+        }
+        if self.share
+            && let Some(share) = self.reader.share(trimmed)
+        {
+            return start.map(|start| (Some(start * share), ParseNote::default())).ok_or(NotAValue);
         }
         match self.reader.read_tagged(text, *start) {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
@@ -341,9 +405,9 @@ impl Codec for NumberCodec {
         }
     }
 
-    /// Zoom typing takes ASCII digits, `/` and the decimal separator; every other number field takes every character.
+    /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
-        !self.zoom || c.is_ascii_digit() || c == '/' || c == self.reader.decimal_separator()
+        !self.zoom || c.is_ascii_digit() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
