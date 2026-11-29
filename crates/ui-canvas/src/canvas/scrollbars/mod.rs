@@ -34,13 +34,8 @@ use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, Style
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
-<<<<<<< HEAD
 use craft_behavior::{Axis, CanvasView, Metrics, PartKey, PartRef, PointerButton, PressPhase, PressStart, Sense};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
-=======
-use craft_behavior::{Axis, CanvasView, Metrics, PartKey, PartRef, PressPhase, PressStart, Sense};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
->>>>>>> 07a8c471ed
 use std::ops::{Deref, Range};
 
 const HORIZONTAL: PartKey = PartKey::new("horizontal");
@@ -515,7 +510,20 @@ impl<'a> CanvasScrollbars<'a> {
         changed
     }
 
-<<<<<<< HEAD
+    /// `rect`, a canvas's rect the bars are shown in, without the strips they can take: the vertical bar's along the
+    /// right edge and, unless `bars` is [`ShownBars::Vertical`], the horizontal bar's along the bottom; an overflowing
+    /// axis keeps its strip, as its bar shows once the view scrolls or zooms past the document. `document_chrome` is the
+    /// bars' own flag. A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this
+    /// rect so the bars do not cover it.
+    pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, bars: ShownBars) -> Rect {
+        let env = Env::of(ui);
+        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
+        let strip = thickness + margin;
+        let right = (rect.right() - strip).max(rect.left());
+        let bottom = if bars == ShownBars::Vertical { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
+        Rect::from_min_max(rect.min, pos2(right, bottom))
+    }
+
     fn layout(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         let [x, y] = Bars::spans(view, self.document);
         let shown = |axis, span: Option<Span>| {
@@ -531,25 +539,6 @@ impl<'a> CanvasScrollbars<'a> {
                 }
         };
         Bars::of([x, y], self.overscroll, shown(Axis::X, x), shown(Axis::Y, y), rect, style, held)
-=======
-    /// `rect`, a canvas's rect the bars are shown in, without the strips they take: the vertical bar's along the right
-    /// edge and, unless `vertical_only`, the horizontal bar's along the bottom. `document_chrome` is the bars' own flag.
-    /// A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this rect so the bars
-    /// do not cover it.
-    pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, vertical_only: bool) -> Rect {
-        let env = Env::of(ui);
-        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
-        let strip = thickness + margin;
-        let right = (rect.right() - strip).max(rect.left());
-        let bottom = if vertical_only { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
-        Rect::from_min_max(rect.min, pos2(right, bottom))
-    }
-
-    fn bars(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
-        // A horizontal thumb held keeps its bar until the press ends, so its release closes the drag.
-        let horizontal = !self.vertical_only || held.is_some_and(|held| held.on(Axis::X));
-        Bars::of(view, self.document, self.overscroll, horizontal, rect, style, held)
->>>>>>> 07a8c471ed
     }
 }
 

@@ -5,11 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-<<<<<<< HEAD
-use craft_automation::access::NO_TREE;
-=======
 use craft_automation::access::{NO_CONTROL, NO_TREE};
->>>>>>> 07a8c471ed
 use craft_automation::synthetic::{At, Click, Focus, MAX_CLICKS, MAX_DRAG_STEPS, MAX_SCREEN_POINT, NO_DOCUMENT, NOT_FINITE, input_method};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::egui::injected::hook_without_pass;
@@ -127,7 +123,6 @@ fn a_held_press_stays_down_until_its_release() {
     assert!(!rig.now().primary_down, "a click without hold releases");
 }
 
-<<<<<<< HEAD
 /// `ui.drag` presses at its start, moves with the button down through `steps` points towards its end, each on a pass
 /// of its own, and lets go at the end. Its points are mapped as every request's are.
 #[trial]
@@ -135,7 +130,10 @@ fn a_drag_presses_moves_held_and_releases_at_its_end() {
     let mut rig = Rig::new();
     rig.fx.settle();
     rig.take();
-    rig.send("ui.drag", json!({"x": 200, "y": 100, "toX": 600, "toY": 300, "coordinates": "document", "steps": 4}));
+    rig.send(
+        "ui.drag",
+        json!({"from": {"x": 200, "y": 100, "coordinates": "document"}, "to": {"x": 600, "y": 300, "coordinates": "document"}, "steps": 4}),
+    );
     let (from, to) = (pos2(100.0, 50.0), pos2(300.0, 150.0));
     let passes = rig.take();
     let held: Vec<Pos2> = passes.iter().filter(|pass| pass.primary_down).filter_map(|pass| pass.pos).collect();
@@ -149,7 +147,8 @@ fn a_drag_presses_moves_held_and_releases_at_its_end() {
     });
     assert_eq!(released, Some(to), "the release is at the mapped end");
     assert!(passes.last().is_some_and(|pass| !pass.primary_down), "nothing stays held");
-=======
+}
+
 /// `ui.drag` presses at `from`, moves to `to` in `steps` even steps with the button down, releases at `to` with its
 /// modifiers held throughout, then lets them go. Each point is in its own space: `to` here is a document point.
 #[trial]
@@ -194,7 +193,6 @@ fn a_drag_keeps_its_modifiers_while_a_held_key_stays_down() {
     assert!(after.shift, "the modifiers stay with the held key");
     rig.send("ui.release", json!({}));
     assert!(!rig.now().space_down && !rig.now().shift, "the release lets everything go");
->>>>>>> 07a8c471ed
 }
 
 /// A move's modifiers stay held after it (a hover with modifiers); a click that holds nothing lets its own go.
@@ -366,25 +364,6 @@ fn document_points_need_a_canvas() {
     assert_eq!(screen, Some(Ok(())));
 }
 
-<<<<<<< HEAD
-/// The reply a waiter on `method` gets once `channel` polls `rig`'s host after its passes ran out of input.
-fn answer_after_input(rig: &mut Rig, channel: &mut craft_automation::control::ControlChannel, reply: &std::sync::mpsc::Receiver<Value>) -> Value {
-    let host = rig.host();
-    for _ in 0..32 {
-        channel.poll_input(&host);
-        if let Ok(answer) = reply.try_recv() {
-            return answer;
-        }
-        rig.fx.frame(Vec::new());
-    }
-    panic!("the waiter is answered");
-}
-
-/// A click at a point handed to the input whose pass has not run is withdrawn when the focus moved, and when the
-/// application withdraws the input because its document or layout changed: its point now means another place. The
-/// integration's preserved copy leaves the input, the rest of the click goes with it, no button stays down, and the
-/// waiter fails with `TARGET_CHANGED`.
-=======
 /// A drag whose end cannot be placed is refused whole: its press at a screen point is not queued either. That holds
 /// for a document end without a canvas and for a control end that names no control of the window.
 #[trial]
@@ -404,10 +383,23 @@ fn a_drag_with_an_end_it_cannot_place_queues_no_press() {
     assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "the drag to an unplaced control queued nothing");
 }
 
-/// A step handed to the input whose pass has not run is withdrawn when the focus moved, and when the application
-/// withdraws the input because its document changed: the integration's preserved copy leaves the input, no key
-/// stays down, and the waiters fail with `TARGET_CHANGED`.
->>>>>>> 07a8c471ed
+/// The reply a waiter on `method` gets once `channel` polls `rig`'s host after its passes ran out of input.
+fn answer_after_input(rig: &mut Rig, channel: &mut craft_automation::control::ControlChannel, reply: &std::sync::mpsc::Receiver<Value>) -> Value {
+    let host = rig.host();
+    for _ in 0..32 {
+        channel.poll_input(&host);
+        if let Ok(answer) = reply.try_recv() {
+            return answer;
+        }
+        rig.fx.frame(Vec::new());
+    }
+    panic!("the waiter is answered");
+}
+
+/// A click at a point handed to the input whose pass has not run is withdrawn when the focus moved, and when the
+/// application withdraws the input because its document or layout changed: its point now means another place. The
+/// integration's preserved copy leaves the input, the rest of the click goes with it, no button stays down, and the
+/// waiter fails with `TARGET_CHANGED`.
 #[trial]
 fn a_click_at_a_point_is_withdrawn_when_its_target_changes() {
     use craft_automation::control::{ControlChannel, ControlRequest, Reply};
@@ -518,10 +510,8 @@ fn bad_input_params_are_refused_before_anything_is_queued() {
         ("ui.focus", json!({})),
         ("ui.drop", json!({"paths": []})),
         ("ui.drop", json!({"paths": ["a.pdf"], "alt": true})),
-        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50})),
-        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50, "toY": 50, "steps": 0})),
-        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50, "toY": 50, "steps": MAX_DRAG_STEPS + 1})),
-        ("ui.drag", json!({"x": 10, "y": 10, "toX": 50, "toY": 50, "shift": true})),
+        ("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 50}, "steps": 0})),
+        ("ui.drag", json!({"from": {"x": 10, "y": 10}, "to": {"x": 50, "y": 50}, "steps": MAX_DRAG_STEPS + 1})),
     ];
     for (method, params) in &refused {
         let answer = input_method(method, params, &host, ViewportId::ROOT, &map);

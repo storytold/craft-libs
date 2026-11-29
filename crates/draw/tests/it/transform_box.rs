@@ -59,13 +59,9 @@ struct Config {
     /// The host keeps the box in f32, as a text layer keeps its box, and gives it back with its centre as the pivot.
     f32_host: bool,
     centre_mark: bool,
-<<<<<<< HEAD
     look: BoxLook,
-=======
-    round_handles: bool,
     /// The host's handle side, `None` for the theme's.
     handle_side: Option<f32>,
->>>>>>> 07a8c471ed
     line: Option<LineLook>,
     /// Snap targets beside the guides at [`SNAP_XS`].
     targets: Vec<SnapTarget>,
@@ -124,12 +120,8 @@ fn defaults() -> Config {
         rulers: None,
         f32_host: false,
         centre_mark: false,
-<<<<<<< HEAD
         look: BoxLook::Standard,
-=======
-        round_handles: false,
         handle_side: None,
->>>>>>> 07a8c471ed
         line: None,
         targets: Vec::new(),
         suspend: SnapSuspend::Control,
