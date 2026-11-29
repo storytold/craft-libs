@@ -598,7 +598,7 @@ fn startable(p: &Path, windows: bool) -> bool {
     executable(p)
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "redox"))))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "vita"))))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
 }
@@ -614,14 +614,13 @@ fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::empty()))
 }
 
-/// rustix has no `accessat` on Redox, so every regular file is accepted and the launch probe
-/// decides.
-#[cfg(target_os = "redox")]
+/// On Redox and Vita, the launch probe checks whether a regular file can execute.
+#[cfg(any(target_os = "redox", target_os = "vita"))]
 fn executable(_: &Path) -> bool {
     true
 }
 
-#[cfg(all(unix, not(target_os = "redox")))]
+#[cfg(all(unix, not(any(target_os = "redox", target_os = "vita"))))]
 fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
@@ -758,7 +757,7 @@ mod tests {
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
     }
 
-    #[cfg(all(unix, not(target_os = "redox")))]
+    #[cfg(all(unix, not(any(target_os = "redox", target_os = "vita"))))]
     #[test]
     fn an_unavailable_permission_query_does_not_report_a_missing_program() {
         use rustix::io::Errno;
@@ -1070,12 +1069,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let a = Scratch::new("noexec-a");
         let b = Scratch::new("noexec-b");
-        let data = a.file("ffmpeg");
+        let data = script(a.path(), "ffmpeg", "printf 'first\\n'");
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let exe = b.file("ffmpeg");
+        let exe = script(b.path(), "ffmpeg", "printf 'second\\n'");
         let path = std::env::join_paths([a.path(), b.path()]).unwrap();
-        assert_eq!(locate(&search("ffmpeg", None, Some(&path), &[])).unwrap(), exe);
-        let found = locate(&search("ffmpeg", Some(data.as_os_str()), None, &[]));
+        assert_eq!(find_in("ffmpeg", "--version", None, Some(&path), &[], ProbeLimits::default()).unwrap().path(), exe);
+        let found = find_in("ffmpeg", "--version", Some(data.as_os_str()), None, &[], ProbeLimits::default());
         assert!(matches!(found, Err(OracleError::InvalidExplicitPath { .. })), "{found:?}");
     }
 
@@ -1093,9 +1092,9 @@ mod tests {
             let can_start = Command::new(&candidate).output().is_ok();
             let found = find_in("qpdf", "--version", None, Some(&path), &[], ProbeLimits::default()).unwrap();
             assert_eq!(found.path(), if can_start { candidate.as_path() } else { usable.as_path() });
-            let explicit = locate(&search("qpdf", Some(candidate.as_os_str()), None, &[]));
+            let explicit = find_in("qpdf", "--version", Some(candidate.as_os_str()), None, &[], ProbeLimits::default());
             if can_start {
-                assert_eq!(explicit.unwrap(), candidate);
+                assert_eq!(explicit.unwrap().path(), candidate);
             } else {
                 assert!(matches!(explicit, Err(OracleError::InvalidExplicitPath { .. })), "{explicit:?}");
             }

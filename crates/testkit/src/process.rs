@@ -458,7 +458,7 @@ mod tests {
     }
 
     /// A child of `sh -c 'exit 0'` that has exited and is not reaped yet.
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "wasi", target_os = "cygwin"))))]
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))))]
     fn child_for_exit_observation() -> Child {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
         let child = spawn(sh("exit 0")).unwrap();
@@ -467,7 +467,7 @@ mod tests {
     }
 
     /// A child whose exit the test observes through a blocking wait.
-    #[cfg(all(unix, any(target_os = "openbsd", target_os = "redox", target_os = "wasi", target_os = "cygwin")))]
+    #[cfg(all(unix, any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin")))]
     fn child_for_exit_observation() -> Child {
         spawn(sh("exit 0")).unwrap()
     }
@@ -477,9 +477,9 @@ mod tests {
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let observed = deadline + Duration::from_secs(1);
-        #[cfg(not(any(target_os = "openbsd", target_os = "redox", target_os = "wasi", target_os = "cygwin")))]
+        #[cfg(not(any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin")))]
         let exit = child_exit;
-        #[cfg(any(target_os = "openbsd", target_os = "redox", target_os = "wasi", target_os = "cygwin"))]
+        #[cfg(any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))]
         let exit = |child: &mut Child| child.wait().map(Some);
         let result = wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || observed, exit);
         assert!(matches!(result, Err(None)), "{result:?}");
@@ -546,15 +546,32 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_descendant_without_the_pipes_does_not_hold_up_a_successful_run() {
+        use std::io::Write;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = sh("mkfifo ready release done || exit 1; \
+             (printf 'ready\\n' > ready; read release < release; printf 'done\\n' > done) </dev/null >/dev/null 2>&1 & \
+             descendant=$!; read ready < ready; echo \"$descendant\"");
+        command.current_dir(directory.path());
         let mut seen = Observed::default();
         let limits = RunLimits { max_output_bytes: 1024, timeout: None };
-        let got = run(sh("sleep 1000 </dev/null >/dev/null 2>&1 & echo started"), limits, &mut seen);
+        let got = run(command, limits, &mut seen);
         let pid = seen.pid.unwrap();
-        // A successful run leaves the rest of the child's group running; end it here.
+        let running = got.as_ref().ok().filter(|out| out.status.success()).map(|out| {
+            let descendant = std::str::from_utf8(&out.stdout).unwrap().trim().parse().unwrap();
+            let running = process_exists(descendant);
+            if running {
+                std::fs::File::create(directory.path().join("release")).unwrap().write_all(b"release\n").unwrap();
+                let mut done = String::new();
+                std::fs::File::open(directory.path().join("done")).unwrap().read_to_string(&mut done).unwrap();
+                assert_eq!(done, "done\n");
+            }
+            running
+        });
         let _ = Command::new("/bin/sh").args(["-c", &format!("kill -s KILL -- -{pid}")]).status();
         let out = got.unwrap();
         assert!(out.status.success());
-        assert_eq!(out.stdout, b"started\n");
+        assert_eq!(running, Some(true), "the descendant must still be running when run returns");
     }
 
     /// On Windows, a successful run waits for the child alone. A descendant that holds neither
