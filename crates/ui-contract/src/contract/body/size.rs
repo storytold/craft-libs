@@ -294,11 +294,13 @@ impl<'b> BodyHooks<'b> {
         }
     }
 
-    /// The least width of the regions: `ContainerProps::least_width`, and on a layer hung from an opener or a rect the
-    /// width its overlay asks for (`anchor_floor`) less the padding, so the layer is as wide whether a run measures it
-    /// or places it, whatever its content took (an empty result too).
+    /// The least width of the regions: `ContainerProps::least_width`, and on a layer whose body is a collection the
+    /// width its overlay asks for (`anchor_floor`) less the padding, within the layer's room, so a list layer is as wide
+    /// whether a run measures it or places it, whatever its rows took (an empty result too). A layer of other content
+    /// (a popover) takes its content's width once placed, its padding all round.
     pub(super) fn least_width_of(&self, props: &ContainerProps, env: &Env, tokens: &UiTokens) -> f32 {
-        least_of(&env.tokens, props.least_width).max(self.layer_floor(props, tokens))
+        let floor = if props.collection_body { self.layer_floor(props, tokens).min(self.room.x) } else { 0.0 };
+        least_of(&env.tokens, props.least_width).max(floor)
     }
 
     /// The anchor floor of a layer's outer width (`anchor_floor`), as the room it leaves its regions inside the padding;
