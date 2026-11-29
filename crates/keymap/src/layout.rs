@@ -334,15 +334,16 @@ impl Layout {
         };
         push(first);
         if input.mods.shift && !first.mods.shift {
-            // The layout's own unshifted key (from the platform or the learned char map) gives
-            // the physically correct Shift-kept candidate: German Cmd+Shift+. types `:`, so the
-            // unshifted key is `.` and candidates includes both Cmd+: (resolved) and Cmd+Shift+.
-            // On Dvorak, physical Period holds V, so `unshifted` is V and no `.` candidate is
-            // added for a press that is really Ctrl+Shift+V.
-            let layout_base = input
-                .unshifted
-                .or_else(|| input.physical.and_then(|p| self.char_at(p)).and_then(Key::from_char));
-            if let Some(base) = layout_base {
+            // The platform-reported unshifted key gives the physically correct Shift-kept
+            // candidate: German Cmd+Shift+. types `:`, so unshifted is `.` and candidates
+            // includes both Cmd+: (resolved) and Cmd+Shift+. (from unshifted).  On Dvorak,
+            // physical Period holds V, so unshifted is V and no `.` candidate is added for
+            // a press that is really Ctrl+Shift+V.  The learned char map is not used here:
+            // it records what a punctuation position types unshifted, but Shift on the same
+            // position can type a different key (German Comma types `,` unshifted and `;`
+            // with Shift), and adding the unshifted key as a candidate for the shifted press
+            // would let Ctrl+Shift+, match a Ctrl+; binding.
+            if let Some(base) = input.unshifted {
                 push(Chord::new(input.mods, base));
             }
             if let Some(base) = us_base(first.key) {

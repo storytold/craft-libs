@@ -57,26 +57,35 @@ fn period_comma_on_non_qwerty_layouts() {
 
     // Dvorak: physical Period holds V, physical Comma holds W.
     // Ctrl+Shift+V (physical Period) must resolve to Ctrl+Shift+V, not Ctrl+Shift+.
-    let dvorak_ctrl_shift_v = at("Cmd+Shift+V", Key::Period);
-    assert_eq!(texts(&Layout::new().candidates(&dvorak_ctrl_shift_v)), ["Ctrl+Shift+V"]);
-    assert!(!Layout::new().matches(&chord("Ctrl+Shift+."), &dvorak_ctrl_shift_v, p));
-    assert!(Layout::new().matches(&chord("Ctrl+Shift+V"), &dvorak_ctrl_shift_v, p));
+    // Pass through adjust to confirm it no longer rewrites Period/Comma Cmd chords.
+    let mut layout = Layout::new();
+    let dvorak_ctrl_shift_v = layout.adjust(at("Cmd+Shift+V", Key::Period), "");
+    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_shift_v)), ["Ctrl+Shift+V"]);
+    assert!(!layout.matches(&chord("Ctrl+Shift+."), &dvorak_ctrl_shift_v, p));
+    assert!(layout.matches(&chord("Ctrl+Shift+V"), &dvorak_ctrl_shift_v, p));
 
     // Dvorak: Ctrl+W (physical Comma) must resolve to Ctrl+W, not Ctrl+,
-    let dvorak_ctrl_w = at("Cmd+W", Key::Comma);
-    assert_eq!(texts(&Layout::new().candidates(&dvorak_ctrl_w)), ["Ctrl+W"]);
-    assert!(!Layout::new().matches(&chord("Ctrl+,"), &dvorak_ctrl_w, p));
-    assert!(Layout::new().matches(&chord("Ctrl+W"), &dvorak_ctrl_w, p));
+    let dvorak_ctrl_w = layout.adjust(at("Cmd+W", Key::Comma), "");
+    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_w)), ["Ctrl+W"]);
+    assert!(!layout.matches(&chord("Ctrl+,"), &dvorak_ctrl_w, p));
+    assert!(layout.matches(&chord("Ctrl+W"), &dvorak_ctrl_w, p));
 
     // Dvorak: Ctrl+Shift+W (physical Comma) must resolve to Ctrl+Shift+W, not Ctrl+Shift+,
-    let dvorak_ctrl_shift_w = at("Cmd+Shift+W", Key::Comma);
-    assert_eq!(texts(&Layout::new().candidates(&dvorak_ctrl_shift_w)), ["Ctrl+Shift+W"]);
-    assert!(!Layout::new().matches(&chord("Ctrl+Shift+,"), &dvorak_ctrl_shift_w, p));
+    let dvorak_ctrl_shift_w = layout.adjust(at("Cmd+Shift+W", Key::Comma), "");
+    assert_eq!(texts(&layout.candidates(&dvorak_ctrl_shift_w)), ["Ctrl+Shift+W"]);
+    assert!(!layout.matches(&chord("Ctrl+Shift+,"), &dvorak_ctrl_shift_w, p));
 
     // German/Nordic Cmd+Shift+. (typed :, unshifted .): candidates must include both Cmd+: and
     // Cmd+Shift+. — apps binding Cmd+: match first, apps binding Cmd+Shift+. match second.
-    let german_cmd_shift_period = at("Cmd+Shift+:", Key::Period).with_unshifted(Key::Period);
-    assert_eq!(texts(&Layout::new().candidates(&german_cmd_shift_period)), ["Cmd+:", "Cmd+Shift+.", "Cmd+Shift+;"]);
-    assert!(Layout::new().matches(&chord("Cmd+:"), &german_cmd_shift_period, Platform::Mac));
-    assert!(Layout::new().matches(&chord("Cmd+Shift+."), &german_cmd_shift_period, Platform::Mac));
+    // With a learned Comma mapping present, Ctrl+; must still not gain a Ctrl+Shift+, candidate.
+    let mut german = Layout::new();
+    german.observe(Key::Comma, Mods::NONE, ","); // layout has seen Comma → ','
+    let semicolon = german.adjust(at("Cmd+Shift+;", Key::Comma), "");
+    assert!(german.matches(&chord("Ctrl+;"), &semicolon, p));
+    assert!(!german.matches(&chord("Ctrl+Shift+,"), &semicolon, p), "learned comma must not add Ctrl+Shift+, for Ctrl+;");
+
+    let german_cmd_shift_period = german.adjust(at("Cmd+Shift+:", Key::Period).with_unshifted(Key::Period), "");
+    assert_eq!(texts(&german.candidates(&german_cmd_shift_period)), ["Cmd+:", "Cmd+Shift+.", "Cmd+Shift+;"]);
+    assert!(german.matches(&chord("Cmd+:"), &german_cmd_shift_period, Platform::Mac));
+    assert!(german.matches(&chord("Cmd+Shift+."), &german_cmd_shift_period, Platform::Mac));
 }
