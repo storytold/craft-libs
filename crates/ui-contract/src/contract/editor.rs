@@ -96,11 +96,10 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
         while let Some((request, place, report)) = core.intents.take_access_placed_where(text_access::is_text_request) {
             let order = (place.unwrap_or(usize::MAX), 1);
             let current = text_access::reported(&ctx, crate::runtime::egui::access::node_key(id));
-            let source = report.as_deref().or(current.as_deref());
+            let source = report.as_ref().or(current.as_ref());
             if let Some((source, (anchor, focus))) = source.and_then(|source| source.selection_chars(&request).map(|selection| (source, selection))) {
                 let text = current.as_ref().map_or(source.text.as_str(), |current| current.text.as_str());
-                let edits = super::text::Splice::diff(&source.text, text);
-                let (anchor, focus) = super::text::Splice::selection(&edits, anchor, focus);
+                let (anchor, focus) = text_access::editor_selection(&ctx, source, text, anchor, focus);
                 let position = |at| {
                     let mut pos = TextPos::new(0, 0);
                     for c in text.chars().take(at) {
@@ -239,6 +238,7 @@ impl EditorHandle {
         Some(TextFacts {
             edit_target: None,
             editor: true,
+            editor_edits: state.text_edits.map(|edits| edits.to_vec()),
             widget: self.widget,
             text,
             masked,
