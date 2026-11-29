@@ -309,78 +309,178 @@ const fn compose_cp1258_pair(base: char, mark: char) -> Option<char> {
     })
 }
 
-/// Primary canonical decomposition (UAX #15) of one Windows-1258 repertoire character.
+/// Single-step primary canonical decomposition (UAX #15) for Vietnamese and Windows-1258
+/// characters.
 ///
-/// Every entry is a single-step decomposition into a starter and one combining mark, so
-/// the normalizer never needs to recurse. Characters without a canonical decomposition
-/// (`Đ`, `đ`, `Ø`, `Æ`, `ß`, ...) return `None`. Decomposing first is what makes
-/// `É` + `U+0323` normalize like its canonically equivalent `E` + `U+0323` + `U+0301`.
-const fn decompose_cp1258_char(c: char) -> Option<(char, char)> {
+/// Precomposed double-mark Vietnamese vowels (such as `ế` or `ở`) decompose in two steps
+/// (`'ế' -> ('ê', '\u{0301}') -> ('e', '\u{0302}')`), so the normalizer unpacks at most two
+/// steps without recursion. Characters without a canonical decomposition (`Đ`, `đ`, `Ø`, `Æ`,
+/// `ß`, ...) return `None`. Decomposing the starter before CCC ordering ensures partially
+/// decomposed sequences like `"ỏ\u{031B}"` normalize to `"ở"`, matching full UAX #15.
+const fn decompose_one_step(c: char) -> Option<(char, char)> {
     Some(match c {
+        // Structural Vietnamese vowels (1-mark)
+        'Ă' => ('A', '\u{0306}'),
+        'ă' => ('a', '\u{0306}'),
+        'Â' => ('A', '\u{0302}'),
+        'â' => ('a', '\u{0302}'),
+        'Ê' => ('E', '\u{0302}'),
+        'ê' => ('e', '\u{0302}'),
+        'Ô' => ('O', '\u{0302}'),
+        'ô' => ('o', '\u{0302}'),
+        'Ơ' => ('O', '\u{031B}'),
+        'ơ' => ('o', '\u{031B}'),
+        'Ư' => ('U', '\u{031B}'),
+        'ư' => ('u', '\u{031B}'),
+        // Tone-only Vietnamese vowels on ASCII bases (a/e/i/o/u/y, upper & lower)
         'À' => ('A', '\u{0300}'),
         'Á' => ('A', '\u{0301}'),
-        'Â' => ('A', '\u{0302}'),
+        'Ả' => ('A', '\u{0309}'),
         'Ã' => ('A', '\u{0303}'),
-        'Ä' => ('A', '\u{0308}'),
-        'Å' => ('A', '\u{030A}'),
-        'Ă' => ('A', '\u{0306}'),
-        'Ç' => ('C', '\u{0327}'),
-        'È' => ('E', '\u{0300}'),
-        'É' => ('E', '\u{0301}'),
-        'Ê' => ('E', '\u{0302}'),
-        'Ë' => ('E', '\u{0308}'),
-        'Ì' => ('I', '\u{0300}'),
-        'Í' => ('I', '\u{0301}'),
-        'Î' => ('I', '\u{0302}'),
-        'Ï' => ('I', '\u{0308}'),
-        'Ñ' => ('N', '\u{0303}'),
-        'Ò' => ('O', '\u{0300}'),
-        'Ó' => ('O', '\u{0301}'),
-        'Ô' => ('O', '\u{0302}'),
-        'Õ' => ('O', '\u{0303}'),
-        'Ö' => ('O', '\u{0308}'),
-        'Ơ' => ('O', '\u{031B}'),
-        'Ù' => ('U', '\u{0300}'),
-        'Ú' => ('U', '\u{0301}'),
-        'Û' => ('U', '\u{0302}'),
-        'Ü' => ('U', '\u{0308}'),
-        'Ư' => ('U', '\u{031B}'),
-        'Ý' => ('Y', '\u{0301}'),
+        'Ạ' => ('A', '\u{0323}'),
         'à' => ('a', '\u{0300}'),
         'á' => ('a', '\u{0301}'),
-        'â' => ('a', '\u{0302}'),
+        'ả' => ('a', '\u{0309}'),
         'ã' => ('a', '\u{0303}'),
-        'ä' => ('a', '\u{0308}'),
-        'å' => ('a', '\u{030A}'),
-        'ă' => ('a', '\u{0306}'),
-        'ç' => ('c', '\u{0327}'),
+        'ạ' => ('a', '\u{0323}'),
+        'È' => ('E', '\u{0300}'),
+        'É' => ('E', '\u{0301}'),
+        'Ẻ' => ('E', '\u{0309}'),
+        'Ẽ' => ('E', '\u{0303}'),
+        'Ẹ' => ('E', '\u{0323}'),
         'è' => ('e', '\u{0300}'),
         'é' => ('e', '\u{0301}'),
-        'ê' => ('e', '\u{0302}'),
-        'ë' => ('e', '\u{0308}'),
+        'ẻ' => ('e', '\u{0309}'),
+        'ẽ' => ('e', '\u{0303}'),
+        'ẹ' => ('e', '\u{0323}'),
+        'Ì' => ('I', '\u{0300}'),
+        'Í' => ('I', '\u{0301}'),
+        'Ỉ' => ('I', '\u{0309}'),
+        'Ĩ' => ('I', '\u{0303}'),
+        'Ị' => ('I', '\u{0323}'),
         'ì' => ('i', '\u{0300}'),
         'í' => ('i', '\u{0301}'),
-        'î' => ('i', '\u{0302}'),
-        'ï' => ('i', '\u{0308}'),
-        'ñ' => ('n', '\u{0303}'),
+        'ỉ' => ('i', '\u{0309}'),
+        'ĩ' => ('i', '\u{0303}'),
+        'ị' => ('i', '\u{0323}'),
+        'Ò' => ('O', '\u{0300}'),
+        'Ó' => ('O', '\u{0301}'),
+        'Ỏ' => ('O', '\u{0309}'),
+        'Õ' => ('O', '\u{0303}'),
+        'Ọ' => ('O', '\u{0323}'),
         'ò' => ('o', '\u{0300}'),
         'ó' => ('o', '\u{0301}'),
-        'ô' => ('o', '\u{0302}'),
+        'ỏ' => ('o', '\u{0309}'),
         'õ' => ('o', '\u{0303}'),
-        'ö' => ('o', '\u{0308}'),
-        'ơ' => ('o', '\u{031B}'),
+        'ọ' => ('o', '\u{0323}'),
+        'Ù' => ('U', '\u{0300}'),
+        'Ú' => ('U', '\u{0301}'),
+        'Ủ' => ('U', '\u{0309}'),
+        'Ũ' => ('U', '\u{0303}'),
+        'Ụ' => ('U', '\u{0323}'),
         'ù' => ('u', '\u{0300}'),
         'ú' => ('u', '\u{0301}'),
-        'û' => ('u', '\u{0302}'),
-        'ü' => ('u', '\u{0308}'),
-        'ư' => ('u', '\u{031B}'),
+        'ủ' => ('u', '\u{0309}'),
+        'ũ' => ('u', '\u{0303}'),
+        'ụ' => ('u', '\u{0323}'),
+        'Ỳ' => ('Y', '\u{0300}'),
+        'Ý' => ('Y', '\u{0301}'),
+        'Ỷ' => ('Y', '\u{0309}'),
+        'Ỹ' => ('Y', '\u{0303}'),
+        'Ỵ' => ('Y', '\u{0323}'),
+        'ỳ' => ('y', '\u{0300}'),
         'ý' => ('y', '\u{0301}'),
+        'ỷ' => ('y', '\u{0309}'),
+        'ỹ' => ('y', '\u{0303}'),
+        'ỵ' => ('y', '\u{0323}'),
+        // Double-mark Vietnamese vowels -> (structural vowel, tone mark)
+        'Ằ' => ('Ă', '\u{0300}'),
+        'Ắ' => ('Ă', '\u{0301}'),
+        'Ẳ' => ('Ă', '\u{0309}'),
+        'Ẵ' => ('Ă', '\u{0303}'),
+        'Ặ' => ('Ă', '\u{0323}'),
+        'ằ' => ('ă', '\u{0300}'),
+        'ắ' => ('ă', '\u{0301}'),
+        'ẳ' => ('ă', '\u{0309}'),
+        'ẵ' => ('ă', '\u{0303}'),
+        'ặ' => ('ă', '\u{0323}'),
+        'Ầ' => ('Â', '\u{0300}'),
+        'Ấ' => ('Â', '\u{0301}'),
+        'Ẩ' => ('Â', '\u{0309}'),
+        'Ẫ' => ('Â', '\u{0303}'),
+        'Ậ' => ('Â', '\u{0323}'),
+        'ầ' => ('â', '\u{0300}'),
+        'ấ' => ('â', '\u{0301}'),
+        'ẩ' => ('â', '\u{0309}'),
+        'ẫ' => ('â', '\u{0303}'),
+        'ậ' => ('â', '\u{0323}'),
+        'Ề' => ('Ê', '\u{0300}'),
+        'Ế' => ('Ê', '\u{0301}'),
+        'Ể' => ('Ê', '\u{0309}'),
+        'Ễ' => ('Ê', '\u{0303}'),
+        'Ệ' => ('Ê', '\u{0323}'),
+        'ề' => ('ê', '\u{0300}'),
+        'ế' => ('ê', '\u{0301}'),
+        'ể' => ('ê', '\u{0309}'),
+        'ễ' => ('ê', '\u{0303}'),
+        'ệ' => ('ê', '\u{0323}'),
+        'Ồ' => ('Ô', '\u{0300}'),
+        'Ố' => ('Ô', '\u{0301}'),
+        'Ổ' => ('Ô', '\u{0309}'),
+        'Ỗ' => ('Ô', '\u{0303}'),
+        'Ộ' => ('Ô', '\u{0323}'),
+        'ồ' => ('ô', '\u{0300}'),
+        'ố' => ('ô', '\u{0301}'),
+        'ổ' => ('ô', '\u{0309}'),
+        'ỗ' => ('ô', '\u{0303}'),
+        'ộ' => ('ô', '\u{0323}'),
+        'Ờ' => ('Ơ', '\u{0300}'),
+        'Ớ' => ('Ơ', '\u{0301}'),
+        'Ở' => ('Ơ', '\u{0309}'),
+        'Ỡ' => ('Ơ', '\u{0303}'),
+        'Ợ' => ('Ơ', '\u{0323}'),
+        'ờ' => ('ơ', '\u{0300}'),
+        'ớ' => ('ơ', '\u{0301}'),
+        'ở' => ('ơ', '\u{0309}'),
+        'ỡ' => ('ơ', '\u{0303}'),
+        'ợ' => ('ơ', '\u{0323}'),
+        'Ừ' => ('Ư', '\u{0300}'),
+        'Ứ' => ('Ư', '\u{0301}'),
+        'Ử' => ('Ư', '\u{0309}'),
+        'Ữ' => ('Ư', '\u{0303}'),
+        'Ự' => ('Ư', '\u{0323}'),
+        'ừ' => ('ư', '\u{0300}'),
+        'ứ' => ('ư', '\u{0301}'),
+        'ử' => ('ư', '\u{0309}'),
+        'ữ' => ('ư', '\u{0303}'),
+        'ự' => ('ư', '\u{0323}'),
+        // Non-Vietnamese CP1258 decomposable characters
+        'Ä' => ('A', '\u{0308}'),
+        'ä' => ('a', '\u{0308}'),
+        'Å' => ('A', '\u{030A}'),
+        'å' => ('a', '\u{030A}'),
+        'Ç' => ('C', '\u{0327}'),
+        'ç' => ('c', '\u{0327}'),
+        'Ë' => ('E', '\u{0308}'),
+        'ë' => ('e', '\u{0308}'),
+        'Î' => ('I', '\u{0302}'),
+        'î' => ('i', '\u{0302}'),
+        'Ï' => ('I', '\u{0308}'),
+        'ï' => ('i', '\u{0308}'),
+        'Ñ' => ('N', '\u{0303}'),
+        'ñ' => ('n', '\u{0303}'),
+        'Ö' => ('O', '\u{0308}'),
+        'ö' => ('o', '\u{0308}'),
+        'Û' => ('U', '\u{0302}'),
+        'û' => ('u', '\u{0302}'),
+        'Ü' => ('U', '\u{0308}'),
+        'ü' => ('u', '\u{0308}'),
+        'Ÿ' => ('Y', '\u{0308}'),
         'ÿ' => ('y', '\u{0308}'),
         'Š' => ('S', '\u{030C}'),
         'š' => ('s', '\u{030C}'),
         'Ž' => ('Z', '\u{030C}'),
         'ž' => ('z', '\u{030C}'),
-        'Ÿ' => ('Y', '\u{0308}'),
         _ => return None,
     })
 }
@@ -416,9 +516,10 @@ fn flush_cluster(starter: &mut Option<char>, buckets: &mut [Vec<char>; 4], remai
 /// Compose decomposed Vietnamese text and Windows-1258 combining sequences into Unicode NFC
 /// with zero runtime dependencies.
 ///
-/// Covers all 132 precomposed Vietnamese vowel+diacritic combinations (both NFD structural+tone
-/// marks and Windows-1258 sequences) as well as the non-Vietnamese combining pairs in the
-/// Windows-1258 repertoire, in strictly *O*(*n*) time and *O*(*n*) worst-case space.
+/// Covers all 132 precomposed Vietnamese vowel+diacritic combinations across fully decomposed
+/// (NFD), partially decomposed (such as `"ỏ\u{031B}"` -> `"ở"`), and Windows-1258 sequences,
+/// as well as the non-Vietnamese combining pairs in the Windows-1258 repertoire, in strictly
+/// *O*(*n*) time and *O*(*n*) worst-case space.
 ///
 /// Returns `Cow::Borrowed(s)` with zero allocations when `s` is pure ASCII or contains no
 /// combining marks from the Vietnamese / Windows-1258 repertoire.
@@ -445,11 +546,18 @@ pub fn compose_vietnamese_nfc<'a>(s: &'a str) -> Cow<'a, str> {
         if let Some((bucket_idx, _)) = ccc_bucket(c) {
             if !has_marks {
                 if let Some(st) = starter
-                    && let Some((base, mark0)) = decompose_cp1258_char(st)
+                    && let Some((s1, m_outer)) = decompose_one_step(st)
                 {
-                    starter = Some(base);
-                    if let Some((b0, _)) = ccc_bucket(mark0) {
-                        buckets[b0].push(mark0);
+                    if let Some((s0, m_inner)) = decompose_one_step(s1) {
+                        starter = Some(s0);
+                        if let Some((b_inner, _)) = ccc_bucket(m_inner) {
+                            buckets[b_inner].push(m_inner);
+                        }
+                    } else {
+                        starter = Some(s1);
+                    }
+                    if let Some((b_outer, _)) = ccc_bucket(m_outer) {
+                        buckets[b_outer].push(m_outer);
                     }
                 }
                 has_marks = true;
@@ -609,5 +717,54 @@ mod tests {
     fn standalone_marks_and_mixed_clusters() {
         assert_eq!(compose_vietnamese_nfc("\u{0301}\u{0323}A").as_ref(), "\u{0323}\u{0301}A");
         assert_eq!(compose_vietnamese_nfc("Éa\u{0301}C\u{0301}\u{0323}Ç\u{0301}Ä\u{0301}").as_ref(), "ÉáĆ\u{0323}ḈÄ\u{0301}");
+    }
+
+    #[test]
+    fn partially_decomposed_vietnamese_and_cp1258_match_unicode_oracle() {
+        const STARTERS: &str = "\
+            àáảãạÀÁẢÃẠ\
+            ăằắẳẵặĂẰẮẲẴẶ\
+            âầấẩẫậÂẦẤẨẪẬ\
+            èéẻẽẹÈÉẺẼẸ\
+            êềếểễệÊỀẾỂỄỆ\
+            ìíỉĩịÌÍỈĨỊ\
+            òóỏõọÒÓỎÕỌ\
+            ôồốổỗộÔỒỐỔỖỘ\
+            ơờớởỡợƠỜỚỞỠỢ\
+            ùúủũụÙÚỦŨỤ\
+            ưừứửữựƯỪỨỬỮỰ\
+            ỳýỷỹỵỲÝỶỸỴ\
+            đĐaAeEiIoOuUyYÜü";
+        const MARKS: [char; 8] = ['\u{0300}', '\u{0301}', '\u{0302}', '\u{0303}', '\u{0306}', '\u{0309}', '\u{031B}', '\u{0323}'];
+
+        assert_eq!(STARTERS.chars().count(), 148);
+        let mut buf = String::with_capacity(8);
+        let mut checked = 0_usize;
+        for starter in STARTERS.chars() {
+            for mark in MARKS {
+                // Skip non-Vietnamese/non-CP1258 Latin precomposed targets (e.g. `ĕ`, `ĭ`, `ŏ`, `ŭ`, `ŷ`).
+                if matches!((starter, mark), ('e' | 'E' | 'i' | 'I' | 'o' | 'O' | 'u' | 'U', '\u{0306}') | ('y' | 'Y', '\u{0302}')) {
+                    continue;
+                }
+                buf.clear();
+                buf.push(starter);
+                buf.push(mark);
+                let oracle: String = buf.nfc().collect();
+                assert_eq!(compose_vietnamese_nfc(&buf).as_ref(), oracle, "partially decomposed starter={starter:?} mark={mark:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1100);
+
+        assert_eq!(compose_vietnamese_nfc("ỏ\u{031B}").as_ref(), "ở");
+        assert_eq!(compose_vietnamese_nfc("ủ\u{031B}").as_ref(), "ử");
+        assert_eq!(compose_vietnamese_nfc("Ỏ\u{031B}").as_ref(), "Ở");
+        assert_eq!(compose_vietnamese_nfc("Ủ\u{031B}").as_ref(), "Ử");
+        assert_eq!(compose_vietnamese_nfc("ọ\u{031B}").as_ref(), "ợ");
+        assert_eq!(compose_vietnamese_nfc("ụ\u{031B}").as_ref(), "ự");
+        assert_eq!(compose_vietnamese_nfc("á\u{0323}").as_ref(), "ạ\u{0301}");
+        assert_eq!(compose_vietnamese_nfc("à\u{0302}").as_ref(), "à\u{0302}");
+        assert_eq!(compose_vietnamese_nfc("Ü\u{0301}").as_ref(), "Ǘ");
+        assert_eq!(compose_vietnamese_nfc("Ü\u{0323}").as_ref(), "Ụ\u{0308}");
     }
 }
