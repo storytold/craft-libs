@@ -424,6 +424,18 @@ impl HyperlinkDialog {
         self
     }
 
+    /// The place (a [`LinkTarget::Place`] index) the place list selects while the link names none, so OK is live as
+    /// soon as the place mode shows: DeckCraft's first slide. Without it, nothing is selected until the user picks.
+    /// Set it after [`place_groups`](Self::place_groups); a place outside them is ignored.
+    #[must_use]
+    pub fn starting_place(mut self, place: usize) -> Self {
+        if self.form.place().is_none() && self.given.contains_place(place) {
+            self.form.place = Selection::single(Spot::Place(place));
+            self.given.seed.place = self.form.place.clone();
+        }
+        self
+    }
+
     /// Which parts of the dialog show.
     #[must_use]
     pub fn parts(mut self, parts: HyperlinkParts) -> Self {
