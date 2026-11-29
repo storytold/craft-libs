@@ -52,11 +52,16 @@ fn a_footer_row_narrows_its_slider_to_leave_the_footer_bar_its_actions() {
 
 /// The rects of a footer bar's four actions whose first two sit at the start edge, in a bar `WIDE` points wide.
 fn split(direction: craft_ui::runtime::env::Direction) -> Vec<Rect> {
+    split_at(direction, 2)
+}
+
+/// The rects of a wide four-action bar's actions in the given order, the first `start` of them at the start edge.
+fn split_at(direction: craft_ui::runtime::env::Direction, start: usize) -> Vec<Rect> {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         let actions = ["ban", "check", "copy", "trash"].map(|icon| FooterAction::new(IconId::new(icon), icon));
-        let bar = FooterBar::actions(actions).at_start(2).show_footer(ui);
+        let bar = FooterBar::actions(actions).at_start(start).show_footer(ui);
         *out.borrow_mut() = bar.responses.iter().map(|response| response.rect).collect();
     });
     fixture.direction(direction).room(Vec2::new(WIDE, 60.0)).settle();
@@ -215,6 +220,9 @@ fn the_start_and_end_groups_of_a_footer_bar_sit_at_their_edges() {
     assert!(ltr[3].max.x < ltr[2].min.x, "the end group reads from the end edge: {ltr:?}");
     let rtl = split(Direction::Rtl);
     assert!(rtl[0].min.x > rtl[2].max.x, "right to left the start group sits at the right: {rtl:?}");
+    let all = split_at(Direction::Ltr, 4);
+    assert!(all.windows(2).all(|two| two[1].min.x - two[0].max.x <= pair + 0.5), "a start group of every action stays together: {all:?}");
+    assert!(all[0].min.x < WIDE / 4.0 && all[3].max.x < WIDE / 2.0, "a start group of every action sits at the start edge: {all:?}");
 }
 
 /// A bar of eight icon actions too narrow for them on one line keeps every action inside it, with or without a start
@@ -279,13 +287,21 @@ fn slider_footer(width: f32) -> (Rect, Vec<Rect>) {
 }
 
 fn slider_footer_in(width: f32, direction: craft_ui::runtime::env::Direction) -> (Rect, Vec<Rect>) {
+    slider_footer_at(width, direction, 0)
+}
+
+/// The slider's rect and the rects of a slider footer's three actions, the first `start` of them at the start edge
+/// through [`FooterBar::at_start`] when `start` is not 0.
+fn slider_footer_at(width: f32, direction: craft_ui::runtime::env::Direction, start: usize) -> (Rect, Vec<Rect>) {
     let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         let mut zoom = 1.0;
         let actions = ["trash", "plus", "new_folder"].map(|icon| FooterAction::new(IconId::new(icon), icon));
-        let (output, slider) = FooterBar::actions(actions)
-            .show_footer_leading(ui, |ui, _| ThumbnailSlider::new("Size", Bind::bound(&mut zoom), TileZoom::Ladder).show(ui).response.rect);
+        let bar = FooterBar::actions(actions);
+        let bar = if start > 0 { bar.at_start(start) } else { bar };
+        let (output, slider) =
+            bar.show_footer_leading(ui, |ui, _| ThumbnailSlider::new("Size", Bind::bound(&mut zoom), TileZoom::Ladder).show(ui).response.rect);
         *out.borrow_mut() = (slider.unwrap_or(Rect::NOTHING), output.responses.iter().map(|response| response.rect).collect());
     });
     fixture.direction(direction).room(Vec2::new(width, 200.0)).settle();
@@ -312,8 +328,22 @@ fn a_footer_bar_moves_its_actions_below_a_leading_control_that_cannot_narrow_fur
     let width = 40.0;
     for direction in [craft_ui::runtime::env::Direction::Ltr, craft_ui::runtime::env::Direction::Rtl] {
         let (slider, actions) = slider_footer_in(width, direction);
+        assert_eq!(actions.len(), 3);
+        assert!(actions.iter().all(|rect| rect.is_finite()), "the actions must have finite rectangles: {actions:?}");
         assert!(actions.iter().all(|rect| rect.min.x >= -0.5 && rect.max.x <= width + 0.5), "the actions overflow: {actions:?}");
         assert!(actions.iter().all(|rect| rect.min.y >= slider.max.y), "the actions must follow the slider on later lines: {slider:?}, {actions:?}");
+    }
+}
+
+/// A narrow bar whose start group holds every action wraps the actions after its leading slider inside the bar.
+#[trial]
+fn a_footer_bar_wraps_a_start_group_of_every_action_after_its_leading_control() {
+    let width = 40.0;
+    for direction in [craft_ui::runtime::env::Direction::Ltr, craft_ui::runtime::env::Direction::Rtl] {
+        let (_, actions) = slider_footer_at(width, direction, 3);
+        assert_eq!(actions.len(), 3);
+        assert!(actions.iter().all(|rect| rect.is_finite()), "the actions must have finite rectangles: {actions:?}");
+        assert!(actions.iter().all(|rect| rect.min.x >= -0.5 && rect.max.x <= width + 0.5), "the actions overflow: {actions:?}");
     }
 }
 
