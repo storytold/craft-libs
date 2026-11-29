@@ -1,8 +1,8 @@
 //! Stories of the canvas family.
 
 use super::{
-    Canvas, CanvasTool, ContextSource, CropOverlay, MiddleButton, NavigationOptions, NoTool, ToolAction, ToolContext, ToolHost, ToolPath,
-    ToolPointer, ViewFit, ViewTarget, WheelScheme, tool_pass,
+    Canvas, CanvasTool, ContextSource, CropOverlay, MiddleButton, NavigationOptions, NoTool, ScrollBounds, ToolAction, ToolContext, ToolHost,
+    ToolPath, ToolPointer, ViewFit, ViewTarget, WheelScheme, tool_pass,
 };
 use crate::buttons::Button;
 use crate::canvas::testing::canvas_story::{StoryDocument, StoryPicture, StoryShape, accent, paint_shapes, show_document};
@@ -58,6 +58,23 @@ fn editor_fit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Canvas, covers = [Default])]
 fn edge_to_edge_fit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     fitted_document(ui, data, ViewFit::EdgeToEdge)
+}
+
+/// A slide editor's canvas ([`ScrollBounds::FitMargin`]) zoomed in and scrolled to the document's right edge: the fit
+/// inset shows past the edge.
+#[story(Canvas, covers = [Default])]
+fn fit_margin_scroll(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let room = stage(ui);
+    let size = Size::new(640.0, 400.0);
+    let (view, view_at) = data.value_at("view", CanvasView::new(room, Point::new(size.width, size.height / 2.0), 2.0));
+    let shapes = [StoryShape::filled(&DocRect::new(40.0, 40.0, 600.0, 360.0), accent(ui, 0.6))];
+    let picture = StoryPicture::new(640, 400, |p| paint_shapes(&shapes, Color32::TRANSPARENT, p));
+    Canvas::new("Document")
+        .document(ViewTarget::new(size).scroll(ScrollBounds::FitMargin))
+        .view(view_at.bind(view))
+        .show_at(ui, room, |ui, body| show_document(ui, body.rect, &picture))
+        .output
+        .into()
 }
 
 #[story(Canvas, covers = [Default])]

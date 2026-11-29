@@ -2,12 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, PartKey, PointerButton};
 use craft_ui::canvas::{
-    Canvas, CanvasScrollbars, CanvasTool, NavigationOptions, Rulers, ShownBars, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
-    canvas_space, tool_pass,
+    Canvas, CanvasScrollbars, CanvasTool, NavigationOptions, Rulers, ScrollBounds, ShownBars, ToolAction, ToolContext, ToolHost, ToolPath,
+    ToolPointer, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
 use craft_ui::primitives::Draw;
@@ -58,6 +59,42 @@ fn overscroll_off_below_fit_keeps_the_image_centred() {
     let image = shown(&view, wide);
     assert!((image.left() - VIEW.left()).abs() < TOLERANCE, "the wide axis stops at its edge: {image:?}");
     assert!((image.center().y - VIEW.center().y).abs() < TOLERANCE, "the short axis is centred: {image:?}");
+}
+
+/// A slide editor's canvas ([`ScrollBounds::FitMargin`]) scrolls a document larger than its view up to the fit inset
+/// past an edge with Overscroll off, as production DeckCraft's slide scrolled, so a zoom out about a point near that
+/// edge keeps the point under the pointer; the default stops at the edge.
+#[trial]
+fn fit_margin_bounds_let_a_larger_document_scroll_the_fit_inset_past_its_edge() {
+    const INSET: f32 = 40.0;
+    let document = Size::new(1600.0, 900.0);
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    // The room the shown document's right edge leaves inside the view's, for a view given `past` points past that edge.
+    let gap = |scroll: ScrollBounds, past: f64| {
+        let mut sizes = craft_theme::AppSizes::default();
+        sizes.all.insert("space.inset.fit".to_owned(), craft_theme::SizeValue::Number(INSET));
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let center = Point::new(document.width - f64::from(room.width()) / 2.0 + past, document.height / 2.0);
+        let view = Rc::new(Cell::new(CanvasView::new(room, center, 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).scroll(scroll);
+            let output = Canvas::new("Document").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.root(root).room(room.size()).settle();
+        let view = view.get();
+        view.rect.right() - view.to_screen(Point::new(document.width, document.height / 2.0)).x
+    };
+    let near = f64::from(INSET) / 2.0;
+    let stopped = gap(ScrollBounds::Document, near);
+    assert!(stopped.abs() < 0.5, "by default the view stops at the document's edge: {stopped}");
+    let kept = gap(ScrollBounds::FitMargin, near);
+    assert!((kept - INSET / 2.0).abs() < 0.5, "a view inside the fit inset stays where it was: {kept}");
+    let far = gap(ScrollBounds::FitMargin, 3.0 * f64::from(INSET));
+    assert!(far > INSET / 2.0 && far < INSET + 0.5, "a view past the fit inset stops at it: {far}");
 }
 
 const FITTING_DOCUMENT: Size = Size::new(400.0, 300.0);
