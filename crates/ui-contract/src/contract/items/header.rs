@@ -448,9 +448,8 @@ impl Header {
                     .pointer_only("Resize Column… resizes from the keyboard");
             }
             let remove = spec.remove.as_ref().map(|remove| {
-                // Only a resizable column keeps room for its grip, and at most half its width, so the control keeps a
-                // press area in a column narrower than the grip.
-                let reserve = if spec.resizable { grip.min(rect.width() / 2.0) } else { 0.0 };
+                // Every column keeps a strip at its end outside the remove control, at most half its width.
+                let reserve = grip.min(rect.width() / 2.0);
                 let side = self.height.min(rect.width() - reserve);
                 let end = if rtl { rect.min.x + reserve } else { rect.max.x - reserve };
                 let place = if rtl { within(end, end + side) } else { within(end - side, end) };

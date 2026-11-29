@@ -250,6 +250,45 @@ fn a_narrow_column_keeps_its_remove_control_in_its_cell() {
     }
 }
 
+/// A narrow sortable column without a resize grip has a header press area outside its remove control.
+#[trial]
+fn a_narrow_non_resizable_column_keeps_a_header_press_area() {
+    const NAME: ColumnKey = ColumnKey::new("name");
+    const NARROW: f32 = 16.0;
+    let columns = || {
+        let spec = ColumnSpec::new(NAME, "Name", ColumnWidth::Fixed(NARROW)).sortable().removable("Remove Name", true);
+        CollectionProps::new().columns(vec![spec])
+    };
+    let source = Count(4);
+    let events = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let out = Table::new(columns()).id_salt("table").show_items(ui, &source, &mut |_, _| Row::new());
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.platform_tree();
+    let bounds = |role: Role, name: &str| {
+        let key = tree.with_role(role).into_iter().find(|key| tree.name_of(*key) == Some(name)).unwrap_or_else(|| panic!("a node named {name}"));
+        tree.bounds_of(key).unwrap_or_else(|| panic!("the platform gets the bounds of {name}"))
+    };
+    let cell = bounds(Role::COLUMN_HEADER, "Name");
+    let remove = bounds(Role::BUTTON, "Remove Name");
+    assert!(cell.width() > 0.0 && cell.width() <= cell.height(), "the header cell is narrow: {cell:?}");
+    assert!(cell.max.x - remove.max.x > SAME, "the header cell {cell:?} has a strip past its remove control {remove:?}");
+    let at = Pos2::new((remove.max.x + cell.max.x) / 2.0, cell.center().y);
+    assert!(cell.contains(at) && !remove.contains(at), "the header press at {at:?} lies outside the remove control {remove:?}");
+    events.borrow_mut().clear();
+    pointer::click(&mut frames, at, &mut show);
+    assert_eq!(sorts(&events.borrow()), vec![NAME], "a press outside the remove control sorts the column");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, CollectionEvent::Column(ColumnEvent::Removed { .. }))),
+        "a header press does not remove the column"
+    );
+}
+
 /// A table bound to a layout that moves a column and hides another shows the bound order, and a resize by a header
 /// edge drag writes the width into the binding in the pass that reports it. Guards restoring a saved layout.
 #[trial]
