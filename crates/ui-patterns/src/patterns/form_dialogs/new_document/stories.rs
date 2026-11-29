@@ -38,6 +38,20 @@ fn new_document_dialog_page_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOut
     )
 }
 
+/// The preset cards in `PresetCardLook::PageTile`: the page cards' paper on resting tiles, each a light veil of the
+/// scrim.
+#[story(NewDocumentDialog<'static>, covers = [], drive = Drive::Never, title = "Page cards on tiles")]
+fn new_document_dialog_page_tile_cards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let opened = data.bind("open", true);
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(PresetCardLook::PageTile);
+        },
+        |ui| NewDocumentDialog::new(Bind::kept()).clipboard(PixelSize::new(1920, 1080)).opened(opened).show(ui).into(),
+    )
+}
+
 /// The preset cards in `PresetCardLook::OutlineStrong`: the outline look's page and card, the preset's name in the strong
 /// body type.
 #[story(NewDocumentDialog<'static>, covers = [], drive = Drive::Never, title = "Strong names")]

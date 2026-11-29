@@ -118,7 +118,9 @@ impl BodyLayout {
         }
     }
 
-    /// A `Row` that wraps; any other layout is unchanged.
+    /// A `Row` that wraps; any other layout is unchanged. In a bar, a row placed from its start that is too long for one
+    /// line first narrows its selects and elidable text to fit it, from the end, as a bar's row that does not wrap does,
+    /// and continues on a new line only when they do not fit it even at their least.
     pub fn wrap(self, on: bool) -> Self {
         match self {
             BodyLayout::Row { align, .. } => BodyLayout::Row { wrap: on, align },
@@ -244,6 +246,8 @@ struct WrapTook {
     line: LineTook,
     /// The top of the last child's slot.
     top: Option<f32>,
+    /// The widths of the children's slots, added up.
+    widths: f32,
     /// In a real run, each child's line and that line's height in this pass's measuring run, while every child so far
     /// went on the line it went on there: `None` in a measuring run, without one, and once a child did not.
     planned: Option<Vec<(usize, f32)>>,
@@ -260,10 +264,11 @@ fn open_wraps(ctx: &egui::Context, sizing: bool, id: Id) {
 
 /// Ends the children of the wrapping `Row` body `id`, `room` wide; a measuring run records each child's line and the
 /// height of its tallest child. A measuring run returns how many children the row placed and what they took about a
-/// line when every one of them sits on its first line and the row's `content`, how far below its top everything in it
-/// reaches (direct egui allocations included), is no taller than its tallest child: egui sets anything it wraps below
-/// the first line.
-fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, content: f32) -> Option<(usize, LineTook)> {
+/// line when every one of them sits on its first line and the row's `content`, the size of everything in it (direct
+/// egui allocations included), is no taller than its tallest child and no wider than the children with `gap` between
+/// them: egui sets anything it wraps below the first line, and a row whose line also holds a direct allocation keeps
+/// it in sequence with the children.
+fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, (content, gap): (Vec2, f32)) -> Option<(usize, LineTook)> {
     let took = pass_state::with::<WrapRows, _>(ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
     if !sizing {
         return None;
@@ -280,7 +285,8 @@ fn close_wraps(ctx: &egui::Context, sizing: bool, id: Id, room: Vec2, content: f
         found(ctx, true, sub(id, ("wrap", i)), room, Vec2::new(line as f32, heights.get(line).copied().unwrap_or_default()));
     }
     let first = heights.first().copied().unwrap_or_default();
-    (heights.len() <= 1 && content <= first + ONE_LINE_SLACK).then_some((took.children.len(), took.line))
+    let children = took.widths + took.children.len().saturating_sub(1) as f32 * gap;
+    (heights.len() <= 1 && content.y <= first + ONE_LINE_SLACK && content.x <= children + ONE_LINE_SLACK).then_some((took.children.len(), took.line))
 }
 
 /// Whether egui puts the next child `width` wide in `ui`, a wrapping row's block, on a new line (`Layout::next_frame`):
@@ -317,11 +323,16 @@ fn wrap_line(ui: &Ui, env: &Env, size: Vec2, first: Option<f32>) -> Option<f32> 
     })
 }
 
-/// Notes the top of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the children
-/// under `env`.
+/// Notes the top and the width of the `slot` a child took in `ui`, the block of the wrapping `Row` body that places the
+/// children under `env`.
 fn wrap_took(ui: &Ui, env: &Env, slot: Rect) {
     if let Some(body) = env.flow_body.filter(|_| ui.layout().main_wrap) {
-        pass_state::with::<WrapRows, _>(ui.ctx(), |rows| rows.0.get_mut(&body).map(|took| took.top = Some(slot.top())));
+        pass_state::with::<WrapRows, _>(ui.ctx(), |rows| {
+            if let Some(took) = rows.0.get_mut(&body) {
+                took.top = Some(slot.top());
+                took.widths += slot.width();
+            }
+        });
     }
 }
 
@@ -971,50 +982,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let room = shrink_room(ui, place);
     let order = if place.values.get::<InBar>().0 { ShrinkOrder::FromEnd } else { ShrinkOrder::Even };
     let (drops, gap) = (view_room(ui, place, Axis::X).is_none(), ui.spacing().item_spacing.x);
-    // Records the width each unit gets, and returns whether one took another width in the first sweep. The levelled
-    // units take their levels first, in the room the continuous units leave at their least; the continuous units then
-    // narrow by their own rule with the levelled units' widths held. A row without levelled units holds nothing more.
-    let settle = |leaves: &[Reported], fixed: f32| {
-        let (levelled, continuous): (Vec<&Reported>, Vec<&Reported>) = leaves.iter().partition(|leaf| !leaf.levels.is_empty());
-        let units: Vec<ShrinkUnit> = continuous.iter().map(|leaf| leaf.widths).collect();
-        let whole: Vec<f32> = continuous.iter().map(|leaf| leaf.whole).collect();
-        let first: Vec<bool> = continuous.iter().map(|leaf| leaf.cut_first).collect();
-        let ranks: Vec<Option<u8>> = continuous.iter().map(|leaf| leaf.rank).collect();
-        let level_widths: Vec<Vec<f32>> = levelled.iter().map(|leaf| leaf.levels.clone()).collect();
-        let levels = if room.is_finite() {
-            plan_levels(&level_widths, room - fixed - units.iter().map(|unit| unit.least).sum::<f32>())
-        } else {
-            vec![0; levelled.len()]
-        };
-        let width_at = |leaf: &Reported, level: usize| leaf.levels.get(level).copied().unwrap_or_default();
-        let held: f32 = levelled.iter().zip(&levels).map(|(leaf, level)| width_at(leaf, *level)).sum();
-        // The ranked units give up `rank_short` of the row's ideal width; a row offered no bound (a content-sized row's
-        // measuring run) still drops them for it.
-        let ideal = fixed + held + units.iter().map(|unit| unit.ideal).sum::<f32>();
-        let rank_room = rank_short.map_or(f32::INFINITY, |short| ideal - short);
-        let widths = if room.is_finite() || rank_room.is_finite() {
-            shrink_or_drop(&units, &whole, (&first, &ranks), (fixed + held, gap), (room, rank_room), order, drops)
-        } else {
-            units.iter().map(|unit| ShrinkCap { width: unit.ideal, dropped: false, narrowed: false }).collect()
-        };
-        // A levelled unit took no place of its own content in the first sweep (it measured each level apart), so the
-        // records its content's run leaves for the real run come from a sweep at the levels given.
-        let mut again = !levelled.is_empty();
-        for (leaf, cap) in continuous.iter().zip(widths) {
-            let measured = layout_memory::Measured::new(Vec2::new(room, 0.0), Vec2::new(cap.width, 0.0));
-            let given = layout_memory::ShrinkGiven { dropped: cap.dropped, narrowed: cap.narrowed };
-            layout_memory::emit_shrink(&ctx, shrink_key(id, leaf.leaf), measured, given);
-            // Half a point: less than a pixel shows at any scale the box runs.
-            again |= (leaf.took - cap.width).abs() >= 0.5;
-        }
-        for (leaf, level) in levelled.iter().zip(levels) {
-            // The level travels as the record's height (`level_of`).
-            let measured = layout_memory::Measured::new(Vec2::new(room, 0.0), Vec2::new(width_at(leaf, level), level as f32));
-            let given = layout_memory::ShrinkGiven { dropped: false, narrowed: level > 0 };
-            layout_memory::emit_shrink(&ctx, shrink_key(id, leaf.leaf), measured, given);
-        }
-        again
-    };
+    let settle = |leaves: &[Reported], fixed: f32| settle_shrink(&ctx, id, (leaves, fixed), (room, gap), (rank_short, order, drops));
     // A row that is the first control under a label holds every control the label's placement must leave room for.
     let labelled = scope::label_awaiting_min(&ctx);
     let (inner, rect, mut leaves, fixed, fills, probe, again) = crate::contract::keeping_ids(&ctx, || {
@@ -1067,6 +1035,59 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         ui.advance_cursor_after_rect(rect);
         inner
     }
+}
+
+/// Records the width each unit of the row `id` gets from the shrink step, for `leaves` with `fixed` (the row's other
+/// children and gaps) in `room` with `gap` between units, and returns whether one took another width in the first
+/// sweep. The levelled units take their levels first, in the room the continuous units leave at their least; the
+/// continuous units then narrow by their own rule with the levelled units' widths held. A row without levelled units
+/// holds nothing more. `rank_short`, `order` and `drops` are as `run_shrinking` gives them.
+fn settle_shrink(
+    ctx: &egui::Context,
+    id: Id,
+    (leaves, fixed): (&[Reported], f32),
+    (room, gap): (f32, f32),
+    (rank_short, order, drops): (Option<f32>, ShrinkOrder, bool),
+) -> bool {
+    let (levelled, continuous): (Vec<&Reported>, Vec<&Reported>) = leaves.iter().partition(|leaf| !leaf.levels.is_empty());
+    let units: Vec<ShrinkUnit> = continuous.iter().map(|leaf| leaf.widths).collect();
+    let whole: Vec<f32> = continuous.iter().map(|leaf| leaf.whole).collect();
+    let first: Vec<bool> = continuous.iter().map(|leaf| leaf.cut_first).collect();
+    let ranks: Vec<Option<u8>> = continuous.iter().map(|leaf| leaf.rank).collect();
+    let level_widths: Vec<Vec<f32>> = levelled.iter().map(|leaf| leaf.levels.clone()).collect();
+    let levels = if room.is_finite() {
+        plan_levels(&level_widths, room - fixed - units.iter().map(|unit| unit.least).sum::<f32>())
+    } else {
+        vec![0; levelled.len()]
+    };
+    let width_at = |leaf: &Reported, level: usize| leaf.levels.get(level).copied().unwrap_or_default();
+    let held: f32 = levelled.iter().zip(&levels).map(|(leaf, level)| width_at(leaf, *level)).sum();
+    // The ranked units give up `rank_short` of the row's ideal width; a row offered no bound (a content-sized row's
+    // measuring run) still drops them for it.
+    let ideal = fixed + held + units.iter().map(|unit| unit.ideal).sum::<f32>();
+    let rank_room = rank_short.map_or(f32::INFINITY, |short| ideal - short);
+    let widths = if room.is_finite() || rank_room.is_finite() {
+        shrink_or_drop(&units, &whole, (&first, &ranks), (fixed + held, gap), (room, rank_room), order, drops)
+    } else {
+        units.iter().map(|unit| ShrinkCap { width: unit.ideal, dropped: false, narrowed: false }).collect()
+    };
+    // A levelled unit took no place of its own content in the first sweep (it measured each level apart), so the
+    // records its content's run leaves for the real run come from a sweep at the levels given.
+    let mut again = !levelled.is_empty();
+    for (leaf, cap) in continuous.iter().zip(widths) {
+        let measured = layout_memory::Measured::new(Vec2::new(room, 0.0), Vec2::new(cap.width, 0.0));
+        let given = layout_memory::ShrinkGiven { dropped: cap.dropped, narrowed: cap.narrowed };
+        layout_memory::emit_shrink(ctx, shrink_key(id, leaf.leaf), measured, given);
+        // Half a point: less than a pixel shows at any scale the box runs.
+        again |= (leaf.took - cap.width).abs() >= 0.5;
+    }
+    for (leaf, level) in levelled.iter().zip(levels) {
+        // The level travels as the record's height (`level_of`).
+        let measured = layout_memory::Measured::new(Vec2::new(room, 0.0), Vec2::new(width_at(leaf, level), level as f32));
+        let given = layout_memory::ShrinkGiven { dropped: false, narrowed: level > 0 };
+        layout_memory::emit_shrink(ctx, shrink_key(id, leaf.leaf), measured, given);
+    }
+    again
 }
 
 /// In a body that scrolls along `axis`, what its view shows along it from the start of the rest of `ui`'s layout: along
@@ -2188,9 +2209,9 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         if let Some((_, own)) = first_target {
             open_first_lines(&ctx, &[own]);
         }
-        // How far below the row's top its content reaches, direct egui allocations included, which the children's
-        // lines (`close_wraps`) do not count.
-        let mut content = 0.0;
+        // The size of the row's content, direct egui allocations included, which the children's lines (`close_wraps`)
+        // do not count, and the gap egui leaves after each allocation.
+        let mut content = (Vec2::ZERO, 0.0);
         let inner = if wrap && align == RowAlign::SpaceBetween {
             // In a child, as the spread row runs its children (`run_spread`): they take the same ids whether the real
             // run spreads them on one line or wraps them, and keep their state when the row starts or stops wrapping.
@@ -2198,10 +2219,13 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
             child::block(ui, None, layout, |ui| {
                 let top = ui.max_rect().top();
                 let inner = Env::run_in(ui, row.clone(), &mut body);
-                content = (ui.min_rect().bottom() - top).max(0.0);
+                let size = Vec2::new(ui.min_rect().width(), (ui.min_rect().bottom() - top).max(0.0));
+                content = (size, ui.spacing().item_spacing.x);
                 inner
             })
             .0
+        } else if lines && align == RowAlign::Start && row.values.get::<InBar>().0 {
+            run_wrap_start(ui, &row, (id, sizing, rtl), &mut body)
         } else if wrap {
             body(ui)
         } else {
@@ -2248,6 +2272,70 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         found(&ctx, sizing, sub(id, "line"), Vec2::new(0.0, shared.unwrap_or(0.0)), line);
     }
     (inner, (align != RowAlign::Start).then(|| took.width()))
+}
+
+/// Runs `body`, the children of the wrapping `Row` body `id` of a bar placed from its start, in `ui`, the block they
+/// wrap in, under `row`. Children too wide for one line first narrow to fit it by the shrink step of an unwrapped bar
+/// row (`settle_shrink`, from the end); they go on new lines only when they do not fit it even at their least. A measuring run decides
+/// which from a counting sweep it takes back (`narrows_to_line`) and records the widths, and the real run reads its
+/// decision. Either way the children run in a child of `ui` with its wrapping layout, so they keep their ids and
+/// their lines' alignment.
+fn run_wrap_start<R>(ui: &mut Ui, row: &Env, (id, sizing, rtl): (Id, bool, bool), body: &mut impl FnMut(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let key = sub(id, "narrows");
+    let room = ui.available_rect_before_wrap().width();
+    let narrows = if sizing {
+        let counted = if room.is_finite() { narrows_to_line(ui, row, id, (child::row_layout(rtl, false), room), body) } else { None };
+        if let Some((leaves, fixed)) = &counted {
+            settle_shrink(&ctx, id, (leaves, *fixed), (room, ui.spacing().item_spacing.x), (None, ShrinkOrder::FromEnd, false));
+        }
+        found(&ctx, true, key, Vec2::new(room, 0.0), Vec2::new(if counted.is_some() { 1.0 } else { 0.0 }, 0.0));
+        counted.is_some()
+    } else {
+        this_pass(&ctx, false, key).is_some_and(|took| took.x > 0.5)
+    };
+    // In a child with the block's layout, as the counting sweep runs in one: the children take the same ids in the
+    // counting sweep and here, whether they narrow or wrap.
+    let shown = if narrows { row.derive_local(|scoped| scoped.shrink = Some(Shrink::Apply(id))) } else { row.clone() };
+    let layout = *ui.layout();
+    child::block(ui, None, layout, |ui| Env::run_in(ui, shown, &mut *body)).0
+}
+
+/// The units of the row `id`, counted in a sweep of `body` laid out on one `line` and taken back, with the width its
+/// other children and gaps take, when they are too wide for `room` at their natural widths and fit it at their least;
+/// `None` otherwise. A body among them counts at its natural width, and no unit carries a rank.
+fn narrows_to_line<R>(
+    ui: &mut Ui,
+    row: &Env,
+    id: Id,
+    (line, room): (egui::Layout, f32),
+    body: &mut impl FnMut(&mut Ui) -> R,
+) -> Option<(Vec<Reported>, f32)> {
+    let ctx = ui.ctx().clone();
+    let count = row.derive_local(|scoped| {
+        scoped.rank_short = None;
+        scoped.shrink = Some(Shrink::Count(id));
+    });
+    let (counted, _) = crate::contract::draft(
+        &ctx,
+        || {
+            pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.insert(id, Vec::new()));
+            let mut sweep = laid_out_child(ui, line);
+            let _ = Env::run_in(&mut sweep, count.clone(), &mut *body);
+            let mut leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+            // A wrapping row keeps every member: none leaves by rank, which would bring it back on a new line once
+            // the row is too narrow to narrow.
+            for leaf in &mut leaves {
+                leaf.rank = None;
+            }
+            let fixed = sweep.min_rect().width() - leaves.iter().map(|leaf| leaf.took).sum::<f32>();
+            let short = |width: fn(&Reported) -> f32| fixed + leaves.iter().map(width).sum::<f32>() - room;
+            // Half a point: less than a pixel shows at any scale the box runs.
+            (short(|leaf| leaf.widths.ideal) >= 0.5 && short(|leaf| leaf.widths.least) < 0.5).then_some((leaves, fixed))
+        },
+        |_| false,
+    );
+    counted
 }
 
 /// The line the children of the wrapping `SpaceBetween` row `id` sit on when they `took` one line, with the line
