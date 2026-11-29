@@ -2,6 +2,7 @@
 
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use crate::dialog::{ButtonPlace, Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog};
 use crate::display::{Shade, Text};
@@ -321,6 +322,10 @@ impl StackDialog for HostedListManager {
     }
 }
 
+/// The fewest rows the list is tall, and the most it shows before it scrolls.
+const MIN_ROWS: u16 = 8;
+const MAX_ROWS: u16 = 12;
+
 /// The name box's text in `bind`: empty while a kept binding holds none.
 fn text_of(bind: &mut Bind<'_, String>, cx: &mut BodyCx<'_>) -> String {
     match bind.reborrow().read(cx) {
@@ -505,7 +510,7 @@ impl<'a> ListManager<'a> {
         buttons.push(FooterButton::new(cancel_label.unwrap_or_else(|| common.cancel.clone()), DialogRole::Cancel));
         let settled = Rc::clone(&name_box);
         let mut dialog =
-            Dialog::new(title.clone()).collection_body().close_on_enter(false).button_place(ButtonPlace::Side).buttons(buttons).settle_buttons(
+            Dialog::new(title.clone()).collection_body().close_on_enter(true).button_place(ButtonPlace::Side).buttons(buttons).settle_buttons(
                 move |cx, buttons| {
                     let folder = cx.env.folder();
                     let typed = text_of(&mut settled.borrow_mut(), cx);
@@ -556,6 +561,11 @@ impl<'a> ListManager<'a> {
                         .id(list_id)
                         .select(SelectMode::Single)
                         .allow_empty(true)
+                        // A capped list is sized from its rows: without a cap it takes no height in a dialog that sizes to its
+                        // content, and the empty message or the first rows are drawn over the section under it.
+                        .sizing(Sizing::Content)
+                        .min_rows(MIN_ROWS)
+                        .max_rows(MAX_ROWS)
                         .deletable(true)
                         .selection(Bind::bound(&mut selection));
                     if let Some(empty) = &empty {
@@ -586,7 +596,10 @@ impl<'a> ListManager<'a> {
                     for event in events {
                         match event {
                             CollectionEvent::Activate(at) => {
-                                text.clone_from(&entries[at].name);
+                                // A lead row left unpicked by a name typed after it runs the first action on that name.
+                                if picked == Some(at) {
+                                    text.clone_from(&entries[at].name);
+                                }
                                 let first = actions.first().filter(|action| is_enabled(action, entries, &folder, &text, name_check));
                                 activated.set(first.map(|_| 0));
                             }

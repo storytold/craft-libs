@@ -22,10 +22,10 @@ pub enum WindowLevel {
     AlwaysOnTop,
 }
 
-/// The app's state that its palettes follow, as its windows reported it in the last frame.
+/// The app's state that its palettes follow, as its windows reported it in the last root frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct AppState {
-    /// No window of the app has focus.
+    /// Every window of the app reported that it has no focus.
     pub away: bool,
     /// The window that holds an app-modal layer, which blocks the app's other windows.
     pub modal: Option<ViewportId>,
@@ -63,9 +63,10 @@ impl WindowLevel {
     }
 }
 
-/// How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar
-/// entry. Its size limits, position and resizability are the container's fallback `Overlay`'s (`size_limits`,
-/// `placed`, `resizable`).
+/// How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar entry.
+///
+/// Its size limits, position and resizability are the container's fallback `Overlay`'s (`size_limits`, `placed`,
+/// `resizable`).
 ///
 /// A chrome or caption layout the spec leaves unset is the installed decision's for the window's kind
 /// (`InstallSpec::frame`); with no decision installed the window has the OS's frame.
