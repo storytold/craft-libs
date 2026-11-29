@@ -9,7 +9,8 @@
 //!
 //! Direct launches of a nightly binary automatically self-isolate into [`canonical_profile_root`]
 //! while preserving all user arguments, so direct launches and ArtCraft Launcher share the same
-//! default nightly profile without refusing direct startup.
+//! default nightly profile without refusing direct startup. See the crate README for
+//! the consumer rollout and existing-profile preservation contract.
 
 mod env;
 mod error;
@@ -31,8 +32,9 @@ pub use validate::{AppProfileSpec, validate_and_prepare_root};
 static CURRENT_PROFILE: OnceLock<Profile> = OnceLock::new();
 
 /// Parses startup arguments for `flavor`, validates and prepares the isolated profile root when
-/// running as [`BuildFlavor::NightlyV1`] (skipped for `--version`/`-V` queries), installs the
-/// resolved [`Profile`] into the process-wide `OnceLock`, and returns the [`Launch`] summary.
+/// running as [`BuildFlavor::NightlyV1`], installs the resolved [`Profile`] into the process-wide
+/// `OnceLock`, and returns the [`Launch`] summary. Version-only queries perform no filesystem
+/// preparation and do not install a profile. Callers must exit before initializing data paths.
 ///
 /// Pass `std::env::args_os().skip(1)` as `args`.
 pub fn prepare_launch(
@@ -42,9 +44,10 @@ pub fn prepare_launch(
     options: &StartupOptions,
 ) -> Result<Launch, ProfileError> {
     let mut launch = parse_startup(flavor, spec, args, options)?;
-    if let Profile::NightlyV1(ref root) = launch.profile
-        && !launch.is_version_query()
-    {
+    if launch.is_version_query() {
+        return Ok(launch);
+    }
+    if let Profile::NightlyV1(ref root) = launch.profile {
         let canonical = validate_and_prepare_root(root, spec)?;
         launch.profile = Profile::NightlyV1(canonical);
     }
@@ -97,6 +100,12 @@ mod tests {
             folder_only_entries: &[],
             extra_forbidden_roots: Vec::new(),
         };
+
+        let version_args = launch_arguments(&root, &[OsString::from("--version")]);
+        let version = prepare_launch(BuildFlavor::NightlyV1, &spec, version_args, &StartupOptions::default()).expect("version query");
+        assert!(version.is_version_query());
+        assert!(current().is_none());
+        assert!(!root.exists());
 
         let args = launch_arguments(&root, &[OsString::from("sample.doc")]);
         let launch = prepare_launch(BuildFlavor::NightlyV1, &spec, args, &StartupOptions::default()).expect("prepare_launch");

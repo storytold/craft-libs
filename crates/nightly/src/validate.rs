@@ -138,7 +138,7 @@ fn check_no_symlink_components(root: &Path) -> Result<(), ProfileError> {
         }
         match fs::symlink_metadata(&current) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if is_alias(&meta) {
                     return Err(ProfileError::SymlinkInProfilePath(current));
                 }
                 if !meta.is_dir() {
@@ -247,7 +247,12 @@ fn normalize_for_overlap(path: &Path) -> PathBuf {
     {
         normalize_windows_comparison_path(&resolved)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        // Conservatively compare case-insensitively even on case-sensitive volumes.
+        PathBuf::from(resolved.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         resolved
     }
@@ -302,7 +307,7 @@ fn create_and_harden_root(root: &Path) -> Result<PathBuf, ProfileError> {
     }
 
     let meta = fs::symlink_metadata(root).map_err(|source| ProfileError::Io { path: root.to_path_buf(), source })?;
-    if meta.file_type().is_symlink() {
+    if is_alias(&meta) {
         return Err(ProfileError::SymlinkInProfilePath(root.to_path_buf()));
     }
     if !meta.is_dir() {
@@ -319,7 +324,7 @@ fn check_folder_only_entries(canonical: &Path, folder_only_entries: &[&str]) -> 
         }
         let path = canonical.join(entry);
         match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(ProfileError::SymlinkEntry(path)),
+            Ok(meta) if is_alias(&meta) => return Err(ProfileError::SymlinkEntry(path)),
             Ok(meta) if !meta.is_dir() => return Err(ProfileError::ExpectedDirectoryEntry(path)),
             Ok(_) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -344,7 +349,7 @@ fn validate_tree_contents(canonical: &Path) -> Result<(), ProfileError> {
 fn validate_tree_entry(canonical: &Path, path: PathBuf, depth: usize, stack: &mut Vec<(PathBuf, usize)>) -> Result<(), ProfileError> {
     let meta = fs::symlink_metadata(&path).map_err(|source| ProfileError::Io { path: path.clone(), source })?;
     let file_type = meta.file_type();
-    if file_type.is_symlink() {
+    if is_alias(&meta) {
         return Err(ProfileError::SymlinkEntry(path));
     }
 
@@ -376,9 +381,53 @@ fn check_regular_file_nlink(path: &Path, meta: &fs::Metadata) -> Result<(), Prof
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_regular_file_nlink(_path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+#[cfg(windows)]
+fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+    use winsafe::{HFILE, co};
+    let text = path.to_str().ok_or_else(|| ProfileError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidData, "non-textual Windows path"),
+    })?;
+    let to_io = |error: winsafe::co::ERROR| ProfileError::Io { path: path.to_path_buf(), source: io::Error::other(error.to_string()) };
+    let (handle, _) = HFILE::CreateFile(
+        text,
+        co::GENERIC::READ,
+        Some(co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE),
+        None,
+        co::DISPOSITION::OPEN_EXISTING,
+        co::FILE_ATTRIBUTE::NORMAL,
+        Some(co::FILE_FLAG::OPEN_REPARSE_POINT),
+        None,
+        None,
+    )
+    .map_err(to_io)?;
+    let info = handle.GetFileInformationByHandle().map_err(to_io)?;
+    if info.dwFileAttributes.has(co::FILE_ATTRIBUTE::REPARSE_POINT) {
+        return Err(ProfileError::SymlinkEntry(path.to_path_buf()));
+    }
+    let nlink = u64::from(info.nNumberOfLinks);
+    if nlink != 1 {
+        return Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink });
+    }
     Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+    Err(ProfileError::UnsupportedEntryType(path.to_path_buf()))
+}
+
+fn is_alias(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // All reparse points, including junctions, are outside the supported profile contract.
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn probe_writability(canonical: &Path) -> Result<(), ProfileError> {
