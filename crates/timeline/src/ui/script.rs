@@ -791,6 +791,9 @@ fn measure_rows<C: Component>(cx: &MeasureCx<'_, C>, rows: &[ScriptRowInfo<'_>],
 /// The rows scroll in the component's own view, kept under its id: the rows are measured again only when the
 /// caller's `revision`, the room, the text size, the thumbnail width or the margins change, and only the rows in view
 /// are declared and painted. The take columns scroll across through `take_scroll`, which the caller binds.
+///
+/// A document view: its horizontal axis keeps its left-to-right order under a right-to-left interface, since the
+/// margins and the setups' places are the document's, measured from its left edge.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct LinedScript<'a> {
@@ -837,6 +840,7 @@ impl<'a> LinedScript<'a> {
         }
         .label(label)
         .sizing(Sizing::Fill)
+        .ltr_axis()
     }
 
     /// The user's view settings.
