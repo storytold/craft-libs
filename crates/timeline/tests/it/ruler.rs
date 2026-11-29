@@ -709,3 +709,24 @@ fn open_link_runs_only_where_the_link_rule_gives_an_address_and_asks_for_the_ope
     empty.press("Open Link");
     assert!(empty.fixture.opened().is_empty(), "Open Link asks for nothing with no URL");
 }
+
+/// A keyed Marker dialog's OK is `<key>.apply`, as the apps' automation has always named it, not the form's generic
+/// `<key>.ok`; the keyed button is the one that saves.
+#[trial]
+fn a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves() {
+    let format = TimeFormat::timecode(FrameRate::FPS_30);
+    let point = Marker { id: MarkerId(4), start: secs(1.0), name: "Cue".into(), ..Marker::default() };
+    let mut dialog = dialog(review(&point, format).automation_key("marker"));
+    let tree = dialog.fixture.tree();
+    let apply = tree.find_key("marker.apply");
+    eprintln!("DIAG a_keyed_marker_dialog_keys_its_ok_apply_and_that_button_saves: apply {} ok {}", apply.len(), tree.find_key("marker.ok").len());
+    assert_eq!(apply.len(), 1, "one node is keyed marker.apply");
+    assert!(tree.find_key("marker.ok").is_empty(), "OK carries one key");
+    let target = dialog.fixture.target(apply[0]).expect("the keyed OK has bounds");
+    dialog.fixture.advance(1.0);
+    dialog.fixture.click(&target).settle();
+    match dialog.answers.borrow().last() {
+        Some(Some(MarkerDialogAction::Save(draft))) => assert_eq!(draft.name, point.name, "the saved draft is the marker's"),
+        other => panic!("the button keyed marker.apply saves the draft, the dialog answered {other:?}"),
+    }
+}

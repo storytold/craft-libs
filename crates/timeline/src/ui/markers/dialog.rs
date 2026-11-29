@@ -226,7 +226,8 @@ impl MarkerDialog {
         self
     }
 
-    /// The key of the dialog's form and the prefix of its fields' keys.
+    /// The key of the dialog's form and the prefix of its fields' keys; OK is `<key>.apply`, the footer's other buttons
+    /// `<key>.cancel`, `.delete`, `.previous` and `.next`.
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
@@ -357,6 +358,7 @@ impl StackDialog for MarkerDialog {
         let presets: Vec<Option<Arc<str>>> = (0..LABELS).map(|n| self.key(&format!("preset.{}", english.label_name(MarkerColor(n))))).collect();
         let customs: Vec<Option<Arc<str>>> = self.custom_colors.iter().map(|(_, color)| self.key(&format!("custom.{}", hex(*color)))).collect();
         let mut dialog = FormDialog::new(title, Bind::bound(&mut self.draft))
+            .ok_key("apply")
             .outer_gesture(true)
             .extra_buttons(
                 extras.iter().map(|(_, label, part, enabled)| FooterButton::new((*label).clone(), DialogRole::Other).key(*part).enabled(*enabled)),
