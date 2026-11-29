@@ -355,7 +355,7 @@ fn kill_and_reap(child: &mut Child, _seen: &Observed) -> io::Result<()> {
     if let Some(reap) = _seen.reap {
         return reap(child);
     }
-    kill_and_reap_with_clock(child, Instant::now, child_exit, std::thread::sleep)
+    kill_and_reap_with_clock(child, Instant::now, |child| child.try_wait(), std::thread::sleep)
 }
 
 /// Like `kill_and_reap`, with a clock, exit check and pause supplied by the caller.
@@ -367,7 +367,10 @@ fn kill_and_reap_with_clock(
 ) -> io::Result<()> {
     #[cfg(unix)]
     let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(child), rustix::process::Signal::KILL);
+    #[cfg(not(windows))]
     let _ = child.kill();
+    #[cfg(windows)]
+    let _ = child.start_kill();
     let deadline = now().checked_add(REAP_GRACE).unwrap_or_else(&mut now);
     wait_for_exit_with_clock(child, Some(deadline), now, exit, pause)
         .map(|_| ())
@@ -431,8 +434,10 @@ fn spawn(mut cmd: Command) -> io::Result<Child> {
 fn spawn(cmd: Command) -> io::Result<Child> {
     use process_wrap::std::{CommandWrap, JobObject, KillOnDrop};
     let mut wrapped = CommandWrap::from(cmd);
-    wrapped.wrap(KillOnDrop).wrap(JobObject);
-    wrapped.spawn()
+    wrapped.wrap(JobObject).wrap(KillOnDrop);
+    // KillOnDrop sets the job's kill-on-close flag. Remove its outer child guard, whose Drop
+    // calls kill() and waits without a deadline. The job still terminates its processes on close.
+    wrapped.spawn().map(|child| child.into_inner())
 }
 
 fn take_pipes(child: &mut Child) -> (Option<PipeOf>, Option<PipeOf>) {
@@ -451,8 +456,8 @@ fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
 
 /// The child's exit status, if it has exited. `JobObjectChild::try_wait` in process-wrap 11 reports
 /// an exit only once every process in the job has ended, so this asks the wrapper below it, which
-/// passes the call to the child's own `try_wait`. `spawn` applies `KillOnDrop` first and `JobObject`
-/// over it, so the outer wrapper is the job.
+/// passes the call to the child's own `try_wait`. `spawn` removes the outer `KillOnDrop` guard,
+/// so the outer wrapper is the job.
 #[cfg(windows)]
 fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     child.inner_mut().try_wait()
@@ -661,6 +666,65 @@ mod tests {
             );
             assert!(seen.pipes_closed && seen.readers_stopped, "reader cleanup must finish even when reaping fails");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reap_deadline_does_not_wait_for_job_termination() {
+        use process_wrap::std::ChildWrapper;
+        use std::cell::Cell;
+        use std::sync::atomic::Ordering;
+
+        #[derive(Debug)]
+        struct TerminatingJob {
+            requested: Arc<AtomicBool>,
+        }
+
+        impl ChildWrapper for TerminatingJob {
+            fn inner(&self) -> &dyn ChildWrapper {
+                self
+            }
+
+            fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+                self
+            }
+
+            fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+                self
+            }
+
+            fn start_kill(&mut self) -> io::Result<()> {
+                self.requested.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+
+            fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+                assert!(self.requested.load(Ordering::Relaxed));
+                Ok(None)
+            }
+
+            fn wait(&mut self) -> io::Result<ExitStatus> {
+                panic!("job termination must be polled under the reap deadline");
+            }
+        }
+
+        let requested = Arc::new(AtomicBool::new(false));
+        let mut child: Child = Box::new(TerminatingJob { requested: Arc::clone(&requested) });
+        let start = Instant::now();
+        let time = Cell::new(start);
+        let mut checked = false;
+        let result = kill_and_reap_with_clock(
+            &mut child,
+            || time.get(),
+            |child| {
+                checked = true;
+                child.try_wait()
+            },
+            |_| time.set(start + REAP_GRACE + Duration::from_nanos(1)),
+        );
+        assert!(requested.load(Ordering::Relaxed));
+        assert!(checked);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
