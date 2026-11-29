@@ -653,8 +653,13 @@ mod tests {
             validate_and_prepare_root_with(Path::new("relative/profile"), &spec, &env, None),
             Err(ProfileError::RelativeProfileRoot(_))
         ));
+        // On Windows `tmp.path()` is a verbatim `\\?\` path, and `PathBuf::push` of `..` onto one pops
+        // the last component, so the traversal is appended to the path text instead.
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let mut traversal = tmp.path().as_os_str().to_owned();
+        traversal.push(format!("{sep}a{sep}..{sep}b"));
         assert!(matches!(
-            validate_and_prepare_root_with(&tmp.path().join("a").join("..").join("b"), &spec, &env, None),
+            validate_and_prepare_root_with(Path::new(&traversal), &spec, &env, None),
             Err(ProfileError::ParentTraversalInProfileRoot(_))
         ));
         #[cfg(unix)]
