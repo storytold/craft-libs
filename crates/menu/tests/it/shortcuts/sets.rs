@@ -101,9 +101,8 @@ fn set_export_import_round_trip() {
     assert!(plain.shared.borrow().km.overrides().is_empty());
 }
 
-/// Switching away from a set with unsaved edits asks to save them first, and the set row waits while the question is
-/// open: Cancel keeps the set and its edits, Don't Save switches and leaves the set as stored, Save stores the edits
-/// and switches. An unmodified set switches with no question.
+/// The modal question owns focus. Cancel and Escape retain the edits, No discards them, and Yes saves a named copy
+/// before switching. An unmodified set switches directly.
 #[trial]
 fn switching_away_from_a_modified_set_asks_to_save_first() {
     let mut profiles = profiles_with(&["Mine", "Other"]);
@@ -113,7 +112,8 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
         let shared = rig.shared.borrow();
         shared.sets.as_ref().and_then(|(profiles, _)| profiles.sets().get("Mine").cloned()).expect("Mine is stored")
     };
-    let question = "Save changes to “Mine”?";
+    let title = "Save Shortcut Changes";
+    let question = "Switching shortcut sets will discard your unsaved changes. Save a copy first?";
     let edit = |rig: &mut Rig| {
         rig.click("Save: ⌘S");
         rig.press(Modifiers::NONE, Key::F2);
@@ -123,25 +123,65 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
     edit(&mut rig);
     rig.choose("Set:", "Other");
     assert!(rig.has(question), "a switch away from unsaved edits asks first");
-    let select = rig.control("Set:", Role::COMBO_BOX);
-    assert!(rig.fixture.tree().is_disabled_key(select.node), "the set row waits while the question is open");
-    rig.click("Cancel");
-    assert!(rig.is_open() && !rig.has(question), "Cancel answers the question and keeps the dialog");
+    let prompt = rig.named(title, Role::DIALOG);
+    let tree = rig.fixture.tree();
+    assert!(tree.is_modal(prompt.node), "the accessibility tree marks the prompt modal");
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Yes"), "the prompt receives keyboard focus");
+    assert!(
+        rig.fixture.by_role(Role::COMBO_BOX).iter().all(|node| tree.name_of(node.node) != Some("Set:") || tree.is_disabled_key(node.node)),
+        "the set row is inaccessible or disabled while the question is open"
+    );
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        rig.press(Modifiers::NONE, Key::Tab);
+        let tree = rig.fixture.tree();
+        let focused = tree.focused_key();
+        let name = tree.name_of(focused);
+        assert!(
+            std::iter::successors(Some(focused), |node| tree.parent_of_key(*node)).any(|node| node == prompt.node),
+            "Tab stays inside the prompt, found {:?} {name:?}",
+            tree.role_of(focused)
+        );
+        visited.extend(name.map(str::to_owned));
+    }
+    assert!(["Yes", "No", "Cancel"].into_iter().all(|answer| visited.iter().any(|name| name == answer)), "Tab reached {visited:?}");
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(rig.is_open() && !rig.has(title), "Escape closes the prompt and keeps the editor");
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+
+    rig.choose("Set:", "Other");
+    assert!(rig.has(title), "the prompt reopens after Escape");
+    rig.answer("Cancel");
+    assert!(rig.is_open() && !rig.has(title), "Cancel answers the question and keeps the editor");
     assert_eq!(rig.active_set().as_deref(), Some("Mine"));
     assert_eq!(rig.bindings("file.save"), ["F2"], "Cancel keeps the edits");
 
     rig.choose("Set:", "Other");
-    rig.answer("Don't Save");
+    rig.answer("No");
     assert_eq!(rig.active_set().as_deref(), Some("Other"));
-    assert!(stored(&rig).is_empty(), "Don't Save leaves Mine as stored");
+    assert!(stored(&rig).is_empty(), "No leaves Mine as stored");
 
     rig.choose("Set:", "Mine");
-    assert!(!rig.has("Save changes to “Other”?"), "an unmodified set switches with no question");
+    assert!(!rig.has(title), "an unmodified set switches with no question");
     assert_eq!(rig.active_set().as_deref(), Some("Mine"));
     edit(&mut rig);
     rig.choose("Set:", "Other");
-    rig.answer("Save");
+    rig.answer("Yes");
+    let name = rig.named("Name:", Role::TEXT_INPUT);
+    assert_eq!(rig.fixture.tree().value_of(name.node), Some("Mine Copy"));
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"), "Yes waits for a name before switching");
+    rig.press(Modifiers::NONE, Key::Escape);
+    assert!(!rig.has("Name:"), "Escape cancels the name form");
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+
+    rig.choose("Set:", "Other");
+    rig.answer("Yes");
+    rig.answer("Create");
     assert_eq!(rig.active_set().as_deref(), Some("Other"));
-    assert!(!stored(&rig).is_empty(), "Save stores the edits in Mine");
+    assert!(stored(&rig).is_empty(), "the original set stays as stored");
     assert_ne!(rig.bindings("file.save"), ["F2"], "Other has its own shortcuts");
+    rig.choose("Set:", "Mine Copy");
+    assert_eq!(rig.bindings("file.save"), ["F2"], "the copy holds the edits");
 }

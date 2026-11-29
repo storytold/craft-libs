@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use craft_keymap::editor::{self, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
-use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
+use craft_keymap::profiles::{Builtins, MAX_SET_NAME, ProfileError, Profiles, set_name};
 use craft_keymap::{
     AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform, Policy,
     Scope, Trigger,
@@ -267,6 +267,9 @@ pub(crate) enum SetFormKind {
         based_on: Option<String>,
     },
     Rename,
+    SaveCopyAndSwitch {
+        target: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1165,6 +1168,10 @@ impl DialogState {
         self.prompt.is_some() || self.review.is_some()
     }
 
+    pub(crate) fn asking_to_switch(&self) -> bool {
+        matches!(&self.prompt, Some(Prompt::SaveChanges { then: Then::Switch(_), .. }))
+    }
+
     fn report(&mut self, env: &Env, result: Result<(), ProfileError>) {
         match result {
             Ok(()) => self.message = None,
@@ -1234,6 +1241,29 @@ impl DialogState {
     fn name_taken(env: &Env, name: &str) -> bool {
         let (Some((p, b)), Some(name)) = (env.sets.as_ref(), set_name(name)) else { return false };
         p.taken(&name, b)
+    }
+
+    fn ask_for_copy_name(&mut self, env: &Env, set: &str, target: String) {
+        let copy = fill!(env, set_copy_name, ("set", set));
+        let excess = copy.chars().count().saturating_sub(MAX_SET_NAME);
+        let base: String = set.chars().take(set.chars().count().saturating_sub(excess)).collect();
+        let name = fill!(env, set_copy_name, ("set", &base));
+        self.set_form = Some(SetForm { kind: SetFormKind::SaveCopyAndSwitch { target }, name, focus: true });
+    }
+
+    /// Saves the current edits as a new set before switching. A refusal keeps the edits and name form.
+    pub(crate) fn save_copy_and_switch(&mut self, env: &mut Env, name: &str, target: &str) {
+        let result = match (env.sets.as_mut(), set_name(name)) {
+            (_, None) => Err(ProfileError::BadName),
+            (Some((p, b)), Some(_)) if p.get(target, b).is_none() => Err(ProfileError::NotFound),
+            (Some((p, b)), Some(name)) if p.taken(&name, b) => Err(ProfileError::NameTaken),
+            (Some((p, b)), Some(name)) => p.save_as(&name, env.keymap.overrides().clone(), b).and_then(|_| p.select(target, b)),
+            (None, Some(_)) => Err(ProfileError::NotFound),
+        };
+        if result.is_ok() {
+            self.load_active(env);
+        }
+        self.report(env, result);
     }
 
     /// Rename… (not for built-ins).
@@ -1373,10 +1403,12 @@ impl DialogState {
             (_, Answer::Cancel) => {}
             (Prompt::ResetAll, Answer::Yes) => self.reset_all(env),
             (Prompt::DeleteSet(name), Answer::Yes) => self.delete_set(env, &name),
+            (Prompt::SaveChanges { set, then: Then::Switch(target) }, Answer::Yes) => self.ask_for_copy_name(env, &set, target),
             (Prompt::SaveChanges { then, .. }, Answer::Yes) => match self.store(env) {
                 Ok(()) => self.run(env, then),
                 Err(e) => self.refuse(profile_error(env, &e)),
             },
+            (Prompt::SaveChanges { then: then @ Then::Switch(_), .. }, Answer::No) => self.run(env, then),
             // Don't Save reloads the stored set first, so an import does not start from the edits.
             (Prompt::SaveChanges { set, then }, Answer::No) => match self.load_set(env, &set) {
                 Ok(()) => self.run(env, then),

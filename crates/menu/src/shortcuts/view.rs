@@ -66,7 +66,7 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
     }
     sets::show(ui, env, state);
     let browsing = state.review.is_none();
-    Stack::new().enabled(browsing).show(ui, |ui, cx| header::show(ui, cx, now, env, state));
+    Stack::new().enabled(browsing && !state.asking_to_switch()).show(ui, |ui, cx| header::show(ui, cx, now, env, state));
     if !browsing {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| review::show(ui, cx, env, state));
     } else {
