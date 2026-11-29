@@ -1104,17 +1104,15 @@ impl<'a> FontPicker<'a> {
             }
             // The wheel steps one stop a line down for a step forward, as one run the wheel's end commits.
             if wheel_ended {
-                // Only a wheel run's commit of a family splits the replay; a host row stays in this pass's one move,
-                // which later inputs can still move on from. An arrow's stop is not the wheel's: it stays pending
-                // for a later input to replace.
-                if matches!(last, Some((_, None))) {
+                // Only a wheel run's commit of a family splits the replay. A host row and an arrow's stop stay
+                // pending in this pass's one move, from the same start, for a later input to replace.
+                if matches!(last, Some((_, None))) || (last.is_some() && !is_family(&last)) {
                     cx.wheel_run(WheelPhase::End, None);
                     continue;
                 }
-                let host = last.is_some() && !is_family(&last);
                 let open = cx.in_wheel_run();
                 let applied = self.apply_stop(cx, all, start, last.take());
-                let committed = !host && (applied || open);
+                let committed = applied || open;
                 start = current;
                 cx.wheel_run(WheelPhase::End, None);
                 if committed && !inputs.as_slice().is_empty() {

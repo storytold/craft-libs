@@ -210,7 +210,10 @@ impl FamilyInfos {
             let waker: Waker = Arc::new(Mutex::new(None));
             let calls = Arc::clone(&waker);
             let wake = Wake::new(move || {
-                if let Some(wake) = lock(&calls).as_ref() {
+                // The first completion takes the repaint, so the queue drops the context; the pass it starts sets
+                // the repaint again while reads still wait.
+                let wake = lock(&calls).take();
+                if let Some(wake) = wake {
                     wake();
                 }
             });
@@ -272,9 +275,10 @@ impl FamilyInfos {
         None
     }
 
-    /// Runs the web build's inline read and, while the list waits on reads (`pending`), asks for the retry.
+    /// While the list waits on reads (`pending`), runs the web build's inline read and asks for the retry.
     fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>, pending: bool) {
-        if Runtime::current() == Runtime::Web
+        if pending
+            && Runtime::current() == Runtime::Web
             && let Some(reads) = lock(&self.reads).as_mut()
         {
             let frame = cx.response.ctx.cumulative_frame_nr();
@@ -286,8 +290,9 @@ impl FamilyInfos {
         // A host that drops a lane unrun, when it is given or later, sends no wake, so while this pass's list waits on
         // reads and none is running, the pass asks for a later one, whose `resume` tries again. Reads a cleared filter
         // left behind ask for nothing.
+        // A list that needs no reads holds no repaint, so the queue does not keep the context.
         if let Some(reads) = lock(&self.reads).as_ref()
-            && reads.waiting.is_empty()
+            && (!pending || reads.waiting.is_empty())
         {
             *lock(&reads.waker) = None;
         }
