@@ -700,6 +700,8 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
                 Err(error) => panic!("could not accept the descendant: {error}"),
             }
         };
+        // On Windows an accepted socket inherits the listener's non-blocking mode.
+        held.set_nonblocking(false).unwrap();
         let mut pid = String::new();
         BufReader::new(&held).read_line(&mut pid).unwrap();
         let pid: u32 = pid.trim().parse().unwrap();
