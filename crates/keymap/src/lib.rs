@@ -13,7 +13,9 @@
 //! user's keyboard layout, for matching, recording and labels. [`editor`] is the model of a
 //! shortcut editor: undo, a chord recorder, conflict queries and search. With the `egui` feature,
 //! the `egui` module
-//! converts to and from egui keys and matches key presses against bindings.
+//! converts to and from egui keys and matches key presses against bindings. With the `global`
+//! feature, the `global` module registers chords with the operating system so that they run
+//! commands while another application has the keyboard.
 //!
 //! ```
 //! use craft_keymap::{Chord, Platform};
@@ -143,6 +145,8 @@ mod commands;
 pub mod editor;
 #[cfg(feature = "egui")]
 pub mod egui;
+#[cfg(all(feature = "global", not(target_arch = "wasm32")))]
+pub mod global;
 pub mod import;
 pub mod keymap;
 pub mod layout;
