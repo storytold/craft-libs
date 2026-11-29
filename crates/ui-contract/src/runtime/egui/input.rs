@@ -551,10 +551,25 @@ pub(crate) fn hit_targets(ctx: &Context) -> (Option<Id>, Option<Id>) {
 pub(crate) enum HeldSpan {
     /// Every event, and the modifiers held at the pass's end.
     Pass,
-    /// The events from the first wheel or zoom onward, and the modifiers held at the pass's end.
+    /// The events from the first wheel, zoom, rotation or touch onward, and the modifiers held at the pass's end.
     FromWheel,
-    /// The events up to and including the first primary press; no modifiers when the pass has no such press.
+    /// The events up to and including the first primary press, with the modifiers of a Ctrl+wheel folded into a pinch
+    /// step before it; no modifiers when the pass has no such press.
     ToPress,
+}
+
+/// The position of the pass's first primary press in `events`.
+fn first_primary_press(events: &[Event]) -> Option<usize> {
+    events.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }))
+}
+
+/// Whether a wheel or zoom event of the pass arrived before its first primary press; `false` when the pass has no
+/// such press.
+pub(crate) fn wheel_before_press(ctx: &Context) -> bool {
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        first_primary_press(all).is_some_and(|press| all[..press].iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_))))
+    })
 }
 
 /// The modifiers held at any point of the pass: those held at its end and those each key, button, wheel and
@@ -568,16 +583,21 @@ pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
         let (events, mut held) = match span {
             HeldSpan::Pass => (all, Mods::from_egui(&(input.modifiers | folded), os)),
             HeldSpan::FromWheel => {
-                let from = all.iter().position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_))).unwrap_or(all.len());
+                // Every event form that moves a wheel share begins a gesture.
+                let from = all
+                    .iter()
+                    .position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_) | Event::Touch { .. }))
+                    .unwrap_or(all.len());
                 (&all[from..], Mods::from_egui(&(input.modifiers | folded), os))
             }
             HeldSpan::ToPress => {
-                let Some(press) =
-                    all.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }))
-                else {
+                let Some(press) = first_primary_press(all) else {
                     return Mods::NONE;
                 };
-                (&all[..=press], Mods::NONE)
+                // A folded Ctrl+wheel is an `Event::Zoom` now, which carries no modifiers. An input with a native zoom
+                // folds none, so a zoom of a pass with folded modifiers is a folded step.
+                let folded_before = all[..press].iter().any(|event| matches!(event, Event::Zoom(_)));
+                (&all[..=press], if folded_before { Mods::from_egui(&folded, os) } else { Mods::NONE })
             }
         };
         // The first Alt event from the span's start onward tells whether Alt was down there.
