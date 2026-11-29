@@ -186,6 +186,32 @@ fn a_drag_from_the_space_between_icons_selects_with_a_marquee() {
     assert!(!selected.items.contains(&2), "a tile outside the rectangle is not: {:?}", selected.items);
 }
 
+/// With hover scrub on, the pointer over an item's tile in the Icon view scrubs it, further along the tile reading
+/// further along, while the Icon view also takes marquees, drops and reorders over its tiles.
+#[trial]
+fn hovering_an_icon_tile_scrubs_its_item() {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut state = BinState::<u32> { shown: Some(1), ..Default::default() };
+    state.settings.view = BinView::Icon;
+    let mut fixture = Fixture::new(move |ui| {
+        events.borrow_mut().extend(MediaBin::new("Project", Bind::bound(&mut state), &Project).hover_scrub(true).show(ui).events);
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let tile = fixture.by_label("Beach.mov").expect("the item's tile").rect;
+    let mut along = |fraction: f32| {
+        seen.borrow_mut().clear();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(egui::pos2(tile.left() + tile.width() * fraction, tile.top() + tile.height() / 3.0))]).settle();
+        seen.borrow().iter().rev().find_map(|event| match event {
+            BinEvent::Scrub { key: 10, fraction } => Some(*fraction),
+            _ => None,
+        })
+    };
+    let early = along(0.25).expect("hovering the tile a quarter in scrubs it");
+    let late = along(0.75).expect("hovering it three quarters in scrubs it");
+    assert!(early < late, "further along the tile reads further along: {early} then {late}");
+}
+
 /// Three items at the root: one offline, one whose picture failed, one fine.
 struct Statuses;
 

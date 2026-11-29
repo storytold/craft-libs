@@ -191,13 +191,17 @@ pub struct MarkerStrip<'a> {
     /// Shows the marker bin at the right end.
     #[prop(flag)]
     bin: bool,
+    /// The key the markers' nodes are keyed under, as a whole (a host's `<panel>`, so a marker is `<panel>.marker.<id>`
+    /// and its end `<panel>.markerEnd.<id>`); they are keyed under the strip's own key otherwise.
+    #[prop(into)]
+    marker_keys: Option<std::sync::Arc<str>>,
     report: Report,
 }
 
 impl<'a> MarkerStrip<'a> {
     /// A strip named `label` for `markers`.
     pub fn new(label: impl Into<Label>, markers: &'a [Marker]) -> Self {
-        MarkerStrip { common: Common::new(), markers, snap: None, bin: false, report: Report::default() }.label(label).ltr_axis()
+        MarkerStrip { common: Common::new(), markers, snap: None, bin: false, marker_keys: None, report: Report::default() }.label(label).ltr_axis()
     }
 
     fn sorted(&self) -> Vec<&'a Marker> {
@@ -535,15 +539,23 @@ impl Component for MarkerStrip<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let sorted = self.sorted();
+        let key = |node: &mut craft_ui::runtime::access::SubNode, tail: String| match &self.marker_keys {
+            Some(owner) => {
+                node.full_key(craft_ui::runtime::access::part_key(owner, &tail));
+            }
+            None => {
+                node.automation_key(&tail);
+            }
+        };
         for (at, marker) in sorted.iter().enumerate() {
             let node = access.node(MARKER.at(marker.id.0), Role::LIST_BOX_OPTION);
             node.name = Name::Text(format!("{}, {}", marker.name, format_time(marker.start, &axis.format)));
             node.position = Some(SetPosition::new(at).of(sorted.len()));
-            node.automation_key(&format!("marker.{}", marker.id.0));
+            key(node, format!("marker.{}", marker.id.0));
             if cx.part_if_declared(MARKER_END.at(marker.id.0)).is_some() {
                 let node = access.node(MARKER_END.at(marker.id.0), Role::SLIDER);
                 node.name = Name::Text(cx.words::<MarkerWords>().end_of.fill(&[("name", marker.name.as_str())]));
-                node.automation_key(&format!("markerEnd.{}", marker.id.0));
+                key(node, format!("markerEnd.{}", marker.id.0));
                 // The end slides from the marker's start to the sequence's end, or to its own end where that is later.
                 let end = marker.start + marker.duration;
                 let range = marker.start.seconds()..=axis.end.max(end).seconds();
