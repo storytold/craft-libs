@@ -74,7 +74,8 @@ struct R<'a> {
     /// (file mob id, slot id, master key) → source index
     sources: HashMap<(MobId, u32, String), usize>,
     /// Composition mobs read as nested compositions: their index in `doc.nested`.
-    nests: HashMap<MobId, usize>,
+    nests: HashMap<(MobId, Option<u32>), usize>,
+    slot_preview: bool,
     /// The compositions being read, outermost first.
     open: Vec<MobId>,
 }
@@ -93,11 +94,17 @@ const MAX_NESTING: usize = 16;
 
 pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Report) -> Result<Document> {
     let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
-    document(&root, options, report, |_, _, _| {})
+    document(&root, options, report, false, |_, _, _| {})
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
-pub(super) fn document(root: &Obj, options: &super::ReadOptions, report: &mut Report, mut file: impl FnMut(usize, MobId, &Obj)) -> Result<Document> {
+pub(super) fn document(
+    root: &Obj,
+    options: &super::ReadOptions,
+    report: &mut Report,
+    slot_preview: bool,
+    mut file: impl FnMut(usize, MobId, &Obj),
+) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
     let content = header.strong(pid::CONTENT).ok_or_else(|| Error::Parse { format: "AAF", message: "no content storage".into() })?;
     let mut mobs = HashMap::new();
@@ -112,8 +119,17 @@ pub(super) fn document(root: &Obj, options: &super::ReadOptions, report: &mut Re
             essence.insert(id, d);
         }
     }
-    let mut r =
-        R { report, options: *options, mobs, essence, doc: Document::default(), sources: HashMap::new(), nests: HashMap::new(), open: Vec::new() };
+    let mut r = R {
+        report,
+        slot_preview,
+        options: *options,
+        mobs,
+        essence,
+        doc: Document::default(),
+        sources: HashMap::new(),
+        nests: HashMap::new(),
+        open: Vec::new(),
+    };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
     // only a nested sequence.) Compositions that only use each other in a circle all count. The
@@ -130,7 +146,7 @@ pub(super) fn document(root: &Obj, options: &super::ReadOptions, report: &mut Re
     let top = if unused.is_empty() { pool } else { unused };
     for c in top {
         r.open.extend(c.mob_id(pid::MOB_ID));
-        let comp = r.composition(c);
+        let comp = r.composition(c, None);
         r.open.clear();
         r.doc.compositions.push(comp);
     }
@@ -165,14 +181,26 @@ fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
 }
 
 impl R<'_> {
-    fn composition(&mut self, c: &Obj) -> Composition {
+    fn composition(&mut self, c: &Obj, slot: Option<u32>) -> Composition {
         let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
-        let pic_rate = slots
-            .iter()
-            .filter(|s| s.class == cls::TIMELINE_MOB_SLOT)
-            .find(|s| s.strong(pid::SEGMENT).is_some_and(|g| matches!(data_kind(g), DataKind::Picture | DataKind::Timecode)))
+        let primary_clock = if self.slot_preview {
+            slots
+                .iter()
+                .filter(|s| s.class == cls::TIMELINE_MOB_SLOT && s.strong(pid::SEGMENT).is_some_and(|seg| data_kind(seg) == DataKind::Timecode))
+                .min_by_key(|s| s.u32(pid::PHYSICAL_TRACK_NUMBER) != Some(1))
+        } else {
+            None
+        };
+        let pic_rate = primary_clock
             .and_then(|s| rate_of(s, pid::EDIT_RATE))
+            .or_else(|| {
+                slots
+                    .iter()
+                    .filter(|s| s.class == cls::TIMELINE_MOB_SLOT)
+                    .find(|s| s.strong(pid::SEGMENT).is_some_and(|g| matches!(data_kind(g), DataKind::Picture | DataKind::Timecode)))
+                    .and_then(|s| rate_of(s, pid::EDIT_RATE))
+            })
             .or_else(|| slots.iter().find_map(|s| rate_of(s, pid::EDIT_RATE)))
             .unwrap_or((25, 1));
         let rate = FrameRate::new(pic_rate.0, pic_rate.1);
@@ -196,6 +224,9 @@ impl R<'_> {
         };
         let (mut nv, mut na) = (0, 0);
         for s in slots {
+            if slot.is_some() && s.u32(pid::SLOT_ID) != slot {
+                continue;
+            }
             let Some(seg) = s.strong(pid::SEGMENT) else { continue };
             if s.class == cls::EVENT_MOB_SLOT {
                 let er = rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(pic_rate);
@@ -206,7 +237,9 @@ impl R<'_> {
             let origin = s.i64(pid::ORIGIN).unwrap_or(0);
             match data_kind(seg) {
                 DataKind::Timecode => {
-                    if let Some(tc) = find_class(seg, cls::TIMECODE) {
+                    if primary_clock.is_none_or(|clock| std::ptr::eq(clock, s))
+                        && let Some(tc) = find_class(seg, cls::TIMECODE)
+                    {
                         comp.start_tc = tc.i64(pid::TC_START).unwrap_or(0);
                         comp.drop = tc.u8(pid::TC_DROP).unwrap_or(0) != 0;
                     }
@@ -435,7 +468,11 @@ impl R<'_> {
     fn nest_clip(&mut self, c: &Obj, clip: NestClip<'_>) -> CItem {
         let NestClip { mob, mob_id: id, slot_id, rate, kind, name } = clip;
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
-        let index = match self.nests.get(&id) {
+        // A seekable extraction must retain the referenced slot in a multi-track nest.
+        // The editable whole-document reader still exposes the complete nested composition.
+        let selected_slot = self.slot_preview.then_some(slot_id);
+        let nest_key = (id, selected_slot);
+        let index = match self.nests.get(&nest_key) {
             Some(&i) => i,
             None => {
                 if self.open.contains(&id) || self.open.len() >= MAX_NESTING {
@@ -443,11 +480,11 @@ impl R<'_> {
                     return CItem::Filler(len);
                 }
                 self.open.push(id);
-                let comp = self.composition(mob);
+                let comp = self.composition(mob, selected_slot);
                 self.open.pop();
                 let i = self.doc.nested.len();
                 self.doc.nested.push(comp);
-                self.nests.insert(id, i);
+                self.nests.insert(nest_key, i);
                 i
             }
         };
@@ -455,7 +492,7 @@ impl R<'_> {
         let slot_rate =
             mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id)).and_then(|s| rate_of(s, pid::EDIT_RATE)).unwrap_or(rate);
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), slot_rate.0, slot_rate.1);
-        let skey = (id, if kind == CKind::Picture { 0 } else { 1 }, "composition".to_string());
+        let skey = (id, selected_slot.unwrap_or(if kind == CKind::Picture { 0 } else { 1 }), "composition".to_string());
         let source = match self.sources.get(&skey) {
             Some(&i) => i,
             None => {

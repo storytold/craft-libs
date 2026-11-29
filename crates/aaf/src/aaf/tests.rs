@@ -430,6 +430,20 @@ fn premiere_style_layers_and_nested_compositions_are_read() {
     let theirs = store::write(&root, craft_cfb::Version::V4).unwrap();
     assert_ne!(theirs, ours);
 
+    let preview = preview::Preview::open(std::io::Cursor::new(theirs.clone()), &Default::default(), &mut Report::default()).unwrap();
+    let doc = preview.document();
+    let sound = doc.compositions[0].tracks.iter().find(|t| t.kind == CKind::Sound).unwrap();
+    let nested = sound
+        .items
+        .iter()
+        .find_map(|item| match item {
+            CItem::Clip(c) => doc.sources[c.source].nested,
+            _ => None,
+        })
+        .unwrap();
+    let [addressed] = doc.nested[nested].tracks.as_slice() else { panic!("preview lost the addressed slot") };
+    assert_eq!(addressed.kind, CKind::Sound);
+
     let want = read_clean(&ours);
     let got = read_clean(&theirs);
     // one edit; the nested composition is one it uses, not a second edit
@@ -645,4 +659,23 @@ fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
         }
         assert_eq!(next, at + end);
     }
+}
+
+#[test]
+fn preview_uses_the_primary_clock_when_auxiliary_clocks_follow() {
+    let doc = document();
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mob = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let slots = objs_mut(mob, pid::SLOTS);
+    let clock = slots.iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|g| g.class == cls::TIMECODE)).unwrap();
+    clock.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(1u32.to_le_bytes().to_vec()));
+    let mut aux = clock.clone();
+    aux.set(pid::SLOT_ID, Value::Data(99u32.to_le_bytes().to_vec()));
+    aux.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(2u32.to_le_bytes().to_vec()));
+    strong_mut(&mut aux, pid::SEGMENT).set(pid::TC_START, Value::Data(123i64.to_le_bytes().to_vec()));
+    slots.push(aux);
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let p = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(p.document().compositions[0].start_tc, doc.compositions[0].start_tc);
 }
