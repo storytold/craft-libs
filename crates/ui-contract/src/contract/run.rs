@@ -907,14 +907,10 @@ fn create_node(ctx: &Context, ui: &Ui, id: Id, member: bool, role: Role) -> bool
 fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, host_env: Option<&Env>) {
     let scope = enter_scope(p, ui);
     let env = host_env.unwrap_or(p.env);
-<<<<<<< HEAD
-    if let Some(mut h) = sense_steps(p, ui, host_at, env) {
-        sensing::open_host(ui);
-=======
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
->>>>>>> 07a8c471ed
+        sensing::open_host(ui);
         update_steps(p, env, &h);
         overlay_step(p, ui, env, &h);
         state_steps(p, ui, env, &h);

@@ -278,12 +278,9 @@ struct Source {
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
-<<<<<<< HEAD
     numeric_parts: Vec<PartRef>,
-=======
     /// Scalar-row moves selected by the canonical router, distinct from ordinary focused navigation.
     scalar_moves: Vec<(NavMove, MoveMods)>,
->>>>>>> 07a8c471ed
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
@@ -299,12 +296,9 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
-<<<<<<< HEAD
     numeric: bool,
-=======
     /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
     enabled: bool,
->>>>>>> 07a8c471ed
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:

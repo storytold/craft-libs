@@ -1,21 +1,12 @@
 //! Trials of the icon lookup: the app icon registry (the catalog wins a clashing name, the first set keeps a name two
-<<<<<<< HEAD
-//! sets share), the set a theme's icon pack picks, and app icons' ordered colour runs and disabled silhouettes.
+//! sets share), the set a theme's icon pack picks, the audio and broadcast icons in every set, app icons' ordered colour
+//! runs and disabled silhouettes, and an app icon's layers by class.
 
 use crate::primitives::{
-    AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, icon_names, register_app_icons,
-};
-use crate::style::{Ink, StyleColor, UiTokens, ink_color, rgba_color};
-=======
-//! sets share), the set a theme's icon pack picks, the audio and broadcast icons in every set, and an app icon's layers
-//! by class.
-
-use crate::primitives::{
-    AppIcons, DataMode, Draw, DrawEnv, Glyph, IconSet, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, TextRun, icon_names, paint_icon,
-    register_app_icons,
+    AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, Mirror, PaintRecord, SvgIcon, TextRun, icon_names,
+    paint_icon, register_app_icons,
 };
 use crate::style::{Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
->>>>>>> 07a8c471ed
 use crate::testing::{Frames, style, trial};
 use craft_behavior::IconId;
 use craft_i18n::Direction;
