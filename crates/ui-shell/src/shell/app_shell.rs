@@ -101,7 +101,7 @@ struct SlotView<'v, 'a, S> {
 }
 
 fn slot_view<S>(view: &mut SlotView<'_, '_, S>, ui: &mut Ui) -> (Rect, bool) {
-    let drawn = show_slot(ui, &view.place, view.add, view.app);
+    let drawn = Env::run_with_host_version(ui, view.version, |ui| show_slot(ui, &view.place, view.add, view.app));
     // A pane takes no room in flow; the run covers it, so the pointer over the slot, and nowhere else, runs it. A
     // floating bar's layer is its own.
     if view.place.floating.is_none() {

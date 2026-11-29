@@ -141,3 +141,134 @@ fn a_centred_row_in_a_unit_of_a_scrolling_row_centres_across_its_column() {
         "the centred probe {small:?} sits in the middle of its column, under the wide probe {wide:?}"
     );
 }
+
+#[trial]
+fn levelled_unit_cache_reuses_measurements_across_width_changes_when_host_version_holds() {
+    use std::cell::Cell;
+    let level0_count = std::rc::Rc::new(Cell::new(0usize));
+    let counted = std::rc::Rc::clone(&level0_count);
+    let mut width = 500.0_f32;
+    let mut frames = Frames::new();
+    let show = |ui: &mut egui::Ui, width: f32, version: u64| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 60.0))), |ui| {
+            craft_ui::runtime::env::Env::run_with_host_version(ui, version, |ui| {
+                Slab::new(ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth)).id_salt("row").show(ui, |ui, _| {
+                    levelled_unit(ui, Id::unique("cached_unit"), 3, |ui, level| {
+                        if level == 0 {
+                            counted.set(counted.get() + 1);
+                        }
+                        let w = match level {
+                            0 => 300.0,
+                            1 => 150.0,
+                            _ => 50.0,
+                        };
+                        let _ = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
+                    });
+                });
+            });
+        });
+    };
+    frames.idle(2, |ui| show(ui, width, 1));
+    for next_w in [420.0, 260.0, 180.0, 420.0] {
+        width = next_w;
+        level0_count.set(0);
+        frames.idle(1, |ui| show(ui, width, 1));
+        assert!(level0_count.get() <= 1, "width {width}: level 0 must come from LevelledCache without re-measuring (runs={})", level0_count.get());
+    }
+}
+
+#[trial]
+fn levelled_unit_cache_invalidates_when_ambient_size_changes() {
+    use craft_theme::ControlSize;
+    use craft_ui::runtime::env::{Env, with_env};
+    use std::cell::Cell;
+
+    let seen_size = std::rc::Rc::new(Cell::new(None::<ControlSize>));
+    let seen_clone = std::rc::Rc::clone(&seen_size);
+    let mut frames = Frames::new();
+    let show = |ui: &mut egui::Ui, size: ControlSize| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 60.0))), |ui| {
+            Env::run_with_host_version(ui, 1, |ui| {
+                with_env(
+                    ui,
+                    |o| o.size = Some(size),
+                    |ui| {
+                        Slab::new(ContainerProps::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth)).id_salt("row").show(ui, |ui, _| {
+                            levelled_unit(ui, Id::unique("env_unit"), 2, |ui, level| {
+                                let ambient = Env::of(ui).size;
+                                if level == 0 {
+                                    seen_clone.set(Some(ambient));
+                                }
+                                let w = match (ambient, level) {
+                                    (ControlSize::Sm, 0) => 120.0,
+                                    (ControlSize::Sm, _) => 40.0,
+                                    (_, 0) => 240.0,
+                                    (_, _) => 80.0,
+                                };
+                                let _ = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
+                            });
+                        });
+                    },
+                );
+            });
+        });
+    };
+    frames.idle(2, |ui| show(ui, ControlSize::Sm));
+    assert_eq!(seen_size.get(), Some(ControlSize::Sm));
+    seen_size.set(None);
+    frames.idle(2, |ui| show(ui, ControlSize::Md));
+    assert_eq!(seen_size.get(), Some(ControlSize::Md), "cache must miss and re-measure when ambient ControlSize changes");
+}
+
+#[trial]
+fn sizing_pass_contracts_levelled_row_width_when_heights_match() {
+    let mut frames = Frames::new();
+    let measured_width = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let out = std::rc::Rc::clone(&measured_width);
+    frames.frame(vec![], |ui| {
+        let sizing_rect = ui.scope_builder(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(180.0, 60.0))).sizing_pass().invisible(),
+            |ui| {
+                Slab::new(ContainerProps::new().layout(BodyLayout::row())).id_salt("row").show(ui, |ui, _| {
+                    levelled_unit(ui, Id::unique("contract_unit"), 3, |ui, level| {
+                        let w = match level {
+                            0 => 300.0,
+                            1 => 150.0,
+                            _ => 50.0,
+                        };
+                        let _ = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
+                    });
+                });
+            },
+        );
+        out.set(sizing_rect.response.rect.width());
+    });
+    assert!(measured_width.get() <= 151.0, "sizing pass must contract to selected level width (150), got {}", measured_width.get());
+}
+
+#[trial]
+fn labelled_row_with_levelled_unit_measures_all_levels_even_when_fitting() {
+    use craft_ui::contract::SideLabel;
+    use std::cell::Cell;
+
+    let level2_measured = std::rc::Rc::new(Cell::new(false));
+    let flag = std::rc::Rc::clone(&level2_measured);
+    let mut frames = Frames::new();
+    frames.idle(2, |ui| {
+        let props = ContainerProps::new().label(SideLabel::new()).layout(BodyLayout::row()).sizing(Sizing::FillWidth);
+        Slab::new(props).label("Unit").id_salt("labelled_row").show(ui, |ui, _| {
+            levelled_unit(ui, Id::unique("labelled_unit"), 3, |ui, level| {
+                if level == 2 {
+                    flag.set(true);
+                }
+                let w = match level {
+                    0 => 120.0,
+                    1 => 80.0,
+                    _ => 40.0,
+                };
+                let _ = ui.allocate_exact_size(Vec2::new(w, 20.0), egui::Sense::hover());
+            });
+        });
+    });
+    assert!(level2_measured.get(), "labelled row fitting its room must still measure remaining levels for its minimum");
+}
