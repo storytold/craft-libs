@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
@@ -351,7 +351,11 @@ fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
     }
     let zoom = fx.by_label("Zoom").expect("the zoom slider");
     let first = fx.by_label(&name(FIRST)).expect("the first cell");
-    assert!(first.rect.bottom() <= zoom.rect.top(), "the grid ends above the footer");
+    assert!(first.rect.bottom() <= zoom.rect.top(), "the first cell ends above the footer");
+    // The recent strip and the glyph grid are both list boxes; the glyph grid is the lower one.
+    let grid = fx.by_role(Role::LIST_BOX).into_iter().map(|list| list.rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    assert!(grid.is_finite(), "the panel shows the glyph grid");
+    assert!(grid <= zoom.rect.top(), "the glyph grid ends at {grid}, below the footer's top {}", zoom.rect.top());
 }
 
 #[trial]
