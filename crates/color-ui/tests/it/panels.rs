@@ -22,7 +22,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -815,6 +815,31 @@ fn the_palette_arrows_walk_the_wrapped_grid() {
         assert_eq!(rig.focused().as_deref(), Some(expected), "{key:?}");
     }
     assert_eq!(rig.events.get(), 0);
+}
+
+/// A secondary-button click on an unselected palette swatch still picks that swatch.
+#[trial]
+fn a_secondary_click_on_an_unselected_palette_swatch_picks_it() {
+    let swatches = palette_swatches();
+    let green = swatch("Green");
+    let blue = swatch("Blue");
+    let bound = Rc::new(Cell::new(green));
+    let reports = Reports::default();
+    let (c, r) = (bound.clone(), reports.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = c.get();
+        let shown = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches).show(ui);
+        c.set(current);
+        collect(&r, shown);
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let pos = fixture.by_label("Blue").expect("blue swatch").center();
+    fixture.frame(vec![moved(pos), pointer::secondary(pos, true)]);
+    fixture.frame(vec![pointer::secondary(pos, false)]).settle();
+    assert_eq!(bound.get().to_rgba(), blue.to_rgba(), "secondary click updates the bound colour");
+    let reported = reports.borrow();
+    assert_eq!(reported.picked.iter().copied().map(Srgba::to_rgba).collect::<Vec<_>>(), vec![blue.to_rgba()]);
+    assert_eq!(reported.swatches, vec![4]);
 }
 
 /// What a palette reported over the passes since the last `take`.

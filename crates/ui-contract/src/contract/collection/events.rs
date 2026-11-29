@@ -216,9 +216,9 @@ pub enum CollectionEvent<K, E> {
         /// The modifiers of the pick; `Mods::NONE` for a key.
         mods: craft_keymap::Mods,
     },
-    /// A click on an item that left the selection as it was: the click selects the item alone and it already was (a
-    /// click without Shift or Cmd/Ctrl on the sole selected item). A host that applies what a click picks (a preset, a
-    /// swatch) applies it again.
+    /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
+    /// already was (a click without Shift or Cmd/Ctrl, or Space, on the sole selected item). A host that applies what
+    /// a pick selects (a preset, a swatch) applies it again.
     Picked {
         /// The item.
         key: K,

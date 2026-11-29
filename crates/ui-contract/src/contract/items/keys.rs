@@ -229,13 +229,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
                         return;
                     }
-                    let already = self.holds(row);
+                    let before = self.selection.clone();
                     self.pick_by(comp, row, false, false, PickBy::Keys);
-                    if already && self.holds(row) {
+                    if self.selection == before && self.holds(row) {
                         self.events.push(CollectionEvent::Picked { key: self.source.key(row), mods: craft_keymap::Mods::NONE });
                     }
                 }
-                _ => self.pick_by(comp, row, false, true, PickBy::Keys),
+                _ => {
+                    if !self.source.enabled(row) {
+                        return;
+                    }
+                    self.pick_by(comp, row, false, true, PickBy::Keys);
+                }
             },
             SpaceAction::ActivateLead => {
                 if crate::contract::steps::takes_activation(cx.core.resolved) {
