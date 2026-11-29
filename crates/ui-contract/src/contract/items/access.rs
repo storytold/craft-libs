@@ -68,7 +68,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             rect,
             enabled: enabled && self.source.enabled(at),
             focusable: false,
-            clickable: true,
+            clickable: enabled && self.source.enabled(at),
             active: false,
             face: None,
             label: "",
@@ -77,10 +77,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         access::report_sub(ctx, &decl);
     }
 
-    /// AccessKit requests on an item row's node or on a section row's collection node (`report_section_node`): Focus
-    /// moves the lead to the row and key focus to the collection; Click also picks an item and activates it when the
-    /// collection activates on click, or activates a section it does not select. Expand and Collapse open and
-    /// close rows with children.
+    /// AccessKit requests on an item row's node or on a section row's collection node (`report_section_node`), while the
+    /// collection is enabled: Focus moves the lead to the row and key focus to the collection; Click also picks an item and
+    /// activates it when the collection activates on click, or activates a section it does not select. Expand and
+    /// Collapse open and close rows with children.
     pub(super) fn node_by_access(
         &mut self,
         comp: &C,
@@ -90,6 +90,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
+        if !cx.core.resolved.enabled {
+            return;
+        }
         let (_, built) = self.built(layout, place.rect, place.offset);
         let rows: Vec<(u64, usize)> = built
             .into_iter()

@@ -126,7 +126,7 @@ fn named(name: &Name, label: &str, fallbacks: &[Option<&str>]) -> Named {
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
 /// component that can be open and is closed says so with `Access::expanded`; a node with no state is not
-/// expandable, so `Expand` and `Collapse` are declared only where the state exists.
+/// expandable, so `Expand` and `Collapse` are declared only where the state exists and the node is enabled.
 fn expanded_of(flags: Flags, explicit: Option<bool>) -> Option<bool> {
     explicit.or_else(|| flags.intersects(Flags::OPEN | Flags::EXPANDED).then_some(true))
 }
@@ -160,7 +160,8 @@ fn write_position(spec: &mut NodeSpec, position: Option<SetPosition>, level: Opt
     }
 }
 
-/// The actions the interaction and the numeric facts declare.
+/// The actions the interaction and the numeric facts declare. Called after `write_states`: a disabled node offers no
+/// context menu and no value action.
 fn declare_actions(
     spec: &mut NodeSpec,
     focusable: bool,
@@ -169,15 +170,15 @@ fn declare_actions(
     numeric: Option<&Numeric>,
     variable_steps: Option<(bool, bool)>,
 ) {
-    // A read-only value offers no action that would change it.
-    let numeric = numeric.filter(|_| !spec.read_only);
+    // A read-only or disabled value offers no action that would change it.
+    let numeric = numeric.filter(|_| !spec.read_only && !spec.disabled);
     if focusable {
         spec.actions.push(NodeAction::Focus);
     }
     if clickable {
         spec.actions.push(NodeAction::Click);
     }
-    if context_menu {
+    if context_menu && !spec.disabled {
         spec.actions.push(NodeAction::ContextMenu);
     }
     if let Some(numeric) = numeric {
@@ -213,7 +214,11 @@ fn declare_scroll_actions(spec: &mut NodeSpec, (vertical, horizontal): (bool, bo
     }
 }
 
+/// The custom actions of a node, none while it is disabled. Called after `write_states`.
 fn custom_actions(spec: &mut NodeSpec, actions: &[(i32, Label)]) {
+    if spec.disabled {
+        return;
+    }
     spec.custom_actions = actions.iter().map(|(id, label)| (*id, label.as_str().to_owned())).collect();
 }
 
@@ -317,7 +322,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     write_states(&mut spec, own.flags, own.selected, own.enabled, own.read_only);
     spec.ltr_axis = own.ltr_axis;
     spec.busy |= access.busy;
-    if let Some(expanded) = expanded {
+    if let Some(expanded) = expanded.filter(|_| own.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
@@ -346,6 +351,9 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     );
     keys::register_node(ctx, own.id, own.id, None, own.focusable);
     keys::register_expanded(ctx, own.id, expanded, own.toggle);
+    if !own.enabled {
+        keys::register_disabled(ctx, own.id);
+    }
     scope::register(
         ctx,
         scope::ScopeNode {
@@ -383,6 +391,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
             },
         );
         keys::register_node(ctx, id, decl.owner, Some(node.part), false);
+        if !decl.enabled {
+            keys::register_disabled(ctx, id);
+        }
         return;
     }
     let face_name = decl.face.as_ref().map(|face| face.name);
@@ -408,7 +419,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.url = node.url.clone();
     spec.has_popup = node.has_popup;
     spec.current = node.current || flags.contains(Flags::CURRENT);
-    if let Some(expanded) = expanded {
+    if let Some(expanded) = expanded.filter(|_| decl.enabled) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
     write_position(&mut spec, node.position, node.level);
@@ -417,7 +428,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.sortable = node.sortable;
     write_states(&mut spec, flags, None, decl.enabled, false);
     declare_actions(&mut spec, decl.focusable, decl.clickable, false, numeric, None);
-    if node.steps && numeric.is_none() {
+    if node.steps && numeric.is_none() && decl.enabled {
         spec.actions.extend([NodeAction::Increment, NodeAction::Decrement]);
     }
     custom_actions(&mut spec, &node.custom_actions);
@@ -440,6 +451,9 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     );
     keys::register_node(ctx, id, decl.owner, Some(node.part), decl.focusable);
     keys::register_expanded(ctx, id, expanded, None);
+    if !decl.enabled {
+        keys::register_disabled(ctx, id);
+    }
     if decl.active {
         adapter::set_focus(ctx, id);
     }

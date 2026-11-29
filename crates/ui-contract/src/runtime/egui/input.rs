@@ -275,6 +275,24 @@ impl Action {
         matches!(self.0.action, A::ScrollIntoView | A::ScrollUp | A::ScrollDown | A::ScrollLeft | A::ScrollRight | A::SetScrollOffset)
     }
 
+    /// Whether the request acts on its node: activates, opens or closes it, shows its context menu, steps or sets its
+    /// value, edits its text or runs one of its custom actions. A disabled node takes none of these.
+    pub(crate) fn acts(&self) -> bool {
+        use accesskit::Action as A;
+        matches!(
+            self.0.action,
+            A::Click
+                | A::Expand
+                | A::Collapse
+                | A::ShowContextMenu
+                | A::Increment
+                | A::Decrement
+                | A::SetValue
+                | A::ReplaceSelectedText
+                | A::CustomAction
+        )
+    }
+
     /// The request as an `Intent::Access` payload for the sub-node `part`.
     pub(crate) fn request(&self, part: Option<craft_behavior::PartRef>) -> craft_behavior::AccessRequest {
         craft_behavior::AccessRequest::new(self.0.action, part, self.0.data.clone())
