@@ -110,6 +110,12 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
 }
 
+/// Turns the DWM animations of the window (minimize, maximize, restore and the move to and from full screen) off or
+/// back on. Returns whether DWM took the setting.
+pub(crate) fn set_animations(hwnd: Hwnd, on: bool) -> bool {
+    hwnd.handle().DwmSetWindowAttribute(w::DwmAttr::TransitionsForceDisabled(!on)).is_ok()
+}
+
 /// Puts the procedure on `hwnd`, answering the hit test and the maximize button's pointer from `hits`. Returns whether
 /// the window is routed (a window routed before keeps its first `hits`).
 pub(crate) fn route(hwnd: Hwnd, hits: Arc<dyn Hits>) -> bool {

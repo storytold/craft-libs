@@ -151,6 +151,22 @@ rebuild that failed and left the menus as they were), and the `Handler` set with
 feature) every call does nothing, so callers need no platform check. craft-menu lowers its menu model to
 this description.
 
+## Full screen
+
+`craft_window::full_screen::FullScreenWindow` (feature `ui`) takes the root window to OS full screen
+and back for an app's own full screen mode. Call `sync(ctx, want)` every pass before laying out: it
+sends the window commands and returns `Off`, `Entering` (the commands haven't reached the window yet;
+keep the normal layout this pass), `Shown`, or `LeftByOs` (the OS took the window out; leave the
+mode). After the pass, `animations(ctx)` says when to turn the window's OS animations off or back on;
+apply it with `NativeWindow::set_animations` (Windows, through DWM; elsewhere it does nothing).
+
+On Windows a maximized window goes full screen first and is un-maximized there, on the pass it
+covers the monitor, so the taskbar hides and the window comes back maximized (winit#4756), without
+the restore animation or a frame at the normal size. What the app shows in full screen stays the
+app's. Known gap: after a maximized window's round trip, un-maximizing it gives a window the size of
+the monitor, not its earlier normal size, because the un-maximize in full screen replaces the normal
+rect.
+
 ## Window restore
 
 `craft_window::restore` (no egui).
