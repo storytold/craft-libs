@@ -1,7 +1,7 @@
 //! A tile's badge bar never draws one part over another: at every width the stars, the flag and the colour dot it
 //! shows are apart and inside the tile, and a part that does not fit is left out.
 
-use craft_theme::Srgba;
+use craft_theme::{Opacity, Srgba};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, trial};
@@ -170,6 +170,29 @@ fn card_text_places_the_name_centred_for_presets_and_at_the_start_for_files() {
     assert!((name.center().x - tile.center().x).abs() <= 1.0, "a preset's name is centred: {name:?} in {tile:?}");
     let (tile, name) = name_in(CardText::File);
     assert!(name.left() - tile.left() < tile.width() / 4.0, "a file's name starts at the tile's start edge: {name:?} in {tile:?}");
+}
+
+/// A preset card's name is set in the body type, and a card that asks for the strong preset name sets it as strongly as a
+/// file card's.
+#[trial]
+fn a_preset_cards_name_is_strong_only_when_the_card_asks_for_it() {
+    let width = |text: CardText| {
+        let mut frames = Frames::new();
+        // A fixture's context has the suite's fonts without the facts text layout reads of them, so a semibold role
+        // paints in the regular face there and both roles measure alike. Loading them as an app does (`fonts::load`)
+        // records that the semibold family exists, so the strong name paints in Inter SemiBold and is wider.
+        craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
+                in_region(ui, region, |ui| Tile::new("Letter Poster").card().card_text(text).detail("Just now").show(ui).response.rect);
+            });
+        }
+        frames.texts().iter().find(|line| line.text == "Letter Poster").expect("the name is painted").rect.width()
+    };
+    let (body, strong, file) = (width(CardText::Preset), width(CardText::PresetStrong), width(CardText::File));
+    assert!(strong > body, "a preset's name is set in the body type until the card asks for the strong one: {body} against {strong}");
+    assert!((strong - file).abs() < 0.5, "the strong preset name is set as strongly as a file's: {strong} against {file}");
 }
 
 /// An icon-only card tile with paper paints the paper fill, draws a crisp frame border, and scales the centered icon.
@@ -411,4 +434,40 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
         );
         assert!(tile.contains_rect(detail), "the detail is inside the card: {detail:?} in {tile:?}");
     }
+}
+
+/// A `PageTile` card paints a veil of the scrim at the theme's tint opacity over the whole card at rest, and a `Page`
+/// card paints no fill of its own.
+#[trial]
+fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
+    use craft_ui::runtime::env::Env;
+    // The scrim and the fills of the rects that cover the whole card.
+    let shown = |text: CardText| {
+        let mut frames = Frames::new();
+        let (mut tile, mut scrim, mut shapes) = (Rect::NOTHING, Color32::TRANSPARENT, Vec::new());
+        for _ in 0..3 {
+            shapes = frames.frame_shapes(|ui| {
+                let [r, g, b, a] = Env::of(ui).tokens.tokens().color.surface.scrim.0;
+                scrim = Color32::from_rgba_unmultiplied(r, g, b, a);
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    Tile::new("Letter").card().card_text(text).detail("8.5 × 11 in").page(612.0, 792.0).show(ui).response.rect
+                });
+            });
+        }
+        let covering: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.rect.contains_rect(tile.shrink(1.0)) && tile.expand(1.0).contains_rect(rect.rect) => Some(rect.fill),
+                _ => None,
+            })
+            .collect();
+        (scrim, covering)
+    };
+    let (scrim, covering) = shown(CardText::PageTile);
+    let tint = (f32::from(scrim.a()) * Opacity::TINT + 0.5) as u8;
+    let veil = |fill: &Color32| fill.a() == tint && fill.to_opaque() == scrim.to_opaque();
+    assert!(covering.iter().any(veil), "a page tile card rests on a veil of the scrim {scrim:?} at alpha {tint}: {covering:?}");
+    let (_, covering) = shown(CardText::Page);
+    assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
 }
