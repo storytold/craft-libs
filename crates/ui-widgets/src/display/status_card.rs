@@ -130,6 +130,8 @@ struct StatusHostStyle {
     metrics: Metrics,
 }
 
+/// The always-open layer a [`StatusCard`] shown over a body sits in ([`StatusCard::show_over`]): it mounts the card
+/// on its status overlay, unpadded, takes no input and adds nothing to the access tree.
 #[derive(crate::contract::Component)]
 #[component(container)]
 struct StatusHost {

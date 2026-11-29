@@ -46,7 +46,7 @@ Grouped by gallery level, then shape, then name.
 | `Row` | Body | `craft_ui_widgets::layout_components` | Children side by side |
 | `SplitViews` | Body | `craft_ui_canvas::canvas::split` | One canvas area shown as views of one document, or a grid of panes the caller fills (one document each), in the panes of a [`SplitLayout`] |
 | `Stack` | Body | `craft_ui_widgets::layout_components` | Children one under another |
-| `StatusHost` | Body | `craft_ui_widgets::display::status_card` |  |
+| `StatusHost` | Body | `craft_ui_widgets::display::status_card` | The always-open layer a [`StatusCard`] shown over a body sits in ([`StatusCard::show_over`]): it mounts the card on its status overlay, unpadded, takes no input and adds nothing to the access tree |
 | `TargetMark` | Body | `craft_ui_widgets::display::target_mark` | A ring around `target` that pulses in the accent colour, still where motion is off |
 
 ### Controls
