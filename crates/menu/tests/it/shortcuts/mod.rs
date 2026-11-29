@@ -9,6 +9,7 @@ pub(crate) mod review;
 pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
+pub(crate) mod undo_toggle;
 
 use std::cell::Cell;
 use std::rc::Rc;

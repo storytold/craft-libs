@@ -73,8 +73,10 @@
 //!
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
-//! rule for which keys a command may get, and a `visible` rule for which catalog entries the table
-//! lists (hidden entries keep their keys and still count in conflicts).
+//! rule for which keys a command may get, a `visible` rule for which catalog entries the table
+//! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
+//! offers Undo and Redo over the dialog's history or one button that steps the last change
+//! ([`UndoButtons`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -197,6 +199,19 @@ pub enum ConflictMode {
     Steal,
     /// Keep both bindings, then say so.
     Keep,
+}
+
+/// How the footer offers undo in [`Layout::Table`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UndoButtons {
+    /// Undo and Redo, side by side, over the whole history of the dialog's edits.
+    #[default]
+    History,
+    /// One button that steps the last change only: Undo reverts it and the button becomes Redo, which applies it
+    /// again and turns back into Undo. Starting to record a shortcut disables it until the next change. The undo
+    /// and redo keys step the same change.
+    Toggle,
 }
 
 /// An app's own Show entry.
@@ -335,6 +350,8 @@ pub struct Options {
     /// [`Layout::Table`]: how the body is arranged. The keymap, the `accept` rule, the conflict mode
     /// and undo are the same in every layout.
     pub layout: Layout,
+    /// [`UndoButtons::History`]: how the footer offers undo.
+    pub undo: UndoButtons,
 }
 
 impl Default for Options {
@@ -361,6 +378,7 @@ impl Default for Options {
             summary: true,
             accept: None,
             layout: Layout::Table,
+            undo: UndoButtons::History,
         }
     }
 }
@@ -598,6 +616,11 @@ const READ_ONLY_HEIGHT: f32 = 480.0;
 enum Act {
     Undo,
     Redo,
+    /// [`UndoButtons::Toggle`]'s one button, reading Redo when `redoes`, else Undo. A footer label is fixed for its
+    /// pass, so the button acts only while the last change still steps the way it reads.
+    Toggle {
+        redoes: bool,
+    },
     ResetAll,
     Summarize,
     Ok,
@@ -607,7 +630,7 @@ enum Act {
 }
 
 /// The footer's buttons and what each one does. Their enabled state is set after the body has run.
-fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
+fn footer(env: &Env<'_>, state: &DialogState) -> (Vec<FooterButton>, Vec<Act>) {
     let mut buttons = Vec::new();
     let mut acts = Vec::new();
     let mut add = |act: Act, label: String, role: DialogRole, stays_open: bool| {
@@ -623,8 +646,14 @@ fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
         return (buttons, acts);
     }
     if editable {
-        add(Act::Undo, word!(env, undo), DialogRole::Other, true);
-        add(Act::Redo, word!(env, redo), DialogRole::Other, true);
+        match env.options.undo {
+            UndoButtons::Toggle if state.toggle_redoes() => add(Act::Toggle { redoes: true }, word!(env, redo), DialogRole::Other, true),
+            UndoButtons::Toggle => add(Act::Toggle { redoes: false }, word!(env, undo), DialogRole::Other, true),
+            UndoButtons::History => {
+                add(Act::Undo, word!(env, undo), DialogRole::Other, true);
+                add(Act::Redo, word!(env, redo), DialogRole::Other, true);
+            }
+        }
         add(Act::ResetAll, word!(env, reset_all_more), DialogRole::Other, true);
     }
     // With sets, Summarize… is in the set row, which a read-only dialog does not show.
@@ -652,7 +681,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }
-    let (buttons, acts) = footer(env);
+    let (buttons, acts) = footer(env, state);
     let enter = env.options.enter_is_ok && !state.modal() && !state.is_recording();
     let title = env.title();
     let mut open = true;
@@ -681,6 +710,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
                 button.set_enabled(match act {
                     Act::Undo => idle && state.can_undo(),
                     Act::Redo => idle && state.can_redo(),
+                    Act::Toggle { redoes } => idle && state.can_toggle() && state.toggle_redoes() == *redoes,
                     Act::ResetAll => idle && !env.keymap.overrides().is_empty(),
                     Act::Ok | Act::Close => idle,
                     Act::Cancel => idle,
@@ -696,12 +726,25 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
         .show(ui, |ui, cx| {
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
-            while let Some(step) = cx.take_step(!state.modal() && state.can_undo(), !state.modal() && state.can_redo()) {
+            let redoes = state.toggle_redoes();
+            loop {
+                // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
+                let (undo, redo) = match env.options.undo {
+                    UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
+                    UndoButtons::History => (state.can_undo(), state.can_redo()),
+                };
+                let (undo, redo) = (!state.modal() && undo, !state.modal() && redo);
+                let Some(step) = cx.take_step(undo, redo) else { break };
+                // A step queued before the last one ran is still handed over: drop it when it is no longer allowed.
                 match step {
-                    Step::Undo => state.undo(env),
-                    Step::Redo => state.redo(env),
+                    Step::Undo if undo => state.undo(env),
+                    Step::Redo if redo => state.redo(env),
                     _ => {}
                 }
+            }
+            // The toggling button's label was fixed before the keys flipped it: show the new one on the next pass.
+            if state.toggle_redoes() != redoes {
+                cx.wake_at(cx.now());
             }
             view::body(ui, cx, env, state);
             if state.change_pending() {
@@ -713,6 +756,8 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     match picked.and_then(|at| acts.get(at)) {
         Some(Act::Undo) => state.undo(env),
         Some(Act::Redo) => state.redo(env),
+        Some(Act::Toggle { redoes }) if state.toggle_redoes() == *redoes => state.toggle(env),
+        Some(Act::Toggle { .. }) => {}
         Some(Act::ResetAll) => state.ask_reset_all(),
         Some(Act::Summarize) => state.summarize(env),
         Some(Act::Ok | Act::Close) => state.ok(env),
