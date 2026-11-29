@@ -39,10 +39,6 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"
 
 [[test]]
-name = "prop"
-required-features = ["prop"]
-
-[[test]]
 name = "mcp"
 required-features = ["mcp"]
 
