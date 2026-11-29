@@ -36,9 +36,8 @@
 //! scene) are allocated as usual. Rows and shadow maps are computed on several threads only with
 //! the `parallel` feature. The outputs are the same either way. When several bands or shadow maps
 //! fail, the serial build returns the first one's error and the threaded build the error of one
-//! of them. The `needed` count of [`RenderError::TooMuchWork`] from the shadow maps can differ,
-//! since each thread stops counting at its own point; the search under discarded pixels reports
-//! `limit + 1` in both builds.
+//! of them, and the `needed` count of [`RenderError::TooMuchWork`] can differ, since each thread
+//! stops counting at its own point.
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -150,10 +149,9 @@ pub enum RenderError {
     TooManyShadowTexels,
     /// Rasterizing or rendering shadow maps would take more coverage or depth tests than
     /// [`Limits::max_work`]. Preparation stops at the first triangle past the limit. With the
-    /// `parallel` feature, shadow-map work may be counted on several threads, within
+    /// `parallel` feature, fallback and shadow-map work may be counted on several threads, within
     /// one triangle per thread, so `needed` is at least
-    /// `limit + 1` and may be below the scene's total. The search under discarded opaque pixels
-    /// reports `needed` as exactly `limit + 1` in both builds.
+    /// `limit + 1` and may be below the scene's total.
     #[error("the render needs at least {needed} tests, over the limit of {limit}")]
     TooMuchWork { needed: u64, limit: u64 },
     /// A resolve factor is zero or does not divide both sides of the target.

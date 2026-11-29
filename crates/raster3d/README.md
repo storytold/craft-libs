@@ -135,9 +135,8 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   renders shadow maps on several threads with rayon. The default build is serial and builds for
   `wasm32-unknown-unknown`. Every output is the same either way. When several bands of rows or
   shadow maps fail, the serial build returns the first one's error and the threaded build the
-  error of one of them. The `needed` count of `TooMuchWork` from the shadow maps can differ,
-  since each thread stops counting at its own point. The fallback search reports `needed` as
-  `limit + 1` in both builds.
+  error of one of them, and the `needed` count of `TooMuchWork` from the fallback search or the
+  shadow maps can differ, since each thread stops counting at its own point.
 
 ## Origin
 
