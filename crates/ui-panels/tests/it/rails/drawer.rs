@@ -246,3 +246,114 @@ fn the_edit_toolbar_button_takes_the_apps_icon() {
     fixture.idle(12);
     assert!(fixture.by_label("Customize").is_some(), "the button keeps its name with another icon");
 }
+
+/// The level lines in `shapes` that lie strictly between `top` and `bottom` and run at least `width` across.
+fn level_rules(shapes: &[egui::Shape], top: f32, bottom: f32, width: f32) -> Vec<f32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points: [from, to], .. } if (from.y - to.y).abs() < 0.01 && (from.x - to.x).abs() >= width => Some(from.y),
+            _ => None,
+        })
+        .filter(|&y| y > top && y < bottom)
+        .collect()
+}
+
+/// A divider rule parts the rail's footer from its tools, with room on both sides of it.
+#[trial]
+fn a_rule_parts_the_rails_footer_from_its_tools() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::rails::{LastUsed, ToolRail};
+    let slots = Tracked::new(vec![slot(0, &[UNDO]), slot(1, &[REDO]), slot(2, &[CUT])]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last).show_rail(ui, |ui, _| {
+            Button::new("Swap").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(60.0, 400.0)).settle();
+    let cut = fixture.by_label("Cut").expect("the rail shows Cut").rect;
+    let footer = fixture.by_label("Swap").expect("the rail shows its footer").rect;
+    let shapes = fixture.frame_shapes();
+    let rules = level_rules(&shapes, cut.bottom(), footer.top(), cut.width());
+    assert_eq!(rules.len(), 1, "one rule lies between the last tool {cut:?} and the footer {footer:?}: {rules:?}");
+}
+
+/// The drawer `menu`d with one row beside a 48-point rail, listing the Edit tools and then `more` copies of Copy, with
+/// "Below" drawn above Restore Defaults.
+fn drawer_fixture(more: u8) -> Fixture {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::Text;
+    use craft_ui::menu::PanelRow;
+    use craft_ui::rails::{DrawerGroup, ToolbarDrawer};
+    use craft_ui::runtime::commands::CommandRef;
+    use egui::{Pos2, Rect};
+    Fixture::new(move |ui| {
+        let mut tools = vec![tool(UNDO), tool(REDO), tool(CUT)];
+        tools.extend((10..10 + more).map(tool));
+        let groups = [DrawerGroup::new("Edit", tools)];
+        let toolbar = [slot(0, &[UNDO])];
+        let rail = Rect::from_min_size(Pos2::ZERO, Vec2::new(48.0, 400.0));
+        let menu = vec![PanelRow::Command(CommandRef::from(EditCommands::Copy))];
+        ToolbarDrawer::new(rail, &groups, &toolbar, None).menu(menu).show_with(ui, |ui| {
+            Text::new("Below").show(ui);
+        });
+    })
+}
+
+/// The drawer's title and hint start where the list's group headings do.
+#[trial]
+fn the_drawer_title_and_hint_line_up_with_the_headings() {
+    let mut fixture = drawer_fixture(0);
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let text = |label: &str| fixture.texts().iter().find(|text| text.text == label).unwrap_or_else(|| panic!("the text {label}")).rect;
+    let (title, hint, heading) = (text("Edit Toolbar"), text("Drag tools to or from the toolbar."), text("Edit"));
+    assert!((title.left() - heading.left()).abs() <= 1.0, "the title {title:?} starts where the heading {heading:?} does");
+    assert!((hint.left() - heading.left()).abs() <= 1.0, "the hint {hint:?} starts where the heading {heading:?} does");
+}
+
+/// In a drawer too short for its list, a divider rule parts the list from the footer, and the footer stands at the
+/// drawer's foot with no more room under Restore Defaults than above the title.
+#[trial]
+fn a_rule_parts_the_drawers_list_from_its_footer_at_the_drawers_foot() {
+    use craft_ui::contract::Role;
+    let mut fixture = drawer_fixture(40);
+    // The width check measures against the Cut row, whose shortcut text follows the OS (Ctrl+X, or the shorter ⌘X on
+    // a Mac host). Pin one OS so the yardstick is the same on every runner.
+    fixture.os(craft_host::target::Os::Linux);
+    fixture.room(Vec2::new(480.0, 240.0)).idle(30);
+    let drawer = fixture.by_role(Role::DIALOG).first().expect("the drawer is open").rect;
+    let restore = fixture.by_label("Restore Defaults").expect("the Restore Defaults button").rect;
+    let text = |label: &str| fixture.texts().iter().find(|text| text.text == label).unwrap_or_else(|| panic!("the text {label}")).rect;
+    let (title, hint, below) = (text("Edit Toolbar"), text("Drag tools to or from the toolbar."), text("Below"));
+    let row = fixture.by_label("Cut").expect("the Cut row").rect;
+    assert!(
+        drawer.right() < row.right() + row.width() / 4.0,
+        "the drawer {drawer:?} stays about as wide as its list {row:?}: filling it does not stretch it across the room"
+    );
+    let shapes = fixture.frame_shapes();
+    let rules = level_rules(&shapes, hint.bottom(), below.top(), drawer.width() / 2.0);
+    assert_eq!(rules.len(), 1, "one rule lies between the list and the footer {below:?}: {rules:?}");
+    assert!(drawer.bottom() - restore.bottom() >= -1.0, "Restore Defaults {restore:?} stays inside the drawer {drawer:?}");
+    assert!(
+        drawer.bottom() - restore.bottom() <= title.top() - drawer.top() + 1.0,
+        "the room under Restore Defaults {restore:?} is no more than the room above the title {title:?} in {drawer:?}"
+    );
+}
+
+/// A rail whose host draws no footer shows no rule under its last tool.
+#[trial]
+fn a_rail_without_a_footer_shows_no_rule_under_its_tools() {
+    use craft_ui::rails::{LastUsed, ToolRail};
+    let slots = Tracked::new(vec![slot(0, &[UNDO]), slot(1, &[REDO]), slot(2, &[CUT])]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last).show_rail(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(60.0, 400.0)).settle();
+    let cut = fixture.by_label("Cut").expect("the rail shows Cut").rect;
+    let shapes = fixture.frame_shapes();
+    let rules = level_rules(&shapes, cut.bottom(), f32::MAX, cut.width());
+    assert!(rules.is_empty(), "no rule lies under the last tool {cut:?} of a rail with no footer: {rules:?}");
+}

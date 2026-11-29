@@ -11,6 +11,7 @@ use std::sync::Arc;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{Axis, CanvasView, ColumnKey, ColumnWidth, DisplayOrder, ItemSource, PixelSize, RulerUnits, Selection};
 use craft_host::target::ShellInfo;
+use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Canvas, Guide, GuideKey, HandTool, NavigationOptions, PixelRect, RasterDisplay, RasterSource, RulerText, Rulers, ToolHost, pan, tool_pass,
 };
@@ -19,6 +20,7 @@ use craft_ui::contract::ColumnSpec;
 use craft_ui::contract::{
     Bind, Collapse, ContainerProps, Mount, Overlay, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
+use craft_ui::contract::{MemoProps, MemoView};
 use craft_ui::dialog::Dialog;
 use craft_ui::layout::ColumnGroup;
 use craft_ui::list::{List, ListRow};
@@ -66,6 +68,10 @@ impl Library for Foundation {
 
     fn build(&self, name: &str) -> SceneBuild {
         let (scene, equivalent): (Box<dyn Scene>, &'static str) = match name {
+            "memo-regions-stationary" | "memo-regions-changing" => (
+                Box::new(MemoRegions { changing: name == "memo-regions-changing" }),
+                "20 fixed memo regions containing 20 buttons each; unchanged or one region invalidated per frame",
+            ),
             "inspector-500-fields" | "inspector-1000-fields" => (
                 Box::new(InspectorScene::new(if name == "inspector-500-fields" { 500 } else { 1000 })),
                 // F8-MERGE: family (Field row): the field's own side label stands in for the `Field` row.
@@ -106,6 +112,40 @@ impl Library for Foundation {
             _ => return SceneBuild::Missing { reason: "the scenario list names a scenario this binary does not know" },
         };
         SceneBuild::Scene { scene, equivalent }
+    }
+}
+
+/// Fixed regions isolate registration replay from layout motion. The changing case
+/// rebuilds one region per frame to exercise transitions back to real registration.
+struct MemoRegions {
+    changing: bool,
+}
+
+#[derive(MemoProps)]
+struct MemoButtons {
+    revision: u64,
+}
+
+fn memo_buttons(props: &mut MemoButtons, ui: &mut Ui) {
+    for index in 0..20 {
+        Button::new(format!("Action {index}: {}", props.revision)).id_salt(index).show(ui);
+    }
+}
+
+impl Scene for MemoRegions {
+    fn size(&self) -> Vec2 {
+        vec2(1800.0, 1200.0)
+    }
+
+    fn show(&mut self, ui: &mut Ui, frame: u64) {
+        for region in 0..20_u64 {
+            let min = Pos2::new(10.0 + (region % 10) as f32 * 175.0, 10.0 + (region / 10) as f32 * 580.0);
+            let rect = egui::Rect::from_min_size(min, vec2(165.0, 570.0));
+            let revision = if self.changing { (frame + 19 - region) / 20 } else { 0 };
+            ui.scope_builder(egui::UiBuilder::new().id_salt(region).max_rect(rect), |ui| {
+                MemoView::new("buttons", MemoButtons { revision }, memo_buttons).show(ui);
+            });
+        }
     }
 }
 
