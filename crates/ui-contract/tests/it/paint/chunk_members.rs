@@ -3,7 +3,7 @@
 
 use craft_ui::testing::{Fixture, Frames, trial};
 use egui::emath::TSTransform;
-use egui::epaint::ClippedShape;
+use egui::epaint::{ClippedShape, PaintCallback};
 use egui::{Color32, FontId, Rect, Shape, Ui, Vec2, pos2, vec2};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -145,10 +145,51 @@ fn a_fixture_reads_a_nested_chunk_member_through_both_transforms_and_clips() {
 }
 
 #[trial]
+fn nested_chunk_members_under_negative_parent_scales_are_not_reported() {
+    let parent = TSTransform::new(vec2(180.0, 160.0), -2.0);
+    let parent_clip = Rect::from_min_max(pos2(115.0, 105.0), pos2(160.0, 145.0));
+    let member_clip = Rect::from_min_max(pos2(15.0, 5.0), pos2(45.0, 40.0));
+    let transformed_clip = Rect::from_two_pos(parent * member_clip.min, parent * member_clip.max);
+    let expected_clip = parent_clip.intersect(transformed_clip);
+    for member_scale in [-0.5, 0.5] {
+        let member = TSTransform::new(vec2(40.0, 30.0), member_scale);
+        let bounds = (parent * member) * BOX;
+        let paint = move |ui: &mut Ui| {
+            let galley = ui.painter().layout_no_wrap("chunk".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+            let members = [Shape::rect_filled(BOX, 0.0, FILL), Shape::galley(TEXT_AT, galley, Color32::WHITE)].map(|shape| ClippedShape {
+                clip_rect: member_clip,
+                shape,
+                transform_after_tessellation: member,
+            });
+            let inner = ClippedShape { clip_rect: parent_clip, shape: Shape::PaintChunk(Arc::from(members)), transform_after_tessellation: parent };
+            ui.painter().add(Shape::PaintChunk(Arc::from([inner])));
+        };
+        let mut fixture = Fixture::new(paint);
+        fixture.settle();
+
+        assert!(expected_clip.is_positive());
+        assert!(!fixture.shape_bounds().contains(&bounds.intersect(expected_clip)));
+        assert!(!fixture.texts().iter().any(|text| text.text == "chunk"));
+
+        for shapes in
+            [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+        {
+            assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
+            assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "chunk")));
+        }
+    }
+}
+
+#[trial]
 fn chunk_members_with_empty_effective_clips_are_not_reported() {
     let parent_clip = Rect::from_min_max(pos2(20.0, 20.0), pos2(120.0, 120.0));
-    for min in [pos2(120.0, 20.0), pos2(20.0, 120.0), pos2(120.0, 120.0), pos2(130.0, 20.0)] {
-        let member_clip = Rect::from_min_max(min, pos2(200.0, 200.0));
+    for member_clip in [
+        Rect::NOTHING,
+        Rect::from_min_max(pos2(120.0, 20.0), pos2(200.0, 200.0)),
+        Rect::from_min_max(pos2(20.0, 120.0), pos2(200.0, 200.0)),
+        Rect::from_min_max(pos2(120.0, 120.0), pos2(200.0, 200.0)),
+        Rect::from_min_max(pos2(130.0, 20.0), pos2(200.0, 200.0)),
+    ] {
         let hidden_bounds = parent_clip.intersect(member_clip);
         let mut fixture = Fixture::new(move |ui| {
             let galley = ui.painter().layout_no_wrap("hidden".to_owned(), FontId::proportional(14.0), Color32::WHITE);
@@ -174,6 +215,200 @@ fn chunk_members_with_empty_effective_clips_are_not_reported() {
             assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
             assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "hidden")));
             assert!(shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "visible")));
+        }
+    }
+}
+
+#[trial]
+fn inverted_source_bounds_are_not_reported() {
+    for bounds in [
+        Rect::from_min_max(pos2(140.0, 100.0), pos2(100.0, 140.0)),
+        Rect::from_min_max(pos2(100.0, 140.0), pos2(140.0, 100.0)),
+        Rect::from_min_max(pos2(140.0, 140.0), pos2(100.0, 100.0)),
+    ] {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.painter().add(Shape::rect_filled(bounds, 0.0, FILL));
+            ui.painter().add(Shape::rect_filled(BOX, 0.0, FILL));
+        });
+        fixture.settle();
+
+        assert!(fixture.shape_bounds().contains(&BOX));
+        assert!(!fixture.shape_bounds().contains(&Rect::from_two_pos(bounds.min, bounds.max)));
+    }
+
+    let bounds = Rect::from_min_max(pos2(140.0, 140.0), pos2(100.0, 100.0));
+    let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(150.0, 150.0), pos2(210.0, 210.0));
+    let drawn = transform * bounds;
+    let paint = move |ui: &mut Ui| {
+        let member = ClippedShape { clip_rect: clip, shape: Shape::rect_filled(bounds, 0.0, FILL), transform_after_tessellation: transform };
+        ui.painter().add(Shape::PaintChunk(Arc::from([member])));
+        ui.painter().add(Shape::rect_filled(BOX, 0.0, FILL));
+    };
+    let mut fixture = Fixture::new(paint);
+    fixture.settle();
+
+    assert!(drawn.is_positive());
+    assert!(clip.contains_rect(drawn));
+    assert!(fixture.shape_bounds().contains(&BOX));
+    assert!(!fixture.shape_bounds().contains(&drawn));
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        assert_eq!(the_box(&shapes), BOX);
+    }
+}
+
+#[trial]
+fn negatively_scaled_callbacks_with_inverted_source_bounds_are_reported() {
+    let bounds = Rect::from_min_max(pos2(140.0, 140.0), pos2(100.0, 100.0));
+    let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(170.0, 150.0), pos2(210.0, 210.0));
+    let drawn = transform * bounds;
+    let paint = move |ui: &mut Ui| {
+        let member = ClippedShape {
+            clip_rect: clip,
+            shape: Shape::Callback(PaintCallback { rect: bounds, callback: Arc::new(()) }),
+            transform_after_tessellation: transform,
+        };
+        ui.painter().add(Shape::PaintChunk(Arc::from([member])));
+    };
+    let mut fixture = Fixture::new(paint);
+    fixture.settle();
+
+    assert!(drawn.is_positive());
+    let callbacks: Vec<_> = fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .filter_map(|(clip, shape)| if let Shape::Callback(callback) = shape { Some((clip, callback.rect)) } else { None })
+        .collect();
+    assert_eq!(callbacks.len(), 1);
+    let (actual_clip, actual_bounds) = callbacks[0];
+    assert_eq!(actual_bounds, drawn);
+    assert_eq!(actual_clip, clip);
+
+    fixture.frame(Vec::new());
+    assert!(fixture.shape_bounds().contains(&actual_bounds.intersect(actual_clip)));
+    for shapes in [fixture.frame_shapes(), Frames::new().frame_shapes(paint)] {
+        let callbacks: Vec<_> =
+            shapes.iter().filter_map(|shape| if let Shape::Callback(callback) = shape { Some(callback.rect) } else { None }).collect();
+        assert_eq!(callbacks, vec![drawn]);
+    }
+}
+
+#[trial]
+fn negatively_scaled_chunk_members_are_not_reported_in_shape_bounds() {
+    let transform = TSTransform::new(vec2(180.0, 160.0), -2.0);
+    let clip = Rect::from_min_max(pos2(130.0, 0.0), pos2(170.0, 180.0));
+    let stroke = egui::Stroke::new(3.0, FILL);
+    let box_shape = Shape::rect_stroke(BOX, 0.0, stroke, egui::StrokeKind::Outside);
+    let bounds = box_shape.visual_bounding_rect();
+    let drawn = Rect::from_two_pos(transform * bounds.min, transform * bounds.max).intersect(clip);
+    let paint = move |ui: &mut Ui| {
+        let galley = ui.painter().layout_no_wrap("hidden".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+        let members = [box_shape.clone(), Shape::galley(TEXT_AT, galley, Color32::WHITE)].map(|shape| ClippedShape {
+            clip_rect: clip,
+            shape,
+            transform_after_tessellation: transform,
+        });
+        ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+        ui.painter().add(Shape::rect_filled(BOX, 0.0, FILL));
+    };
+    let mut fixture = Fixture::new(paint.clone());
+    fixture.settle();
+
+    assert!(drawn.is_positive());
+    assert!(fixture.shape_bounds().contains(&BOX));
+    assert!(!fixture.shape_bounds().contains(&drawn));
+    assert!(!fixture.texts().iter().any(|text| text.text == "hidden"));
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        assert_eq!(the_box(&shapes), BOX);
+        assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.stroke == stroke)));
+        assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "hidden")));
+    }
+}
+
+/// The rects egui's tessellator fills for `shape`, each cut to its primitive's clip rect.
+fn tessellated(shape: ClippedShape) -> Vec<Rect> {
+    let mut tessellator = egui::epaint::Tessellator::new(1.0, egui::epaint::TessellationOptions::default(), [1, 1], Vec::new());
+    tessellator
+        .tessellate_shapes(vec![shape])
+        .into_iter()
+        .filter_map(|primitive| match primitive.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => Some(mesh.calc_bounds().intersect(primitive.clip_rect)),
+            egui::epaint::Primitive::Callback(_) => None,
+        })
+        .collect()
+}
+
+#[trial]
+fn negatively_scaled_members_that_egui_draws_are_reported_where_egui_draws_them() {
+    let enclosing = Rect::from_min_max(pos2(80.0, 80.0), pos2(160.0, 160.0));
+    let flip = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(150.0, 150.0), pos2(210.0, 210.0));
+    // A member whose bounds enclose its clip mapped back through its negative scale, and a nested member whose inverted
+    // clip the parent's negative scale turns into the whole plane.
+    for (parent, parent_clip, member, member_clip) in
+        [(TSTransform::IDENTITY, Rect::EVERYTHING, flip, clip), (flip, clip, TSTransform::IDENTITY, Rect::NOTHING)]
+    {
+        let chunk = move || {
+            let inner =
+                ClippedShape { clip_rect: member_clip, shape: Shape::rect_filled(enclosing, 0.0, FILL), transform_after_tessellation: member };
+            let outer = ClippedShape { clip_rect: parent_clip, shape: Shape::PaintChunk(Arc::from([inner])), transform_after_tessellation: parent };
+            Shape::PaintChunk(Arc::from([outer]))
+        };
+        let window = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+        let expected = tessellated(ClippedShape { clip_rect: window, shape: chunk(), transform_after_tessellation: TSTransform::IDENTITY });
+        assert_eq!(expected, vec![clip], "egui draws the member inside the clip");
+        let paint = move |ui: &mut Ui| {
+            ui.painter().add(chunk());
+        };
+        let mut fixture = Fixture::new(paint);
+        fixture.settle();
+
+        assert!(fixture.shape_bounds().contains(&clip), "{:?}", fixture.shape_bounds());
+        for shapes in [fixture.frame_shapes(), Frames::new().frame_shapes(paint)] {
+            let boxes: Vec<Rect> =
+                shapes.iter().filter(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)).map(Shape::visual_bounding_rect).collect();
+            assert_eq!(boxes.len(), 1, "the member is painted: {boxes:?}");
+            assert_eq!(boxes[0].intersect(clip), clip);
+        }
+        let boxes: Vec<_> = fixture
+            .frame_clipped_shapes()
+            .into_iter()
+            .filter(|(_, shape)| matches!(shape, Shape::Rect(rect) if rect.fill == FILL))
+            .map(|(clip, shape)| (clip, shape.visual_bounding_rect().intersect(clip)))
+            .collect();
+        assert_eq!(boxes, vec![(clip, clip)]);
+    }
+}
+
+#[trial]
+fn chunk_members_with_invalid_transforms_are_not_reported() {
+    for scale in [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let transform = TSTransform::new(vec2(100.0, 100.0), scale);
+        let mut fixture =
+            Fixture::new(move |ui| {
+                let galley = ui.painter().layout_no_wrap("shared".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+                let members = [Shape::rect_filled(BOX, 0.0, FILL), Shape::galley(TEXT_AT, galley.clone(), Color32::WHITE)]
+                    .map(|shape| ClippedShape { clip_rect: MEMBER_CLIP, shape, transform_after_tessellation: transform });
+                ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+                ui.painter().galley(TEXT_AT, galley, Color32::WHITE);
+            });
+        fixture.settle();
+
+        let texts: Vec<_> = fixture.texts().iter().filter(|text| text.text == "shared").collect();
+        assert_eq!(texts.len(), 1, "only the later valid run is reported for scale {scale}");
+        assert_eq!(texts[0].rect.min, TEXT_AT);
+        let hidden = Rect::from_min_max(pos2(100.0, 100.0), pos2(100.0, 100.0));
+        assert!(!fixture.shape_bounds().contains(&hidden));
+        for shapes in [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect()] {
+            assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
+            let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+            assert_eq!(texts.len(), 1);
+            assert_eq!(texts[0].pos, TEXT_AT);
         }
     }
 }
