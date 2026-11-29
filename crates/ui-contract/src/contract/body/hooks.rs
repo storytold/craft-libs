@@ -657,7 +657,7 @@ impl BodyHooks<'_> {
             Mount::Layer(_) | Mount::Viewport { .. } => {
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
                     let screen = crate::contract::overlay::screen_for(&ctx, env, overlay);
-                    shown_placement(&ctx, id, save.as_ref(), overlay, None, screen, env.tokens.space.inset.screen)
+                    shown_placement(&ctx, id, save.as_ref(), overlay, None, screen, &env.tokens)
                 });
                 // A layer the user sized takes that size, at its saved position or where its anchor places it.
                 placement.size.is_some()
@@ -1202,6 +1202,17 @@ impl BodyHooks<'_> {
         // A measuring run lays out and measures: it registers no instance, focus body, scroll region or body layer,
         // and claims no room in a parent flow.
         let real = !ui.is_sizing_pass();
+        // A held container whose width its least width decides, not its content, shows across the width its column
+        // settles on with its fill children at their measures. It asks the column to sweep again with that width: laid
+        // out across it its own fill children take it, and its content-sized record was not made across it.
+        if !self.wide()
+            && self.held
+            && self.least_width > 0.0
+            && matches!(props.layout, layout::BodyLayout::Stack)
+            && let Some(ColumnSweep::Count(column)) = env.column
+        {
+            crate::layout::report_held(&ctx, column, id, crate::layout::HeldKind::Column, self.room.x);
+        }
         let regions = self.regions(props, inner, pad, room, rtl, self.measured_sizes(), real).below(core.content_rect.min.y + band);
         let surface_slot = SurfaceSlot::reserve(ui, matches!(props.mount, Mount::Layer(_)));
         let band_slot = ui.painter().add(Shape::Noop);
@@ -1850,10 +1861,10 @@ impl BodyHooks<'_> {
         if took.x > 0.0 {
             took.x += offset + 2.0 * inset;
         }
+        // A footer that drew nothing takes no band, gap or rule: a rule over nothing would part the body from empty room.
         if took.y > 0.0 {
-            took.y += lead + inset;
+            took.y += lead + inset + self.rules.footer;
         }
-        took.y += self.rules.footer;
         if slot.is_none() {
             self.footer_size = Some(took);
         }
