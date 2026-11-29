@@ -800,10 +800,11 @@ fn escape_revert<K>(
 #[cfg(test)]
 mod tests {
     use super::BrushPickerState;
+    use craft_ui::testing::trial;
 
     /// While the pointer is on the recent row the row keeps its order; once the hold ends, every preset picked
     /// during it goes to the front in the order it was picked.
-    #[test]
+    #[trial]
     fn a_hold_keeps_the_order_until_it_ends() {
         let mut state = BrushPickerState::<u32>::new();
         state.recent = vec![1, 2, 3];
