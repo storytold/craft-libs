@@ -2,7 +2,9 @@
 //! whose overlay grows a line under the pointer), the frame runs once and the body keeps its rect. A body that fills a
 //! share of a scrolling view takes at least its content, so a change in its content still moves what follows it. A
 //! `Row` given its room that places its block at its center or end, or spreads its children, places them from the width
-//! its content takes now.
+//! its content takes now, and a `Row` from its start edge shrinks its children to fit the content it takes now. A
+//! child that fills such a body takes what the other children leave now, and a content-sized body shown at a rect is
+//! offered the width its content takes now.
 
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing};
@@ -113,6 +115,110 @@ fn a_row_given_its_room_spreads_its_children_from_the_content_they_now_take() {
         );
         assert!(last.left() >= first.right() - SNAP, "step {step}: the last child {last:?} follows the first {first:?}");
         fixture.idle(2);
+    }
+}
+
+#[trial]
+fn a_fill_child_of_a_body_given_its_room_takes_what_the_others_leave() {
+    for row in [false, true] {
+        let size = Rc::new(Cell::new(20.0_f32));
+        let shown = Rc::new(Cell::new([Rect::NOTHING; 2]));
+        let (asked, out) = (Rc::clone(&size), Rc::clone(&shown));
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().fill().show_at(ui, ui.available_rect_before_wrap(), |ui, _| {
+                let room = Rect::from_min_size(ui.cursor().min, Vec2::new(200.0, 120.0));
+                let mut fill = Rect::NOTHING;
+                let next = asked.get();
+                let block = if row { Vec2::new(next, 10.0) } else { Vec2::new(10.0, next) };
+                let content = |ui: &mut egui::Ui, fill: &mut Rect| {
+                    ui.allocate_exact_size(block, egui::Sense::hover());
+                    *fill = Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| ui.add_space(1.0)).output.rect;
+                };
+                let body = if row {
+                    Row::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| content(ui, &mut fill)).output.rect
+                } else {
+                    Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| content(ui, &mut fill)).output.rect
+                };
+                if !ui.is_sizing_pass() {
+                    out.set([body, fill]);
+                }
+            });
+        });
+        fixture.room(Vec2::new(300.0, 300.0)).settle();
+        fixture.idle(3);
+        for (step, next) in [80.0, 20.0, 80.0].into_iter().enumerate() {
+            size.set(next);
+            fixture.idle(3);
+            let [body, fill] = shown.get();
+            let (end, fill_end) = if row { (body.right(), fill.right()) } else { (body.bottom(), fill.bottom()) };
+            assert!(
+                (fill_end - end).abs() <= SNAP,
+                "row {row} step {step}: the fill child after {next} reaches the body's end {body:?}, not {fill:?}"
+            );
+        }
+    }
+}
+
+#[trial]
+fn a_row_given_its_room_shrinks_its_children_to_what_the_content_takes_now() {
+    let width = Rc::new(Cell::new(20.0_f32));
+    let shown = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let (asked, out) = (Rc::clone(&width), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show_at(ui, ui.available_rect_before_wrap(), |ui, _| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(200.0, 120.0));
+            let mut blocks = [Rect::NOTHING; 2];
+            let body = Row::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+                blocks[0] = Button::new("A button with a much longer label").show(ui).rect;
+                blocks[1] = ui.allocate_exact_size(Vec2::new(asked.get(), 10.0), egui::Sense::hover()).0;
+            });
+            if !ui.is_sizing_pass() {
+                out.set([body.output.rect, blocks[0], blocks[1]]);
+            }
+        });
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    fixture.idle(3);
+    let mut button_widths = [0.0; 3];
+    for (step, next) in [120.0, 20.0, 120.0].into_iter().enumerate() {
+        width.set(next);
+        fixture.idle(3);
+        let [body, button, block] = shown.get();
+        assert!(
+            button.right() <= block.left() + SNAP && block.right() <= body.right() + SNAP,
+            "step {step}: the button {button:?} narrows so the block of {next} {block:?} ends inside {body:?}"
+        );
+        button_widths[step] = button.width();
+    }
+    assert!(
+        button_widths[1] > button_widths[0] + SNAP && button_widths[1] > button_widths[2] + SNAP,
+        "the button is wider with a trailing block of 20 than with 120 before and after it: {button_widths:?}"
+    );
+}
+
+#[trial]
+fn a_content_sized_body_shown_at_a_rect_follows_its_content() {
+    let width = Rc::new(Cell::new(20.0_f32));
+    let offered = Rc::new(Cell::new(0.0_f32));
+    let (asked, out) = (Rc::clone(&width), Rc::clone(&offered));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show_at(ui, ui.available_rect_before_wrap(), |ui, _| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(200.0, 120.0));
+            Stack::new().sizing(Sizing::Content).show_at(ui, room, |ui, _| {
+                if !ui.is_sizing_pass() {
+                    out.set(ui.max_rect().width());
+                }
+                ui.allocate_exact_size(Vec2::new(asked.get(), 10.0), egui::Sense::hover());
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    fixture.idle(3);
+    for (step, next) in [120.0, 20.0, 120.0].into_iter().enumerate() {
+        width.set(next);
+        fixture.idle(3);
+        let now = offered.get();
+        assert!((now - next).abs() <= SNAP, "step {step}: the body is offered its content's width of {next}, not {now}");
     }
 }
 
