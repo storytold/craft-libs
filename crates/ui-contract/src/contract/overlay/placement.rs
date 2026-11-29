@@ -222,7 +222,21 @@ pub(crate) fn measuring_room(
     let bounds = screen_for(ctx, env, overlay);
     let resolved = resolve_anchor(ctx, id, overlay, own, own_to_screen);
     let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).pointer_at);
-    Some(content_room(overlay, covers, bounds, kept_in(overlay, resolved, bounds, inset), anchor, rtl))
+    let kept = off_edge(overlay, kept_in(overlay, resolved, bounds, inset), anchor, inset);
+    Some(content_room(overlay, covers, bounds, kept, anchor, rtl))
+}
+
+/// The rect an anchored layer of `overlay` is placed in from the rect `bounds` it is kept in: for a layer that keeps
+/// off the edges ([`Overlay::off_edge`]) `bounds` less `inset` on every side, widened to take in the part of its
+/// `anchor` inside `bounds`, so a list still lines up with a control nearer the edge than `inset`. `bounds` when the
+/// inset leaves no room, and for every other layer. The fit's cap stays a share of `bounds`.
+fn off_edge(overlay: &Overlay, bounds: Rect, anchor: Rect, inset: f32) -> Rect {
+    let shrunk = bounds.shrink(inset);
+    if !overlay.off_edge || !shrunk.is_positive() {
+        return bounds;
+    }
+    let held = anchor.intersect(bounds);
+    if held.is_negative() { shrunk } else { shrunk.union(held) }
 }
 
 /// The most a layer's body may take: the fit's share of the safe rect `bounds`, at least as wide as the layer's
@@ -280,7 +294,7 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
     let cap = cap(layer.overlay, bounds, anchor);
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, .. } => {
-            let kept = layer_bounds(layer, bounds);
+            let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
                 let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl);
                 return Placed { at: anchor.left_bottom().clamp(kept.min, kept.max), side: None, asked: None, room };
