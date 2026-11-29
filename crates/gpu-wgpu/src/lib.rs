@@ -332,6 +332,7 @@ impl WgpuContext {
     }
 
     /// A context on a device the caller opened, such as the one egui-wgpu's render state holds.
+    /// `queue` must be the queue opened with `device`.
     /// `health` is the device's [`DeviceHealth::watch`](craft_gpu_device::DeviceHealth::watch);
     /// wgpu keeps one device-lost callback per device, so this context sets none of its own. The
     /// caps are the device's own: the features and limits it was opened with, whatever they are.
@@ -548,6 +549,17 @@ impl GpuContext for WgpuContext {
             }
             return Err(self.take_work_fault().unwrap_or(fault));
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+        if let Backing::Device(d) = &self.backing {
+            d.buffers
+                .get(handle.0 as usize)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| d.prefer_device_loss(GpuFault::InvalidJob("bad handle".into())))?;
+            d.check_device_valid()?;
+            if let Some(fault) = self.take_work_fault() {
+                return Err(fault);
+            }
+        }
         match &mut self.backing {
             Backing::Staging(buffers) => {
                 let bytes =
@@ -566,7 +578,6 @@ impl GpuContext for WgpuContext {
                     .and_then(Option::as_ref)
                     .ok_or_else(|| d.prefer_device_loss(GpuFault::InvalidJob("bad handle".into())))?;
                 let true_len = *true_len;
-                d.check_device_valid()?;
                 if true_len == 0 {
                     // An empty buffer has nothing to copy or map (wgpu refuses an empty map
                     // range); resolve it immediately, same as the staging path.
