@@ -124,6 +124,8 @@ pub struct Slider<'a> {
     #[style_key]
     #[prop]
     short: bool,
+    /// The whole key of the thumb's node ([`Slider::thumb_key`]).
+    thumb_key: Option<std::sync::Arc<str>>,
 }
 
 /// When a press on a slider's track sets the value.
@@ -178,7 +180,15 @@ impl<'a> Slider<'a> {
             track_face: None,
             trim: None,
             short: false,
+            thumb_key: None,
         }
+    }
+
+    /// Keys the thumb's node with `key` as a whole: the part a press grabs and drags, for a host whose key names the
+    /// thumb rather than the whole slider (a mixer's fader key names its cap).
+    pub fn thumb_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.thumb_key = Some(key.into());
+        self
     }
 
     /// Values the thumb snaps to when a drag or a press brings it near, drawn as marks under the track. A mark outside
@@ -497,6 +507,11 @@ impl Component for Slider<'_> {
             let node = access.node(TRACK, Role::GRAPHICS_OBJECT);
             node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
             node.automation_key("track");
+        }
+        if let Some(key) = &self.thumb_key {
+            let node = access.node(Self::THUMB, Role::GRAPHICS_OBJECT);
+            node.name = crate::runtime::access::Name::Text(cx.resolved.label.to_owned());
+            node.full_key(key.clone());
         }
     }
 
