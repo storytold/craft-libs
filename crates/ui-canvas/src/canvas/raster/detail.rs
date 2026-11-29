@@ -41,10 +41,15 @@ impl DetailPlan {
     /// base texture is already as fine as the screen or nothing is in view. `bounds` is what the base texture holds
     /// (the document, or a region reaching past it) and `side` the device's texture side.
     pub fn of(bounds: PixelRect, side: u32, device_zoom: f64, visible: PixelRect) -> Option<DetailPlan> {
+        Self::over(bounds, texture_factor(bounds.size(), side), side, device_zoom, visible)
+    }
+
+    /// [`of`](Self::of) over a base texture read at `base` pixels per texel, which a wrapping base can make coarser
+    /// than the texture side needs.
+    fn over(bounds: PixelRect, base: u32, side: u32, device_zoom: f64, visible: PixelRect) -> Option<DetailPlan> {
         if !device_zoom.is_finite() || device_zoom <= 0.0 {
             return None;
         }
-        let base = texture_factor(bounds.size(), side);
         let seen = visible.intersect(&bounds);
         if seen.is_empty() {
             return None;
@@ -71,8 +76,13 @@ impl DetailPlan {
     /// The plan for `view` over a base texture of `bounds`: the pixels of it the view shows, and the device zoom of
     /// its finer axis at `pixels_per_point`.
     pub fn in_view(view: &CanvasView, bounds: PixelRect, side: u32, pixels_per_point: f32) -> Option<DetailPlan> {
+        Self::in_view_over(view, bounds, texture_factor(bounds.size(), side), side, pixels_per_point)
+    }
+
+    /// [`in_view`](Self::in_view) over a base texture read at `base` pixels per texel.
+    pub(super) fn in_view_over(view: &CanvasView, bounds: PixelRect, base: u32, side: u32, pixels_per_point: f32) -> Option<DetailPlan> {
         let device_zoom = view.zoom.max(view.zoom_x()) * f64::from(pixels_per_point);
-        Self::of(bounds, side, device_zoom, visible_pixels(view, bounds))
+        Self::over(bounds, base, side, device_zoom, visible_pixels(view, bounds))
     }
 }
 

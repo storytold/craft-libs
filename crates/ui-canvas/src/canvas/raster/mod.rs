@@ -548,7 +548,8 @@ impl Component for RasterDisplay<'_> {
                 space.view.visible()
             });
         let (base, base_read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Base(bounds), bounds, (factor, wrap.is_some()));
-        let plan = DetailPlan::in_view(&space.view, bounds, side, space.pixels_per_point).filter(|_| self.mapping.is_none());
+        // Gated on the factor the base reads at: a wrap divisor can make it much coarser than the side needs.
+        let plan = DetailPlan::in_view_over(&space.view, bounds, factor, side, space.pixels_per_point).filter(|_| self.mapping.is_none());
         let detail = plan.map(|plan| {
             let (texture, read) = Self::bring_up_to_date(source, &ctx, id, &mut held, Level::Detail(plan), plan.region, (plan.factor, false));
             self.read = self.read.union(&read);
