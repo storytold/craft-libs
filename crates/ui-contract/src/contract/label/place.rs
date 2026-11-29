@@ -126,11 +126,14 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     // row grows at its end edge.
     let grows = if input.egui_cell { Grows::Cell } else { Grows::End };
     if input.side.layout == FieldLayout::Line {
-        let number = env.control(input.size).number;
+        let metrics = env.control(input.size);
+        let number = metrics.number;
         let flow = if input.egui_cell { widened(flow, natural.x + gap + number, grows) } else { flow };
         let (cell, rest) = flow.take_end(number);
         let width = natural.x.min((rest.rect().width() - gap).max(0.0));
-        let drop = (cell.height() - natural.y).max(0.0) / 2.0;
+        // The label is centered on the control's line at the top of the cell, which in a row is as tall as the row's
+        // room.
+        let drop = (metrics.height.min(cell.height()) - natural.y).max(0.0) / 2.0;
         let label = Flow::new(rest.rect(), rtl).align(Vec2::new(width, natural.y), Align::Min, Align::Min).translate(Vec2::new(0.0, drop));
         return Placed { label, control: cell, trailing: Rect::NOTHING, caption: 0.0 };
     }
