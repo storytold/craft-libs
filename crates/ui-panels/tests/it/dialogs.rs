@@ -1339,3 +1339,57 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
 }
+
+/// A dialog of the default kind, with more options than its room shows.
+fn options_dialog() -> Fixture {
+    Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    })
+}
+
+/// The dialog's rect and its body's room: from the top of the first option to the top of OK.
+fn dialog_and_body(fixture: &Fixture) -> (Rect, f32) {
+    let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
+    let first = fixture.by_label("Option 1").expect("the first option").rect;
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    (dialog, ok.top() - first.top())
+}
+
+/// A dialog made with `Dialog::new` resizes by its corner grip: dragged out, the dialog and the room of its scrolling
+/// body grow; dragged past the window, it stops at the window's edge; dragged far in, it stops at its least size with
+/// its footer still inside it.
+#[trial]
+fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let mut fixture = options_dialog();
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, body_before) = dialog_and_body(&fixture);
+    assert!(before.bottom() + 80.0 < room.bottom(), "the dialog opens with room below it: {before:?}");
+    let corner = before.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(120.0, 80.0)).settle();
+    let (grown, body_grown) = dialog_and_body(&fixture);
+    assert!(grown.width() > before.width() && grown.height() > before.height(), "{before:?} grew to {grown:?}");
+    assert!(body_grown > body_before, "the body's room grew from {body_before} to {body_grown}");
+
+    let corner = grown.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(4000.0, 4000.0)).settle();
+    let (widest, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(widest), "dragged past the window, the dialog {widest:?} stays inside it");
+
+    let corner = widest.right_bottom() - Vec2::splat(2.0);
+    fixture.drag_at(corner, Vec2::new(-4000.0, -4000.0)).settle();
+    let (least, _) = dialog_and_body(&fixture);
+    assert!(least.width() > 0.0 && least.height() > 0.0, "the dialog keeps a size: {least:?}");
+    assert!(least.width() < before.width() && least.height() < before.height(), "it shrank from {before:?} to {least:?}");
+    let ok = fixture.by_label("OK").expect("OK at the least size").rect;
+    assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
+}

@@ -226,16 +226,23 @@ pub(super) fn kept_in(rect: Rect, bounds: Option<Rect>) -> Rect {
     bounds.map_or(rect, |bounds| keep_inside(rect, bounds))
 }
 
-/// What every change of a layer's rect keeps to: the least and most size, and the rect it stays inside.
+/// What every change of a layer's rect keeps to: the least and most size, the rect it stays inside, and the room a
+/// resize keeps it inside when it has no bounds of its own.
 struct Limits {
     min: Vec2,
     max: Vec2,
     bounds: Option<Rect>,
+    room: Option<Rect>,
 }
 
 impl Limits {
     fn new(overlay: &crate::contract::Overlay, min: Vec2) -> Limits {
-        Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds }
+        Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds, room: None }
+    }
+
+    /// The limits of a layer shown in `room` (`layer_room`): a resize stops at its edges.
+    fn in_room(self, room: Rect) -> Limits {
+        Limits { room: Some(room), ..self }
     }
 
     /// `rect` moved by `delta`, kept inside the bounds.
@@ -254,8 +261,9 @@ impl Limits {
                 _ => (low, high),
             }
         };
-        let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, self.min.x, self.max.x, self.bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
-        let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, self.bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
+        let bounds = self.bounds.or(self.room);
+        let (left, right) = axis(rect.min.x, rect.max.x, dx, delta.x, self.min.x, self.max.x, bounds.map(|bounds| (bounds.min.x, bounds.max.x)));
+        let (top, bottom) = axis(rect.min.y, rect.max.y, dy, delta.y, self.min.y, self.max.y, bounds.map(|bounds| (bounds.min.y, bounds.max.y)));
         Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
     }
 }
@@ -408,7 +416,10 @@ impl BodyHooks<'_> {
         let (Some(window), Some(overlay)) = (window_instance(props, id), overlay_of(props)) else { return };
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&ctx, id));
         let overlay = &*overlay;
-        let limits = Limits::new(overlay, window_min(props, style_min));
+        let mut limits = Limits::new(overlay, window_min(props, style_min));
+        if !windows::mount_window(&ctx, id) {
+            limits = limits.in_room(crate::contract::overlay::layer_room(&ctx));
+        }
         let rect = core.rect;
         let rtl = core.env.direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
@@ -492,7 +503,8 @@ impl BodyHooks<'_> {
         let id = core.id;
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&core.ctx, id));
         let overlay = &*overlay;
-        let limits = Limits::new(overlay, window_min(props, style_min));
+        let room = crate::contract::overlay::layer_room(&core.ctx);
+        let limits = Limits::new(overlay, window_min(props, style_min)).in_room(room);
         let rect = core.rect;
         // A part the container did not declare this pass (no band, no grips) has no result.
         let phase = |key: (PartKey, Option<u64>)| core.results.get(&key).map(|result| result.press.phase);
