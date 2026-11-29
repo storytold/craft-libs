@@ -202,6 +202,7 @@ impl Engine {
         self.composing = false;
         self.preedit.clear();
         self.stale = true;
+        self.reset = None;
         self.interrupt = Some(owner);
         self.discard = true;
     }
