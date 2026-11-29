@@ -14,6 +14,12 @@ use egui::{Context, Event, IMEPurpose, Id, Key, Rect, ViewportId};
 /// Frames after a commit in which the keys that end a composition stay guarded.
 const GUARD_FRAMES: u8 = 1;
 
+/// The egui widget of component `id`'s editor part `key`, which holds key focus and owns the IME
+/// (`primitives::ImeSurface`).
+pub(crate) fn editor_widget(id: Id, key: PartKey) -> Id {
+    crate::runtime::memory::sub(id, ("editor", key))
+}
+
 #[derive(Default)]
 struct Engine {
     /// Events taken from raw input, delivered after host composition is declared, each with its place among the
@@ -377,7 +383,7 @@ pub fn adopt_composition(ctx: &Context, id: Id, key: PartKey, marked: &str) {
     if !crate::runtime::measure::effect(ctx, "ime::adopt_composition") {
         return;
     }
-    let owner = crate::primitives::ImeSurface::of(id, key).widget();
+    let owner = editor_widget(id, key);
     current(ctx, |engine| {
         if engine.owner == Some(owner) && !engine.ran {
             engine.composing = true;

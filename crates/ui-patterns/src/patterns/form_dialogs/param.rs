@@ -831,8 +831,7 @@ impl Param {
         match self.owned_drafts() {
             Some(owner) => {
                 let ctx = ui.ctx().clone();
-                // PLAN: assumed runtime::focus::with_draft_owner<R>(ctx: &Context, owner: Id, f: impl FnOnce() -> R) -> R (shell-w2)
-                crate::runtime::focus::with_draft_owner(&ctx, owner, || draw(ui))
+                crate::contract::with_draft_owner(&ctx, owner, || draw(ui))
             }
             None => draw(ui),
         }

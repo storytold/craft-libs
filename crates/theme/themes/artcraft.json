@@ -182,6 +182,7 @@
         "surface.canvas": "#1e1e1e",
         "surface.chrome": "#262626",
         "surface.panel": "#333333",
+        "surface.raised": "#3d3d3d",
         "text.on_accent": "#ffffff"
       }
     },
