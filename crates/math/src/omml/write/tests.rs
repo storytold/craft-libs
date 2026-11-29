@@ -640,9 +640,7 @@ fn drawingml_runs() {
 
 #[test]
 fn drawingml_run_properties_with_declared_namespaces() {
-    for (math_ns, drawing_ns) in
-        [(super::super::MATH_NS, super::super::A_NS), (super::super::MATH_NS_STRICT, super::super::A_NS_STRICT)]
-    {
+    for (math_ns, drawing_ns) in [(super::super::MATH_NS, super::super::A_NS), (super::super::MATH_NS_STRICT, super::super::A_NS_STRICT)] {
         let out = format!(
             r#"<math:oMath xmlns:math="{math_ns}" xmlns:drawing="{drawing_ns}">
             <math:r><math:rPr><math:nor/></math:rPr><drawing:rPr sz="1350" b="false" i="true">
