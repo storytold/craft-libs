@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Size, Vec2};
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::{CanvasView, EditEvent, PartKey};
 use craft_draw::ui::{
     AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandlesShown, Knot, KnotRef,
     PathEdit, PathSelection, PathTool, SegmentMark,
@@ -11,6 +11,7 @@ use craft_ui::canvas::{Canvas, Guide, Momentary, NavigationOptions, Snap, ToolHo
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::primitives::cancel_press_of;
+use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Pos2, Vec2 as ScreenVec, vec2};
 use std::cell::RefCell;
@@ -528,6 +529,55 @@ fn a_frame_reads_the_selections_anchor_lists_in_proportion_to_the_selection() {
     let (small, large) = (reads_for(60), reads_for(120));
     assert!(small > 0, "the frame reads the selection");
     assert!(large < small * 3, "{small} entries read for 60 selected paths, {large} for 120");
+}
+
+// A pass lays out the anchors, handles and segments once for all of its steps (parts, update, paint, access): a frame
+// at rest lays out one scene per pass.
+#[trial]
+fn a_pass_lays_out_the_overlays_scene_once() {
+    for tool in [BezierTool::Direct, BezierTool::Anchors] {
+        let mut h = two_paths();
+        h.update(|st| (st.tool, st.selection) = (tool, sel(1, &[(0, 1)])));
+        craft_draw::ui::pen::bezier::laid::take();
+        h.fixture.frame(Vec::new());
+        let (laid, passes) = (craft_draw::ui::pen::bezier::laid::take(), h.fixture.passes());
+        assert!(passes > 0, "{tool:?}: the frame ran");
+        assert_eq!(laid, passes, "{tool:?}: {laid} scenes laid out in {passes} passes");
+    }
+}
+
+// A step that sees other paths than the one before it lays out its own scene: the pass of an arrow nudge paints the
+// moved anchor where the next frame, at rest, paints it.
+#[trial]
+fn the_pass_of_an_edit_paints_the_edited_anchors() {
+    let mut h = two_paths();
+    h.update(|st| st.selection = sel(1, &[(0, 1)]));
+    h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    let arrow = egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let nudged = format!("{:?}", h.fixture.frame_shapes_with(vec![arrow]));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { path: 1, .. })), "{:?}", h.last_change());
+    let rest = format!("{:?}", h.fixture.frame_shapes());
+    assert_eq!(nudged, rest, "the nudge's pass paints the anchors of the nudged paths");
+}
+
+// Under Anchors the overlay draws the anchors without declaring them: no part of an anchor and no AccessKit object,
+// where Direct Selection declares both. The anchors still draw.
+#[trial]
+fn anchors_draws_its_anchors_with_no_part_and_no_accesskit_object() {
+    for (tool, declared) in [(BezierTool::Direct, true), (BezierTool::Anchors, false)] {
+        let mut h = two_paths();
+        h.update(|st| (st.tool, st.selection) = (tool, sel(1, &[(0, 1)])));
+        let id = h.state.borrow().id;
+        assert_eq!(h.fixture.part_rect(id, PartKey::new("anchor").at(0)).is_some(), declared, "{tool:?}: the first anchor's part");
+        let objects = h.fixture.by_role(Role::GRAPHICS_OBJECT).len();
+        assert_eq!(objects > 0, declared, "{tool:?}: {objects} AccessKit objects");
+    }
+    let shapes = |anchors: AnchorsShown| {
+        let mut h = two_paths();
+        h.update(|st| (st.tool, st.anchors, st.selection) = (BezierTool::Anchors, anchors, sel(1, &[(0, 1)])));
+        h.fixture.frame_shapes().len()
+    };
+    assert!(shapes(AnchorsShown::All) > shapes(AnchorsShown::Hidden), "Anchors draws the anchors that outlines only leave out");
 }
 
 // Hovering a segment under Add reports the segment with its parameter, which the preview anchor stands at.
