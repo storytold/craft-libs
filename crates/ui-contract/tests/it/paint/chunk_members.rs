@@ -143,3 +143,81 @@ fn a_fixture_reads_a_nested_chunk_member_through_both_transforms_and_clips() {
     assert_eq!(text.rect.size(), LAID_OUT.get() * composed().scaling, "texts: the run scales by both transforms");
     assert_eq!(text.clip, composed_clip(), "texts: the clip is the member's within the outer chunk's");
 }
+
+#[trial]
+fn chunk_members_with_empty_effective_clips_are_not_reported() {
+    let parent_clip = Rect::from_min_max(pos2(20.0, 20.0), pos2(120.0, 120.0));
+    for min in [pos2(120.0, 20.0), pos2(20.0, 120.0), pos2(120.0, 120.0), pos2(130.0, 20.0)] {
+        let member_clip = Rect::from_min_max(min, pos2(200.0, 200.0));
+        let hidden_bounds = parent_clip.intersect(member_clip);
+        let mut fixture = Fixture::new(move |ui| {
+            let galley = ui.painter().layout_no_wrap("hidden".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+            let members = [
+                Shape::rect_filled(Rect::from_min_max(egui::Pos2::ZERO, pos2(200.0, 200.0)), 0.0, FILL),
+                Shape::galley(TEXT_AT, galley, Color32::WHITE),
+            ]
+            .map(|shape| ClippedShape { clip_rect: member_clip, shape, transform_after_tessellation: TSTransform::IDENTITY });
+            let inner = ClippedShape {
+                clip_rect: parent_clip,
+                shape: Shape::PaintChunk(Arc::from(members)),
+                transform_after_tessellation: TSTransform::IDENTITY,
+            };
+            ui.painter().add(Shape::PaintChunk(Arc::from([inner])));
+            ui.painter().text(pos2(30.0, 40.0), egui::Align2::LEFT_TOP, "visible", FontId::proportional(14.0), Color32::WHITE);
+        });
+        fixture.settle();
+
+        assert!(!fixture.shape_bounds().contains(&hidden_bounds));
+        assert!(!fixture.texts().iter().any(|text| text.text == "hidden"));
+        assert!(fixture.texts().iter().any(|text| text.text == "visible"));
+        for shapes in [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect()] {
+            assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
+            assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "hidden")));
+            assert!(shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "visible")));
+        }
+    }
+}
+
+#[trial]
+fn scaled_chunk_text_glyphs_match_reported_baselines() {
+    let mut fixture = Fixture::new(|ui| {
+        let galley = ui.painter().layout_no_wrap("first\nsecond".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+        let members = [TSTransform::IDENTITY, composed()].map(|transform| ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::galley(TEXT_AT, galley.clone(), Color32::WHITE),
+            transform_after_tessellation: transform,
+        });
+        ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+    });
+    fixture.settle();
+
+    for shapes in [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect()] {
+        let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+        assert_eq!(texts.len(), 2);
+        let (original, scaled) = (texts[0], texts[1]);
+        let scale = composed().scaling;
+        assert_eq!(scaled.pos, composed() * original.pos);
+        assert_eq!(scaled.galley.rows.len(), original.galley.rows.len());
+        for (row, source) in scaled.galley.rows.iter().zip(&original.galley.rows) {
+            assert_eq!(row.row.glyphs.len(), source.row.glyphs.len());
+            assert!(!row.row.glyphs.is_empty());
+            for (glyph, source) in row.row.glyphs.iter().zip(&source.row.glyphs) {
+                assert_eq!(glyph.pos, source.pos * scale);
+                assert_eq!(glyph.advance_width, source.advance_width * scale);
+                assert_eq!(glyph.line_height, source.line_height * scale);
+                assert_eq!(glyph.font_ascent, source.font_ascent * scale);
+                assert_eq!(glyph.font_height, source.font_height * scale);
+                assert_eq!(glyph.font_face_ascent, source.font_face_ascent * scale);
+                assert_eq!(glyph.font_face_height, source.font_face_height * scale);
+                assert_eq!(glyph.uv_rect.offset, source.uv_rect.offset * scale);
+                assert_eq!(glyph.uv_rect.size, source.uv_rect.size * scale);
+                assert_eq!(glyph.uv_rect.min, source.uv_rect.min);
+                assert_eq!(glyph.uv_rect.max, source.uv_rect.max);
+            }
+        }
+        let first = &scaled.galley.rows[0];
+        let baseline = scaled.pos.y + first.pos.y + first.row.glyphs[0].pos.y;
+        let reported = fixture.texts().iter().find(|text| text.rect.min == scaled.pos).expect("the scaled text is reported");
+        assert!((baseline - reported.baseline).abs() < 0.001);
+    }
+}

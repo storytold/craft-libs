@@ -289,7 +289,7 @@ pub(crate) fn run_frame(
     // A shape shows only inside its clip rect.
     let (bounds, overshoot): (Vec<Rect>, Vec<f32>) = flat
         .iter()
-        .filter(|(shape, _, _)| !is_shadow(shape) && shape.visual_bounding_rect().is_finite())
+        .filter(|(shape, _, clip)| clip.is_positive() && !is_shadow(shape) && shape.visual_bounding_rect().is_finite())
         .map(|(shape, transform, clip)| ((*transform * shape.visual_bounding_rect()).intersect(*clip), stroke_width(shape) * transform.scaling / 2.0))
         .filter(|(rect, _)| rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y)
         .unzip();
@@ -301,6 +301,9 @@ pub(crate) fn run_frame(
                 let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
                 let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
                 *nth += 1;
+                if !clip.is_positive() {
+                    return None;
+                }
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
@@ -507,6 +510,9 @@ pub(crate) fn flatten(clipped: ClippedShape, out: &mut Vec<(Shape, Rect)>) {
 }
 
 fn flatten_owned(shape: Shape, transform: TSTransform, clip: Rect, out: &mut Vec<(Shape, Rect)>) {
+    if !clip.is_positive() {
+        return;
+    }
     match shape {
         Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten_owned(shape, transform, clip, out)),
         Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
@@ -516,6 +522,23 @@ fn flatten_owned(shape: Shape, transform: TSTransform, clip: Rect, out: &mut Vec
         mut other => {
             if transform != TSTransform::IDENTITY {
                 other.transform(transform);
+                if transform.scaling != 1.0
+                    && let Shape::Text(text) = &mut other
+                {
+                    for placed in &mut Arc::make_mut(&mut text.galley).rows {
+                        for glyph in &mut Arc::make_mut(&mut placed.row).glyphs {
+                            glyph.pos *= transform.scaling;
+                            glyph.advance_width *= transform.scaling;
+                            glyph.line_height *= transform.scaling;
+                            glyph.font_ascent *= transform.scaling;
+                            glyph.font_height *= transform.scaling;
+                            glyph.font_face_ascent *= transform.scaling;
+                            glyph.font_face_height *= transform.scaling;
+                            glyph.uv_rect.offset *= transform.scaling;
+                            glyph.uv_rect.size *= transform.scaling;
+                        }
+                    }
+                }
             }
             out.push((other, clip));
         }
