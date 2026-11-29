@@ -2,6 +2,7 @@
 //! window's answers and the hex codec.
 
 pub(crate) mod classic;
+pub(crate) mod help;
 pub(crate) mod live;
 pub(crate) mod model;
 pub(crate) mod page;
