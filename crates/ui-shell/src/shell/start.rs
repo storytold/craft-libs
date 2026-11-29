@@ -30,9 +30,9 @@ use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
 use crate::tile_grid::{CaptionPlace, CardText, GridZoom, Tile, TileGrid};
-use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
+use craft_behavior::{Cursor, CursorIcon, CursorPriority, DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
-use craft_theme::{PageSizes, Rgba, Tokens, Variant};
+use craft_theme::{Oklch, PageSizes, Rgba, Tokens, Variant};
 use egui::{CornerRadius, Rect, Response, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -62,6 +62,22 @@ const HOME_DROP_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craf
 /// New and Open on the desktop Home page: the control radius, not the pill of dialog buttons.
 const HOME_NEW_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-new", home_new_look);
 const HOME_OPEN_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-open", home_open_look);
+/// The widest New and Open stand on the desktop Home rail, as PhotoCraft drew them before the framework port
+/// (photocraft#17978).
+const HOME_ACTION_WIDTH: f32 = 130.0;
+/// The widest New and Open stand side by side on the narrow Home page.
+const HOME_ACTION_NARROW_WIDTH: f32 = 150.0;
+/// The height of New, and of New and Open side by side on the narrow Home page.
+const HOME_NEW_HEIGHT: f32 = 32.0;
+/// The height of Open on the desktop Home rail.
+const HOME_OPEN_HEIGHT: f32 = 30.0;
+/// How much lighter New is under the pointer, in OKLCH lightness: the step PhotoCraft's New took before the framework
+/// port (`#1A73E8` to `#2983F5`), in every theme.
+const HOME_NEW_HOVER_LIGHTER: f64 = 0.046;
+/// The height of a row of the Home rail's navigation (Home, Learn).
+const HOME_NAV_ROW_HEIGHT: f32 = 32.0;
+/// The height of a row of the Home rail's community links.
+const HOME_FOOTER_ROW_HEIGHT: f32 = 28.0;
 /// A row of the Home rail (Home, Learn, the community links): no edge or fill at rest, muted ink that turns normal
 /// under the pointer. The selected row keeps normal ink and an accent bar at its leading edge.
 const HOME_ROW_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-row", home_row_look);
@@ -939,14 +955,14 @@ impl HomeLayout<'_> {
                     Stack::new().id_salt("home-page").fill().pad(Pad::Regular).gap(gap).scroll(Scroll::vertical()).show_at(ui, content, |ui, cx| {
                         let top = ui.available_rect_before_wrap().top();
                         if !wide {
-                            let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui));
+                            home_new_and_open(page, ui, false);
                         }
                         let _ = Text::new(self.title.clone()).role(TypeRole::Heading).show(ui);
                         home_divider(ui);
                         sections(ui, cx, top + content.height() / 2.0, wide);
                         if !wide {
-                            home_links(ui, page, "home-nav", links, Gap::Tight);
-                            home_links(ui, page, "home-footer", self.footer_links, Gap::Tight);
+                            home_links(ui, page, "home-nav", links, Gap::Tight, true);
+                            home_links(ui, page, "home-footer", self.footer_links, Gap::Tight, false);
                         }
                     });
             })
@@ -956,16 +972,14 @@ impl HomeLayout<'_> {
     fn rail(&self, ui: &mut Ui, page: &Page<'_>, links: &[StartLink], rect: Rect) {
         let stack = || Stack::new().id_salt("home-rail").pad(Pad::Regular).gap(Gap::Section);
         let top = |ui: &mut Ui| {
-            let _ = Stack::new().id_salt("home-actions").gap(Gap::Stack).fill_width().show(ui, |ui, _| {
-                home_new_and_open(page, ui);
-            });
+            home_new_and_open(page, ui, true);
             home_divider(ui);
-            home_links(ui, page, "home-nav", links, Gap::Section);
+            home_links(ui, page, "home-nav", links, Gap::Section, true);
         };
         let footer = |ui: &mut Ui| {
             if !self.footer_links.is_empty() {
                 home_divider(ui);
-                home_links(ui, page, "home-footer", self.footer_links, Gap::Section);
+                home_links(ui, page, "home-footer", self.footer_links, Gap::Section, false);
             }
         };
         // A short window scrolls the entire rail so the fixed footer cannot crowd the opening buttons out.
@@ -1005,10 +1019,15 @@ fn home_columns(room: Rect, rtl: bool) -> (Rect, Rect) {
     }
 }
 
-fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink], gap: Gap) {
+/// A group of Home rail rows: the navigation (`nav`: Home, Learn) or the community links.
+fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink], gap: Gap, nav: bool) {
     if !links.is_empty() {
-        let _ =
-            Stack::new().id_salt(id).gap(gap).label(page.words.start_links.clone()).fill_width().show(ui, |ui, cx| home_link_items(ui, cx, links));
+        let _ = Stack::new()
+            .id_salt(id)
+            .gap(gap)
+            .label(page.words.start_links.clone())
+            .fill_width()
+            .show(ui, |ui, cx| home_link_items(ui, cx, links, nav));
     }
 }
 
@@ -1029,8 +1048,13 @@ fn home_edge(tokens: &Tokens) -> Rgba {
     if color.line.divider == color.surface.canvas { color.text.faint } else { color.line.divider }
 }
 
+/// The primary look, lighter under the pointer where the framework's primary hover is darker: the strong accent with
+/// its OKLCH lightness raised by [`HOME_NEW_HOVER_LIGHTER`] (photocraft#17978).
 fn home_new_look(tokens: &Tokens) -> VariantLook {
-    Variant::PRIMARY.resolve(tokens).radius(RadiusStep::Control)
+    let mut look = Variant::PRIMARY.resolve(tokens).radius(RadiusStep::Control);
+    let rest = tokens.color.accent.strong.to_oklch();
+    look.fill.hover = Oklch { l: (rest.l + HOME_NEW_HOVER_LIGHTER).min(1.0), ..rest }.gamut_map().to_rgba();
+    look
 }
 
 fn home_open_look(tokens: &Tokens) -> VariantLook {
@@ -1048,40 +1072,104 @@ fn home_row_selected_look(tokens: &Tokens) -> VariantLook {
     Variant::GHOST.resolve(tokens).radius(RadiusStep::Control)
 }
 
-/// New and Open on the desktop Home page, filling the rail (or the narrow page's row).
-fn home_new_and_open(page: &Page<'_>, ui: &mut Ui) {
-    if page.offers_new {
-        let new = Button::new(page.new_label()).id_salt("new").variant(Variant::Custom(HOME_NEW_LOOK)).sizing(Sizing::FillWidth);
-        if clicked(&new.show(ui)) {
-            page.push(StartAction::New);
+/// New and Open on the desktop Home page: stacked at the rail's top, or side by side on the narrow page, a section gap
+/// apart. Both take the strong body text.
+fn home_new_and_open(page: &Page<'_>, ui: &mut Ui, rail: bool) {
+    let new = || Button::new(page.new_label()).id_salt("new").variant(Variant::Custom(HOME_NEW_LOOK));
+    let open = || Button::new(page.open_label()).id_salt("open").variant(Variant::Custom(HOME_OPEN_LOOK));
+    let strong = |overrides: &mut Overrides| {
+        overrides.values.set(ControlPlace::CallToAction);
+    };
+    with_env(ui, strong, |ui| {
+        if rail {
+            let _ = Stack::new().id_salt("home-actions").gap(Gap::Section).fill_width().show(ui, |ui, _| {
+                if page.offers_new && home_control(ui, "home-new", vec2(HOME_ACTION_WIDTH, HOME_NEW_HEIGHT), new).1 {
+                    page.push(StartAction::New);
+                }
+                if page.offers_open && home_control(ui, "home-open", vec2(HOME_ACTION_WIDTH, HOME_OPEN_HEIGHT), open).1 {
+                    page.push(StartAction::Open);
+                }
+            });
+        } else {
+            let shown: Vec<_> = [(page.offers_new, StartAction::New), (page.offers_open, StartAction::Open)]
+                .into_iter()
+                .filter_map(|(offered, action)| offered.then_some(action))
+                .collect();
+            let gap = page.env.tokens.space.gap.section;
+            let count = shown.len().max(1) as f32;
+            let slot = ui.available_rect_before_wrap();
+            let slot = Rect::from_min_size(slot.min, vec2(slot.width(), HOME_NEW_HEIGHT));
+            let width = ((slot.width() - gap * (count - 1.0)) / count).clamp(0.0, HOME_ACTION_NARROW_WIDTH);
+            let rtl = page.env.direction.is_rtl();
+            let _ = Stack::new().id_salt("home-actions").show_at_taking_room(ui, slot, |ui, _| {
+                for (at, action) in shown.iter().enumerate() {
+                    let offset = at as f32 * (width + gap);
+                    let left = if rtl { slot.right() - offset - width } else { slot.left() + offset };
+                    let rect = Rect::from_min_size(pos2(left, slot.top()), vec2(width, slot.height()));
+                    let button = if *action == StartAction::New { new() } else { open() };
+                    let shown = button.show_at(ui, rect);
+                    if pointing(ui, &shown) {
+                        page.push(action.clone());
+                    }
+                }
+            });
         }
+    });
+}
+
+/// Shows `button` at its reading-start edge in a slot as wide as the room and `size.y` high, at most `size.x` wide;
+/// returns the button's rect and whether it was clicked.
+fn home_control<'b>(ui: &mut Ui, id: impl egui::AsIdSalt, size: Vec2, button: impl Fn() -> Button<'b>) -> (Rect, bool) {
+    let room = ui.available_rect_before_wrap();
+    let width = size.x.min(room.width()).max(0.0);
+    let slot = Rect::from_min_size(room.min, vec2(room.width(), size.y));
+    let left = if Env::of(ui).direction.is_rtl() { slot.right() - width } else { slot.left() };
+    let rect = Rect::from_min_size(pos2(left, slot.top()), vec2(width, size.y));
+    // The body may run twice in a pass, so it makes the button each time.
+    let shown = Stack::new().id_salt(id).show_at_taking_room(ui, slot, |ui, _| {
+        let shown = button().show_at(ui, rect);
+        pointing(ui, &shown)
+    });
+    (rect, shown.inner.unwrap_or(false))
+}
+
+/// Asks for the pointing hand over an enabled control of the Home page, as every one of them showed before the
+/// framework port (photocraft#17978); a button asks for no cursor of its own. Returns whether the control was clicked.
+fn pointing(ui: &Ui, shown: &Response) -> bool {
+    if shown.enabled() && shown.hovered() {
+        crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::PointingHand), CursorPriority::Hover);
     }
-    if page.offers_open {
-        let open = Button::new(page.open_label()).id_salt("open").variant(Variant::Custom(HOME_OPEN_LOOK)).sizing(Sizing::FillWidth);
-        if clicked(&open.show(ui)) {
-            page.push(StartAction::Open);
-        }
-    }
+    clicked(shown)
 }
 
 /// The rows of a Home rail group: each link is a full-width row with its icon, a URL opening in the browser (the URL
 /// is its tooltip) and a command firing as a pointer activation. A selected row has an accent bar at its leading edge.
-fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
+/// The navigation rows (`nav`: Home, Learn) are taller and take the strong body text; the community links the label
+/// text.
+fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink], nav: bool) {
+    let height = if nav { HOME_NAV_ROW_HEIGHT } else { HOME_FOOTER_ROW_HEIGHT };
     for (at, link) in links.iter().enumerate() {
         let look = if link.selected { HOME_ROW_SELECTED_LOOK } else { HOME_ROW_LOOK };
-        let mut button =
-            Button::new(link.label.clone()).id_salt(("start-link", at)).variant(Variant::Custom(look)).align(HAlign::Start).sizing(Sizing::FillWidth);
-        if let Some(icon) = &link.icon {
-            button = button.icon(icon.clone());
-        }
-        if let StartLinkTarget::Url(url) = &link.target {
-            button = button.tooltip(url.clone());
-        }
-        let shown = button.show(ui);
+        let button = || {
+            let mut button = Button::new(link.label.clone()).id_salt(("start-link", at)).variant(Variant::Custom(look)).align(HAlign::Start);
+            if let Some(icon) = &link.icon {
+                button = button.icon(icon.clone());
+            }
+            if let StartLinkTarget::Url(url) = &link.target {
+                button = button.tooltip(url.clone());
+            }
+            button
+        };
+        let place = |overrides: &mut Overrides| {
+            if nav {
+                overrides.values.set(ControlPlace::CallToAction);
+            }
+        };
+        let (row, activated) = with_env(ui, place, |ui| home_control(ui, ("home-link", at), vec2(f32::INFINITY, height), button));
         if link.selected {
-            home_selected_bar(ui, shown.response().rect);
+            home_selected_bar(ui, row);
         }
-        if clicked(&shown) {
+        if activated {
             match &link.target {
                 StartLinkTarget::Url(url) => cx.open_url(url, false),
                 StartLinkTarget::Command(command) => {
@@ -1120,7 +1208,8 @@ fn home_drop(page: &Page<'_>, ui: &mut Ui, hint: &Label, center: f32, wide: bool
     let left = room.center().x - width / 2.0;
     let card = Rect::from_min_max(pos2(left, top), pos2(left + width, slot.bottom()));
     let _ = Stack::new().id_salt("home-drop").show_at_taking_room(ui, slot, |ui, _| {
-        if clicked(&Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(HOME_DROP_LOOK)).show_at(ui, card)) {
+        let shown = Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(HOME_DROP_LOOK)).show_at(ui, card);
+        if pointing(ui, &shown) {
             page.push(StartAction::Open);
         }
         let tokens = &page.env.tokens;

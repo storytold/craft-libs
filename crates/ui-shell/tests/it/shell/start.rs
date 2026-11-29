@@ -615,8 +615,8 @@ fn the_home_screen_places_navigation_to_the_left_of_recent_files() {
     assert!(rect("GitHub").top() - rect("Discord").bottom() >= 6.0);
 }
 
-/// The Home rail's links are rows as wide as the rail, as New and Open are, not inline links; the selected row (Home)
-/// shows a bar at its leading edge and the others none.
+/// The Home rail's links are rows as wide as the rail, not inline links; New and Open are narrower; the selected row
+/// (Home) shows a bar at its leading edge and the others none.
 #[trial]
 fn the_home_rail_shows_its_links_as_rows_with_a_bar_on_the_selected_one() {
     use egui::{Shape, vec2};
@@ -626,9 +626,11 @@ fn the_home_rail_shows_its_links_as_rows_with_a_bar_on_the_selected_one() {
     let new = fixture.by_label("New…").expect("New").rect;
     let rows: Vec<_> =
         ["Home", "Learn", "Website", "Discord", "GitHub"].into_iter().map(|label| (label, fixture.by_label(label).expect(label).rect)).collect();
+    let rail = rows[0].1;
     for (label, row) in &rows {
-        assert!((row.width() - new.width()).abs() < 1.0, "{label} {row:?} is a row as wide as New {new:?}");
+        assert!((row.width() - rail.width()).abs() < 1.0 && (row.left() - new.left()).abs() < 1.0, "{label} {row:?} is a row as wide as the rail");
     }
+    assert!(new.width() < rail.width(), "New {new:?} is narrower than the rail {rail:?}");
     let rect = |label: &str| rows.iter().find(|(name, _)| *name == label).map(|(_, row)| *row).expect(label);
     // Upright lines at the rail's leading edge: the selected row's bar.
     let bars: Vec<_> = fixture
@@ -761,7 +763,10 @@ fn the_home_screen_changes_layout_at_640_points_in_both_directions() {
         let rect = |label| fixture.by_label(label).expect(label).rect;
         let actions = rect("New…").union(rect("Open…"));
         assert!((rect("New…").center().y - rect("Open…").center().y).abs() < 1.0);
-        assert!(actions.width() <= 520.0 && (actions.center().x - 319.5).abs() < 1.0);
+        // New and Open start at the column's reading-start edge, where Recent's heading starts.
+        let recent = rect("Recent");
+        let lead = if rtl { (actions.right() - recent.right()).abs() } else { (actions.left() - recent.left()).abs() };
+        assert!(actions.width() <= 520.0 && lead < 1.0, "RTL {rtl}: {actions:?} at the start of {recent:?}");
         assert!(rect("Home").top() > rect("Recent").top());
 
         fixture.room(egui::vec2(640.0, 700.0)).settle();
@@ -1096,5 +1101,90 @@ fn a_column_page_takes_its_rhythm_from_the_page_sizes() {
     };
     for ((what, standard), (_, roomy)) in shown(false).into_iter().zip(shown(true)) {
         assert!(roomy > standard + 1.0, "{what} grows with the page sizes: {standard} → {roomy}");
+    }
+}
+
+/// Every control of the Home page shows the pointing hand under the pointer, as before the framework port; the empty
+/// page keeps the arrow (photocraft#17978).
+#[trial]
+fn the_home_controls_show_the_pointing_hand() {
+    let (mut fixture, _) = home_screen(false);
+    fixture.room(egui::vec2(1100.0, 700.0)).settle();
+    for label in ["New…", "Open…", "Home", "Learn", "Website", "Discord", "GitHub", "Drop an image"] {
+        let at = fixture.by_label(label).expect(label).rect.center();
+        fixture.frame(vec![moved(at)]).idle(2);
+        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::PointingHand, "{label}");
+    }
+    let empty = fixture.by_label("Drop an image").expect("the drop card").rect.left_bottom() + egui::vec2(0.0, 60.0);
+    fixture.frame(vec![moved(empty)]).idle(2);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Default, "the empty page");
+}
+
+/// New gets lighter under the pointer in dark and light mode, where the primary variant gets darker; Open keeps the
+/// state fill (photocraft#17978).
+#[trial]
+fn the_home_new_button_lightens_under_the_pointer() {
+    use egui::{Color32, Shape};
+
+    let luma = |c: Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
+    for mode in [craft_theme::Mode::Dark, craft_theme::Mode::Light] {
+        let (mut fixture, _) = home_screen(false);
+        fixture.theme(mode, craft_theme::Contrast::Standard).room(egui::vec2(1100.0, 700.0)).settle();
+        let new = fixture.by_label("New…").expect("New").rect;
+        let fill = |fixture: &mut Fixture| {
+            fixture
+                .frame_shapes()
+                .into_iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(shape) if (shape.rect.center() - new.center()).length() < 1.0 && (shape.rect.width() - new.width()).abs() < 1.0 => {
+                        Some(shape.fill)
+                    }
+                    _ => None,
+                })
+                .expect("New paints its fill")
+        };
+        fixture.frame(vec![moved(egui::pos2(1.0, 1.0))]).idle(30);
+        let rest = fill(&mut fixture);
+        fixture.frame(vec![moved(new.center())]).idle(30);
+        let hover = fill(&mut fixture);
+        assert!(luma(hover) > luma(rest) + 4.0, "{mode:?}: New is lighter under the pointer: {rest:?} -> {hover:?}");
+    }
+}
+
+/// New and Open stand at most 130 points wide, 32 and 30 high; the navigation rows are 32 high and the community links
+/// 28, as before the framework port (photocraft#17978).
+#[trial]
+fn the_home_rail_keeps_its_old_sizes() {
+    let (mut fixture, _) = home_screen(true);
+    fixture.room(egui::vec2(1100.0, 700.0)).settle();
+    let rect = |label| fixture.by_label(label).expect(label).rect;
+    let size = |label| rect(label).size();
+    assert_eq!(size("New…"), egui::vec2(130.0, 32.0));
+    assert_eq!(size("Open…"), egui::vec2(130.0, 30.0));
+    for label in ["Home", "Learn"] {
+        assert_eq!(size(label).y, 32.0, "{label}");
+    }
+    for label in ["Website", "Discord", "GitHub"] {
+        assert_eq!(size(label).y, 28.0, "{label}");
+    }
+}
+
+/// On the narrow page New and Open stand side by side, as high as New, with a gap between them, in both directions.
+#[trial]
+fn the_narrow_home_page_puts_new_and_open_side_by_side() {
+    for rtl in [false, true] {
+        let direction = if rtl { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
+        let (mut fixture, log) = home_screen(true);
+        fixture.direction(direction).room(egui::vec2(500.0, 700.0)).settle();
+        let new = fixture.by_label("New…").expect("New").rect;
+        let open = fixture.by_label("Open…").expect("Open").rect;
+        assert_eq!((new.height(), open.height()), (32.0, 32.0), "rtl {rtl}");
+        assert!((new.top() - open.top()).abs() < 0.5, "rtl {rtl}: one row");
+        let gap = if rtl { new.left() - open.right() } else { open.left() - new.right() };
+        assert!(gap > 0.0, "rtl {rtl}: New {new:?} leads Open {open:?} with a gap");
+        assert!(new.width() <= 150.0, "rtl {rtl}: {new:?}");
+        log.borrow_mut().clear();
+        fixture.click_at(open.center()).settle();
+        assert_eq!(*log.borrow(), vec![StartAction::Open], "rtl {rtl}");
     }
 }
