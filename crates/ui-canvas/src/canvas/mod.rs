@@ -461,9 +461,9 @@ impl<'a> Canvas<'a> {
         self.document.map(|target| target.document)
     }
 
-    /// The document's size and the room, in points, the view may scroll past its edges with Overscroll off.
-    fn scroll_bounds(&self, cx: &Cx<'_, Self>) -> Option<(Size, f64)> {
-        self.target(cx).map(|target| (target.document, target.scroll_margin()))
+    /// What bounds the view with Overscroll off: the document's size and how far past its edges it may scroll.
+    fn scroll_bounds(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
+        self.target(cx)
     }
 
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
@@ -939,7 +939,7 @@ pub struct ToolPass {
     /// The canvas's view of this pass, when it differs from the view the app gave, as [`CanvasOutput::view`].
     pub view: Option<CanvasView>,
     pub(crate) snap: Option<Snap>,
-    pub(crate) scroll_bounds: Option<(Size, f64)>,
+    pub(crate) scroll_bounds: Option<ViewTarget>,
     pub(crate) navigation: NavigationOptions,
     /// The editor part's inputs of this pass, in the order they arrived; the body applies them to its own document.
     pub editor_input: Arc<[EditorInput]>,
@@ -1163,13 +1163,14 @@ impl Container for Canvas<'_> {}
 /// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
 /// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
 /// ([`ViewTarget::scroll`]). A view with no rect yet, or a canvas without a document, is left as it is.
-fn clamped(mut view: CanvasView, bounds: Option<(Size, f64)>, navigation: &NavigationOptions) -> CanvasView {
-    if let Some((document, margin)) = bounds
+fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
+    if let Some(target) = bounds
         && !navigation.overscroll
         && view.rect.width() > 0.0
         && view.rect.height() > 0.0
     {
-        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, document), margin);
+        let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
+        CanvasScrollbars::clamp_with_margin(&mut view, DocRect::from_origin_size(Point::ZERO, target.document), margin);
     }
     view
 }

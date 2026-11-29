@@ -97,6 +97,37 @@ fn fit_margin_bounds_let_a_larger_document_scroll_the_fit_inset_past_its_edge() 
     assert!(far > INSET / 2.0 && far < INSET + 0.5, "a view past the fit inset stops at it: {far}");
 }
 
+/// A slide show's canvas ([`ScrollBounds::Fitted`]) keeps a zoomed-in slide over the picture the fitted slide filled:
+/// its top edge stops at the letterbox's edge, not the window's, and the sides, where fitting left no band, stop at
+/// the window's edges.
+#[trial]
+fn fitted_bounds_keep_a_zoomed_document_over_its_fitted_picture() {
+    let document = Size::new(1600.0, 900.0);
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    // The room the shown document's top and left edges leave inside the view, for a view given well past both.
+    let gaps = |scroll: ScrollBounds| {
+        let center = Point::new(f64::from(room.width()) / 2.0 - 300.0, f64::from(room.height()) / 2.0 - 300.0);
+        let view = Rc::new(Cell::new(CanvasView::new(room, center, 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let given = shown.get();
+            let target = ViewTarget::new(document).scroll(scroll);
+            let output = Canvas::new("Slide show").document(target).view(given).show_at(ui, room, |_, _| {}).output;
+            shown.set(output.view.unwrap_or(given));
+        });
+        fixture.room(room.size()).settle();
+        let corner = view.get().to_screen(Point::ZERO);
+        (corner.y - room.top(), corner.x - room.left())
+    };
+    let fit = (f64::from(room.width()) / document.width).min(f64::from(room.height()) / document.height);
+    let band = ((f64::from(room.height()) - document.height * fit) / 2.0) as f32;
+    let (top, _) = gaps(ScrollBounds::Document);
+    assert!(top.abs() < 0.5, "by default the top edge stops at the window's: {top}");
+    let (top, left) = gaps(ScrollBounds::Fitted);
+    assert!(band > 1.0 && (top - band).abs() < 0.5, "the top edge stops at the letterbox's edge: {top} against {band}");
+    assert!(left.abs() < 0.5, "a side with no band stops at the window's edge: {left}");
+}
+
 const FITTING_DOCUMENT: Size = Size::new(400.0, 300.0);
 const DOCUMENT_WINDOW: Rect = Rect::from_min_max(Pos2::new(12.0, 12.0), Pos2::new(732.0, 512.0));
 
