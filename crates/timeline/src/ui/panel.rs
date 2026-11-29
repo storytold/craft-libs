@@ -736,6 +736,8 @@ struct Panes<'p, 'a> {
     clips: &'p [Vec<ClipInfo<'p>>],
     /// The transitions of each track, by its place.
     transitions: &'p [Vec<TransitionInfo>],
+    /// The clips of each track whose start is a through edit, by its place.
+    through_edits: &'p [Vec<ClipId>],
     /// The picked edit points.
     edit_points: &'p [EditPointInfo],
     /// The picked gap and its track.
@@ -799,6 +801,7 @@ impl Panes<'_, '_> {
                 .gap(self.gap.filter(|(on, _)| *on == track.id).map(|(_, range)| range))
                 .in_out(self.in_out)
                 .transitions(&self.transitions[index])
+                .through_edits(&self.through_edits[index])
                 .lines(&clip_line, self.track_lines[index].clone());
             let lane = match self.content {
                 Some(content) => lane.content(content.clone()),
@@ -1132,6 +1135,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
             let clips: Vec<Vec<ClipInfo<'_>>> = tracks.iter().map(|track| model.clips(track.id, visible)).collect();
             let transitions: Vec<Vec<TransitionInfo>> = tracks.iter().map(|track| model.transitions(track.id, visible)).collect();
+            let through_edits: Vec<Vec<ClipId>> = tracks.iter().map(|track| model.through_edits(track.id, visible)).collect();
             let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
             let clip_lines: Vec<(ClipId, ValueLineInfo<'_>)> =
                 clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))).collect();
@@ -1170,6 +1174,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 content: content.as_ref(),
                 clips: &clips,
                 transitions: &transitions,
+                through_edits: &through_edits,
                 edit_points: &picked_points,
                 gap,
                 in_out,
