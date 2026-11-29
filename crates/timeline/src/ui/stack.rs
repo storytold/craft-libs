@@ -55,6 +55,8 @@ const LABEL: PartKey = PartKey::new("label");
 const HEADER: PartKey = PartKey::new("header");
 const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
+/// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
+const SWITCH: PartKey = PartKey::new("switch");
 
 /// The switch columns in header order, each with its icon while on and off.
 const SWITCHES: [(ColumnKey, &str, &str); 6] = [
@@ -533,12 +535,11 @@ impl Component for TrackRow<'_> {
             cx.part(HEADER, name).sense(Sense::CLICK).pointer_only("the host's track height command");
         }
         let side = cx.tokens.size.control.sm;
-        // A switch's face; the collection's toggle cell beneath takes the presses.
-        for (key, _, _) in &SWITCHES {
+        for (at, (key, _, _)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let face = Rect::from_center_size(cell.center(), Vec2::splat(side)).intersect(cell);
             let flags = if on { Flags::CHECKED } else { Flags::empty() };
-            let _ = cx.toggle_cell(key, face).flags(flags);
+            let _ = cx.part(SWITCH.at(at as u64), face).flags(flags);
         }
         let row = self.row();
         let reach = cx.style.edge;
@@ -655,14 +656,14 @@ impl Component for TrackRow<'_> {
             draw.text(text, &craft_ui::primitives::TextRun::new(self.track.name).role(NAME_ROLE).elide());
         }
         let words = cx.words::<TimelineWords>();
-        for (key, on_icon, off_icon) in &SWITCHES {
+        for (at, (key, on_icon, off_icon)) in SWITCHES.iter().enumerate() {
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
             let face = ToggleButton::new(switch_name(&words, key), Bind::given(on))
                 .icon(IconSpec::svg(IconId::new(off_icon)))
                 .on_icon(IconSpec::svg(IconId::new(on_icon)))
                 .icon_only()
                 .size(ControlSize::Sm);
-            ui.face(craft_ui::contract::toggle_cell_part(key), face);
+            ui.face(SWITCH.at(at as u64), face);
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             self.lane.paint(ui, lane, &axis, &style.clip, cx);
