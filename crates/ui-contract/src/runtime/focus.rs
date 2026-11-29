@@ -1043,6 +1043,11 @@ pub(crate) fn commit_focused(ctx: &Context) {
     });
 }
 
+/// Whether the focused stop is a text stop, whose typed text may be a draft not yet committed.
+pub(crate) fn text_focused(ctx: &Context) -> bool {
+    with(ctx, |state| state.stop_of_focus().is_some_and(|rec| rec.stop.text))
+}
+
 /// Sets `commit_now` to the focused stop when it is a text stop, as a press that leaves it does (`classify_press`),
 /// against the running pass's focus. A stop that is not text has no draft and nothing commits.
 fn commit_focused_stop(state: &mut State) {
