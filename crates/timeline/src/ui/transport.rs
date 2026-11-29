@@ -5,7 +5,7 @@ pub(crate) mod stories;
 
 use craft_behavior::{EditEvents, IconId};
 use craft_theme::variant::Tone;
-use craft_ui::bars::{Bar, BarBackgroundPress, BarKind};
+use craft_ui::bars::{Bar, BarBackgroundPress, BarKind, BarLook};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
@@ -339,12 +339,14 @@ impl Outcome for MediaControlsOutput {
 /// role, digits through the units), with an optional bad-tone error caption below the bar. Each button is its own
 /// Tab stop, in reading order. The seek track is a `Slider` (one Tab stop; Left and Right a quarter second, Home and
 /// End) reporting an `EditEvent<f64>` gesture in seconds. Empty bar space passes presses through by default;
-/// [`background_press`](Self::background_press) can keep them from the canvas through release.
+/// [`background_press`](Self::background_press) can keep them from the canvas through release. A trim that keeps the
+/// whole clip marks no ends. Controls laid over the picture they play take [`over_picture`](Self::over_picture).
 #[derive(Pattern, Props)]
 pub struct MediaControls {
     label: Label,
     position: f64,
     duration: f64,
+    look: BarLook,
     /// Whether playback is running; Play shows as Pause while it is.
     #[prop]
     playing: bool,
@@ -366,6 +368,7 @@ impl MediaControls {
             label: label.into(),
             position,
             duration,
+            look: BarLook::Chrome,
             playing: false,
             trim: None,
             error: None,
@@ -373,9 +376,17 @@ impl MediaControls {
         }
     }
 
+    /// Stands the controls over the picture they play ([`BarLook::OverPicture`]): the bar on the over-picture pill,
+    /// its buttons flat in the scrim's ink, and the seek track filled in the accent under a small dot thumb.
+    #[must_use]
+    pub fn over_picture(mut self) -> Self {
+        self.look = BarLook::OverPicture;
+        self
+    }
+
     /// Shows the controls and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> MediaControlsOutput {
-        let MediaControls { label, position, duration, playing, trim, error, background_press } = self;
+        let MediaControls { label, position, duration, look, playing, trim, error, background_press } = self;
         let env = Env::of(ui);
         let words = env.words::<TransportWords>();
         let units = env.units();
@@ -383,7 +394,9 @@ impl MediaControls {
         let position = if position.is_finite() { position.clamp(0.0, if playable { duration } else { 0.0 }) } else { 0.0 };
         let (mut toggle, mut nudge, mut seek) = (false, None, EditEvents::new());
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
-            let bar = Bar::new(label.clone(), BarKind::Tool).background_press(background_press).tab_stops().show(ui, |ui, _| {
+            let bar = Bar::new(label.clone(), BarKind::Tool).background_press(background_press).tab_stops();
+            let bar = if look == BarLook::OverPicture { bar.over_picture() } else { bar };
+            let bar = bar.show(ui, |ui, _| {
                 let play = IconId::new(if playing { "pause" } else { "play" });
                 toggle = clicked(&IconButton::new(play).label(words.play_pause_media.clone()).show(ui));
                 if clicked(&IconButton::new(IconId::new("chevron_left")).label(words.back_quarter.clone()).show(ui)) {
@@ -395,7 +408,7 @@ impl MediaControls {
                 let range = if playable { 0.0..=duration } else { 0.0..=1.0 };
                 let mut slider =
                     Slider::new(Bind::given(position), range).step(NUDGE).sizing(Sizing::FillWidth).enabled(playable).label(words.seek.clone());
-                if let Some((start, end)) = trim.filter(|_| playable) {
+                if let Some((start, end)) = trim.filter(|&(start, end)| playable && (start > 0.0 || end < duration)) {
                     slider = slider.trim(start..=end);
                 }
                 let edit = slider.show(ui);
