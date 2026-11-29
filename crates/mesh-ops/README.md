@@ -15,7 +15,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   available. MikkTSpace omits those faces. A mesh with more than 2,048 noncollapsed triangles around one vertex, or with non-finite
   positions or UVs, or whose largest absolute position or UV component is nonzero and outside 1e-6 to 1e6, gets per-corner tangents from f64 UV gradients instead of MikkTSpace.
   An edge-connected region containing a face whose f32 UV gradients overflow or underflow uses that fallback.
-  Both paths use the stored UVs. Each triangle with usable UV gradients has one handedness sign. Tangents
+  Both paths use the stored UVs. The per-corner frames of each triangle with usable UV gradients
+  have one handedness sign. Stored vertex tangents can have mixed signs on a triangle when
+  mirrored triangles share vertices. Tangents
   are always finite; a non-finite normal counts as +Y.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet.
