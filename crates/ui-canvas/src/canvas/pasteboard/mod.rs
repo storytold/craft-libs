@@ -9,8 +9,8 @@ pub(crate) mod stories;
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    Props as _, Rename, Role, Show as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, POPUP_PAD, PaintUi, PartsCx,
+    Pointer as _, Props as _, Rename, Role, Show as _,
 };
 use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
@@ -590,7 +590,8 @@ impl Component for Pasteboard<'_> {
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
-            .role(LayerRole::InPlaceEditor);
+            .role(LayerRole::InPlaceEditor)
+            .pad(POPUP_PAD);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,
