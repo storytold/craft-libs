@@ -111,6 +111,8 @@ const MARKER: PartKey = PartKey::new("marker");
 const BIN: PartKey = PartKey::new("bin");
 /// The end of a marker with a length, `MARKER_END.at(id)`: a drag sets the length.
 const MARKER_END: PartKey = PartKey::new("markerEnd");
+/// The band of a marker with a length, `MARKER_RANGE.at(id)`: a right-click opens the marker's menu.
+const MARKER_RANGE: PartKey = PartKey::new("markerRange");
 
 /// The style of the marker strip.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -368,6 +370,14 @@ impl Component for MarkerStrip<'_> {
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("the marker's flag takes the keys; Alt on its drag sets the length too");
             }
+            // The band between a range marker's flag and its end takes only the right-click, so a primary press there
+            // still reaches what is under the strip (the ruler's scrub); the flags and ends lie above it.
+            if let Some(end) = Self::end_x(&axis, marker, rect.left()) {
+                let band = Rect::from_min_max(pos2(x.max(rect.left()), rect.top()), pos2(end.min(rect.right()), rect.top() + height));
+                if band.is_positive() {
+                    cx.part(MARKER_RANGE.at(marker.id.0), band).sense(Sense::CONTEXT_CLICK).pointer_only("the marker's flag takes the keys");
+                }
+            }
         }
         if any {
             cx.roving(Roving::new(NavShape::Flat).arrows(Arrows::Horizontal));
@@ -388,6 +398,11 @@ impl Component for MarkerStrip<'_> {
         let (reach, strip) = (cx.style.reach, cx.rect);
         let mut report = Report::default();
         for marker in self.sorted() {
+            let band = MARKER_RANGE.at(marker.id.0);
+            if let Some(result) = cx.part_if_declared(band) {
+                let press = result.press;
+                Self::menu_press(cx, marker.id, band, press, &mut report);
+            }
             // The flag, and the end of a marker with a length: a drag of the end sets the length, as Alt on the flag.
             for (part, end) in [(MARKER.at(marker.id.0), false), (MARKER_END.at(marker.id.0), true)] {
                 let Some(result) = cx.part_if_declared(part) else { continue };
@@ -566,6 +581,11 @@ impl Component for MarkerStrip<'_> {
                 let end = marker.start + marker.duration;
                 let range = marker.start.seconds()..=axis.end.max(end).seconds();
                 node.numeric = Some(Numeric::new(end.seconds(), range).text(format_time(end, &axis.format)));
+            }
+            if cx.part_if_declared(MARKER_RANGE.at(marker.id.0)).is_some() {
+                let node = access.node(MARKER_RANGE.at(marker.id.0), Role::GRAPHICS_OBJECT);
+                node.name = Name::Text(marker.name.clone());
+                key(node, format!("markerRange.{}", marker.id.0));
             }
         }
         if self.bin {

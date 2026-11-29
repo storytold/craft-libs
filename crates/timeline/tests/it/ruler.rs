@@ -488,6 +488,39 @@ fn a_right_click_on_a_marker_end_opens_its_markers_menu() {
     assert_eq!(contexts.borrow().last().copied(), Some(MarkerId(4)), "the end's right-click asks for its marker's menu");
 }
 
+/// A right-click on a range marker's band, between its flag and its end, opens that marker's menu, also where a point
+/// marker shares its start; a primary press on the band is no marker press.
+#[trial]
+fn a_right_click_on_a_range_band_opens_its_markers_menu() {
+    let markers = vec![
+        Marker { id: MarkerId(3), start: secs(2.0), name: "Underneath".into(), ..Marker::default() },
+        Marker { id: MarkerId(4), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() },
+    ];
+    let contexts = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (seen, kept) = (contexts.clone(), edits.clone());
+    let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.context);
+            kept.borrow_mut().extend(out.edits);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let band = fixture.tree().find_key("markers.markerRange.4");
+    assert_eq!(band.len(), 1, "the band is keyed under the strip");
+    let at = fixture.tree().bounds_of(band[0]).expect("the band's bounds").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(contexts.borrow().last().copied(), Some(MarkerId(4)), "the band's right-click asks for its own marker's menu");
+    edits.borrow_mut().clear();
+    fixture.advance(1.0);
+    fixture.click_at(at);
+    assert!(edits.borrow().iter().all(|edit| !matches!(edit, MarkerEdit::Pressed(_))), "a primary click on the band presses no marker");
+}
+
 #[trial]
 fn a_secondary_press_reports_its_marker_on_each_held_pass() {
     let marker = Marker { id: MarkerId(9), start: secs(3.0), name: "Marker".into(), ..Marker::default() };
