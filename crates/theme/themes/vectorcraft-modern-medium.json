@@ -93,7 +93,7 @@
         "accent.soft": "#24444f",
         "accent.solid": "#4cc6de",
         "accent.text": "#4cc6de",
-        "state.pressed": "#325a68",
+        "state.pressed": "#284c59",
         "state.selected": "#30515e",
         "state.text_selection": "#4cc6de8c"
       }

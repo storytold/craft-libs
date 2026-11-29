@@ -151,12 +151,21 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     #[prop]
     port_labels: PortLabels,
     zoom: CanvasTransform,
-    /// A bare Tab on the focused graph stays in it instead of moving focus; a scoped command around the graph that
-    /// binds Tab runs.
+    /// A bare Tab on the focused graph stays in it instead of moving focus to the next stop, so a command around the
+    /// graph bound to Tab (a node search) runs; Shift+Tab still moves focus back.
+    #[prop]
     keeps_tab: bool,
+    /// The backdrops, which paint first under the items.
+    #[prop]
     backdrops: &'a [Backdrop<'a>],
+    /// The notes, over the parts.
+    #[prop]
     notes: &'a [Note<'a>],
+    /// The markers, one sub-level above the notes.
+    #[prop]
     markers: &'a [Marker<'a>],
+    /// The selected annotation, apart from the node selection: one at a time.
+    #[prop]
     annotation_selection: Option<Bind<'a, Option<AnnotationKey>>>,
     /// What the wires reported this pass.
     wire_events: Vec<WireEvent>,
@@ -199,6 +208,7 @@ impl<E> Outcome for NodeGraphResponse<E> {
 #[non_exhaustive]
 pub enum WireEvent {
     /// A double click on the wire, at a point in document units.
+    #[non_exhaustive]
     DoubleClicked {
         /// The wire's id.
         wire: u64,
@@ -206,6 +216,7 @@ pub enum WireEvent {
         at: Pos2,
     },
     /// The context menu was asked for on the wire, at a screen point.
+    #[non_exhaustive]
     ContextMenu {
         /// The wire's id.
         wire: u64,
@@ -213,6 +224,7 @@ pub enum WireEvent {
         at: Pos2,
     },
     /// A primary press on the wire moved past the slop; reported once, at a point in document units.
+    #[non_exhaustive]
     Pulled {
         /// The wire's id.
         wire: u64,
@@ -269,48 +281,12 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         self
     }
 
-    /// The backdrops, which paint first under the items.
-    #[must_use]
-    pub fn backdrops(mut self, backdrops: &'a [Backdrop<'a>]) -> Self {
-        self.backdrops = backdrops;
-        self
-    }
-
-    /// The notes, over the parts.
-    #[must_use]
-    pub fn notes(mut self, notes: &'a [Note<'a>]) -> Self {
-        self.notes = notes;
-        self
-    }
-
-    /// The markers, one sub-level above the notes.
-    #[must_use]
-    pub fn markers(mut self, markers: &'a [Marker<'a>]) -> Self {
-        self.markers = markers;
-        self
-    }
-
-    /// The selected annotation, apart from the node selection: one at a time.
-    #[must_use]
-    pub fn annotation_selection(mut self, selection: Bind<'a, Option<AnnotationKey>>) -> Self {
-        self.annotation_selection = Some(selection);
-        self
-    }
-
     /// Shows the nodes zoomed and moved by `zoom`, so their inline controls keep working at any scale. Inside a
     /// `Canvas`, pass the canvas space's `view.layer_transform()`, so the nodes sit where the canvas draws.
     #[must_use]
     pub fn zoom(mut self, zoom: CanvasTransform) -> Self {
         self.props = self.props.transform(zoom);
         self.zoom = zoom;
-        self
-    }
-
-    /// A bare Tab on the focused graph stays in it instead of moving focus to the next stop, so a command around the
-    /// graph bound to Tab (a node search) runs; Shift+Tab still moves focus back.
-    #[must_use]
-    pub fn keeps_tab(mut self, keeps: bool) -> Self {
-        self.keeps_tab = keeps;
         self
     }
 

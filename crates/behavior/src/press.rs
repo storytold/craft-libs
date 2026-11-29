@@ -331,7 +331,7 @@ impl PressState {
 
     /// Whether the press passed slop and began a drag: true from the drag's start until the press ends, a `Cancel`
     /// of a press that dragged included, so a cancel reader tells it from a press that never moved.
-    pub const fn dragged(&self) -> bool {
+    pub const fn passed_slop(&self) -> bool {
         self.dragged
     }
 
