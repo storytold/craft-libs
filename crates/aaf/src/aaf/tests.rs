@@ -586,3 +586,63 @@ fn compatibility_options_keep_relative_paths_and_parent_rate() {
     let clip = back.compositions[0].tracks[0].items.iter().find_map(|i| if let CItem::Clip(c) = i { Some(c) } else { None }).unwrap();
     assert_eq!(clip.start, FrameRate::FPS_25.tick_of(10));
 }
+
+/// The fixture is generated entirely in memory from the crate's own PCM ramp. Check
+/// both normal and mini streams, including an edit spanning a sector boundary.
+#[test]
+fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use std::ops::Range;
+    use std::sync::{Arc, Mutex};
+
+    struct Observed {
+        file: Cursor<Vec<u8>>,
+        reads: Arc<Mutex<Vec<Range<usize>>>>,
+    }
+    impl Read for Observed {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let start = self.file.position() as usize;
+            let size = self.file.read(buf)?;
+            self.reads.lock().unwrap().push(start..start + size);
+            Ok(size)
+        }
+    }
+    impl Seek for Observed {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    for (frames, start, count) in [(400, 9, 100), (4000, 1011, 2111)] {
+        let pcm = crate::testdoc::pcm_ramp(frames, 2, 17);
+        let bytes = written(&crate::testdoc::sound_only(Some(pcm.clone())), false);
+        // The fixture writer lays each stream out contiguously.
+        let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let mut expected = read_clean(&bytes);
+        let [source] = expected.sources.as_mut_slice() else { panic!("expected one source") };
+        assert_eq!(source.embedded.take().unwrap(), pcm);
+        let input = Observed { file: Cursor::new(bytes), reads: Arc::clone(&reads) };
+        let preview = preview::Preview::open(input, &ReadOptions::default(), &mut Report::default()).unwrap();
+        assert_eq!(preview.document(), &expected);
+        assert!(reads.lock().unwrap().drain(..).all(|r| r.end <= at || r.start >= at + pcm.len()));
+        assert!(preview.is_embedded(0));
+        assert_eq!(preview.pcm(0).unwrap().frames, frames as u64);
+        let mut audio = Vec::new();
+        assert!(preview.copy_pcm(0, u64::MAX, 1, &mut audio).is_err());
+        assert!(preview.copy_pcm(0, frames as u64, 1, &mut audio).is_err());
+        preview.copy_pcm(0, frames as u64, 0, &mut audio).unwrap();
+        assert!(audio.is_empty() && reads.lock().unwrap().is_empty());
+        preview.copy_pcm(0, start, count, &mut audio).unwrap();
+        let first = start as usize * 4;
+        let end = first + count as usize * 4;
+        assert_eq!(audio, pcm[first..end]);
+        let mut next = at + first;
+        for range in reads.lock().unwrap().drain(..) {
+            assert_eq!(range.start, next);
+            assert!(range.len() <= 4096);
+            next = range.end;
+        }
+        assert_eq!(next, at + end);
+    }
+}

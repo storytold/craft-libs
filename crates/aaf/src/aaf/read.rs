@@ -93,6 +93,11 @@ const MAX_NESTING: usize = 16;
 
 pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Report) -> Result<Document> {
     let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
+    document(&root, options, report, |_, _, _| {})
+}
+
+/// Visit the concrete file source behind each model source index, including nested edits.
+pub(super) fn document(root: &Obj, options: &super::ReadOptions, report: &mut Report, mut file: impl FnMut(usize, MobId, &Obj)) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
     let content = header.strong(pid::CONTENT).ok_or_else(|| Error::Parse { format: "AAF", message: "no content storage".into() })?;
     let mut mobs = HashMap::new();
@@ -131,6 +136,11 @@ pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Repo
     }
     if r.doc.compositions.is_empty() {
         return Err(Error::Empty);
+    }
+    for ((id, _, _), index) in &r.sources {
+        if let Some(desc) = r.mobs.get(id).and_then(|mob| mob.strong(pid::ESSENCE_DESCRIPTION)) {
+            file(*index, *id, desc);
+        }
     }
     Ok(r.doc)
 }
