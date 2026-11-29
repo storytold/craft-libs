@@ -246,6 +246,30 @@ impl Mesh {
     /// Edge-connected regions containing a face whose f32 UV gradients overflow, underflow or reverse the UV orientation use the fallback.
     /// Both paths use the stored UVs. Each triangle with usable UV gradients has one handedness sign.
     pub fn compute_tangents(&mut self) {
+        let n = self.positions.len();
+        let (triangles, trailing_indices) = self.indices.as_chunks::<3>();
+        if triangles.iter().all(|vertices| {
+            let [Some(a), Some(b), Some(c)] = vertices.map(|index| self.positions.get(index as usize)) else { return false };
+            a == b || a == c || b == c
+        }) && trailing_indices.iter().all(|&index| (index as usize) < n)
+        {
+            if self.normals.len() != n {
+                self.compute_normals();
+            }
+            if self.uvs.len() != n {
+                self.uvs = vec![Vec2::ZERO; n];
+            }
+            let mut tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); n];
+            for &index in &self.indices {
+                tangents[index as usize].w = -1.0;
+            }
+            for (tangent, normal) in tangents.iter_mut().zip(&self.normals) {
+                let normal = normal.try_normalize().unwrap_or(Vec3::Y);
+                *tangent = orthonormal(&[normal], 0, *tangent);
+            }
+            self.tangents = tangents;
+            return;
+        }
         let corners = self.corner_tangents();
         let mut tangents = vec![Vec4::ZERO; self.positions.len()];
         for (&index, &t) in self.indices.iter().zip(&corners) {
@@ -1287,6 +1311,35 @@ mod tests {
         }
         assert_eq!(m.material_of(1), Some(0));
         assert_eq!(m.triangles_of(0).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn collapsed_tangents_match_corner_frames_and_preserve_unused_vertices() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::ZERO, Vec3::Y, Vec3::Z],
+            normals: vec![Vec3::new(2.0, 3.0, 4.0), Vec3::X, Vec3::NAN, Vec3::new(1.0, 2.0, 3.0)],
+            indices: vec![0, 1, 2, 2, 0, 1, 1, 1, 1],
+            ..Mesh::default()
+        };
+        let mut reference = mesh.clone();
+        let corners = reference.corner_tangents();
+        mesh.compute_tangents();
+        assert_eq!(mesh.indices, reference.indices);
+        assert_eq!(mesh.positions, reference.positions);
+        assert_eq!(mesh.uvs, reference.uvs);
+        assert_eq!(mesh.tangents.len(), mesh.positions.len());
+        for vertex in 0..mesh.positions.len() {
+            let expected = reference.indices.iter().position(|&index| index as usize == vertex).map_or_else(
+                || {
+                    let normal = reference.normals[vertex].try_normalize().unwrap_or(Vec3::Y);
+                    orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0))
+                },
+                |corner| corners[corner],
+            );
+            assert_eq!(mesh.tangents[vertex], expected, "vertex {vertex}");
+        }
+        assert!(mesh.tangents[..3].iter().all(|tangent| tangent.w == -1.0));
+        assert_eq!(mesh.tangents[3].w, 1.0);
     }
 
     #[test]
