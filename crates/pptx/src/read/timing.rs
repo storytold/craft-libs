@@ -122,6 +122,9 @@ pub fn kept_sequences(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El) -> V
             log::warn!("pptx: an animation sequence with a sound or other linked part was left out");
             continue;
         }
+        // Keeping a fragment spends the part's namespace budget; a sequence that is then left out
+        // gives back what its build entries spent, so later sequences still get their declarations.
+        let ns_budget = part.ns_budget.get();
         let builds: Vec<String> = builds
             .into_iter()
             .filter_map(|b| {
@@ -136,6 +139,7 @@ pub fn kept_sequences(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El) -> V
                 imp.kept_builds_capped = true;
                 imp.warn("animation sequences were left out: their build entries are too large to keep".into());
             }
+            part.ns_budget.set(ns_budget);
             continue;
         };
         imp.kept_build_bytes = total;
