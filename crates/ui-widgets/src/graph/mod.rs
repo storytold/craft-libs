@@ -21,9 +21,9 @@ use crate::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, NoValue, Outcome, PaintUi,
     PartsCx, Pointer as _, Role, RowState, SelectMode, Sizing, Styled as _,
 };
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{DataWidth, PaintShape, StrokeWidth};
 use crate::runtime::focus::{KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, SurfaceKind, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
     CanvasTransform, EditEvent, FreeLayout, HitLevel, HitPriority, HitShape, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase,
@@ -248,7 +248,8 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     /// `kinds`, joined by `wires`.
     pub fn new(positions: &'a [Rect], kinds: &'a [&'a dyn NodeKind<E>], wires: &'a [Wire]) -> Self {
         let zoom = CanvasTransform::new(1.0, Vec2::ZERO);
-        let props = ContainerProps::new().surface(SurfaceKind::Sunken).arena(true).sizing(Sizing::Fill);
+        // No ground of its own: the graph lies on its host's surface, so a canvas's grid under it shows through.
+        let props = ContainerProps::new().arena(true).sizing(Sizing::Fill);
         let items = CollectionProps::new().select(SelectMode::Multi);
         NodeGraph {
             common: Common::new(),
@@ -513,9 +514,11 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             let picked = selected.is_some_and(|wires| wires.contains(&wire.id));
             let hovered = cx.part(WIRE.at(wire.id)).hovered;
             let hot = !picked && !hovered && nodes.is_some_and(|nodes| nodes.contains(&wire.from.node) || nodes.contains(&wire.to.node));
-            let width = if picked || hovered { StrokeWidth::Thick } else { StrokeWidth::Medium };
+            let width = draw.width(if picked || hovered { StrokeWidth::Thick } else { StrokeWidth::Medium });
             let color = if hot { cx.style.hot } else { cx.resolve_part(WIRE.at(wire.id), &cx.style.wire) };
-            draw.stroke(&PaintShape::Path(points), width, color);
+            // The zoom scales the stroke with the nodes; zoomed out, a wire still keeps one device pixel.
+            let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::EPSILON));
+            draw.stroke(&PaintShape::Path(points), DataWidth::points(width), color);
         }
     }
 

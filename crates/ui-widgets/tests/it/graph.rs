@@ -301,6 +301,23 @@ fn a_wire_from_an_input_connects_to_an_output_and_detaches_when_connected() {
     }
 }
 
+/// A port's handle is centred on its node's edge, so half of it lies outside the node: a wire released there, or on
+/// the port's centre, connects as one released on the inner half does, at a small and a large zoom alike.
+#[trial]
+fn a_wire_released_on_the_outer_half_of_a_port_connects() {
+    let kinds = vec![Kind::new("A", ["A in", "A out"]), Kind::new("B", ["B in", "B out"])];
+    // B's input sits at (130, 40) in the document, inside the fixture's room at both zooms.
+    let places = vec![Pos2::new(10.0, 10.0), Pos2::new(130.0, 10.0)];
+    for zoom in [0.5, 2.0] {
+        let mut graph = rig(Setup { zoom, ..Setup::cards(kinds.clone(), places.clone()) });
+        let target = graph.at("B in");
+        for (to, where_) in [(target - Vec2::new(2.0, 0.0), "outside the node"), (target, "on the port's centre")] {
+            graph.drag(graph.at("A out"), to);
+            assert_eq!(graph.wired(), [(port(0, 1), port(1, 0), None)], "at {zoom}: a release {where_} connects: {:?}", graph.ended());
+        }
+    }
+}
+
 /// A refusing port names itself only when its node is the topmost target under the release: a node shown over it
 /// takes the release, and with no port of its own there, the end names none.
 #[trial]

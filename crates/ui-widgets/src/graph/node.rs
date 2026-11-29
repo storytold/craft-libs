@@ -385,6 +385,12 @@ impl<E: 'static> Component for Node<'_, E> {
                     draw.stroke(&circle, StrokeWidth::Medium, cx.resolve(&style.ring));
                 }
             } else {
+                // The kind paints between the header band and the footer band, so its body never covers either.
+                let body = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() + header.as_ref().map_or(0.0, |header| header.height)),
+                    Pos2::new(rect.right(), rect.bottom() - footer.as_ref().map_or(0.0, |footer| footer.height)),
+                );
+                ui.with_style(variant, |scx| self.kind.paint_body(&draw, body, scx));
                 match &header {
                     Some(header) => {
                         let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
@@ -406,7 +412,6 @@ impl<E: 'static> Component for Node<'_, E> {
                         draw.text(title, &TextRun::new(self.kind.title()).role(style.role));
                     }
                 }
-                ui.with_style(variant, |scx| self.kind.paint_body(&draw, rect, scx));
                 if let Some(footer) = &footer {
                     let band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - footer.height), rect.max);
                     let caption = TextRun::new(footer.text).role(TypeRole::Caption).color(draw.role(|c| c.text.muted)).align(HAlign::Center);
