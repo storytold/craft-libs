@@ -353,17 +353,6 @@ fn no_compiled_backend_returns_no_instance() {
     assert!(crate::native::instance_with_backends(wgpu::Backends::empty()).is_none());
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
-#[test]
-fn gles_is_selected_when_it_is_the_only_compiled_native_backend() {
-    let desc = crate::native::descriptor_with_backends(wgpu::Backends::GL | wgpu::Backends::NOOP);
-    assert!(desc.backends.contains(wgpu::Backends::GL));
-    if cfg!(windows) {
-        let desc = crate::native::descriptor_with_backends(wgpu::Backends::GL | wgpu::Backends::DX12);
-        assert!(!desc.backends.contains(wgpu::Backends::GL));
-    }
-}
-
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without
 /// mapping, since wgpu refuses an empty map range) and `read_buffer` re-queues completions that
 /// belong to another outstanding request.
@@ -590,6 +579,50 @@ mod device_from_craft_gpu_device {
         assert!(!delivered.load(Ordering::Acquire));
         ctx.poll_reads();
         assert!(delivered.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn device_loss_overrides_an_earlier_work_fault_before_callback_delivery() {
+        for message in [craft_gpu_device::OUT_OF_MEMORY, "Validation Error"] {
+            for upload in [false, true] {
+                let opened = opened();
+                let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+                let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+                let request = ctx.request_read(handle).expect("request_read");
+                opened.health.mark(Fault::Error(message.into()));
+                // The noop queue completes immediately. The test defers the callback's health update until after the call.
+                opened.device.set_device_lost_callback(|_, _| {});
+                opened.device.destroy();
+                assert_eq!(opened.health.fault(), Some(Fault::Error(message.into())));
+                let next_request = ctx.next_request;
+                let result = if upload { ctx.upload_buffer("after-destroy", b"abcd").map(|_| ()) } else { ctx.request_read(handle).map(|_| ()) };
+                assert!(matches!(result, Err(GpuFault::DeviceLost(_))), "{result:?}");
+                assert!(opened.health.device_lost());
+                assert_eq!(ctx.next_request, next_request);
+                let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+                assert_eq!(d.buffers.len(), 1);
+                assert_eq!(d.pending.len(), 1);
+                assert_eq!(d.pending[0].request, request);
+                assert!(ctx.ready.is_empty());
+                opened.health.mark(Fault::Lost("destroyed".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn new_work_preserves_out_of_memory_precedence_over_validation_errors() {
+        for oom_first in [true, false] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+            let faults = [Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()), Fault::Error("Validation Error".into())];
+            for index in if oom_first { [0, 1] } else { [1, 0] } {
+                opened.health.mark(faults[index].clone());
+            }
+            assert_eq!(ctx.upload_buffer("oom", b"x"), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+            assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+            assert_eq!(ctx.device_status(), Ok(()));
+        }
     }
 
     #[test]

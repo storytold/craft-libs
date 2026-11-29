@@ -133,9 +133,10 @@ pub(crate) fn wgpu_choice(candidates: &[Candidate], power: PowerPreference) -> O
 }
 
 /// A wgpu instance over the native backends (Vulkan, Metal, DirectX 12), and OpenGL except on
-/// Windows. On Windows, OpenGL starts a WGL context thread inside the vendor driver (NVIDIA's
-/// `nvoglv64` is both its OpenGL driver and its Vulkan driver), and instances created and devices
-/// dropped at the same time can then deadlock in that driver.
+/// Windows, unless OpenGL is the only compiled native backend. On Windows, OpenGL starts a WGL
+/// context thread inside the vendor driver (NVIDIA's `nvoglv64` is both its OpenGL driver and its
+/// Vulkan driver), and instances created and devices dropped at the same time can then deadlock
+/// in that driver.
 ///
 /// On native targets, the first call creates one shared instance and reads wgpu's environment
 /// settings for flags and backend options. Later calls return clones of that instance.
@@ -170,8 +171,15 @@ fn native_instance_with_backends(backends: wgpu::Backends) -> Result<wgpu::Insta
 /// or pass the descriptor to egui-wgpu as `WgpuSetupCreateNew::instance_descriptor`, where eframe
 /// fills in the window's display handle.
 pub fn native_descriptor() -> wgpu::InstanceDescriptor {
+    native_descriptor_with_backends(wgpu::Instance::enabled_backend_features())
+}
+
+fn native_descriptor_with_backends(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+    if backends.contains(wgpu::Backends::GL) && !backends.intersects(wgpu::Backends::PRIMARY) {
+        desc.backends |= wgpu::Backends::GL;
+    }
     desc.flags = desc.flags.with_env();
     desc.backend_options = desc.backend_options.with_env();
     desc
@@ -613,6 +621,19 @@ pub(crate) mod tests {
         assert_eq!(native_instance_with_backends(wgpu::Backends::empty()), Err(crate::OpenError::NoAdapter));
     }
 
+    #[test]
+    fn gles_is_selected_when_it_is_the_only_compiled_native_backend() {
+        let desc = native_descriptor_with_backends(wgpu::Backends::GL | wgpu::Backends::NOOP);
+        assert!(desc.backends.contains(wgpu::Backends::GL));
+        if cfg!(windows) {
+            for other in [wgpu::Backends::DX12, wgpu::Backends::VULKAN, wgpu::Backends::METAL] {
+                let desc = native_descriptor_with_backends(wgpu::Backends::GL | other);
+                assert!(!desc.backends.contains(wgpu::Backends::GL));
+            }
+            assert!(!native_descriptor_with_backends(wgpu::Backends::NOOP).backends.contains(wgpu::Backends::GL));
+        }
+    }
+
     /// The instance reads wgpu's flag variables and keeps its own backends whatever `WGPU_BACKEND`
     /// says. Runs in a child process, which has them set.
     #[test]
@@ -632,7 +653,11 @@ pub(crate) mod tests {
         }
         let desc = native_descriptor();
         assert!(desc.flags.contains(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER), "{:?}", desc.flags);
-        let backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+        let mut backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
+        let compiled = wgpu::Instance::enabled_backend_features();
+        if compiled.contains(wgpu::Backends::GL) && !compiled.intersects(wgpu::Backends::PRIMARY) {
+            backends |= wgpu::Backends::GL;
+        }
         assert_eq!(desc.backends, backends);
     }
 
