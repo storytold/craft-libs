@@ -10,6 +10,10 @@
 //!    read only when the name holds a `-`,
 //! 4. `CARGO_BIN_EXE_<name>` as Cargo set it when it compiled the test.
 //!
+//! On Windows, for a name that holds `_` and no `-`, steps 1 and 2 are read in the other order.
+//! Windows environment names ignore case, so in a package with `CLI_tool` and `cli-tool`, nextest's `NEXTEST_BIN_EXE_cli_tool` for
+//! `cli-tool` replaces `NEXTEST_BIN_EXE_CLI_tool`, and step 1 would return `cli-tool`'s file.
+//!
 //! A value counts only when it names an absolute path to an existing regular file. An empty,
 //! relative or missing path, or one that names a folder, is passed over, and the next variable is
 //! read. When a test runs from an extracted nextest archive, nextest sets the nextest variables
@@ -188,21 +192,32 @@ pub fn resolve_binary(binary: &str, compile_time: Option<&str>) -> Result<PathBu
 
 /// [`resolve_binary`] with the variables read through `lookup`, which takes a variable name and
 /// returns its value.
-pub fn resolve_binary_in(
+pub fn resolve_binary_in(binary: &str, compile_time: Option<&str>, lookup: impl FnMut(&str) -> Option<OsString>) -> Result<PathBuf, BinPathError> {
+    // Only a name with `_` and without `-` can share its nextest variable with another binary's alias.
+    resolve_ordered(binary, compile_time, lookup, cfg!(windows) && binary.contains('_') && !binary.contains('-'))
+}
+
+/// The lookup of [`resolve_binary_in`]. With `cargo_first`, the runtime `CARGO_BIN_EXE_<name>` is
+/// read before the exact nextest variable, which Windows reads without regard to case.
+fn resolve_ordered(
     binary: &str,
     compile_time: Option<&str>,
     mut lookup: impl FnMut(&str) -> Option<OsString>,
+    cargo_first: bool,
 ) -> Result<PathBuf, BinPathError> {
     if binary.is_empty() || binary.contains(['=', '\0']) {
         return Err(BinPathError::InvalidName(binary.to_owned()));
     }
     let cargo = format!("CARGO_BIN_EXE_{binary}");
-    let steps = [
+    let mut steps = [
         (Source::NextestExact, format!("NEXTEST_BIN_EXE_{binary}")),
         (Source::CargoRuntime, cargo.clone()),
         (Source::NextestUnderscore, format!("NEXTEST_BIN_EXE_{}", binary.replace('-', "_"))),
         (Source::CargoCompileTime, cargo),
     ];
+    if cargo_first {
+        steps.swap(0, 1);
+    }
     let mut candidates = Vec::with_capacity(steps.len());
     for (source, variable) in steps {
         // A name without `-` gives the same nextest variable twice; read it once.
@@ -291,4 +306,30 @@ pub fn run(path: &Path, args: &[OsString], env: &[(OsString, OsString)], max_out
         // Neither can happen without a timeout.
         error @ (RunError::InvalidTimeout(_) | RunError::Timeout(_)) => io::Error::other(error),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With environment names read without regard to case, as on Windows, the alias nextest sets
+    /// for `cli-tool` replaces the exact variable of `CLI_tool`. The runtime Cargo variable is read
+    /// first, so `CLI_tool` still finds its own file.
+    #[test]
+    fn case_folded_nextest_alias_does_not_shadow_the_cargo_variable() {
+        let dir = tempfile::tempdir_in(std::path::absolute(std::env::temp_dir()).unwrap()).unwrap();
+        let upper = dir.path().join("CLI_tool.exe");
+        let hyphen = dir.path().join("cli-tool.exe");
+        std::fs::write(&upper, b"").unwrap();
+        std::fs::write(&hyphen, b"").unwrap();
+        // nextest sets `CLI_tool` first, then the `cli_tool` alias of `cli-tool`, which replaces it.
+        let vars = [
+            ("NEXTEST_BIN_EXE_cli_tool".to_ascii_uppercase(), hyphen.clone()),
+            ("CARGO_BIN_EXE_CLI_tool".to_ascii_uppercase(), upper.clone()),
+            ("CARGO_BIN_EXE_cli-tool".to_ascii_uppercase(), hyphen.clone()),
+        ];
+        let lookup = |name: &str| vars.iter().find(|(k, _)| *k == name.to_ascii_uppercase()).map(|(_, v)| v.clone().into_os_string());
+        let got = resolve_ordered("CLI_tool", None, lookup, true);
+        assert_eq!(got, Ok(upper));
+    }
 }

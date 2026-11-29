@@ -10,6 +10,10 @@ use craft_testkit::bin_path;
 
 const FIXTURE: &str = "craft-testkit-fixture";
 
+/// On Windows, for a name that holds `_` and no `-`, the runtime `CARGO_BIN_EXE_<name>` is read
+/// before the exact nextest variable.
+const CARGO_FIRST: bool = cfg!(windows);
+
 /// A folder of its own for one test in the system's temporary folder, removed when the value is
 /// dropped. The folder is found when the test runs, so a test run from a relocated nextest archive
 /// does not use the build machine's folders.
@@ -30,7 +34,9 @@ impl Drop for Scratch {
 }
 
 fn scratch(test: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("craft-testkit-bin-{}-{test}", std::process::id()));
+    // A relative TMPDIR would give relative candidates, which the lookup passes over.
+    let temp = std::path::absolute(std::env::temp_dir()).unwrap();
+    let dir = temp.join(format!("craft-testkit-bin-{}-{test}", std::process::id()));
     if dir.exists() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -122,6 +128,14 @@ fn name_without_hyphen_reads_the_nextest_variable_once() {
         None
     });
     assert_eq!(read, ["NEXTEST_BIN_EXE_tool", "CARGO_BIN_EXE_tool"]);
+    read.clear();
+    let _ = resolve_binary_in("cli_tool", None, |name| {
+        read.push(name.to_owned());
+        None
+    });
+    let expected =
+        if CARGO_FIRST { ["CARGO_BIN_EXE_cli_tool", "NEXTEST_BIN_EXE_cli_tool"] } else { ["NEXTEST_BIN_EXE_cli_tool", "CARGO_BIN_EXE_cli_tool"] };
+    assert_eq!(read, expected);
 }
 
 #[test]

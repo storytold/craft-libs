@@ -543,10 +543,10 @@ $output.Flush()
         let mut seen = Observed::default();
         let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(5)) };
         let got = run(command, limits, &mut seen);
+        let _ = std::fs::remove_dir_all(&directory);
         let mut held = rx.try_recv().expect("the descendant connected before the output limit");
         let _ = held.write_all(&[1]);
         drop(held);
-        let _ = std::fs::remove_dir_all(&directory);
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         assert!(seen.pipes_closed, "a descendant kept the output pipe readers blocked after abort");
     }

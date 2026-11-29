@@ -274,6 +274,10 @@ order:
 3. `NEXTEST_BIN_EXE_my_program` (nextest 0.9.113 and later), read only when the name holds a `-`,
 4. `CARGO_BIN_EXE_my-program` as Cargo set it when it compiled the test.
 
+On Windows, for a name that holds `_` and no `-`, the first two are read in the other order.
+Windows environment names ignore case, so in a package with `CLI_tool` and `cli-tool`, `NEXTEST_BIN_EXE_cli_tool` for `cli-tool` replaces
+`NEXTEST_BIN_EXE_CLI_tool`.
+
 The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
 finds each binary under its own name when one of them is set. When only
 `NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")` cannot tell the two apart and may
