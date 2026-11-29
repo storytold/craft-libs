@@ -89,8 +89,10 @@ fn run_frame(library: &dyn Library, ctx: &Context, scene: &mut dyn Scene, frame:
     library.before_frame(ctx);
     let (count, bytes) = allocations();
     let start = Instant::now();
-    let output = ctx.run_ui(raw, |ui| scene.show(ui, frame));
+    let mut output = ctx.run_ui(raw, |ui| scene.show(ui, frame));
     let passes = output.platform_output.num_completed_passes;
+    // This headless benchmark has no renderer to consume texture updates.
+    output.textures_delta.clear();
     drop(output);
     let seconds = start.elapsed().as_secs_f64();
     let (count_after, bytes_after) = allocations();
