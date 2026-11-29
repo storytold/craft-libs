@@ -112,8 +112,8 @@ fn row_most_height(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
                 Stack::new().fill().pad(Pad::Regular).show(ui, |ui, _| words(ui, 0..1));
                 Row::new().fill_width().most_height(MostHeight::Share(0.5)).show(ui, |ui, _| {
                     Stack::new().fill().scroll(Scroll::vertical()).pad(Pad::Regular).show(ui, |ui, _| {
-                        for repeat in 0..repeats {
-                            ui.push_id(repeat, |ui| words(ui, 0..4));
+                        for _ in 0..repeats {
+                            words(ui, 0..4);
                         }
                     });
                 });

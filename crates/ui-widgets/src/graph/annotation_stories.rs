@@ -89,9 +89,15 @@ fn drag_grip(fixture: &mut Fixture) {
     if let Some(root) = fixture.root_id()
         && let Some(grip) = fixture.part_rect(root, BACKDROP_GRIP.at(0))
     {
-        fixture.drag_at(grip.center(), Vec2::new(48.0, 32.0));
+        fixture.drag_at(grip.center(), GRIP_DRAG);
     }
 }
+
+/// How far the grip drag moves the backdrop's corner: down and to the right.
+const GRIP_DRAG: Vec2 = Vec2::new(48.0, 32.0);
+
+/// The long note's rect: under the backdrop and inside the story's room, which clips the graph's body.
+const LONG_NOTE_RECT: Rect = Rect { min: Pos2::new(32.0, 164.0), max: Pos2::new(384.0, 188.0) };
 
 const NOTES: [Note<'static>; 1] = [Note::new(1, Rect { min: Pos2::new(228.0, 150.0), max: Pos2::new(368.0, 190.0) }, "Check the radius")];
 const MARKERS: [Marker<'static>; 1] = [Marker::new(2, Pos2::new(200.0, 30.0), "Review")];
@@ -127,8 +133,7 @@ fn backdrop_resizing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A note longer than its rect, which wraps and grows down, beside a backdrop whose description is clipped to it.
 #[story(NodeGraph<'static, ()>, covers = [LongText], drive = Drive::Never)]
 fn long_note(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    // Under the backdrop and inside the story's room, which clips the graph's body.
-    let notes = [Note::new(1, Rect::from_min_size(Pos2::new(32.0, 164.0), Vec2::new(352.0, 24.0)), LONG_NOTE)];
+    let notes = [Note::new(1, LONG_NOTE_RECT, LONG_NOTE)];
     let small = Rect::from_min_max(FRAME.min, Pos2::new(FRAME.max.x, 150.0));
     annotated_graph(ui, data, &Annotated { frame: small, notes: &notes, markers: &MARKERS, selected: None })
 }
