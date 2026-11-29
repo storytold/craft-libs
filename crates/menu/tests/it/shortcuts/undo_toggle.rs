@@ -31,13 +31,14 @@ fn the_button_undoes_the_last_change_then_redoes_it() {
     let mut rig = rig();
     assert!(!rig.has("Redo"), "one button, not Undo and Redo side by side");
     assert!(!enabled(&rig, "Undo"), "nothing to undo when the dialog opens");
+    let original = rig.bindings("file.save");
 
     replace(&mut rig, "file.save", "Replace Ctrl+S for Save", Key::F11);
     assert_eq!(rig.bindings("file.save"), ["F11"]);
     assert!(enabled(&rig, "Undo"));
 
     rig.click("Undo");
-    assert_eq!(rig.bindings("file.save"), ["Ctrl+S"]);
+    assert_eq!(rig.bindings("file.save"), original);
     assert!(!rig.has("Undo") && enabled(&rig, "Redo"), "after Undo the button reads Redo");
 
     rig.click("Redo");
@@ -48,11 +49,12 @@ fn the_button_undoes_the_last_change_then_redoes_it() {
 #[trial]
 fn the_button_reaches_only_the_last_change() {
     let mut rig = rig();
+    let export = rig.bindings("file.export");
     replace(&mut rig, "file.save", "Replace Ctrl+S for Save", Key::F11);
     replace(&mut rig, "file.export", "Replace Ctrl+E for Export…", Key::F9);
 
     rig.click("Undo");
-    assert_eq!(rig.bindings("file.export"), ["Ctrl+E"]);
+    assert_eq!(rig.bindings("file.export"), export);
     assert_eq!(rig.bindings("file.save"), ["F11"], "the change before the last one stays");
     assert!(!rig.has("Undo"), "a second Undo is not offered");
 }
