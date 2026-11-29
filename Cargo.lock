@@ -3508,6 +3508,7 @@ dependencies = [
 name = "craft-nightly"
 version = "0.1.0"
 dependencies = [
+ "uds_windows",
  "winsafe",
 ]
 
