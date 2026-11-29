@@ -369,6 +369,233 @@ fn a_wheel_over_an_open_popup_goes_to_the_popup_and_not_to_the_region_under_it()
     );
 }
 
+/// A modal layer with an empty body.
+#[derive(craft_ui::contract::Component)]
+#[component(container, unregistered)]
+struct WheelModal {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for WheelModal {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: WheelModalStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for WheelModal {}
+
+#[trial]
+fn a_wheel_gesture_carries_the_keys_held_during_it_and_whether_it_began_under_a_modal() {
+    let canvas = Id::unique("held_canvas");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    let open = Cell::new(false);
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        if open.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            WheelModal { common: Common::new(), props }.id_salt("wheel_modal").show(ui, |_, _| {});
+        }
+        register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).scrolls(true));
+        if let Some(share) = take_share(ui.ctx(), canvas) {
+            last.set(Some(share));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(390.0, 390.0))], &mut show_frame);
+    let turn = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui)| {
+        last.set(None);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        last.take()
+    };
+
+    let first = turn(&mut frames, &mut show_frame).expect("the canvas takes the wheel");
+    assert_eq!((first.held, first.modal), (craft_keymap::Mods::NONE, false), "a plain turn: {first:?}");
+    // Shift tapped between two events of the turn counts for the rest of it.
+    frames.hold(Modifiers::SHIFT);
+    frames.frame(Vec::new(), &mut show_frame);
+    frames.hold(Modifiers::NONE);
+    let after = turn(&mut frames, &mut show_frame).expect("the turn goes on");
+    assert!(after.held.shift && !after.mods.shift, "the tapped key is held for the turn, not in this event: {after:?}");
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    let next = turn(&mut frames, &mut show_frame).expect("a new turn");
+    assert!(!next.held.shift, "a new turn starts with no keys held: {next:?}");
+
+    // A turn that begins under a modal stays marked once the modal closes, until the gap ends it.
+    frames.advance(GESTURE_GAP);
+    open.set(true);
+    frames.idle(2, &mut show_frame);
+    assert!(turn(&mut frames, &mut show_frame).is_none(), "the modal holds the wheel");
+    open.set(false);
+    frames.frame(Vec::new(), &mut show_frame);
+    let under = turn(&mut frames, &mut show_frame).expect("the canvas takes the rest of the turn");
+    assert!(under.modal, "the rest of a turn begun under the modal: {under:?}");
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    let fresh = turn(&mut frames, &mut show_frame).expect("a new turn");
+    assert!(!fresh.modal, "a turn begun after the gap: {fresh:?}");
+}
+
+#[trial]
+fn the_end_share_of_a_pressed_wheel_gesture_carries_a_key_tapped_before_the_press_in_its_pass() {
+    let slider = Id::unique("press_held_slider");
+    let rect = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(100.0, 20.0));
+    let end: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        register(ui.ctx(), WheelTaker::new(slider, rect).vertical(true).value(true));
+        if let Some(share) = take_share(ui.ctx(), slider).filter(|share| share.phase == WheelPhase::End) {
+            end.set(Some(share));
+        }
+    };
+    let (on_slider, beside) = (Pos2::new(70.0, 60.0), Pos2::new(300.0, 300.0));
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    // Turns the wheel on the slider, then ends the gesture with a pass of `events` that holds a press.
+    let pressed = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui), events: Vec<Event>| {
+        frames.frame(vec![pointer::moved(on_slider)], &mut *show_frame);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        end.set(None);
+        frames.frame(events, &mut *show_frame);
+        let share = end.take().expect("the press ends the slider's gesture in its pass");
+        frames.frame(vec![pointer::release(beside)], &mut *show_frame);
+        frames.advance(GESTURE_GAP);
+        frames.idle(2, &mut *show_frame);
+        share
+    };
+    let tap = || [Event::ModifiersChanged(Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)];
+
+    let plain = pressed(&mut frames, &mut show_frame, vec![pointer::press(beside)]);
+    assert_eq!(plain.held, craft_keymap::Mods::NONE, "a plain press: {plain:?}");
+    let before = pressed(&mut frames, &mut show_frame, tap().into_iter().chain([pointer::press(beside)]).collect());
+    assert!(before.held.shift, "Shift tapped before the press was held during the gesture: {before:?}");
+    let after = pressed(&mut frames, &mut show_frame, [pointer::press(beside)].into_iter().chain(tap()).collect());
+    assert_eq!(after.held, craft_keymap::Mods::NONE, "Shift tapped after the press came after the gesture: {after:?}");
+}
+
+#[trial]
+fn a_key_tapped_after_the_rotation_that_begins_a_gesture_is_held_during_it() {
+    let canvas = Id::unique("rotate_held_canvas");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).zoom(true));
+        if let Some(share) = take_share(ui.ctx(), canvas) {
+            last.set(Some(share));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(200.0, 200.0))], &mut show_frame);
+    // A pass of `events` begins a gesture; the gap then ends it.
+    let begun = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui), events: Vec<Event>| {
+        last.set(None);
+        frames.frame(events, &mut *show_frame);
+        let share = last.take().expect("the canvas takes the rotation");
+        frames.advance(GESTURE_GAP);
+        frames.idle(2, &mut *show_frame);
+        share
+    };
+    let tap = || [Event::ModifiersChanged(Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)];
+
+    let after = begun(&mut frames, &mut show_frame, [Event::Rotate(0.25)].into_iter().chain(tap()).collect());
+    assert!(after.rotation != 0.0 && after.held.shift, "Shift tapped after the rotation was held during its gesture: {after:?}");
+    let before = begun(&mut frames, &mut show_frame, tap().into_iter().chain([Event::Rotate(0.25)]).collect());
+    assert!(before.rotation != 0.0 && !before.held.shift, "Shift tapped before the rotation came before the gesture: {before:?}");
+}
+
+#[trial]
+fn the_end_share_of_a_pressed_wheel_gesture_carries_the_ctrl_of_a_folded_pinch_step_before_the_press() {
+    // egui reports the Ctrl key as `ctrl` and `command` off macOS.
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let pinch_step = || wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 0.4), TouchPhase::Move, ctrl);
+    let slider = Id::unique("folded_press_slider");
+    let rect = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(100.0, 20.0));
+    let seen: Rc<Cell<Option<Wheel>>> = Rc::new(Cell::new(None));
+    let end = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        register(ui.ctx(), WheelTaker::new(slider, rect).vertical(true).value(true));
+        if let Some(share) = take_share(ui.ctx(), slider).filter(|share| share.phase == WheelPhase::End) {
+            end.set(Some(share));
+        }
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    let (on_slider, beside) = (Pos2::new(70.0, 60.0), Pos2::new(300.0, 300.0));
+    // Turns the wheel on the slider, then ends the gesture with a pass of `events` that holds a press.
+    let pressed = |fixture: &mut Fixture, events: Vec<Event>| {
+        fixture.frame(vec![pointer::moved(on_slider)]);
+        fixture.frame(vec![pointer::wheel(-30.0)]);
+        seen.set(None);
+        fixture.frame(events);
+        let share = seen.take().expect("the press ends the slider's gesture in its pass");
+        fixture.frame(vec![pointer::release(beside)]);
+        fixture.advance(1.0);
+        fixture.idle(2);
+        share
+    };
+
+    let before = pressed(&mut fixture, vec![pinch_step(), pointer::press(beside)]);
+    assert!(before.held.cmd || before.held.ctrl, "the Ctrl of a pinch step before the press was held during the gesture: {before:?}");
+    let after = pressed(&mut fixture, vec![pointer::press(beside), pinch_step()]);
+    assert_eq!(after.held, craft_keymap::Mods::NONE, "a pinch step after the press came after the gesture: {after:?}");
+}
+
+#[trial]
+fn the_end_share_of_a_pressed_wheel_gesture_is_marked_by_a_wheel_a_modal_held_before_the_press() {
+    let slider = Id::unique("modal_press_slider");
+    let rect = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(100.0, 20.0));
+    let open = Cell::new(false);
+    let end: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        if open.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            WheelModal { common: Common::new(), props }.id_salt("press_wheel_modal").show(ui, |_, _| {});
+        }
+        register(ui.ctx(), WheelTaker::new(slider, rect).vertical(true).value(true));
+        if let Some(share) = take_share(ui.ctx(), slider).filter(|share| share.phase == WheelPhase::End) {
+            end.set(Some(share));
+        }
+    };
+    let (on_slider, beside) = (Pos2::new(70.0, 60.0), Pos2::new(300.0, 300.0));
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    // Turns the wheel on the slider, opens a modal during the gesture, then ends the gesture with a pass of `events`
+    // that holds a press.
+    let pressed = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui), events: Vec<Event>| {
+        frames.frame(vec![pointer::moved(on_slider)], &mut *show_frame);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        open.set(true);
+        frames.idle(2, &mut *show_frame);
+        end.set(None);
+        frames.frame(events, &mut *show_frame);
+        let share = end.take().expect("the press ends the slider's gesture in its pass");
+        frames.frame(vec![pointer::release(beside)], &mut *show_frame);
+        open.set(false);
+        frames.advance(2.0 * GESTURE_GAP);
+        frames.idle(2, &mut *show_frame);
+        share
+    };
+
+    let plain = pressed(&mut frames, &mut show_frame, vec![pointer::press(beside)]);
+    assert!(!plain.modal, "a press with no wheel in its pass: {plain:?}");
+    let before = pressed(&mut frames, &mut show_frame, vec![pointer::wheel(-30.0), pointer::press(beside)]);
+    assert!(before.modal, "a wheel the modal held before the press arrived during the gesture: {before:?}");
+    let after = pressed(&mut frames, &mut show_frame, vec![pointer::press(beside), pointer::wheel(-30.0)]);
+    assert!(!after.modal, "a wheel the modal held after the press came after the gesture: {after:?}");
+}
+
 /// What the view under the pointer took over one step: the summed scroll, the product of the zooms and the number of
 /// shares.
 #[derive(Clone, Copy, Debug, PartialEq)]
