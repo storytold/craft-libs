@@ -84,7 +84,8 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {
 /// - **Selection**: the list shows the rows the app marks `targeted` as selected (several while the composite is
 ///   targeted), over a selection rebuilt from the rows each pass; its own changes are not kept. A click or Shift-click
 ///   reports [`Target`](ChannelsEvent::Target); Cmd/Ctrl-click anywhere on a row reports
-///   [`LoadSelection`](ChannelsEvent::LoadSelection) with the operation Shift and Alt ask for; ↑ ↓ report `Target`
+///   [`LoadSelection`](ChannelsEvent::LoadSelection) with the operation Shift and Alt ask for, and while Cmd/Ctrl is
+///   held the thumbnail shows the pointing hand with that operation's mark (+, −, ×); ↑ ↓ report `Target`
 ///   for the new lead; the Load Selection command (Cmd/Ctrl+Enter) loads the lead.
 /// - **Eyes**: the list's toggle column; a click or a sweep reports [`Visibility`](ChannelsEvent::Visibility) steps, one per eye crossed;
 ///   Escape restores them; the eye never targets.
@@ -143,7 +144,8 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
         let list = ui.scope_id().with("channels-rows");
         let events: RefCell<Vec<ChannelsEvent<K>>> = RefCell::new(Vec::new());
         let ctx = ui.ctx().clone();
-        let row_cx = RowContext { rows, numbers: shortcut_numbers(rows), thumbs: thumbnails, size: thumbnail_size, words: &words };
+        let held = craft_ui::runtime::pointer::mods(&ctx);
+        let row_cx = RowContext { rows, numbers: shortcut_numbers(rows), thumbs: thumbnails, size: thumbnail_size, words: &words, held };
 
         let shown = Stack::new()
             .fill()
