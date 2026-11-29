@@ -105,7 +105,9 @@ pub struct SmartGuidesStyle {
     ink_dark: StyleColor,
     ink_light: StyleColor,
     width: f32,
+    /// An extension's dashes and the gaps between them: the theme's dash pattern, as the guides draw.
     dash: f32,
+    gap: f32,
     /// The end caps of a distance.
     cap: f32,
     /// Around a distance's label.
@@ -197,7 +199,7 @@ pub(crate) fn paint_lines(
     for smart in lines {
         let (a, b) = (view.to_screen(smart.a), view.to_screen(smart.b));
         if smart.extension {
-            painter.dashed(&[a, b], Dashes::even(style.dash), StrokeWidth::Thin, fill);
+            painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, fill);
         } else {
             painter.painter.extend(Rule::shapes(&line, a, b, ppp));
         }
@@ -228,7 +230,8 @@ impl Component for SmartGuides<'_> {
             ink_dark: cx.color(tokens.color.text.on_strong),
             ink_light: cx.color(tokens.color.text.normal),
             width: tokens.stroke.thin,
-            dash: tokens.stroke.dash_gap,
+            dash: tokens.stroke.dash,
+            gap: tokens.stroke.dash_gap,
             cap: tokens.space.gap.tight,
             pad: Vec2::new(tokens.space.pad.control, tokens.space.gap.tight),
             radius: UiTokens::corner(tokens.shape.radius.control),
