@@ -129,22 +129,77 @@ fn gradient_page_background_round_trips() {
     assert!(rt(&r).settings.page_gradient.is_some());
 }
 
-/// A radial gradient keeps its focus rectangle.
+/// A radial gradient keeps its whole focus rectangle: `focusposition` is its centre and
+/// `focussize` its size, so an asymmetric focus is not rebuilt from the centre alone.
 #[test]
 fn radial_gradient_page_background_round_trips() {
     let mut d = Document::new();
     d.settings.page_gradient = Some(gradient(
         vec![stop(0.0, Rgb::WHITE, 0.0), stop(100.0, Rgb::BLACK, 0.0)],
-        GradientKind::Path { shape: PathShape::Circle, focus: [25.0, 75.0, 75.0, 25.0] },
+        GradientKind::Path { shape: PathShape::Circle, focus: [20.0, 30.0, 40.0, 50.0] },
     ));
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     assert!(xml.contains(r#"type="gradientRadial""#), "{xml}");
-    assert!(xml.contains(r#"focusposition="0.25,0.75""#), "{xml}");
+    assert!(xml.contains(r#"focusposition="0.4,0.4""#) && xml.contains(r#"focussize="0.4,0.2""#), "{xml}");
     let r = rt(&d);
     let Some(GradientKind::Path { focus, .. }) = r.settings.page_gradient.as_ref().map(|g| g.kind) else {
         panic!("radial kept: {:?}", r.settings.page_gradient)
     };
-    assert_eq!(focus, [25.0, 75.0, 75.0, 25.0]);
+    assert!(focus.iter().zip([20.0, 30.0, 40.0, 50.0]).all(|(got, want)| (got - want).abs() < 0.01), "{focus:?}");
+}
+
+/// A gradient's `rot_with_shape` is written as VML's `rotate="t"` and read back; the false
+/// default is left out.
+#[test]
+fn gradient_rotation_survives_a_save() {
+    let mut d = Document::new();
+    let mut g = gradient(
+        vec![stop(0.0, Rgb(0x10, 0x20, 0x30), 0.0), stop(100.0, Rgb(0x40, 0x50, 0x60), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    );
+    g.rot_with_shape = true;
+    d.settings.page_gradient = Some(g);
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"rotate="t""#), "{xml}");
+    assert!(rt(&d).settings.page_gradient.as_ref().is_some_and(|g| g.rot_with_shape));
+
+    g.rot_with_shape = false;
+    d.settings.page_gradient = Some(g);
+    assert!(!document_xml(&craft_docx::write(&d).expect("write")).contains("rotate="), "the false default is omitted");
+}
+
+/// `colors` carries the stop positions, so it is left out only for the two ends at 0% and 100%.
+#[test]
+fn gradient_stop_positions_are_written() {
+    let mut d = Document::new();
+    let kind = GradientKind::Linear { angle: 90.0, scaled: false };
+    d.settings.page_gradient = Some(gradient(vec![stop(25.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(75.0, Rgb(0x00, 0x00, 0x10), 0.0)], kind));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains("colors=") && fill.contains("16384f") && fill.contains("49152f"), "{fill}");
+    let r = rt(&d);
+    let g = r.settings.page_gradient.as_ref().expect("gradient kept");
+    assert!(g.stops.iter().map(|s| s.pos).eq([25.0, 75.0]), "{:?}", g.stops);
+
+    // The two ends at 0% and 100% need no list: `color`/`color2` already carry them.
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0x10), 0.0)], kind));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(!xml.contains("colors="), "{xml}");
+}
+
+/// A one-stop gradient is that solid colour, so it writes the page colour even when nothing else
+/// gives a page fill; a document with no fill still writes no background.
+#[test]
+fn single_stop_gradient_writes_a_solid_page_background() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0)], GradientKind::Linear { angle: 90.0, scaled: false }));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"<w:background w:color="FF0000">"#), "{xml}");
+    assert!(!xml.contains("<v:background"), "a one-stop gradient is a solid: {xml}");
+    assert_eq!(craft_docx::read(&bytes).expect("read").settings.page_color, Some(Rgb(0xFF, 0x00, 0x00)));
+
+    assert!(!document_xml(&craft_docx::write(&Document::new()).expect("write")).contains("<w:background"), "no fill, no background");
 }
 
 /// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the

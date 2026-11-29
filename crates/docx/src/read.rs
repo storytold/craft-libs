@@ -619,7 +619,9 @@ fn read_page_gradient(fill: &El, radial: bool, first: Option<Rgb>) -> Option<Fil
             Some([shape_style::vml_fraction(x)? * 100.0, shape_style::vml_fraction(y)? * 100.0])
         };
         let [x, y] = pair("focusposition").unwrap_or([50.0, 50.0]);
-        GradientKind::Path { shape: PathShape::Circle, focus: [x, y, 100.0 - x, 100.0 - y] }
+        // `focussize` is the inner rectangle's width and height; without it the focus is a point.
+        let [w, h] = pair("focussize").unwrap_or([0.0, 0.0]);
+        GradientKind::Path { shape: PathShape::Circle, focus: [x - w / 2.0, y - h / 2.0, 100.0 - x - w / 2.0, 100.0 - y - h / 2.0] }
     } else {
         let vml = fill.attr("angle").and_then(|a| a.trim().parse::<f32>().ok()).filter(|a| a.is_finite()).unwrap_or(0.0);
         GradientKind::Linear { angle: (90.0 - vml).rem_euclid(360.0), scaled: false }

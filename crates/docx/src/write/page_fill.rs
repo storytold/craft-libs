@@ -45,7 +45,7 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         .or(solid)
         .or_else(|| gradient.as_ref().and_then(|g| g.stops.first()).map(|s| s.color))
         .or_else(|| pattern.as_ref().map(|p| p.back));
-    if picture.is_none() && gradient.is_none() && pattern.is_none() && doc.settings.page_color.is_none() {
+    if picture.is_none() && gradient.is_none() && pattern.is_none() && solid.is_none() && doc.settings.page_color.is_none() {
         return;
     }
     let hex = color.map(|c| c.hex());
@@ -77,7 +77,10 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
         let fillcolor = format!("#{}", c1.hex());
         w.open("v:background", &[("id", "_x0000_s1025"), ("o:bwmode", "white"), ("fillcolor", &fillcolor)]);
         let mut fa: Vec<(&str, String)> = vec![("color", format!("#{}", c1.hex())), ("color2", format!("#{}", c2.hex()))];
-        if g.stops.len() > 2 {
+        // `color`/`color2` carry no positions: only a gradient whose ends are 0% and 100% can
+        // leave `colors` out.
+        let ends_only = matches!(g.stops.as_slice(), [a, b] if a.pos == 0.0 && b.pos == 100.0);
+        if !ends_only {
             // Every stop, as `position colour` pairs (1/65536ths, VML §6.1.2.5).
             let list: Vec<String> =
                 g.stops.iter().map(|s| format!("{}f #{}", (s.pos.clamp(0.0, 100.0) / 100.0 * 65_536.0).round() as i64, s.color.hex())).collect();
@@ -90,9 +93,17 @@ pub(super) fn background(w: &mut W, doc: &Document, wr: &mut Writer<'_>, rels: &
                 fa.push(("type", "gradient".to_string()));
             }
             GradientKind::Path { focus, .. } => {
-                fa.push(("focusposition", format!("{},{}", number(focus[0] / 100.0), number(focus[1] / 100.0))));
+                let [left, top, right, bottom] = focus;
+                // `focusposition` is the inner rectangle's centre and `focussize` its width and
+                // height, fractions of the page (VML §6.1.2.5): together they keep all four
+                // insets, not just the centre.
+                fa.push(("focusposition", format!("{},{}", number((100.0 + left - right) / 200.0), number((100.0 + top - bottom) / 200.0))));
+                fa.push(("focussize", format!("{},{}", number((100.0 - left - right) / 100.0), number((100.0 - top - bottom) / 100.0))));
                 fa.push(("type", "gradientRadial".to_string()));
             }
+        }
+        if g.rot_with_shape {
+            fa.push(("rotate", "t".to_string()));
         }
         if let Some(s) = first.filter(|s| s.transparency > 0.0) {
             fa.push(("opacity", opacity(s.transparency)));

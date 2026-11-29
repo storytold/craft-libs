@@ -283,7 +283,8 @@ impl PageFillExtra {
     }
 
     /// Whether `name` is one a save may write back: a `v:`, `o:` or `w10:` name (or none), within
-    /// [`MAX_FILL_EXTRA_NAME`], of letters, digits, `-` and `_`.
+    /// [`MAX_FILL_EXTRA_NAME`], whose local name starts with a letter or `_` and otherwise holds
+    /// letters, digits, `-` and `_`.
     pub fn writable_name(name: &str) -> bool {
         let local = match name.split_once(':') {
             Some((prefix, local)) => {
@@ -294,7 +295,10 @@ impl PageFillExtra {
             }
             None => name,
         };
-        !local.is_empty() && name.len() <= MAX_FILL_EXTRA_NAME && local.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        let mut bytes = local.bytes();
+        // An XML name cannot start with a digit or `-`.
+        let starts = bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+        starts && name.len() <= MAX_FILL_EXTRA_NAME && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     }
 
     /// Keep an attribute `v:fill` had, when it can be written back and is within the limits.
@@ -431,5 +435,21 @@ impl Default for Settings {
             remove_date_time: false,
             odf: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_names_start_with_a_letter_or_underscore() {
+        assert!(!PageFillExtra::writable_name("1bad"), "an XML name cannot start with a digit");
+        assert!(!PageFillExtra::writable_name("o:1bad"), "nor can a prefixed one");
+        assert!(!PageFillExtra::writable_name("-bad") && !PageFillExtra::writable_name("o:-bad"));
+        assert!(PageFillExtra::writable_name("o:fill") && PageFillExtra::writable_name("_fill") && PageFillExtra::writable_name("v:ext"));
+        assert!(!PageFillExtra::writable_name("x:fill"), "only the VML and Office namespaces are written");
+        assert!(!PageFillExtra::writable_name("") && !PageFillExtra::writable_name("o:"));
+        assert!(!PageFillExtra::writable_name(&format!("a{}", "b".repeat(MAX_FILL_EXTRA_NAME))), "a name longer than the limit");
     }
 }
