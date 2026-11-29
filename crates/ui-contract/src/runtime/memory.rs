@@ -289,27 +289,29 @@ pub(crate) struct Registry {
 /// not show the base (a page left and opened again before its owner was evicted) makes its next showing an
 /// appearance again, as WordCraft told a reopened page by a gap in the frames it was drawn in.
 #[derive(Clone, Copy)]
-struct Seen {
-    first: u64,
-    last: u64,
+enum Seen {
+    /// A copied base has not yet been shown on the destination's own frame timeline.
+    Forked,
+    Shown {
+        first: u64,
+        last: u64,
+    },
 }
 
 impl Seen {
-    /// Whether the frames since the base was last shown leave a gap before `frame`.
-    fn gap_before(self, frame: u64) -> bool {
-        self.last.saturating_add(1) < frame
-    }
-
     /// Whether a stage of this base in `frame` is the base appearing.
     fn appears(self, frame: u64) -> bool {
-        self.first == frame || self.gap_before(frame)
+        match self {
+            Seen::Forked => true,
+            Seen::Shown { first, last } => first == frame || last.saturating_add(1) < frame,
+        }
     }
 
     /// The mark after a write-back in `frame`.
     fn shown(old: Option<Seen>, frame: u64) -> Seen {
         match old {
-            Some(seen) if !seen.gap_before(frame) => Seen { first: seen.first, last: frame.max(seen.last) },
-            _ => Seen { first: frame, last: frame },
+            Some(Seen::Shown { first, last }) if last.saturating_add(1) >= frame => Seen::Shown { first, last: frame.max(last) },
+            _ => Seen::Shown { first: frame, last: frame },
         }
     }
 }
@@ -558,16 +560,31 @@ fn forget_tier(ctx: &Context, id: Id, tier: u8) {
     drop(moved);
 }
 
-/// Takes the destination's registry records for every slot a fork copied into it: `Registry` is per-context framework
-/// state while `fork_into` copies egui memory, so without this the copied slots read as `recorded` (that flag comes from
-/// finding the slot in context data) and `write_back` never records them — no owner, so `evict` and `forget_tier` could
-/// never reach them. The owner kept is the source's: the slot is that component's state, and the destination's passes
-/// record it under their own owner as soon as they write it again.
-pub(crate) fn adopt_copied_slots(from: &Context, to: &Context) {
-    let copied: Vec<((Id, u8, TypeId), SlotRecord)> = pass_state::with::<Registry, _>(from, |reg| reg.slots.iter().map(|(k, v)| (*k, *v)).collect());
+/// Replaces the destination's slot records to match the copied memory. Copied shown and press slots get an owner
+/// on the destination's clock, even when the owner never draws there; otherwise their normal eviction cannot run.
+/// The destination's other runtime services stay its own, and any cached run of a replaced owner is invalidated.
+fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
+    let copied = pass_state::with::<Registry, _>(from, |reg| reg.slots.clone());
+    // Appearance is a property of the destination's frames, not the source's. Keep the remembered values,
+    // but let each base report its first appearance when first drawn in the fork.
+    store::locked(to, |data| {
+        for &(id, tier, ty) in copied.keys() {
+            if tier == SHOWN && ty == TypeId::of::<Seen>() {
+                store::mark_seen(data, id, |_| Seen::Forked);
+            }
+        }
+    });
+    let stamp = OwnerStamp { viewport: facts.viewport, pass: facts.pass_nr, at: facts.now, before: None };
+    let owners: IdSet = copied.iter().filter(|(key, _)| matches!(key.1, SHOWN | PRESS)).map(|(_, record)| record.owner).collect();
     pass_state::with::<Registry, _>(to, |reg| {
-        for (key, record) in copied {
-            reg.slots.insert(key, record);
+        let replaced = std::mem::take(&mut reg.owners);
+        if !replaced.is_empty() {
+            end_lives(reg, replaced.into_keys());
+        }
+        reg.owner_batches.clear();
+        reg.slots = copied;
+        for owner in owners {
+            reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
         }
     });
 }
@@ -1164,7 +1181,8 @@ impl std::error::Error for ForkError {}
 /// (scroll offsets, open sections, the session and shown slots of every component), copied by value. `to` keeps its
 /// own runtime: its pass state, focus, overlays, commands, windows and the rest of the services its install made, so
 /// a pass of `to` neither reads nor moves `from`'s, and `to` may run a pass inside one of `from`'s. A runtime service
-/// `to` has none of yet starts fresh in `to` on first use.
+/// `to` has none of yet starts fresh in `to` on first use. Remembered values are preserved, but owners
+/// get a destination-local eviction grace and each base starts its own appearance history.
 ///
 /// Copying egui's memory alone (`to.memory_mut(|m| *m = from.memory(Clone::clone))`) shares the runtime's state
 /// between the two: its services are handles, and a copy of a handle reaches the same state.
@@ -1176,9 +1194,9 @@ pub fn fork_into(from: &Context, to: &Context) -> Result<(), ForkError> {
     if store::aliased(from, to) {
         return Err(ForkError::SameContext);
     }
+    let facts = frame::facts(to);
     store::copy_memory(from, to);
-    // the copied slots' registry records follow them, or nothing in the destination could ever evict them
-    adopt_copied_slots(from, to);
+    adopt_copied_slots(from, to, facts);
     pending::detach_fork(from, to);
     Ok(())
 }
