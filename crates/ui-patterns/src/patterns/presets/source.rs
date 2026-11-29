@@ -147,8 +147,8 @@ impl<'a, K: Clone + PartialEq + Send + Sync + 'static> PresetSource<'a, K> {
 
 impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<'a, K> {
     /// The prebuilt `rows`, for a host that builds them itself. Keyed by everything a row shows or is found by: its
-    /// key, name, depth, kind, count, caption, icon, picture (by its key), faded look, tooltip, accessible name,
-    /// search name and trailing icons' names, so a row that changes under the same name shows the change.
+    /// key, name, depth, kind, count, caption, icon, picture (by its key and aspect), faded look, tooltip,
+    /// accessible name, search name and trailing icons, so a row that changes under the same name shows the change.
     pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
         PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
     }
@@ -167,13 +167,14 @@ impl<K: MemoProps> MemoProps for ListedRows<'_, K> {
             row.count.key(key);
             row.caption.key(key);
             row.icon.key(key);
-            row.preview.as_ref().map(|preview| preview.paint.key()).key(key);
+            row.preview.as_ref().map(|preview| (preview.paint.key(), preview.aspect)).key(key);
             row.dimmed.key(key);
             row.tooltip.key(key);
             row.accessible_name.key(key);
             row.search_name.key(key);
             row.trailing.len().key(key);
-            for (_, name) in &row.trailing {
+            for (icon, name) in &row.trailing {
+                icon.key(key);
                 name.key(key);
             }
         }
