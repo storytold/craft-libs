@@ -332,7 +332,11 @@ fn negatively_scaled_chunk_members_are_not_reported_in_shape_bounds() {
 
 /// The rects egui's tessellator fills for `shape`, each cut to its primitive's clip rect.
 fn tessellated(shape: ClippedShape) -> Vec<Rect> {
-    let mut tessellator = egui::epaint::Tessellator::new(1.0, egui::epaint::TessellationOptions::default(), [1, 1], Vec::new());
+    tessellated_with_options(shape, egui::epaint::TessellationOptions::default())
+}
+
+fn tessellated_with_options(shape: ClippedShape, options: egui::epaint::TessellationOptions) -> Vec<Rect> {
+    let mut tessellator = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new());
     tessellator
         .tessellate_shapes(vec![shape])
         .into_iter()
@@ -341,6 +345,115 @@ fn tessellated(shape: ClippedShape) -> Vec<Rect> {
             egui::epaint::Primitive::Callback(_) => None,
         })
         .collect()
+}
+
+#[trial]
+fn mirrored_chunk_members_preserve_radii_and_stroke_widths() {
+    let transform = TSTransform::new(vec2(480.0, 480.0), -2.0);
+    let clip = Rect::from_min_max(pos2(200.0, 200.0), pos2(240.0, 240.0));
+    for source in [
+        Shape::circle_filled(pos2(120.0, 120.0), 80.0, FILL),
+        Shape::line_segment([pos2(80.0, 80.0), pos2(160.0, 160.0)], egui::Stroke::new(3.0, FILL)),
+    ] {
+        let chunk = Shape::PaintChunk(Arc::from([ClippedShape { clip_rect: clip, shape: source.clone(), transform_after_tessellation: transform }]));
+        let expected =
+            tessellated(ClippedShape { clip_rect: Rect::EVERYTHING, shape: chunk.clone(), transform_after_tessellation: TSTransform::IDENTITY });
+        assert_eq!(expected, vec![clip], "egui draws the mirrored member");
+        let paint = move |ui: &mut Ui| {
+            ui.painter().add(chunk.clone());
+        };
+        let mut fixture = Fixture::new(paint.clone());
+        fixture.settle();
+        assert!(fixture.shape_bounds().contains(&expected[0]));
+        for shapes in [
+            fixture.frame_shapes(),
+            fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(),
+            Frames::new().frame_shapes(paint.clone()),
+        ] {
+            let members: Vec<_> = shapes
+                .iter()
+                .filter(|shape| {
+                    matches!(shape, Shape::Circle(circle) if circle.fill == FILL)
+                        || matches!(shape, Shape::LineSegment { stroke, .. } if stroke.color == FILL)
+                })
+                .collect();
+            assert_eq!(members.len(), 1);
+            let member = members[0];
+            match (&source, member) {
+                (Shape::Circle(source), Shape::Circle(circle)) => {
+                    assert_eq!(circle.center, transform * source.center);
+                    assert_eq!(circle.radius, source.radius * transform.scaling.abs());
+                    assert!(circle.radius > 0.0);
+                }
+                (Shape::LineSegment { points: source_points, stroke: source_stroke }, Shape::LineSegment { points, stroke }) => {
+                    assert_eq!(*points, source_points.map(|point| transform * point));
+                    assert_eq!(stroke.width, source_stroke.width * transform.scaling.abs());
+                    assert!(stroke.width > 0.0);
+                }
+                _ => panic!("the fixture preserves the member's shape type"),
+            }
+            assert!(member.visual_bounding_rect().is_positive());
+            assert_eq!(member.visual_bounding_rect().intersect(clip), expected[0]);
+        }
+        let members: Vec<_> = fixture
+            .frame_clipped_shapes()
+            .into_iter()
+            .filter(|(_, shape)| {
+                matches!(shape, Shape::Circle(circle) if circle.fill == FILL)
+                    || matches!(shape, Shape::LineSegment { stroke, .. } if stroke.color == FILL)
+            })
+            .map(|(clip, shape)| (clip, shape.visual_bounding_rect().intersect(clip)))
+            .collect();
+        assert_eq!(members, vec![(clip, expected[0])]);
+    }
+}
+
+#[trial]
+fn mirrored_rotated_ellipses_follow_chunk_culling_with_parallel_tessellation() {
+    let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(150.0, 150.0), pos2(210.0, 210.0));
+    for parallel in [false, true] {
+        for (radius, visible) in [(vec2(80.0, 10.0), false), (vec2(80.0, 80.0), true)] {
+            let ellipse = egui::epaint::EllipseShape {
+                center: pos2(120.0, 120.0),
+                radius,
+                fill: FILL,
+                stroke: egui::Stroke::NONE,
+                angle: std::f32::consts::FRAC_PI_2,
+            };
+            let chunk = Shape::PaintChunk(Arc::from([ClippedShape {
+                clip_rect: clip,
+                shape: Shape::Ellipse(ellipse),
+                transform_after_tessellation: transform,
+            }]));
+            let options = egui::epaint::TessellationOptions { parallel_tessellation: parallel, ..Default::default() };
+            let expected = tessellated_with_options(
+                ClippedShape { clip_rect: Rect::EVERYTHING, shape: chunk.clone(), transform_after_tessellation: TSTransform::IDENTITY },
+                options,
+            );
+            assert_eq!(!expected.is_empty(), visible, "egui chunk culling with parallel tessellation {parallel}");
+            let paint = move |ui: &mut Ui| {
+                ui.ctx().tessellation_options_mut(|options| options.parallel_tessellation = parallel);
+                ui.painter().add(chunk.clone());
+            };
+            let mut fixture = Fixture::new(paint.clone());
+            fixture.settle();
+            let bounds = Rect::from_two_pos(transform * ellipse.visual_bounding_rect().min, transform * ellipse.visual_bounding_rect().max);
+            assert_eq!(fixture.shape_bounds().contains(&bounds.intersect(clip)), visible);
+            for shapes in [
+                fixture.frame_shapes(),
+                fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(),
+                Frames::new().frame_shapes(paint.clone()),
+            ] {
+                let ellipses: Vec<_> = shapes.iter().filter(|shape| matches!(shape, Shape::Ellipse(ellipse) if ellipse.fill == FILL)).collect();
+                assert_eq!(!ellipses.is_empty(), visible, "fixture chunk culling with parallel tessellation {parallel}");
+                if visible {
+                    assert_eq!(ellipses.len(), 1);
+                    assert_eq!(ellipses[0].visual_bounding_rect().intersect(clip), expected[0]);
+                }
+            }
+        }
+    }
 }
 
 #[trial]
