@@ -663,7 +663,8 @@ pub(crate) fn run<C: Component>(
     if let Some(baseline) = out.baseline {
         cx.core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
-    if state.draft.is_some() && out.focused {
+    // The edit menu holds the part's editing focus while it is open: its draft is the one a close must commit.
+    if state.draft.is_some() && (out.focused || menu_open) {
         crate::runtime::focus::note_draft(&ctx, id);
     }
     let enabled = cx.core.resolved.enabled && part.options.enabled;
