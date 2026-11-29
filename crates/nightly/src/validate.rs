@@ -564,6 +564,16 @@ mod tests {
             Self { path }
         }
 
+        #[cfg(unix)]
+        fn new_short(label: &str) -> Self {
+            // macOS limits Unix socket sun_path to 104 bytes; /tmp stays well under that limit.
+            let base = fs::canonicalize(Path::new("/tmp")).unwrap_or_else(|_| PathBuf::from("/tmp"));
+            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("cn-{label}-{}-{id}", std::process::id()));
+            fs::create_dir_all(&path).expect("create short temp test dir");
+            Self { path }
+        }
+
         fn path(&self) -> &Path {
             &self.path
         }
@@ -757,7 +767,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::os::unix::net::UnixListener;
 
-        let tmp = TempDir::new("sock");
+        let tmp = TempDir::new_short("s");
         let home = tmp.path().join("h");
         let profile = tmp.path().join("p");
         let single_instance = profile.join("single-instance");
