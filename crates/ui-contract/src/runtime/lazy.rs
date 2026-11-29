@@ -243,6 +243,9 @@ pub(crate) struct Place {
     /// Whether the pass built AccessKit nodes (`access::builds_nodes`): a run with AccessKit off keeps no nodes, which a
     /// pass with it on must show, and AccessKit turns on mid-session (a screen reader starts, automation reads the tree).
     pub(crate) access: bool,
+    /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
+    /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
+    pub(crate) access_map: Option<egui::emath::TSTransform>,
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
@@ -270,7 +273,7 @@ struct Moved {
 
 impl Place {
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, the layer, layout, scale, font atlas, AccessKit state, opacity, flow and environment are the ones the run
+    /// its size, the layer, layout, scale, font atlas, AccessKit state and access mapping, opacity, flow and environment are the ones the run
     /// had. A record
     /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
@@ -291,6 +294,7 @@ impl Place {
             && now.pixels_per_point == self.pixels_per_point
             && now.atlas == self.atlas
             && now.access == self.access
+            && now.access_map == self.access_map
             && now.opacity == self.opacity
             && now.env == self.env
             && now.flow == self.flow;

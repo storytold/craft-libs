@@ -82,7 +82,7 @@ struct Read {
 }
 
 /// ge.C12 (q51): nested transformed bodies multiply their scales; a layer opened inside them reads 1.0; a child that
-/// measures from the view scale runs again when the zoom changes and not when the view pans.
+/// measures from the view scale runs again when the zoom changes, and measures the same after a pan.
 #[trial]
 fn view_scale_multiplies_through_zoomed_bodies_and_starts_over_in_a_layer() {
     let outer = Cell::new(CanvasTransform::new(2.0, Vec2::ZERO));
@@ -90,6 +90,8 @@ fn view_scale_multiplies_through_zoomed_bodies_and_starts_over_in_a_layer() {
     let read = RefCell::new(Read::default());
     let scale_of = |ui: &Ui| Env::of(ui).view().view_scale();
     let mut frames = Frames::new();
+    // A replay inside the zoomed bodies must show what a run there shows: its AccessKit bounds too.
+    craft_ui::testing::audit_replays(&frames.ctx, true);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(500.0, 400.0)), |ui| {
             read.borrow_mut().outside = scale_of(ui);
@@ -118,7 +120,8 @@ fn view_scale_multiplies_through_zoomed_bodies_and_starts_over_in_a_layer() {
 
     outer.set(CanvasTransform::new(outer.get().scale, Vec2::new(25.0, 10.0)));
     frames.idle(1, &mut show);
-    assert_eq!(runs(&frames), 0, "a pan leaves the view's measure as it was");
+    // A pan moves the view's AccessKit bounds out of the zoomed layers: with AccessKit on (every test context) it runs.
+    assert!((MEASURED.with(Cell::get) - read.borrow().inner).abs() < 1e-4, "a pan leaves the view's measure as it was");
 
     outer.set(CanvasTransform::new(3.0, outer.get().offset));
     frames.idle(1, &mut show);
