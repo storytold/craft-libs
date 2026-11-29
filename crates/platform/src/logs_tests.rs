@@ -309,7 +309,6 @@ fn a_sink_keeps_early_lines_bounded_and_stops_at_its_size_cap() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-<<<<<<< HEAD
 // An attachment failure must report the path, stop buffering for a file, and leave stderr usable.
 #[test]
 fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
@@ -339,7 +338,8 @@ fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
     assert!(sink.file.is_none() && sink.pending.is_empty(), "no records wait for a file that cannot open");
     drop(sink);
     std::fs::remove_file(blocked).expect("remove the blocked path");
-=======
+}
+
 #[test]
 fn a_poisoned_sink_still_logs() {
     use log::Log;
@@ -356,22 +356,4 @@ fn a_poisoned_sink_still_logs() {
     logger.log(&log::Record::builder().level(log::Level::Warn).target("photocraft").args(format_args!("after the poison")).build());
     assert!(read(&path).contains("photocraft: after the poison"));
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
-    use log::Log;
-    let dir = temp_dir("unusable");
-    std::fs::create_dir_all(dir.parent().expect("parent")).expect("tmp");
-    std::fs::write(&dir, "not a directory").expect("block");
-    let logger = AppLogger::new(NAMES, Filter::parse("info"), false);
-    logger.log(&log::Record::builder().level(log::Level::Error).target("x").args(format_args!("early")).build());
-    assert!(logger.attach_dir(&dir).is_err());
-    logger.log(&log::Record::builder().level(log::Level::Error).target("x").args(format_args!("still fine")).build());
-    // Nothing waits in memory for a file that won't come.
-    let sink = logger.sink.lock().expect("sink");
-    assert!(sink.pending.is_empty() && sink.file.is_none());
-    drop(sink);
-    let _ = std::fs::remove_file(&dir);
->>>>>>> 07a8c471ed
 }

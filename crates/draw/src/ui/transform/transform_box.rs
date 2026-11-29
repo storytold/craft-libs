@@ -508,16 +508,12 @@ pub struct TransformBox<'a> {
     centre_mark: bool,
     /// How the frame, the handles and the rotate handle are drawn.
     #[prop]
-<<<<<<< HEAD
     look: BoxLook,
-=======
-    round_handles: bool,
     /// The side of the corner and side handles in points, for a host with a handle size preference; `None` uses the
     /// theme's (`size.handle.md`), as does a side that is zero, negative or not finite. A handle's reach grows with a
     /// larger side and stays at least the theme's.
     #[prop(quantity = "points, from the host's handle size preference")]
     handle_side: Option<f32>,
->>>>>>> 07a8c471ed
     /// Draws the box as a live line's controls (the Line tool's live line as the whole selection). Only the two ends
     /// take a press and the keys, each as the box handle it points to ([`LineLook`]), so an end drag scales the box as
     /// that handle does; while it is dragged, the box shows as it scales. No other part is declared.
@@ -563,12 +559,8 @@ impl<'a> TransformBox<'a> {
             overflow: false,
             session_arrows: true,
             centre_mark: false,
-<<<<<<< HEAD
             look: BoxLook::Standard,
-=======
-            round_handles: false,
             handle_side: None,
->>>>>>> 07a8c471ed
             line: None,
             reach: TransformReach::Box,
             color: None,
@@ -1122,14 +1114,14 @@ impl TransformBox<'_> {
                 BoxPart::Pivot => (HitShape::circle(pos(screen.pivot), style.hit), handle),
                 other => {
                     let at = self.part_point(state, other).map_or(Pos2::ZERO, |at| view.to_screen(at));
-                    (HitShape::circle(at, style.handle_reach), handle)
+                    (HitShape::circle(at, self.reach_of_handles(style)), handle)
                 }
             };
             declare(BOX.at(part.index()), Some(part), shape, priority);
         }
         if let Some(line) = self.line {
             for (end, at) in line.free_ends() {
-                declare(LINE_END.at(end.index()), None, HitShape::circle(view.to_screen(at), style.handle_reach), handle);
+                declare(LINE_END.at(end.index()), None, HitShape::circle(view.to_screen(at), self.reach_of_handles(style)), handle);
             }
             return;
         }
@@ -1454,7 +1446,6 @@ impl Component for TransformBox<'_> {
         let style = cx.style;
         let context = if self.own_context_menu { Sense::CONTEXT_CLICK } else { Sense::empty() };
         let mut any = false;
-<<<<<<< HEAD
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
             let sense = Sense::DRAG | Sense::CLICK | context | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
@@ -1471,39 +1462,6 @@ impl Component for TransformBox<'_> {
                     _ => ROTATE_BY_KEY,
                 };
                 builder.pointer_only(by_key);
-=======
-        for part in self.keyboard_parts() {
-            let (shape, sense, priority, focus) = match part {
-                BoxPart::Inside => {
-                    let sense = Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS;
-                    (HitShape::Polygon(quad.to_vec()), sense, HitPriority::new(HitLevel::Body, 0), FocusShape::Rect)
-                }
-                BoxPart::Pivot => (
-                    HitShape::circle(pos(screen.pivot), style.hit),
-                    Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS,
-                    HitPriority::new(HitLevel::Handle, HANDLE_SUB),
-                    FocusShape::Circle,
-                ),
-                handle => {
-                    let at = self.part_point(&state, handle).map_or(Pos2::ZERO, |at| space.view.to_screen(at));
-                    (
-                        HitShape::circle(at, self.reach_of_handles(style)),
-                        Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS,
-                        HitPriority::new(HitLevel::Handle, HANDLE_SUB),
-                        FocusShape::Circle,
-                    )
-                }
-            };
-            cx.part(BOX.at(part.index()), shape).sense(sense | slop_sense(part) | context).priority(priority).focus_shape(focus).focusable();
-            any = true;
-        }
-        if let Some(line) = self.line {
-            for (end, at) in line.free_ends() {
-                cx.part(LINE_END.at(end.index()), HitShape::circle(space.view.to_screen(at), self.reach_of_handles(style)))
-                    .sense(Sense::DRAG | Sense::CLICK | context)
-                    .priority(HitPriority::new(HitLevel::Handle, HANDLE_SUB))
-                    .pointer_only(LINE_END_BY_KEY);
->>>>>>> 07a8c471ed
             }
         });
         if any {
