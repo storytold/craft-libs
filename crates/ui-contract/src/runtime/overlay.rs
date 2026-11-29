@@ -834,14 +834,20 @@ pub fn take_keys_for_new_dialog(ctx: &Context) {
 /// A dialog host removed `dialog`: the layers it showed for it (`stack_place`) in the running or the last pass end
 /// their shown life at once (`memory::end_shown`), as a container that shows nothing does, and forget the open state
 /// they kept for the session (`memory::open_slot`), so the next open of the dialog is a first pass and starts open: the
-/// close that ended the dialog wrote that state closed.
+/// close that ended the dialog wrote that state closed. The layers leave this pass's stack, so its end hook records no
+/// modal and no top layer for them, and their focus scopes close (`focus::end_scope`): the end hook of this pass moves
+/// the focus inside them back to the opener, and the next frame's keys go there.
 #[doc(hidden)]
 pub fn end_stack_dialog(ctx: &Context, dialog: Id) {
-    let shown: Vec<Id> =
-        with_pass(ctx, |pass| pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect());
+    let shown: Vec<Id> = with_pass(ctx, |pass| {
+        let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.dialog == Some(dialog)).map(|entry| entry.id).collect();
+        pass.current.retain(|entry| entry.dialog != Some(dialog));
+        shown
+    });
     for id in shown {
         crate::runtime::memory::end_shown(ctx, id);
         crate::runtime::memory::forget(ctx, crate::runtime::memory::open_slot(id));
+        crate::runtime::focus::end_scope(ctx, id);
     }
 }
 
