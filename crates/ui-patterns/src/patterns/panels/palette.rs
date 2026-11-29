@@ -1,8 +1,9 @@
-//! `CommandPalette` (24.4): a search over the app's commands, in one centred modal box or in place under a search box.
+//! `CommandPalette` (24.4): a search over the app's commands, in one modal box near the window's top or in place under a
+//! search box.
 
 use super::words::PanelWords;
 
-use crate::contract::overlay::{Dismiss, Outside, OverlayFit, ViewportShare};
+use crate::contract::overlay::{Dismiss, FloatPlace, Outside, OverlayFit, Place, ViewportShare};
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, LeastWidth, Overlay, Pattern, Politeness, Props, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
     announce, clicked,
@@ -127,6 +128,8 @@ impl crate::contract::Outcome for PaletteOutput {
 ///   `label`, closed and open; the dialog face's field, inside a box named `label`, keeps the generic search name.
 /// - Width (dialog face): at least `least_width` ([`LeastWidth::Palette`] by default), so the box keeps its width as
 ///   the query changes its rows; at most 60% of the window's width, where a row wider than the box shortens its label.
+/// - Place (dialog face): centered across the window, with its top 15% of the window's height down, so the field stays
+///   put while the query changes the rows; the box grows and shrinks downward, at most 70% of the window's height.
 /// - Empty query: with `suggested`, its heading and those commands; else the commands last run, newest first (the
 ///   `recents` binding), else the first entries.
 /// - Fallback: with `fallback`, a last row follows the matches of a query, or stands alone when nothing matches. Picking
@@ -226,7 +229,11 @@ impl<'a> CommandPalette<'a> {
             .collection_body()
             .least_width(least_width)
             .overlay(|_| {
-                let mut overlay = Overlay::modal().dismiss(Dismiss::new().outside(Outside::Close));
+                // The box's top stays where a box of its whole capped height would sit centered, so the field holds
+                // still while the rows under it come and go.
+                let mut overlay = Overlay::modal()
+                    .dismiss(Dismiss::new().outside(Outside::Close))
+                    .place(Place::Float(FloatPlace::top_centered((1.0 - SHARE.y) / 2.0)));
                 overlay.fit = OverlayFit::ContentCapped(SHARE);
                 overlay
             })

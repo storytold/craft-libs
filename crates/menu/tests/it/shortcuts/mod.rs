@@ -9,6 +9,7 @@ pub(crate) mod review;
 pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
+pub(crate) mod undo_toggle;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -245,6 +246,49 @@ fn automation_does_not_replace_a_binding_while_the_recorder_owns_it() {
     rig.press(Modifiers::COMMAND, Key::L);
     assert_eq!(rig.bindings("file.save"), ["Cmd+L"]);
     assert!(!rig.shared.borrow().state.is_recording());
+}
+
+#[trial]
+fn automation_cannot_edit_shortcuts_in_a_read_only_dialog() {
+    let mut rig = Rig::mac();
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("pressed", json!("Cmd+K")).unwrap();
+    rig.shared.borrow_mut().options.editable = false;
+    rig.pass();
+
+    assert!(rig.set_json_field("assign", json!(true)).is_err(), "assign");
+    assert!(rig.set_json_field("remove", json!("Cmd+S")).is_err(), "remove");
+    assert!(rig.set_json_field("pressed", json!("Cmd+J")).is_err(), "pressed");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+    let shared = rig.shared.borrow();
+    assert!(!shared.state.snapshot(&shared.km).unwrap().can_undo);
+}
+
+#[trial]
+fn automation_cannot_edit_shortcuts_while_reset_confirmation_is_open() {
+    let mut rig = Rig::mac();
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.set_json_field("replace", json!({"old": "Cmd+S", "new": "Cmd+K"})).unwrap();
+    rig.set_json_field("pressed", json!("Cmd+J")).unwrap();
+    rig.click("Reset All…");
+
+    assert!(rig.set_json_field("assign", json!(true)).is_err(), "assign");
+    assert!(rig.set_json_field("remove", json!("Cmd+K")).is_err(), "remove");
+    assert!(rig.set_json_field("pressed", json!("Cmd+L")).is_err(), "pressed");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+K"]);
+}
+
+#[trial]
+fn automation_cannot_edit_a_shortcut_while_the_recorder_owns_it() {
+    let mut rig = Rig::mac();
+    rig.set_json_field("command", json!("file.save")).unwrap();
+    rig.click("Save: ⌘S");
+    assert!(rig.shared.borrow().state.is_recording());
+
+    assert!(rig.set_json_field("remove", json!("Cmd+S")).is_err(), "remove");
+    assert!(rig.set_json_field("pressed", json!("Cmd+J")).is_err(), "pressed");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+    assert!(rig.shared.borrow().state.is_recording());
 }
 
 #[trial]
