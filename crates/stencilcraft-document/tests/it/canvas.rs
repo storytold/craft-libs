@@ -85,6 +85,20 @@ fn render_thumbnail_reflects_operation_membership() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn thumbnail_preserves_member_order_and_skips_hidden_and_missing_shapes() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = fixture()?;
+    doc.operations.truncate(1);
+    doc.operations[0].members = vec![3, 999, 2, 1];
+    doc.get_shape_mut(2).expect("shape 2").hidden = true;
+    let svg = doc.render_thumbnail(64 * 1024);
+    assert_eq!(svg.matches("<path").count(), 2);
+    let first = craft_svg::write::path_data_fixed(&doc.get_shape(3).expect("shape 3").path, 2);
+    let last = craft_svg::write::path_data_fixed(&doc.get_shape(1).expect("shape 1").path, 2);
+    assert!(svg.find(&first).expect("first member rendered") < svg.find(&last).expect("last member rendered"));
+    Ok(())
+}
+
+#[test]
 fn shape_locked_honours_locked_layers_and_operations() -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = fixture()?;
     doc.operations[3].locked = false;
