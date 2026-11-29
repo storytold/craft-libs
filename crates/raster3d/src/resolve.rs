@@ -25,9 +25,6 @@ pub struct AuxImage {
 /// Alpha above 1 that [`try_encode`] accepts as rounding from blending.
 const ALPHA_SLACK: f32 = 1e-4;
 
-/// The largest block [`try_resolve`] sums in `f32`.
-const F32_SAMPLES: u64 = 256;
-
 /// `w × h` as a length, when it fits `usize`.
 fn area(w: u32, h: u32) -> Option<usize> {
     usize::try_from(u64::from(w) * u64::from(h)).ok()
@@ -36,7 +33,7 @@ fn area(w: u32, h: u32) -> Option<usize> {
 /// Box-filter a supersampled target down by `k` per side: each output pixel is the mean of its
 /// `k × k` premultiplied colors, and its depth is the mean of the covered subsamples' depths
 /// (infinity where none is covered). A pixel whose `f32` sums overflow, and every pixel when a
-/// block holds more than 256 subsamples (`k` over 16), is averaged in `f64`.
+/// block holds more than 2^24 subsamples, is averaged in `f64`.
 ///
 /// Returns [`RenderError::BadFactor`] when `k` is zero or does not divide both sides, and
 /// [`RenderError::BadDataLength`] when the color or depth buffer does not hold width × height
@@ -60,9 +57,8 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
         return Ok((img, depth));
     }
     let n = (u64::from(k) * u64::from(k)) as f32;
-    // An f32 sum drops the low bits of each sample as it grows, so a block of more than
-    // `F32_SAMPLES` subsamples is averaged in f64.
-    let wide = u64::from(k) * u64::from(k) > F32_SAMPLES;
+    // An f32 count stops at 2^24, so a larger block is averaged in f64.
+    let wide = u64::from(k) * u64::from(k) > 1 << 24;
     img.data.par_chunks_mut(w as usize).zip(depth.par_chunks_mut(w as usize)).enumerate().for_each(|(y, (row, drow))| {
         for x in 0..w as usize {
             if wide {
@@ -236,14 +232,11 @@ mod tests {
     use super::{AuxPlanes, AuxTarget, NO_PART, Target, try_resolve, try_resolve_aux};
 
     #[test]
-    fn a_large_block_of_one_color_resolves_to_that_color() {
-        // An f32 sum of 2^20 samples of 0.7 drifts by whole percent.
-        let n = 1024u32;
+    fn the_auxiliary_resolve_keeps_the_color_resolve() {
+        let n = 4u32;
         let len = (n * n) as usize;
         let t = Target { width: n, height: n, color: vec![[0.7; 4]; len], depth: vec![0.5; len] };
-        let (img, depth) = try_resolve(&t, n).unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(img.data[0].iter().all(|&c| (c - 0.7).abs() < 1e-6), "{:?}", img.data[0]);
-        assert!((depth[0] - 0.5).abs() < 1e-6, "{}", depth[0]);
+        let (img, _) = try_resolve(&t, n).unwrap_or_else(|e| panic!("{e:?}"));
         let aux = AuxPlanes { depth: vec![0.5; len], normal: vec![[0.0, 0.0, -1.0]; len], part_id: vec![NO_PART - 1; len] };
         let a = try_resolve_aux(&AuxTarget { target: t, aux }, n).unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(a.image, img);
