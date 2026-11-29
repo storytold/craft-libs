@@ -1540,8 +1540,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     Some(_) => None,
                     None => {
                         let group = make(active, look.minimized);
-                        // The host's focus request puts key focus in the panel's body, on its first stop; a body with
-                        // none leaves it on the group's stop.
+                        // The host's focus request puts key focus in the panel's body, on its first stop that is not a
+                        // text entry; a body with none leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
                         let into_body = focus.is_some();
                         Some(

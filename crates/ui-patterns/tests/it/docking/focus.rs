@@ -1,5 +1,5 @@
-//! The host's focus request: `DockArea::focus` moves key focus into the body of the panel it names, else to the group
-//! that shows it, as a press on the group's empty body does.
+//! The host's focus request: `DockArea::focus` moves key focus to the first stop in the body of the panel it names that
+//! is not a text entry, else to the group that shows it, as a press on the group's empty body does.
 
 use super::Numbered;
 use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Node, SplitSize, Workspace};
@@ -9,6 +9,7 @@ use craft_ui::contract::{Bind, BodyCx, Show as _, Tracked, clicked};
 use craft_ui::docking::{DockConfig, DockPanels};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::TextField;
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -142,6 +143,69 @@ fn request_reaches_the_play_body(root: Node<usize>, other: &str) {
     assert_ne!(fixture.focused_stop(), Some(other_stop), "the request moves key focus out of the other group");
     fixture.key(Key::Space, Modifiers::NONE).idle(1);
     assert!(plays.get() > 0, "Space reaches the control in 0's body");
+}
+
+/// Panel 0's body is a search field, then a Play button when `play` is set; the field's text is shared.
+struct SearchBody {
+    search: Rc<RefCell<String>>,
+    play: Option<Rc<Cell<u32>>>,
+}
+
+impl DockPanels<usize> for SearchBody {
+    fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if *panel != 0 {
+            return;
+        }
+        TextField::new("Search", Bind::bound(&mut *self.search.borrow_mut())).show(ui);
+        if let Some(plays) = &self.play
+            && clicked(&Button::new("Play").show(ui))
+        {
+            plays.set(plays.get() + 1);
+        }
+    }
+}
+
+/// The host's focus request for panel 0, whose body is a search field and, with `play`, a Play button after it: the
+/// fixture after the request, the field's text and the button's activations.
+fn request_into_search_body(play: bool) -> (Fixture, Rc<RefCell<String>>, Rc<Cell<u32>>) {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let (request, search, plays) = (Rc::new(Cell::new(None)), Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0)));
+    let (asked, specs) = (Rc::clone(&request), Tracked::new(Numbered));
+    let (typed, played) = (Rc::clone(&search), play.then(|| Rc::clone(&plays)));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = SearchBody { search: Rc::clone(&typed), play: played.clone() };
+        let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
+        if let Some(panel) = asked.take() {
+            area = area.focus(panel);
+        }
+        let _ = area.show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    request.set(Some(0));
+    fixture.idle(2);
+    (fixture, search, plays)
+}
+
+/// The host's request passes over a text entry in the body to its first other stop: Space reaches the Play button
+/// after the search field, and nothing is typed into the field. Guards against a panel focus that put the caret in
+/// the panel's search field, where Paste and the panel's keys went into the field (FilmCraft's Project panel).
+#[trial]
+fn the_hosts_focus_request_passes_over_a_text_entry_in_the_body() {
+    let (mut fixture, search, plays) = request_into_search_body(true);
+    fixture.key(Key::Space, Modifiers::NONE).idle(1);
+    assert!(plays.get() > 0, "Space reaches the Play button after the field");
+    assert!(search.borrow().is_empty(), "nothing goes into the field: {:?}", search.borrow());
+}
+
+/// A body whose only stop is a text entry leaves the request's focus on the group's stop: typed text does not reach
+/// the field.
+#[trial]
+fn the_hosts_focus_request_leaves_a_text_entry_only_body_to_the_groups_stop() {
+    let (mut fixture, search, _) = request_into_search_body(false);
+    assert!(fixture.focused_stop().is_some(), "the request focuses the group's stop");
+    fixture.type_text("x").idle(1);
+    assert!(search.borrow().is_empty(), "typed text does not reach the field: {:?}", search.borrow());
 }
 
 /// A titled header has no tab row: the request moves key focus to its drag band, the group's stop, and the group
