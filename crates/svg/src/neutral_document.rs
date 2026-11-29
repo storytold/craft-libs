@@ -133,25 +133,22 @@ fn number_and_unit(s: &str) -> (&str, &str) {
 fn length(s: &str) -> Option<f64> {
     let (n, unit) = number_and_unit(s.trim());
     let v: f64 = n.parse().ok()?;
-    if !v.is_finite() {
-        return None;
-    }
-    Some(
-        // CSS reads units without regard to case.
-        v * match unit.trim().to_ascii_lowercase().as_str() {
-            "" | "px" | "mm" => 1.0,
-            "cm" => 10.0,
-            "in" => 25.4,
-            "pt" => 25.4 / 72.0,
-            "pc" => 25.4 / 6.0,
-            // The CSS initial font size, as `doc_style::length` uses when no font is set.
-            "em" => 16.0,
-            "ex" => 8.0,
-            "%" => 25.4 / 96.0,
-            // Not a unit SVG defines, or not one number (`1.2.3`, `1e`): invalid.
-            _ => return None,
-        },
-    )
+    // CSS reads units without regard to case.
+    let scaled = v * match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "px" | "mm" => 1.0,
+        "cm" => 10.0,
+        "in" => 25.4,
+        "pt" => 25.4 / 72.0,
+        "pc" => 25.4 / 6.0,
+        // The CSS initial font size, as `doc_style::length` uses when no font is set.
+        "em" => 16.0,
+        "ex" => 8.0,
+        "%" => 25.4 / 96.0,
+        // Not a unit SVG defines, or not one number (`1.2.3`, `1e`): invalid.
+        _ => return None,
+    };
+    // Checked after the unit, which can carry a huge number past f64's range (`1e308em`).
+    scaled.is_finite().then_some(scaled)
 }
 fn num(e: &BytesStart<'_>, name: &[u8], default: f64) -> f64 {
     attr(e, name).as_deref().and_then(length).unwrap_or(default)
@@ -230,7 +227,7 @@ fn viewport(e: &BytesStart<'_>) -> [f64; 6] {
     [unit, 0., 0., -unit, -x * unit, (y + h) * unit]
 }
 /// The root viewport's width and height in user units: the `viewBox`'s, else each of `width`
-/// and `height` that is bare or in `px`, `em` or `ex`. Each is kept on its own, since a
+/// and `height` that is not a percentage. Each is kept on its own, since a
 /// percentage `rx` needs only the width and a percentage `ry` only the height.
 fn viewport_size(e: &BytesStart<'_>) -> (Option<f64>, Option<f64>) {
     let positive = |v: f64| v.is_finite() && v > 0.;
@@ -241,14 +238,17 @@ fn viewport_size(e: &BytesStart<'_>) -> (Option<f64>, Option<f64>) {
     {
         return (Some(w), Some(h));
     }
-    // `length` reads these units in px; the others are absolute sizes, not user units.
+    // A user unit is one px. `length` reads a bare, `px`, `em` or `ex` length in px and an
+    // absolute one in mm; a percentage has no size to refer to here.
     let px = |name: &[u8]| {
         let raw = attr(e, name)?;
         let unit = number_and_unit(raw.trim()).1.trim().to_ascii_lowercase();
-        if !matches!(unit.as_str(), "" | "px" | "em" | "ex") {
-            return None;
-        }
-        length(&raw).filter(|v| positive(*v))
+        let per = match unit.as_str() {
+            "" | "px" | "em" | "ex" => 1.,
+            "mm" | "cm" | "in" | "pt" | "pc" => 96. / 25.4,
+            _ => return None,
+        };
+        length(&raw).map(|v| v * per).filter(|v| positive(*v))
     };
     (px(b"width"), px(b"height"))
 }
@@ -567,6 +567,9 @@ mod tests {
             assert_eq!(length(raw), want, "{raw}");
         }
         assert_eq!(length("10PX"), Some(10.));
+        // A unit can carry a finite number past f64's range.
+        assert_eq!(length("1e308em"), None);
+        assert_eq!(length("1e308in"), None);
         assert_eq!(length("1Em"), Some(16.));
         for raw in ["1.2.3", "1e", "3e", "1-2", "3oops", "e5", "", "+"] {
             assert_eq!(length(raw), None, "{raw}");
@@ -600,6 +603,13 @@ mod tests {
         assert_eq!(radii(r#"height="200""#, r#"rx="3" ry="2%""#), (3., 4., None));
         // No ry: it takes rx's resolved value.
         assert_eq!(radii(r#"width="400""#, r#"rx="2%""#), (8., 8., None));
+        // An absolute root size is a size too: 1in is 96 user units, 2.54cm the same.
+        for (svg, rect, want) in
+            [(r#"width="1in""#, r#"rx="5%" ry="2""#, (4.8, 2.)), (r#"width="2.54cm" height="72pt""#, r#"rx="5%" ry="5%""#, (4.8, 4.8))]
+        {
+            let (rx, ry, skipped) = radii(svg, rect);
+            assert!((rx - want.0).abs() < 1e-9 && (ry - want.1).abs() < 1e-9 && skipped.is_none(), "{svg}: {rx} {ry} {skipped:?}");
+        }
         // The side a percentage needs is missing: square corners, counted.
         assert_eq!(radii(r#"width="400""#, r#"rx="3" ry="5%""#), (0., 0., Some(1)));
     }
