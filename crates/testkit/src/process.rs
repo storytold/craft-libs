@@ -1179,6 +1179,8 @@ $output.Flush()
     /// until a write fails. As `grandchild` it connects, so the test harness has written its own
     /// lines by then, and waits to take the lock on the lock file, which the test holds until it
     /// ends. It holds a second connection until it ends and writes a byte if it takes the lock.
+    /// Dropping the test's connection ends the grandchild's acknowledgment read. Dropping the
+    /// test's lock file releases the lock, so a surviving grandchild writes its byte and returns.
     #[test]
     fn tree_member() {
         let (Some(role), Some(marker), Some(lock)) = (std::env::var_os(TREE_ROLE), std::env::var_os(TREE_MARKER), std::env::var_os(TREE_LOCK)) else {
@@ -1210,28 +1212,13 @@ $output.Flush()
         let _ = grandchild.wait();
     }
 
-    /// Kills the process with this id when it is dropped while the test is failing, so a grandchild
-    /// that survived ends. A passing test has shown the process is gone and kills nothing.
-    struct EndOnDrop(u32);
-
-    impl Drop for EndOnDrop {
-        fn drop(&mut self) {
-            if !std::thread::panicking() {
-                return;
-            }
-            let pid = self.0.to_string();
-            #[cfg(unix)]
-            let _ = Command::new("kill").args(["-s", "KILL", &pid]).stderr(Stdio::null()).status();
-            #[cfg(windows)]
-            let _ = Command::new("taskkill").args(["/F", "/PID", &pid]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        }
-    }
-
     /// A process the child started holds both pipes when the run fails. Killing the child's process
     /// group (Unix) or job (Windows) closes its connection to the test. The child passes the output
     /// limit after the grandchild connects to both listeners and the marker is written. After the
     /// run, the test releases the lock. A surviving grandchild writes a byte before it closes its
     /// connection, and the test fails. A killed grandchild closes the connection without a byte.
+    /// If an assertion fails, unwinding drops the lock file and the accepted connection. A
+    /// surviving grandchild then finishes its lock wait or acknowledgment read and exits.
     #[cfg(any(unix, windows))]
     #[test]
     fn descendant_holding_the_pipes_ends_when_the_probe_fails() {
@@ -1261,7 +1248,6 @@ $output.Flush()
         let got = run(tree_member_command("parent", &marker, &lock_path), limits, &mut seen);
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         let pid: u32 = std::fs::read_to_string(&marker).expect("the parent wrote no marker").trim().parse().unwrap();
-        let _end = EndOnDrop(pid);
         let mut ended = accepted.join().unwrap();
         lock.unlock().unwrap();
         let mut byte = [0];

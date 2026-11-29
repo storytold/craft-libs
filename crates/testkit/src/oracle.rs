@@ -37,9 +37,10 @@
 //! descendants run in a Job Object and are stopped together. Each run goes through the crate's
 //! process runner. A successful lookup is cached for the process under every input it read (the
 //! program, the version argument, the explicit variable and its value, `PATH`, `PATHEXT`, the
-//! current directory, the install folders and the limits). A failed lookup is not cached.
+//! current directory, the install folders and the limits).
 //! After one probe succeeds, concurrent and later lookups with the same cache key reuse its
-//! result. A failed probe can be retried by a waiting or later lookup.
+//! result. Callers already waiting on a probe share its failure. A lookup that starts after the
+//! failed probe returned probes again, even while those callers still hold their cache leases.
 //!
 //! No function here panics. [`require_oracle!`](crate::require_oracle), [`require_ffmpeg!`](crate::require_ffmpeg)
 //! and [`require_ffprobe!`](crate::require_ffprobe) expand in the calling test. A missing program
@@ -167,6 +168,24 @@ impl OracleError {
     /// Whether the program is simply not installed, the one error a test may skip on.
     pub fn is_missing(&self) -> bool {
         matches!(self, Self::Missing { .. })
+    }
+
+    fn duplicate(&self) -> Self {
+        let copy_io = |source: &io::Error| {
+            source.raw_os_error().map(io::Error::from_raw_os_error).unwrap_or_else(|| io::Error::new(source.kind(), source.to_string()))
+        };
+        match self {
+            Self::InvalidName { program } => Self::InvalidName { program: program.clone() },
+            Self::InvalidTimeout { timeout } => Self::InvalidTimeout { timeout: *timeout },
+            Self::InvalidVariable { variable } => Self::InvalidVariable { variable: variable.clone() },
+            Self::Missing { program } => Self::Missing { program: program.clone() },
+            Self::InvalidExplicitPath { variable, path } => Self::InvalidExplicitPath { variable: variable.clone(), path: path.clone() },
+            Self::Start { path, source } => Self::Start { path: path.clone(), source: copy_io(source) },
+            Self::Timeout { path, timeout } => Self::Timeout { path: path.clone(), timeout: *timeout },
+            Self::OutputLimit { path, limit } => Self::OutputLimit { path: path.clone(), limit: *limit },
+            Self::Read { path, source } => Self::Read { path: path.clone(), source: copy_io(source) },
+            Self::Failed { path, status } => Self::Failed { path: path.clone(), status: *status },
+        }
     }
 }
 
@@ -471,13 +490,14 @@ impl Key {
 }
 
 type CacheKey = (Key, PathBuf);
-type ProbeSlot = Arc<Mutex<Option<Oracle>>>;
+type ProbeSlot = Arc<Mutex<Option<Result<Oracle, OracleError>>>>;
 type OracleCache = Mutex<HashMap<CacheKey, CacheEntry>>;
 
 #[derive(Default)]
 struct CacheEntry {
     value: ProbeSlot,
     users: usize,
+    succeeded: bool,
 }
 
 struct CacheLease {
@@ -490,7 +510,7 @@ impl Drop for CacheLease {
         let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = cache.get_mut(&self.key).filter(|entry| Arc::ptr_eq(&entry.value, &self.value)) else { return };
         entry.users = entry.users.saturating_sub(1);
-        if entry.users == 0 && entry.value.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+        if entry.users == 0 && !entry.succeeded {
             cache.remove(&self.key);
         }
     }
@@ -543,6 +563,21 @@ fn lookup_with_probe(
 }
 
 fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Result<Oracle, OracleError>) -> Result<Oracle, OracleError> {
+    cached_probe_inner(
+        key,
+        ready,
+        probe,
+        #[cfg(test)]
+        || {},
+    )
+}
+
+fn cached_probe_inner(
+    key: CacheKey,
+    ready: impl FnOnce(),
+    probe: impl FnOnce() -> Result<Oracle, OracleError>,
+    #[cfg(test)] published: impl FnOnce(),
+) -> Result<Oracle, OracleError> {
     let value = {
         let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
         let entry = cache.entry(key.clone()).or_default();
@@ -553,11 +588,32 @@ fn cached_probe(key: CacheKey, ready: impl FnOnce(), probe: impl FnOnce() -> Res
     ready();
     let mut slot = lease.value.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(hit) = slot.as_ref() {
-        return Ok(hit.clone());
+        return match hit {
+            Ok(oracle) => Ok(oracle.clone()),
+            Err(error) => Err(error.duplicate()),
+        };
     }
-    let oracle = probe()?;
-    *slot = Some(oracle.clone());
-    Ok(oracle)
+    let result = probe();
+    // Nested locks always take the slot before the cache map.
+    {
+        let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = cache.get_mut(&lease.key).filter(|entry| Arc::ptr_eq(&entry.value, &lease.value)) {
+            if result.is_ok() {
+                entry.succeeded = true;
+            } else {
+                cache.remove(&lease.key);
+            }
+        }
+    }
+    *slot = Some(match &result {
+        Ok(oracle) => Ok(oracle.clone()),
+        Err(error) => Err(error.duplicate()),
+    });
+    drop(slot);
+    // The test callback runs after waiters can read the result and before the lease is dropped.
+    #[cfg(test)]
+    published();
+    result
 }
 
 /// Whether `name` can name an environment variable. `std::env::var_os` reads an empty name, or one
@@ -777,6 +833,132 @@ mod tests {
         let expected = Oracle { program: "tool".into(), path: key.1.clone(), version: "retry succeeded".into() };
         assert_eq!(cached_probe(key.clone(), || {}, || Ok(expected.clone())).unwrap(), expected);
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
+    }
+
+    #[test]
+    fn concurrent_cache_misses_share_one_failed_probe_and_later_retry() {
+        let folder = Scratch::new("shared-failed-probe");
+        let input = search("tool", None, None, &[]);
+        let key = (Key::new(&input, "--version", ProbeLimits::VERSION), folder.path().join("tool"));
+        let calls = AtomicUsize::new(0);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let leased = std::sync::Barrier::new(2);
+        let release_second = std::sync::Barrier::new(2);
+        let expected = Oracle { program: "tool".into(), path: key.1.clone(), version: "retry succeeded".into() };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                cached_probe(
+                    key.clone(),
+                    || {},
+                    || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        started_tx.send(()).unwrap();
+                        leased.wait();
+                        Err(OracleError::Start { path: key.1.clone(), source: io::Error::new(io::ErrorKind::PermissionDenied, "probe denied") })
+                    },
+                )
+            });
+            started_rx.recv().unwrap();
+            let second = scope.spawn(|| {
+                cached_probe(
+                    key.clone(),
+                    || {
+                        leased.wait();
+                        release_second.wait();
+                    },
+                    || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Err(OracleError::Missing { program: "tool".into() })
+                    },
+                )
+            });
+            let first = first.join().unwrap();
+            let retry = cached_probe(
+                key.clone(),
+                || {},
+                || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(expected.clone())
+                },
+            );
+            release_second.wait();
+            for result in [first, second.join().unwrap()] {
+                let Err(OracleError::Start { path, source }) = result else { panic!("expected the shared probe failure") };
+                assert_eq!(path, key.1);
+                assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(source.to_string(), "probe denied");
+            }
+            assert_eq!(retry.unwrap(), expected);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+        let result = cached_probe(
+            key,
+            || {},
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(expected.clone())
+            },
+        );
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn failed_probe_waiter_retries_before_probing_thread_returns() {
+        let folder = Scratch::new("immediate-failed-probe-retry");
+        let input = search("tool", None, None, &[]);
+        let key = (Key::new(&input, "--version", ProbeLimits::VERSION), folder.path().join("tool"));
+        let calls = AtomicUsize::new(0);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let leased = std::sync::Barrier::new(2);
+        let (retried_tx, retried_rx) = std::sync::mpsc::channel();
+        let expected = Oracle { program: "tool".into(), path: key.1.clone(), version: "retry succeeded".into() };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                cached_probe_inner(
+                    key.clone(),
+                    || {},
+                    || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        started_tx.send(()).unwrap();
+                        leased.wait();
+                        Err(OracleError::Missing { program: "shared failure".into() })
+                    },
+                    move || retried_rx.recv().unwrap(),
+                )
+            });
+            started_rx.recv().unwrap();
+            let second = scope.spawn(|| {
+                let failure = cached_probe(
+                    key.clone(),
+                    || {
+                        leased.wait();
+                    },
+                    || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Err(OracleError::Missing { program: "unexpected probe".into() })
+                    },
+                );
+                let retry = cached_probe(
+                    key.clone(),
+                    || {},
+                    || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(expected.clone())
+                    },
+                );
+                retried_tx.send(()).unwrap();
+                (failure, retry)
+            });
+            let (failure, retry) = second.join().unwrap();
+            for result in [first.join().unwrap(), failure] {
+                assert!(matches!(result, Err(OracleError::Missing { ref program }) if program == "shared failure"), "{result:?}");
+            }
+            assert_eq!(retry.unwrap(), expected);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+        let cached = cached_probe(key, || {}, || panic!("the successful retry must remain cached"));
+        assert_eq!(cached.unwrap(), expected);
     }
 
     #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]

@@ -277,7 +277,8 @@ On Windows, drive-relative paths such as `C:tools\qpdf.exe` use the captured cur
 `Oracle::command()` rechecks the Windows candidate rules when it is called; it does not check again when the command starts. If the path no longer passes, including when an entry with `.exe` appended appears beside a `.com`, `.bat` or `.cmd` path, the returned command fails to start with `io::ErrorKind::InvalidInput`. `ffmpeg_supports_format` reports that failure as `OracleError::Start`.
 
 After one version probe succeeds, concurrent and later lookups with the same cache key reuse its
-result. A failed probe can be retried by a waiting or later lookup.
+result. Callers already waiting on a probe share its failure. A lookup that starts after the
+failed probe returned probes again, even while those callers still hold their cache leases.
 If a Unix permission query is unavailable, the lookup attempts to start the candidate. An execution
 permission denial continues the search, or rejects an explicit path. Other failures to start return
 `OracleError::Start`. Unix process-group
