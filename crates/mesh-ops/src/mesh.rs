@@ -325,7 +325,7 @@ impl Mesh {
         }
         let corners = self.corner_tangents();
         let n = self.positions.len();
-        let bits = |t: Vec4| t.to_array().map(|component| if component == 0.0 { 0 } else { component.to_bits() });
+        let bits = frame_bits;
         let mut out = vec![Vec4::ZERO; n];
         let mut copies: Vec<(u32, Vec4)> = Vec::new();
         let mut copy_of: std::collections::HashMap<(u32, [u32; 4]), u32> = std::collections::HashMap::new();
@@ -349,7 +349,7 @@ impl Mesh {
         // A vertex no triangle uses gets +X made perpendicular to its normal.
         for (v, tangent) in out.iter_mut().enumerate() {
             if *tangent == Vec4::ZERO {
-                let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).try_normalize().unwrap_or(Vec3::Y);
+                let normal = tangent_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
                 *tangent = orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0));
             }
         }
@@ -617,6 +617,12 @@ impl Mesh {
         m.validate()?;
         Ok(m)
     }
+}
+
+/// The bit pattern of a tangent frame with `-0.0` read as `0.0`, so frames that compare equal
+/// share a vertex.
+fn frame_bits(t: Vec4) -> [u32; 4] {
+    t.to_array().map(|component| if component == 0.0 { 0 } else { component.to_bits() })
 }
 
 fn tangent_normal(normal: Vec3) -> Vec3 {
@@ -1871,6 +1877,25 @@ mod tests {
     }
 
     #[test]
+    fn split_tangents_preserve_tiny_unused_vertex_normals() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            // The squared length underflows to zero in f32.
+            normals: vec![Vec3::Z, Vec3::Z, Vec3::Z, Vec3::X * 1e-23],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let mut expected = mesh.clone();
+        expected.compute_tangents();
+        mesh.compute_tangents_split();
+        let tangent = mesh.tangents[3].truncate();
+        assert!((tangent.length() - 1.0).abs() < 1e-6);
+        assert!(tangent.dot(Vec3::X).abs() < 1e-6);
+        assert_eq!(mesh.tangents[3], expected.tangents[3]);
+    }
+
+    #[test]
     fn signed_zero_frames_share_vertices_and_copies() {
         for earlier_frame in [false, true] {
             let scale = 1e-30;
@@ -1887,7 +1912,8 @@ mod tests {
             let offset = if earlier_frame { 3 } else { 0 };
             let corners = mesh.clone().corner_tangents();
             assert_eq!(corners[offset + 2], corners[offset + 5]);
-            assert_ne!(corners[offset + 2].to_array().map(f32::to_bits), corners[offset + 5].to_array().map(f32::to_bits));
+            assert_eq!(frame_bits(Vec4::new(1.0, 0.0, -0.0, -1.0)), frame_bits(Vec4::new(1.0, -0.0, 0.0, -1.0)));
+            assert_ne!(frame_bits(Vec4::new(1.0, 0.0, 0.0, -1.0)), frame_bits(Vec4::new(1.0, f32::MIN_POSITIVE, 0.0, -1.0)));
             let original = mesh.indices.clone();
             let copies = mesh.compute_tangents_split();
             if earlier_frame {
