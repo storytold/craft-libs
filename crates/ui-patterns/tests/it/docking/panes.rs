@@ -243,7 +243,6 @@ fn float_reports_the_rect_the_pane_floats_in() {
     assert!((frame.min - FLOAT.min).length() < 1.0, "the pane floats in its kept rect: {frame:?}");
 }
 
-<<<<<<< HEAD
 /// Inner bottom panes occupy only the outer centre, and resizing one reports to that area alone.
 #[trial]
 fn a_pane_area_nests_in_another_areas_centre() {
@@ -312,7 +311,8 @@ fn a_pane_area_nests_in_another_areas_centre() {
         !outer_requests.borrow().iter().any(|request| matches!(request, PaneRequest::Resize(..))),
         "resizing the inner pane never resizes an outer pane"
     );
-=======
+}
+
 /// The x of each vertical divider-coloured line one frame of `bed` paints.
 fn vertical_rules(bed: &mut Bed) -> Vec<f32> {
     let divider = craft_ui::style::rgba_color(tokens(Mode::Light, Contrast::Standard).color.line.divider);
@@ -346,5 +346,4 @@ fn a_docked_pane_rules_its_inner_edge_and_a_floating_one_does_not() {
     }
     let mut floating = bed(PaneEdges::SIDES, PaneState::floating(FLOAT));
     assert_eq!(vertical_rules(&mut floating), Vec::<f32>::new(), "a floating pane draws no inner-edge rule");
->>>>>>> 07a8c471ed
 }
