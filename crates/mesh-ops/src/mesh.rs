@@ -243,19 +243,26 @@ impl Mesh {
     /// corner that uses it; a vertex no triangle uses gets +X made perpendicular to its normal.
     /// Faces with coincident corners stay in the mesh but are omitted from MikkTSpace. Their
     /// corners reuse a generated frame for the same vertex when one is available.
-    /// Edge-connected regions containing a face whose f32 UV gradients overflow or underflow use the fallback.
+    /// Edge-connected regions containing a face whose f32 UV gradients overflow, underflow or reverse the UV orientation use the fallback.
     /// Both paths use the stored UVs. Each triangle with usable UV gradients has one handedness sign.
     pub fn compute_tangents(&mut self) {
         let corners = self.corner_tangents();
-        let normals: Vec<Vec3> = self.normals.iter().map(|v| v.try_normalize().unwrap_or(Vec3::Y)).collect();
-        let mut tangents = vec![None::<Vec4>; self.positions.len()];
+        let mut tangents = vec![Vec4::ZERO; self.positions.len()];
         for (&index, &t) in self.indices.iter().zip(&corners) {
-            if let Some(slot) = tangents.get_mut(index as usize) {
-                slot.get_or_insert(t);
+            if let Some(slot) = tangents.get_mut(index as usize)
+                && *slot == Vec4::ZERO
+            {
+                *slot = t;
             }
         }
-        self.tangents =
-            tangents.iter().enumerate().map(|(v, t)| t.unwrap_or_else(|| orthonormal(&normals, v, Vec4::new(1.0, 0.0, 0.0, 1.0)))).collect();
+        drop(corners);
+        for (vertex, tangent) in tangents.iter_mut().enumerate() {
+            if *tangent == Vec4::ZERO {
+                let normal = self.normals[vertex].try_normalize().unwrap_or(Vec3::Y);
+                *tangent = orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0));
+            }
+        }
+        self.tangents = tangents;
     }
 
     /// The tangent frame of every triangle corner, orthonormal to its vertex normal, as
@@ -687,11 +694,16 @@ fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let (d1, d2) = (uvs[b] - uvs[a], uvs[c] - uvs[a]);
     let wide1 = uvs[b].as_dvec2() - uvs[a].as_dvec2();
     let wide2 = uvs[c].as_dvec2() - uvs[a].as_dvec2();
-    if wide1.perp_dot(wide2) == 0.0 {
+    let wide_determinant = wide1.perp_dot(wide2);
+    if wide_determinant == 0.0 {
         return true;
     }
     let determinant = d1.perp_dot(d2);
-    if determinant.abs() <= f32::MIN_POSITIVE || !determinant.is_finite() || !determinant.recip().is_finite() {
+    if determinant.abs() <= f32::MIN_POSITIVE
+        || !determinant.is_finite()
+        || !determinant.recip().is_finite()
+        || determinant.is_sign_negative() != wide_determinant.is_sign_negative()
+    {
         return false;
     }
     let (e1, e2) = (positions[b] - positions[a], positions[c] - positions[a]);
@@ -932,6 +944,25 @@ mod tests {
         assert!(determinant < 0.0);
         mesh.compute_tangents();
         assert!(mesh.tangents.iter().all(|tangent| tangent.w < 0.0));
+    }
+
+    #[test]
+    fn rounded_uv_determinant_does_not_reverse_handedness() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![Vec2::new(0.0, 0.1), Vec2::new(0.1, 0.6), Vec2::new(0.03, 0.25)],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let determinant = (mesh.uvs[1] - mesh.uvs[0]).perp_dot(mesh.uvs[2] - mesh.uvs[0]);
+        let wide_determinant = (mesh.uvs[1].as_dvec2() - mesh.uvs[0].as_dvec2()).perp_dot(mesh.uvs[2].as_dvec2() - mesh.uvs[0].as_dvec2());
+        assert_ne!(determinant.is_sign_negative(), wide_determinant.is_sign_negative());
+        assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices));
+        mesh.compute_tangents();
+        for tangent in &mesh.tangents {
+            assert_eq!(tangent.w.is_sign_negative(), wide_determinant.is_sign_negative());
+        }
     }
 
     #[test]
@@ -1263,8 +1294,9 @@ mod tests {
         // Triangle (0, 1, 2) has u growing with x. Triangle (1, 3, 2) has the opposite UV
         // orientation, so vertices 1 and 2 have one corner frame for each triangle.
         let mut m = Mesh {
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
-            uvs: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0), Vec3::Z],
+            normals: vec![Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Z, Vec3::X],
+            uvs: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::ZERO],
             indices: vec![0, 1, 2, 1, 3, 2],
             ..Mesh::default()
         };
@@ -1272,7 +1304,10 @@ mod tests {
         assert!(corners[1].w * corners[3].w < 0.0);
         m.compute_tangents();
         assert_eq!(m.indices, [0, 1, 2, 1, 3, 2]);
-        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len(), m.tangents.len()), (4, 4, 4, 4));
+        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len(), m.tangents.len()), (5, 5, 5, 5));
+        assert!(m.tangents[4].is_finite());
+        assert!(m.tangents[4].truncate().dot(Vec3::X).abs() < 1e-6);
+        assert!((m.tangents[4].truncate().length() - 1.0).abs() < 1e-6);
         assert_eq!((m.tangents[1], m.tangents[2], m.tangents[3]), (corners[1], corners[2], corners[4]));
     }
 
