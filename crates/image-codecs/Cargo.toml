@@ -86,7 +86,7 @@ exr = { version = "1.73", default-features = false, features = ["rayon"], option
 
 [dev-dependencies]
 proptest = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 sha2 = { version = "0.10", default-features = false, features = ["std"] }
 craft-media-testkit = { workspace = true }
 

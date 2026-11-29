@@ -97,6 +97,8 @@ PNG, JPEG, GIF, BMP, ICO, QOI, Radiance HDR and PCX are always built. A format l
 out is still detected; reading or writing it returns `CodecError::Unsupported` naming the feature,
 and its `caps` say it can be neither read nor written. The functions specific to a left-out format
 (`exr_info`, `decode_webp_frames`, `webp_encoding`, `xpm_named_color_rgb`...) are not compiled in.
+TIFF is an exception: its metadata APIs and public pixel API types remain available; pixel
+entry points return the named unsupported-feature error when `tiff` is disabled.
 
 ```toml
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<commit>", default-features = false, features = ["webp"] }
