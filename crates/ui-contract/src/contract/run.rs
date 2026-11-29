@@ -501,6 +501,7 @@ impl TypeFacts {
 /// reach them. It keeps the typed values (the shown value, the cancels, the style) between the calls.
 pub(crate) trait Erased {
     fn facts(&self) -> TypeFacts;
+    fn inert(&self) -> bool;
     fn common(&self) -> &Common;
     /// Moves `Common` out of the component (step 1).
     fn take_common(&mut self) -> Common;
@@ -973,7 +974,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // 6 place
     let at = host_at.unwrap_or(p.at);
     // A root that fills takes the room of the `Ui` its host runs it in: a pane's or a layer's own, not its parent's.
-    let size = if ui.scope_id() == p.parent { p.size } else { p.p.sized(ui, place, id, p.measured) };
+    let size = if p.dropped || ui.scope_id() == p.parent { p.size } else { p.p.sized(ui, place, id, p.measured) };
     let (rect, held) = place_root(p, ui, (at, place), env, size, inert, rtl);
     p.trace.mark(Step::Place);
     // What the content wants past the room counts where the root's width comes from its content: a content-sized
@@ -1056,22 +1057,34 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // Only a member in flow is judged: a part shown at a rect, and a control in a label scope, belong to the member
     // around them (a labelled control's pair is judged by the label step).
     let shown_clip = ui.clip_rect();
-    let judged = e.member() && matches!(at, ShowAt::Flow) && !scope::in_label(&ctx);
+    let judged = !p.dropped && e.member() && matches!(at, ShowAt::Flow) && !scope::in_label(&ctx);
     let cut = judged && bar_member(&ctx, env, hit, facts.rule);
     // A bar's line takes its rules only in the run that paints.
     let line = bar_line(env).filter(|_| judged && !crate::runtime::measure::active(&ctx));
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }
-    let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } =
-        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena);
+    let silent = p.dropped || (inert && facts.input == Input::Display && e.shape() == ShapeKind::Leaf);
+    let sensed = if silent {
+        sensing::RootResult {
+            response: steps::inert_response(ui, id),
+            parts: Default::default(),
+            press: PressState::IDLE,
+            activation: false,
+            activated_member: None,
+            sense: Sense::empty(),
+        }
+    } else {
+        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena)
+    };
+    let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } = sensed;
     if label.is_some() {
         let shown = response.rect.intersect(rect);
         response.rect = Rect::from_min_max(shown.min, shown.max.max(shown.min));
     }
     // The node exists before any child `Ui` runs, so the children find their parent (12.2). A member has no egui
     // widget, so it first registers the `Ui` it sits in as its parent.
-    let node = create_node(&ctx, ui, id, member.is_some(), facts.role);
+    let node = !silent && create_node(&ctx, ui, id, member.is_some(), facts.role);
     // A root with no node whose egui widget senses still gets a node from egui, with actions nobody writes.
     if facts.role == Role::None && !root_sense.is_empty() {
         access::hide(&ctx, id);
@@ -1501,7 +1514,7 @@ fn run_steps(t: &mut dyn Erased, ui: &mut Ui, at: ShowAt, tip: Option<TipFn<'_>>
     let mixed = value_step(t, &begun, &mut stage);
     let resolved = begun.resolved(t);
     let room = room_step(t, ui, at, &begun);
-    let extent = extent_step(t, ui, (at, mixed), (&begun, &resolved), &mut stage);
+    let extent = if room.dropped { Vec2::ZERO } else { extent_step(t, ui, (at, mixed), (&begun, &resolved), &mut stage) };
     let sizes = measure_step(t, ui, at, (&begun, &resolved, &room), extent, &mut stage);
     let real = run_passes(t, ui, at, tip, (&begun, &resolved, &sizes), &mut stage);
     if real {
@@ -1516,6 +1529,7 @@ fn run_steps(t: &mut dyn Erased, ui: &mut Ui, at: ShowAt, tip: Option<TipFn<'_>>
 /// while step 5's measuring runs recurse.
 struct Begun {
     ctx: Context,
+    inert: bool,
     facts: TypeFacts,
     shape: ShapeKind,
     /// The parent `Ui` is in egui's invisible sizing pass: steps 1 to 6 run and allocate the size, with no id
@@ -1566,6 +1580,7 @@ impl Begun {
 #[inline(never)]
 fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     let ctx = ui.ctx().clone();
+    let inert = t.inert();
     let facts = t.facts();
     crate::runtime::measure::count_run(&ctx, facts.name);
     // Slots the last end hook evicted drop here, outside every lock and hook.
@@ -1595,7 +1610,7 @@ fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     }
     // The command instance the component is, which steps 4 to 17 run under.
     let own_env = t.instance_scope().map(|scope| env.derive_local(|scoped| scoped.inherited_mut().commands = scoped.commands.pushed(scope, id)));
-    Box::new(Begun { ctx, facts, shape, sizing, recording, place, env, own_env, common, step1, style, id })
+    Box::new(Begun { ctx, inert, facts, shape, sizing, recording, place, env, own_env, common, step1, style, id })
 }
 
 /// Step 4, value: returns whether the binding holds a mixed value. A sizing pass reads the cancel and ends nothing:
@@ -1662,7 +1677,7 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
         Some(crate::layout::Shrink::Apply(row)) => crate::layout::shrink_cap(ctx, row, id),
         _ => None,
     };
-    let dropped = given.is_some_and(|given| given.dropped);
+    let dropped = begun.inert || given.is_some_and(|given| given.dropped);
     // A body takes its width from its own size step; the cap only tells it whether it was dropped.
     let cap = given.filter(|_| shape == ShapeKind::Leaf).map(|given| given.width);
     let room = match cap {
@@ -1715,6 +1730,10 @@ fn measure_step(
     let env = begun.env();
     let style = &*begun.style;
     let Room { room, in_flow, fill_body, shrink, cap, dropped } = *room;
+    if dropped {
+        begun.trace().mark(Step::Measure);
+        return Sizes { room, measured: Vec2::ZERO, size: Vec2::ZERO, inert: true, dropped };
+    }
     let ask = |t: &mut dyn Erased, proposal: Proposal, room: Option<f32>, extent: Vec2| {
         measured(t, &MeasureIn { ui: &*ui, env, proposal, room }, style, resolved, extent)
     };
@@ -1855,7 +1874,8 @@ fn run_passes(
     core.pointer_group = Some(ui.scope_id());
     core.faded = begun.facts.faded && !resolved.enabled;
     // 6 to 16, in the host's `Ui`, once per call of the host.
-    let mut host = t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size });
+    let mut host: Box<dyn Host> =
+        if begun.inert { Box::new(Inline) } else { t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size }) };
     let mut real = false;
     t.with_cx(&mut core, &*begun.style, &mut |e| {
         real = passes(e, &mut *host, ui, (at, tip.take()), (begun, resolved, sizes));
@@ -1914,7 +1934,7 @@ fn finish_passes(run: &mut Pass<'_, '_, '_>, host: &dyn Host, begun: &Begun) -> 
         // A control painting text through its faces (a select, a segmented control) reports that baseline too.
         let core = e.core_ref();
         let baseline = core.paint.borrow().baseline;
-        if baseline.is_some() || begun.shape == ShapeKind::Leaf {
+        if !run.dropped && (baseline.is_some() || begun.shape == ShapeKind::Leaf) {
             scope::record_line(&begun.ctx, core.rect, baseline);
         }
     }
@@ -1951,6 +1971,9 @@ pub(super) fn measure_shape(
     under: Option<&super::cx::Under>,
     purpose: MeasureFor,
 ) -> Vec2 {
+    if t.inert() {
+        return Vec2::ZERO;
+    }
     let facts = t.facts();
     // The one walk of a measure: what follows reads the place from it.
     let place = Env::of(ui);

@@ -34,11 +34,21 @@ struct Hooked<'a> {
     /// Where the calls of a measuring run go, when the trial tells the runs apart.
     measured: Option<(&'a Log, egui::Context)>,
     tone: Option<u8>,
+    inert: bool,
+    in_bar: bool,
 }
 
 impl<'a> Hooked<'a> {
     fn new(log: &'a Log) -> Self {
-        Hooked { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Content), log, measured: None, tone: None }
+        Hooked {
+            common: Common::new(),
+            props: ContainerProps::new().sizing(Sizing::Content),
+            log,
+            measured: None,
+            tone: None,
+            inert: false,
+            in_bar: false,
+        }
     }
 
     fn telling_runs_apart(mut self, measured: &'a Log, ctx: &egui::Context) -> Self {
@@ -72,6 +82,10 @@ impl Component for Hooked<'_> {
         Sense::empty()
     }
 
+    fn inert(&self) -> bool {
+        self.inert
+    }
+
     fn parts(&mut self, _: Rect, _: &mut PartsCx<'_, Self>) {
         self.mark("parts");
     }
@@ -80,6 +94,9 @@ impl Component for Hooked<'_> {
         self.mark("content_env");
         if let Some(tone) = self.tone {
             values.set(Tone(tone));
+        }
+        if self.in_bar {
+            values.set(craft_ui::contract::InBar(true));
         }
     }
 
@@ -116,6 +133,213 @@ impl Component for Hooked<'_> {
 }
 
 impl Container for Hooked<'_> {}
+
+#[derive(Component)]
+struct InertPointer {
+    #[common]
+    common: Common,
+    inert: bool,
+}
+
+impl Component for InertPointer {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: InertPointerStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(80.0, 30.0)
+    }
+
+    fn inert(&self) -> bool {
+        self.inert
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER | Sense::CLICK
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn an_inert_bar_member_preserves_the_clip_and_the_next_siblings_visibility() {
+    use craft_ui::contract::Scroll;
+    use craft_ui::layout::BodyLayout;
+
+    let mut frames = Frames::new();
+    let log = Log::default();
+    let mut checked = false;
+    frames.frame(vec![], |ui| {
+        let mut bar = Hooked::new(&log);
+        bar.in_bar = true;
+        bar.props = bar.props.layout(BodyLayout::row()).scroll(Scroll::horizontal());
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(200.0, 50.0));
+        bar.show_at(ui, at, |ui, _| {
+            let clip = ui.clip_rect();
+            ui.advance_cursor_after_rect(Rect::from_min_size(ui.cursor().min, Vec2::new(600.0, 30.0)));
+            InertPointer { common: Common::new(), inert: true }.show(ui);
+            let after = ui.clip_rect();
+            let sibling = InertPointer { common: Common::new(), inert: false }
+                .show_at(ui, Rect::from_min_size(at.min + Vec2::splat(5.0), Vec2::new(80.0, 30.0)));
+            if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+                assert_eq!(after, clip);
+                assert!(ui.is_rect_visible(sibling.rect), "the visible sibling remains inside the clip");
+                checked = true;
+            }
+        });
+    });
+    assert!(checked);
+}
+
+#[trial]
+fn an_inert_leaf_does_not_change_side_label_alignment_or_wrapping() {
+    use craft_ui::contract::SideLabel;
+
+    for width in [100.0, 300.0, 600.0] {
+        let layout = |inert: bool| {
+            let mut frames = Frames::new();
+            let log = Log::default();
+            let seen = RefCell::new(Seen::default());
+            let mut control = Rect::NOTHING;
+            let mut show = |ui: &mut egui::Ui| {
+                let mut field = Hooked::new(&log).label("Visible control");
+                field.props = field.props.label(SideLabel::new());
+                let at = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 100.0));
+                field.show_at(ui, at, |ui, _| {
+                    if inert {
+                        InertPointer { common: Common::new(), inert: true }.show(ui);
+                    }
+                    control = Probe::new(&seen).size(Vec2::new(240.0, 30.0)).id_salt("visible").show(ui).rect;
+                });
+            };
+            frames.idle(3, &mut show);
+            let label = frames.texts().iter().find(|text| text.text == "Visible control").expect("the side label paints");
+            assert!(control.is_positive() && label.rect.is_positive());
+            (control, label.rect, label.baseline, label.elided)
+        };
+        let without = layout(false);
+        if width == 300.0 {
+            assert!(without.1.bottom() <= without.0.top(), "the visible control needs a stacked label");
+        } else if width == 600.0 {
+            assert!(without.1.right() <= without.0.left(), "the label fits beside the visible control");
+        }
+        assert_eq!(layout(true), without, "width: {width}");
+    }
+}
+
+#[trial]
+fn an_inert_content_container_neither_measures_its_body_nor_widens_its_parent() {
+    for placed in [false, true] {
+        let layout = |include: bool| {
+            let mut frames = Frames::new();
+            let log = Log::default();
+            let mut parent = Rect::NOTHING;
+            let mut bodies = 0;
+            frames.frame(vec![], |ui| {
+                let at = Rect::from_min_size(ui.cursor().min, Vec2::new(100.0, 100.0));
+                ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+                    parent = Hooked::new(&log)
+                        .show(ui, |ui, _| {
+                            InertPointer { common: Common::new(), inert: false }.show(ui);
+                            if include {
+                                let mut container = Hooked::new(&log);
+                                container.inert = true;
+                                let body = |ui: &mut egui::Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+                                    bodies += 1;
+                                    ui.allocate_space(Vec2::new(800.0, 30.0));
+                                };
+                                if placed {
+                                    container.show_at(ui, at, body);
+                                } else {
+                                    container.show(ui, body);
+                                }
+                            }
+                        })
+                        .output
+                        .rect;
+                });
+            });
+            (parent.width(), bodies)
+        };
+        let (width, bodies) = layout(true);
+        assert_eq!(width, layout(false).0, "placed: {placed}");
+        assert_eq!(bodies, 0, "placed: {placed}");
+    }
+}
+
+#[trial]
+fn explicitly_inert_pointer_leaves_and_containers_have_no_nodes_or_hit_targets() {
+    use craft_ui::testing::pointer::moved;
+    use egui::{Pos2, Ui};
+
+    for placed in [false, true] {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let mut responses = Vec::new();
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 30.0));
+        let mut show = |ui: &mut Ui| {
+            responses.clear();
+            let leaf = InertPointer { common: Common::new(), inert: true }.label("Inert pointer");
+            responses.push(if placed { leaf.show_at(ui, rect) } else { leaf.show(ui) });
+            let mut container = Hooked::new(&log).label("Inert container");
+            container.inert = true;
+            let shown = if placed { container.show_at(ui, rect, |_, _| {}) } else { container.show(ui, |_, _| {}) };
+            responses.push(shown.output);
+        };
+        frames.frame(vec![], &mut show);
+        frames.frame(vec![moved(rect.center())], &mut show);
+        let tree = frames.tree();
+        for response in &responses {
+            assert!(!tree.has(response.id), "placed: {placed}, {:?}", response.id);
+            assert!(!response.interact_rect.is_positive(), "placed: {placed}: {:?}", response.interact_rect);
+            assert!(!response.hovered() && !response.contains_pointer(), "placed: {placed}");
+        }
+    }
+
+    let mut frames = Frames::new();
+    let mut response = None;
+    frames.frame(vec![], |ui| {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(craft_ui::contract::MAX_EXTENT * 2.0, 30.0));
+        response = Some(InertPointer { common: Common::new(), inert: false }.show_at(ui, rect));
+    });
+    assert_eq!(frames.tree().role(response.unwrap().id), Some(Role::GROUP));
+}
+
+#[trial]
+fn an_explicitly_inert_modal_does_not_block_the_control_behind_it() {
+    use craft_ui::contract::{Mount, Overlay};
+    use craft_ui::testing::pointer::moved;
+
+    let mut frames = Frames::new();
+    let log = Log::default();
+    let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), Vec2::new(80.0, 30.0));
+    let mut response = None;
+    let mut modal_response = None;
+    let mut bodies = 0;
+    let mut show = |ui: &mut egui::Ui| {
+        response = Some(InertPointer { common: Common::new(), inert: false }.label("Behind modal").show_at(ui, rect));
+        let mut modal = Hooked::new(&log).label("Inert modal");
+        modal.inert = true;
+        modal.props = modal.props.mount(Mount::Layer(Overlay::modal()));
+        modal_response = Some(modal.show(ui, |_, _| bodies += 1).output);
+    };
+    frames.idle(3, &mut show);
+    frames.frame(vec![moved(rect.center())], &mut show);
+    let response = response.unwrap();
+    let modal = modal_response.unwrap();
+    assert!(response.hovered() && response.contains_pointer());
+    assert!(frames.tree().has(response.id));
+    assert!(!frames.tree().has(modal.id));
+    assert!(!modal.rect.is_positive() && !modal.interact_rect.is_positive());
+    assert_eq!(bodies, 0);
+    assert!(!log.borrow().contains(&"paint"));
+}
 
 #[trial]
 fn hooks_run_in_pipeline_order_with_the_body_between_paint_and_paint_over() {

@@ -1,26 +1,27 @@
 //! The audio level meter: its dB scale, zone segments, marks, peak hold and screen-reader node.
 
+use craft_host::target::ShellInfo;
+use craft_ui::contract::{Looks, Show as _};
 use craft_ui::meter::{
-    LevelMeter, LevelMeterStyle, MeterOrientation, MeterScale, MeterZone, PeakHold, amplitude_to_db, db_to_amplitude, mark, segments,
+    LevelMeter, LevelMeterStyle, LevelMeterStyleKey, MeterOrientation, MeterScale, MeterZone, PeakHold, amplitude_to_db, db_to_amplitude, mark,
+    segments,
 };
+use craft_ui::runtime::InstallSpec;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::trial;
-use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, Response, Stroke, Ui, Vec2, accesskit, vec2};
+use craft_ui::testing::windows::FakeSystem;
+use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, Response, Stroke, Ui, Vec2, accesskit, pos2, vec2};
+use std::sync::Arc;
 
 fn zone(lit: Color32) -> MeterZone {
-    MeterZone { lit, unlit: lit.gamma_multiply(0.2) }
+    MeterZone::new(lit, lit.gamma_multiply(0.2))
 }
 
 fn style() -> LevelMeterStyle {
-    LevelMeterStyle {
-        scale: MeterScale::default(),
-        low: zone(Color32::GREEN),
-        mid: zone(Color32::YELLOW),
-        high: zone(Color32::RED),
-        mid_from_db: -20.0,
-        high_from_db: -9.0,
-        rms: Stroke::new(1.0, Color32::BLACK),
-        hold: Stroke::new(2.0, Color32::WHITE),
-    }
+    LevelMeterStyle::new(zone(Color32::GREEN), zone(Color32::YELLOW), zone(Color32::RED))
+        .boundaries(-20.0, -9.0)
+        .rms(Stroke::new(1.0, Color32::BLACK))
+        .hold(Stroke::new(2.0, Color32::WHITE))
 }
 
 fn lit_area(segments: &[(Rect, Color32)], style: &LevelMeterStyle) -> f32 {
@@ -199,7 +200,17 @@ fn an_infinite_level_does_not_pin_the_held_peak() {
 }
 
 fn run(mut meter: impl FnMut(&mut Ui) -> Response) -> (Response, FullOutput) {
+    run_with_style(|_, _| style(), &mut meter)
+}
+
+fn run_with_style(
+    style: for<'a> fn(&StyleCx<'a>, LevelMeterStyleKey) -> LevelMeterStyle,
+    mut meter: impl FnMut(&mut Ui) -> Response,
+) -> (Response, FullOutput) {
     let ctx = Context::default();
+    let mut looks = Looks::new();
+    looks.style::<LevelMeter>(style);
+    craft_ui::install(&ctx, InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::default())).looks(looks)).unwrap();
     ctx.enable_accesskit();
     let mut response = None;
     let mut output = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))), ..Default::default() }, |ui| {
@@ -211,9 +222,7 @@ fn run(mut meter: impl FnMut(&mut Ui) -> Response) -> (Response, FullOutput) {
 
 #[trial]
 fn screen_readers_get_a_meter_with_its_range_and_level() {
-    let style = style();
-    let (_, output) =
-        run(|ui| LevelMeter::new("Microphone left", vec2(120.0, 6.0), &style).level_db(-12.345).hold_db(-3.0).value_text("-12.3 dB").show(ui));
+    let (_, output) = run(|ui| LevelMeter::new("Microphone left", vec2(120.0, 6.0)).level_db(-12.345).hold_db(-3.0).value_text("-12.3 dB").show(ui));
     let tree = output.platform_output.accesskit_update.unwrap();
     let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some("Microphone left")).unwrap();
     assert_eq!(node.role(), accesskit::Role::Meter);
@@ -226,9 +235,11 @@ fn screen_readers_get_a_meter_with_its_range_and_level() {
 
 #[trial]
 fn the_rounded_level_stays_within_a_scale_that_is_not_whole_tenths() {
-    let style = LevelMeterStyle { scale: MeterScale::new(-59.96, -0.04).unwrap(), ..style() };
     for (label, level) in [("Loud", 0.0), ("Silent", f32::NEG_INFINITY)] {
-        let (_, output) = run(|ui| LevelMeter::new(label, vec2(120.0, 6.0), &style).level_db(level).show(ui));
+        let (_, output) = run_with_style(
+            |_, _| style().scale(MeterScale::new(-59.96, -0.04).unwrap()),
+            |ui| LevelMeter::new(label, vec2(120.0, 6.0)).level_db(level).show(ui),
+        );
         let tree = output.platform_output.accesskit_update.unwrap();
         let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).unwrap();
         let (value, min, max) = (node.numeric_value().unwrap(), node.min_numeric_value().unwrap(), node.max_numeric_value().unwrap());
@@ -238,14 +249,367 @@ fn the_rounded_level_stays_within_a_scale_that_is_not_whole_tenths() {
 
 #[trial]
 fn a_silent_meter_reports_the_floor_and_a_bad_size_takes_no_space() {
-    let style = style();
-    let (_, output) = run(|ui| LevelMeter::new("Desktop audio", vec2(8.0, 80.0), &style).orientation(MeterOrientation::Vertical).show(ui));
+    let (_, output) = run(|ui| LevelMeter::new("Desktop audio", vec2(8.0, 80.0)).orientation(MeterOrientation::Vertical).show(ui));
     let tree = output.platform_output.accesskit_update.unwrap();
     let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some("Desktop audio")).unwrap();
     assert_eq!(node.numeric_value(), Some(-60.0));
     assert_eq!(node.orientation(), Some(accesskit::Orientation::Vertical));
     for size in [vec2(f32::NAN, 6.0), vec2(0.0, 6.0), vec2(120.0, -1.0), vec2(5000.0, 6.0)] {
-        let (response, _) = run(|ui| LevelMeter::new("Bad", size, &style).level_db(-6.0).show(ui));
+        let (response, _) = run(|ui| LevelMeter::new("Bad", size).level_db(-6.0).show(ui));
         assert_eq!(response.rect.size(), Vec2::ZERO, "{size:?}");
+    }
+}
+
+#[trial]
+fn invalid_meters_register_neither_a_node_nor_a_hover_target() {
+    for size in [vec2(0.0, 6.0), vec2(6.0, 0.0), vec2(-1.0, 6.0), vec2(6.0, -1.0), vec2(f32::NAN, 6.0), vec2(6.0, f32::INFINITY), vec2(5000.0, 6.0)] {
+        let (response, output) = run(|ui| LevelMeter::new("Invalid meter", size).show(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(!tree.nodes.iter().any(|(id, _)| *id == response.id.accesskit_id()), "{size:?}");
+        assert!(!response.interact_rect.is_positive(), "{size:?}: {:?}", response.interact_rect);
+        assert!(!response.hovered() && !response.contains_pointer(), "{size:?}");
+    }
+}
+
+#[trial]
+fn invalid_constructor_sizes_stay_inert_in_flow_and_at_a_valid_rect() {
+    let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(120.0, 6.0));
+    for size in [vec2(0.0, 6.0), vec2(6.0, 0.0), vec2(-1.0, 6.0), vec2(6.0, -1.0), vec2(f32::NAN, 6.0), vec2(6.0, f32::INFINITY), vec2(5000.0, 6.0)] {
+        for placed in [false, true] {
+            let (response, output) = run(|ui| {
+                let meter = LevelMeter::new("Invalid placed meter", size).level_db(-6.0).rms_db(-12.0).hold_db(-3.0);
+                if placed { meter.show_at(ui, rect) } else { meter.show(ui) }
+            });
+            assert_eq!(response.rect.size(), Vec2::ZERO, "{size:?}, placed: {placed}");
+            let tree = output.platform_output.accesskit_update.unwrap();
+            assert!(!tree.nodes.iter().any(|(id, _)| *id == response.id.accesskit_id()), "{size:?}, placed: {placed}");
+            assert!(!response.interact_rect.is_positive(), "{size:?}, placed: {placed}: {:?}", response.interact_rect);
+            assert!(!response.hovered() && !response.contains_pointer(), "{size:?}, placed: {placed}");
+            assert!(response.ctx.tessellate(output.shapes, output.pixels_per_point).is_empty(), "{size:?}, placed: {placed}");
+        }
+    }
+}
+
+#[trial]
+fn an_invalid_meter_does_not_advance_the_grid_cell() {
+    use craft_behavior::ColumnWidth;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Grid;
+    use craft_ui::testing::Fixture;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let sibling_rects = |invalid: Option<Vec2>| {
+        let seen = Rc::new(Cell::new([Rect::NOTHING; 2]));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            Grid::new(&[ColumnWidth::Content, ColumnWidth::Content]).show(ui, |ui, _| {
+                let before = LevelMeter::new("Before", vec2(40.0, 6.0)).show(ui).rect;
+                if let Some(size) = invalid {
+                    LevelMeter::new("Invalid", size).show(ui);
+                }
+                let after = LevelMeter::new("After", vec2(60.0, 6.0)).show(ui).rect;
+                out.set([before, after]);
+            });
+        });
+        fixture.settle();
+        seen.get()
+    };
+    let expected = sibling_rects(None);
+    assert!(expected.iter().all(|rect| rect.is_positive()));
+    for size in [vec2(0.0, 6.0), vec2(f32::NAN, 6.0), vec2(5000.0, 6.0)] {
+        assert_eq!(sibling_rects(Some(size)), expected, "{size:?}");
+    }
+}
+
+#[derive(craft_ui::contract::Component)]
+struct MeterFace {
+    #[common]
+    common: craft_ui::contract::Common,
+    size: Vec2,
+    orientation: MeterOrientation,
+}
+
+const METER_FACE: craft_behavior::PartKey = craft_behavior::PartKey::new("meter");
+
+impl craft_ui::contract::Component for MeterFace {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: MeterFaceStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn measure(&mut self, _: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        vec2(120.0, 80.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(METER_FACE, rect);
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &craft_ui::contract::Cx<'_, Self>) {
+        ui.face(METER_FACE, LevelMeter::new("Meter face", self.size).orientation(self.orientation).level_db(-6.0));
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn invalid_meter_faces_neither_paint_nor_report_a_subnode() {
+    for size in [vec2(0.0, 6.0), vec2(f32::NAN, 6.0), vec2(5000.0, 6.0)] {
+        let (response, output) =
+            run(|ui| MeterFace { common: craft_ui::contract::Common::new(), size, orientation: MeterOrientation::Horizontal }.show(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let part = craft_ui::runtime::access::sub_node_id(response.id, METER_FACE.into());
+        assert!(!tree.nodes.iter().any(|(id, _)| *id == part.accesskit_id()), "{size:?}");
+        assert!(response.ctx.tessellate(output.shapes, output.pixels_per_point).is_empty(), "{size:?}");
+    }
+}
+
+#[trial]
+fn meter_faces_report_their_orientation() {
+    for (orientation, expected) in
+        [(MeterOrientation::Horizontal, accesskit::Orientation::Horizontal), (MeterOrientation::Vertical, accesskit::Orientation::Vertical)]
+    {
+        let (response, output) = run(|ui| MeterFace { common: craft_ui::contract::Common::new(), size: vec2(80.0, 8.0), orientation }.show(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let part = craft_ui::runtime::access::sub_node_id(response.id, METER_FACE.into());
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == part.accesskit_id()).unwrap();
+        assert_eq!(node.role(), accesskit::Role::Meter);
+        assert_eq!(node.orientation(), Some(expected));
+    }
+}
+
+#[trial]
+fn invalid_meters_do_not_drop_siblings_in_a_shrinking_row() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Row;
+    use craft_ui::testing::Fixture;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for size in [vec2(0.0, 6.0), vec2(-1.0, 6.0), vec2(f32::NAN, 6.0), vec2(6.0, f32::INFINITY), vec2(5000.0, 6.0)] {
+        for width in [100.0, 180.0] {
+            let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+            let out = Rc::clone(&seen);
+            let mut fixture = Fixture::new(move |ui| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let before = LevelMeter::new("Before invalid", vec2(60.0, 6.0)).level_db(-6.0).show(ui);
+                    let invalid = LevelMeter::new("Invalid in row", size).show(ui);
+                    let after =
+                        Row::new().fit_rank(1).show(ui, |ui, _| LevelMeter::new("After invalid", vec2(60.0, 6.0)).level_db(-6.0).show(ui).rect);
+                    out.set([before.rect, invalid.rect, after.inner.unwrap_or(Rect::NOTHING)]);
+                });
+            });
+            fixture.room(vec2(width, 80.0)).settle();
+            let [before, invalid, after] = seen.get();
+            assert_eq!(invalid.size(), Vec2::ZERO, "{size:?}, width: {width}");
+            assert!(before.is_finite() && before.is_positive(), "{size:?}, width: {width}: {before:?}");
+            if width < 120.0 {
+                assert!(!after.is_positive(), "{size:?}, width: {width}: {after:?}");
+                assert!(fixture.by_label("After invalid").is_none(), "{size:?}, width: {width}");
+            } else {
+                assert!(after.is_finite() && after.is_positive(), "{size:?}, width: {width}: {after:?}");
+                assert!(fixture.by_label("After invalid").is_some(), "{size:?}, width: {width}");
+                assert!(after.left() >= before.right(), "{size:?}: {before:?}, {after:?}");
+                assert!(after.right() <= width, "{size:?}, width: {width}: {after:?}");
+            }
+        }
+    }
+}
+
+fn assert_marker_contrast(theme: &str, style: &LevelMeterStyle) {
+    use craft_theme::{Rgba, contrast_ratio};
+
+    let ratio = |ink: Color32, fill: Color32| contrast_ratio(Rgba(ink.to_srgba_unmultiplied()), Rgba(fill.to_srgba_unmultiplied()));
+    for (name, zone) in [("low", style.low), ("mid", style.mid), ("high", style.high)] {
+        for (state, fill) in [("lit", zone.lit), ("unlit", zone.unlit)] {
+            for (marker, stroke) in [("RMS", style.rms), ("hold", style.hold)] {
+                assert!(stroke.width > 0.0, "{theme}: {marker} is hidden");
+                let contrast = if style.marker_outline == Color32::TRANSPARENT {
+                    ratio(stroke.color, fill)
+                } else {
+                    ratio(stroke.color, fill).max(ratio(style.marker_outline, fill))
+                };
+                assert!(contrast >= 3.0, "{theme}: {marker} against {name} {state} contrast is {contrast}");
+            }
+        }
+    }
+}
+
+#[trial]
+fn default_meter_zones_contrast_in_light_and_dark_themes() {
+    use craft_theme::{Contrast, ControlSize, Rgba, Variant, contrast_ratio};
+    use craft_ui::contract::{Component as _, Meta as _};
+    use craft_ui::testing::style::{themes_at, with_cx};
+
+    let ctx = Context::default();
+    for (theme, tokens) in themes_at(Contrast::Standard) {
+        with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+            let style = LevelMeter::style(cx, LevelMeter::new("Level", vec2(120.0, 6.0)).style_key());
+            assert_marker_contrast(&theme, &style);
+            for (name, zone) in [("low", style.low), ("mid", style.mid), ("high", style.high)] {
+                let ratio = contrast_ratio(Rgba(zone.lit.to_srgba_unmultiplied()), Rgba(zone.unlit.to_srgba_unmultiplied()));
+                assert!(ratio >= 3.0, "{theme}: {name} lit/unlit contrast is {ratio}");
+            }
+        });
+    }
+}
+
+#[trial]
+fn default_meter_markers_contrast_against_every_fill_in_every_theme() {
+    use craft_theme::{Contrast, ControlSize, Variant};
+    use craft_ui::contract::{Component as _, Meta as _};
+    use craft_ui::testing::style::{themes_at, with_cx};
+
+    let ctx = Context::default();
+    for contrast in [Contrast::Standard, Contrast::High] {
+        for (theme, tokens) in themes_at(contrast) {
+            with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+                let style = LevelMeter::style(cx, LevelMeter::new("Level", vec2(120.0, 6.0)).style_key());
+                assert_marker_contrast(&theme, &style);
+            });
+        }
+    }
+}
+
+#[trial]
+fn default_rms_and_held_peak_marks_have_distinct_cross_axis_extents() {
+    use craft_ui::testing::Frames;
+
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        let mut frames = Frames::new();
+        let size = match orientation {
+            MeterOrientation::Horizontal => vec2(120.0, 20.0),
+            MeterOrientation::Vertical => vec2(20.0, 120.0),
+            _ => unreachable!(),
+        };
+        let mut rect = Rect::NOTHING;
+        let shapes = frames.frame_shapes(|ui| {
+            rect = LevelMeter::new("Level", size).orientation(orientation).rms_db(-30.0).hold_db(-6.0).show(ui).rect;
+        });
+        let extent = |db| {
+            let expected = mark(&MeterScale::default(), rect, orientation, db).unwrap()[0];
+            shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Path(path) if !path.closed && path.points.len() == 2 => {
+                        let [a, b] = [path.points[0], path.points[1]];
+                        assert!(rect.contains(a) && rect.contains(b), "{orientation:?}: {a:?}, {b:?}");
+                        match orientation {
+                            MeterOrientation::Horizontal => ((a.x - expected.x).abs() < 2.0).then_some((b.y - a.y).abs()),
+                            MeterOrientation::Vertical => ((a.y - expected.y).abs() < 2.0).then_some((b.x - a.x).abs()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => None,
+                })
+                .expect("the default marker paints")
+        };
+        let (rms, held) = (extent(-30.0), extent(-6.0));
+        assert!(rms > 0.0 && rms < held, "{orientation:?}: RMS {rms}, held peak {held}");
+    }
+}
+
+#[trial]
+fn short_meters_keep_centered_markers_and_paint_them() {
+    use craft_ui::meter::inset_mark;
+
+    let scale = MeterScale::default();
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        for (origin, length) in [(20.0, 0.25), (20.0, 1.0), (20.0, 2.0), (0.05, 1.25)] {
+            let size = match orientation {
+                MeterOrientation::Horizontal => vec2(length, 10.0),
+                MeterOrientation::Vertical => vec2(10.0, length),
+                _ => unreachable!(),
+            };
+            let rect = Rect::from_min_size(pos2(origin, origin), size);
+            for pixels_per_point in [1.0, 2.0] {
+                for db in [-59.0, -30.0, 0.0, f32::INFINITY] {
+                    let [a, b] = inset_mark(&scale, rect, orientation, db, 2.0, pixels_per_point).expect("a short meter keeps its marker");
+                    assert_eq!(a.lerp(b, 0.5), rect.center());
+                    assert!(rect.contains(a) && rect.contains(b));
+                }
+            }
+            let (response, output) = run_with_style(
+                |_, _| {
+                    let zone = MeterZone::new(Color32::TRANSPARENT, Color32::TRANSPARENT);
+                    LevelMeterStyle::new(zone, zone, zone).rms(Stroke::new(2.0, Color32::WHITE)).hold(Stroke::new(2.0, Color32::BLACK))
+                },
+                |ui| LevelMeter::new("Short meter", size).orientation(orientation).rms_db(-30.0).hold_db(0.0).show_at(ui, rect),
+            );
+            assert!(!response.ctx.tessellate(output.shapes, output.pixels_per_point).is_empty(), "{orientation:?}, {length}");
+        }
+    }
+}
+
+#[trial]
+fn a_zero_fall_rate_keeps_the_peak_across_extreme_finite_times() {
+    let mut hold = PeakHold::new(0.0, 0.0).unwrap();
+    assert_eq!(hold.update(-3.0, -f64::MAX), -3.0);
+    assert_eq!(hold.update(-60.0, f64::MAX), -3.0);
+}
+
+#[trial]
+fn full_scale_peak_strokes_stay_inside_pixel_aligned_bars() {
+    use craft_ui::meter::inset_mark;
+    let scale = MeterScale::default();
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 10.0));
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        let line = inset_mark(&scale, rect, orientation, 0.0, 1.0, 1.0).unwrap();
+        // A one-pixel stroke snaps its center to a half pixel at 1x.
+        let snap = |value: f32| (value - 0.5).round() + 0.5;
+        let center = match orientation {
+            MeterOrientation::Horizontal => pos2(snap(line[0].x), rect.center().y),
+            MeterOrientation::Vertical => pos2(rect.center().x, snap(line[0].y)),
+            _ => unreachable!(),
+        };
+        let bounds = match orientation {
+            MeterOrientation::Horizontal => Rect::from_center_size(center, vec2(1.0, rect.height())),
+            MeterOrientation::Vertical => Rect::from_center_size(center, vec2(rect.width(), 1.0)),
+            _ => unreachable!(),
+        };
+        assert!(rect.contains_rect(bounds), "{orientation:?}: {bounds:?} outside {rect:?}");
+    }
+}
+
+#[trial]
+fn thin_meters_keep_marks_across_the_full_cross_axis() {
+    use craft_ui::meter::inset_mark;
+
+    let scale = MeterScale::default();
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        let size = match orientation {
+            MeterOrientation::Horizontal => vec2(100.0, 2.0),
+            MeterOrientation::Vertical => vec2(2.0, 100.0),
+            _ => unreachable!(),
+        };
+        let rect = Rect::from_min_size(pos2(20.0, 20.0), size);
+        for db in [-59.0, -30.0, -1.0, 0.0, f32::INFINITY] {
+            for pixels_per_point in [1.0, 2.0] {
+                for width in [1.0, 2.0] {
+                    let [a, b] = inset_mark(&scale, rect, orientation, db, width, pixels_per_point).expect("a thin meter keeps its marks");
+                    match orientation {
+                        MeterOrientation::Horizontal => {
+                            assert_eq!(a.y, rect.top());
+                            assert_eq!(b.y, rect.bottom());
+                            assert_eq!(a.x, b.x);
+                            assert!(a.x - width / 2.0 >= rect.left() && a.x + width / 2.0 <= rect.right());
+                        }
+                        MeterOrientation::Vertical => {
+                            assert_eq!(a.x, rect.left());
+                            assert_eq!(b.x, rect.right());
+                            assert_eq!(a.y, b.y);
+                            assert!(a.y - width / 2.0 >= rect.top() && a.y + width / 2.0 <= rect.bottom());
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
     }
 }

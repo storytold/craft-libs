@@ -51,6 +51,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let hover = sensing::read_outcome(ctx, ArenaId::new(id)).hover;
         let mut prepared: Vec<Prepared<C::Key, C::Item<'r>>> = members
             .into_iter()
+            .filter(|member| !member.item.inert())
             .map(|member| {
                 let Member { at, key, mut item, row, clip, flags, position, renaming, openers, shown } = member;
                 let member_id = item_id(id, &key);

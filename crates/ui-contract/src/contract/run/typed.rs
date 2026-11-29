@@ -121,6 +121,10 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 }
 
 impl<C: Component> Erased for Typed<'_, '_, C> {
+    fn inert(&self) -> bool {
+        self.comp.get_ref().inert()
+    }
+
     fn facts(&self) -> TypeFacts {
         TypeFacts::of::<C>()
     }
@@ -713,6 +717,9 @@ pub(crate) fn paint_face<C: Show>(
     part: PartRef,
     mut face: C,
 ) -> (Option<f32>, Option<FaceRecord>) {
+    if face.inert() {
+        return (None, None);
+    }
     let ctx = ui.ctx().clone();
     let common = std::mem::take(face.common_mut(Internal::new()));
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
@@ -797,6 +804,7 @@ pub(crate) fn paint_face<C: Show>(
         baseline,
         value: access.value,
         color: access.color,
+        orientation: access.orientation,
     };
     (baseline, Some(record))
 }
@@ -970,6 +978,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
+    sub.orientation = access.orientation;
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
     sub.flags = node.flags;

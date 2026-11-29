@@ -8,19 +8,22 @@
 //!
 //! ```no_run
 //! use craft_ui_widgets::meter::{LevelMeter, LevelMeterStyle, MeterOrientation, MeterScale, MeterZone, PeakHold, amplitude_to_db};
+//! use craft_ui_widgets::contract::{Looks, Show as _};
 //! use egui::{Color32, Stroke, Ui, vec2};
 //!
-//! let zone = |lit, unlit| MeterZone { lit, unlit };
-//! let style = LevelMeterStyle {
-//!     scale: MeterScale::default(),
-//!     low: zone(Color32::GREEN, Color32::DARK_GREEN),
-//!     mid: zone(Color32::YELLOW, Color32::BROWN),
-//!     high: zone(Color32::RED, Color32::DARK_RED),
-//!     mid_from_db: -18.0,
-//!     high_from_db: -6.0,
-//!     rms: Stroke::new(1.0, Color32::WHITE),
-//!     hold: Stroke::new(1.0, Color32::LIGHT_GRAY),
-//! };
+//! let mut looks = Looks::new();
+//! looks.style::<LevelMeter>(|_, _| {
+//!     LevelMeterStyle::new(
+//!         MeterZone::new(Color32::GREEN, Color32::DARK_GREEN),
+//!         MeterZone::new(Color32::YELLOW, Color32::BROWN),
+//!         MeterZone::new(Color32::RED, Color32::DARK_RED),
+//!     )
+//!     .scale(MeterScale::default())
+//!     .boundaries(-18.0, -6.0)
+//!     .rms(Stroke::new(1.0, Color32::WHITE))
+//!     .hold(Stroke::new(1.0, Color32::LIGHT_GRAY))
+//! });
+//! // Pass `looks` to `InstallSpec::looks` before installing the runtime.
 //! // One hold per channel, kept between frames: a 1.5 s hold, then a fall of 20 dB per second.
 //! let mut holds = [PeakHold::new(1.5, 20.0), PeakHold::new(1.5, 20.0)];
 //!
@@ -30,7 +33,7 @@
 //!         for (name, (peak, hold)) in ["L", "R"].into_iter().zip(peaks.into_iter().zip(holds.iter_mut())) {
 //!             let level = amplitude_to_db(peak);
 //!             let mut meter =
-//!                 LevelMeter::new(name, vec2(12.0, 120.0), &style).orientation(MeterOrientation::Vertical).level_db(level);
+//!                 LevelMeter::new(name, vec2(12.0, 120.0)).orientation(MeterOrientation::Vertical).level_db(level);
 //!             if let Some(hold) = hold {
 //!                 meter = meter.hold_db(hold.update(level, now));
 //!             }
@@ -41,7 +44,11 @@
 //! # let _ = &mut frame;
 //! ```
 
-use egui::{Color32, Rect, Response, Sense, Stroke, Ui, Vec2, accesskit, pos2};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Numeric, PaintUi, Props as _, Role, Sizing};
+use crate::primitives::{DataWidth, PaintShape};
+use crate::style::{ComponentStyle, DataColor, StyleCx};
+use craft_behavior::{Axis, Input, Metrics, Sense};
+use egui::{Color32, CornerRadius, Rect, Response, Stroke, Vec2, pos2};
 
 /// The decibel range a meter shows, mapped linearly onto the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,11 +117,31 @@ pub fn db_to_amplitude(db: f32) -> f32 {
 
 /// The lit and unlit colors of one zone of the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MeterZone {
     /// The part of the zone below the current level.
     pub lit: Color32,
     /// The part of the zone above the current level.
     pub unlit: Color32,
+}
+
+impl MeterZone {
+    /// A zone with its lit and unlit colors.
+    pub const fn new(lit: Color32, unlit: Color32) -> Self {
+        Self { lit, unlit }
+    }
+
+    /// The color below the current level.
+    pub fn lit(mut self, color: Color32) -> Self {
+        self.lit = color;
+        self
+    }
+
+    /// The color above the current level.
+    pub fn unlit(mut self, color: Color32) -> Self {
+        self.unlit = color;
+        self
+    }
 }
 
 /// Colors and zone boundaries for a [`LevelMeter`], taken from the application's theme.
@@ -123,8 +150,11 @@ pub struct MeterZone {
 /// `high_from_db`, and `high` up to the ceiling. Boundaries outside the scale are limited to it,
 /// and a `mid_from_db` above `high_from_db` is lowered to it. A muted channel is usually drawn
 /// with a second style whose zones are gray.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
 pub struct LevelMeterStyle {
+    #[style(metrics)]
+    metrics: Metrics,
     /// The decibel range the bar shows.
     pub scale: MeterScale,
     /// The zone from the floor to `mid_from_db`.
@@ -141,10 +171,64 @@ pub struct LevelMeterStyle {
     pub rms: Stroke,
     /// The line across the bar at the held peak; `Stroke::NONE` hides it.
     pub hold: Stroke,
+    /// The outline color of RMS and held-peak markers; transparent hides the outline.
+    pub marker_outline: Color32,
+}
+
+impl LevelMeterStyle {
+    /// Three zones on the default scale, with boundaries at -18 and -6 dB and hidden marks.
+    pub fn new(low: MeterZone, mid: MeterZone, high: MeterZone) -> Self {
+        Self {
+            metrics: Metrics::new(),
+            scale: MeterScale::default(),
+            low,
+            mid,
+            high,
+            mid_from_db: -18.0,
+            high_from_db: -6.0,
+            rms: Stroke::NONE,
+            hold: Stroke::NONE,
+            marker_outline: Color32::TRANSPARENT,
+        }
+    }
+
+    /// The range of the bar.
+    pub fn scale(mut self, scale: MeterScale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// The starts of the middle and high zones, in dB.
+    pub fn boundaries(mut self, mid_from_db: f32, high_from_db: f32) -> Self {
+        self.mid_from_db = mid_from_db;
+        self.high_from_db = high_from_db;
+        self
+    }
+
+    /// The three zones, from the floor to the ceiling.
+    pub fn zones(mut self, low: MeterZone, mid: MeterZone, high: MeterZone) -> Self {
+        self.low = low;
+        self.mid = mid;
+        self.high = high;
+        self
+    }
+
+    /// The RMS marker stroke.
+    pub fn rms(mut self, stroke: Stroke) -> Self {
+        self.rms = stroke;
+        self
+    }
+
+    /// The held-peak marker stroke.
+    pub fn hold(mut self, stroke: Stroke) -> Self {
+        self.hold = stroke;
+        self
+    }
 }
 
 /// Which way a [`LevelMeter`] fills.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MeterOrientation {
     /// Fills from the left edge to the right.
     #[default]
@@ -155,110 +239,139 @@ pub enum MeterOrientation {
 
 /// One bar of an audio level meter.
 ///
-/// The surrounding UI scope supplies the ID, as for `Ui::allocate_exact_size`. The meter takes no
+/// The surrounding UI scope supplies the ID. The meter takes no
 /// clicks or keyboard focus. Screen readers get a meter whose name is `label`, whose value is the
 /// level in dB limited to the scale, and whose minimum and maximum are the scale's floor and
 /// ceiling. `value_text` adds a spoken value such as a translated "-12.0 dB".
-pub struct LevelMeter<'a> {
-    label: &'a str,
+/// Non-finite, non-positive or excessively large dimensions (over 4096 points) produce an
+/// inert zero-size response without painting or registering an accessibility node.
+#[derive(Clone, crate::contract::Component, crate::contract::Props)]
+pub struct LevelMeter {
+    #[common]
+    common: Common,
     size: Vec2,
-    style: &'a LevelMeterStyle,
+    /// The current level in dB; the bar is lit up to it.
+    #[prop(quantity = "decibels")]
     level_db: f32,
+    /// The RMS level in dB, drawn as a line with the style's `rms` stroke.
+    #[prop(quantity = "decibels")]
     rms_db: Option<f32>,
+    /// The held peak in dB, drawn as a line with the style's `hold` stroke.
+    #[prop(quantity = "decibels")]
     hold_db: Option<f32>,
+    /// Which way the bar fills; horizontal by default.
+    #[prop]
     orientation: MeterOrientation,
-    value_text: Option<&'a str>,
+    /// The value a screen reader speaks, for example "-12.0 dB" in the user's language.
+    #[prop(into)]
+    value_text: Option<String>,
 }
 
-impl<'a> LevelMeter<'a> {
+impl LevelMeter {
     /// A meter showing silence until [`LevelMeter::level_db`] sets a level.
-    pub fn new(label: &'a str, size: Vec2, style: &'a LevelMeterStyle) -> Self {
+    pub fn new(label: &str, size: Vec2) -> Self {
         Self {
-            label,
+            common: Common::new(),
             size,
-            style,
             level_db: f32::NEG_INFINITY,
             rms_db: None,
             hold_db: None,
             orientation: MeterOrientation::Horizontal,
             value_text: None,
         }
+        .label(label.to_owned())
+        .sizing(Sizing::Content)
+        .ltr_axis()
+        .read_only(true)
     }
 
-    /// The current level in dB; the bar is lit up to it.
-    pub fn level_db(mut self, db: f32) -> Self {
-        self.level_db = db;
-        self
+    fn valid_size(&self) -> bool {
+        self.size.is_finite() && self.size.x > 0.0 && self.size.y > 0.0 && self.size.x <= 4096.0 && self.size.y <= 4096.0
+    }
+}
+
+impl Component for LevelMeter {
+    const ROLE: Role = Role::METER;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const INPUT: Input = Input::Display;
+    const SHOWS_LABEL: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = LevelMeterStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: LevelMeterStyleKey) -> LevelMeterStyle {
+        let colors = &cx.tokens.color;
+        let zone = |lit, unlit| MeterZone::new(cx.color(lit).egui(), cx.color(unlit).egui());
+        let mut style = LevelMeterStyle::new(
+            zone(colors.status.good.fg, colors.status.good.bg),
+            zone(colors.status.warn.fg, colors.status.warn.bg),
+            zone(colors.status.bad.fg, colors.status.bad.bg),
+        )
+        .rms(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()))
+        .hold(Stroke::new(cx.tokens.stroke.thin, cx.color(colors.text.normal).egui()));
+        style.marker_outline = cx.color(colors.surface.background).egui();
+        style
     }
 
-    /// The RMS level in dB, drawn as a line with the style's `rms` stroke.
-    pub fn rms_db(mut self, db: f32) -> Self {
-        self.rms_db = Some(db);
-        self
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        if self.valid_size() { self.size } else { Vec2::ZERO }
     }
 
-    /// The held peak in dB, drawn as a line with the style's `hold` stroke.
-    pub fn hold_db(mut self, db: f32) -> Self {
-        self.hold_db = Some(db);
-        self
+    fn inert(&self) -> bool {
+        !self.valid_size()
     }
 
-    /// Which way the bar fills; horizontal by default.
-    pub fn orientation(mut self, orientation: MeterOrientation) -> Self {
-        self.orientation = orientation;
-        self
+    fn sense(&self) -> Sense {
+        if self.valid_size() { Sense::HOVER } else { Sense::empty() }
     }
 
-    /// The value a screen reader speaks, for example "-12.0 dB" in the user's language.
-    pub fn value_text(mut self, text: &'a str) -> Self {
-        self.value_text = Some(text);
-        self
-    }
-
-    /// Paint the meter and return its hover response.
-    ///
-    /// Non-finite, non-positive or excessively large dimensions (over 4096 points) produce an
-    /// inert zero-size response without painting.
-    pub fn show(self, ui: &mut Ui) -> Response {
-        let valid = self.size.is_finite() && self.size.x > 0.0 && self.size.y > 0.0 && self.size.x <= 4096.0 && self.size.y <= 4096.0;
-        let (rect, response) = ui.allocate_exact_size(if valid { self.size } else { Vec2::ZERO }, Sense::hover());
-        let scale = self.style.scale;
-        response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(accesskit::Role::Meter, ui.is_enabled(), self.label);
-            info.value = Some(accessible_value(&scale, self.level_db));
-            info
-        });
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_min_numeric_value(f64::from(scale.floor_db()));
-            node.set_max_numeric_value(f64::from(scale.ceiling_db()));
-            node.set_orientation(match self.orientation {
-                MeterOrientation::Horizontal => accesskit::Orientation::Horizontal,
-                MeterOrientation::Vertical => accesskit::Orientation::Vertical,
-            });
-            if let Some(text) = self.value_text.filter(|text| !text.is_empty()) {
-                node.set_value(text);
-            }
-        });
-        if !valid || !ui.is_rect_visible(rect) {
-            return response;
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let scale = cx.style.scale;
+        let mut numeric = Numeric::new(accessible_value(&scale, self.level_db), f64::from(scale.floor_db())..=f64::from(scale.ceiling_db()));
+        if let Some(text) = self.value_text.as_deref().filter(|text| !text.is_empty()) {
+            numeric = numeric.text(text);
         }
+        access.numeric(numeric).orientation(match self.orientation {
+            MeterOrientation::Horizontal => Axis::X,
+            MeterOrientation::Vertical => Axis::Y,
+        });
+    }
 
-        let painter = ui.painter_at(rect);
-        for (part, color) in segments(self.style, rect, self.orientation, self.level_db) {
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let rect = cx.content_rect;
+        let scale = cx.style.scale;
+        let draw = ui.draw();
+        for (part, color) in segments(cx.style, rect, self.orientation, self.level_db) {
             if color != Color32::TRANSPARENT {
-                painter.rect_filled(part, 0.0, color);
+                draw.data_fill(&PaintShape::Rect(part, CornerRadius::ZERO), DataColor::new(color));
             }
         }
-        for (db, stroke) in [(self.rms_db, self.style.rms), (self.hold_db, self.style.hold)] {
+        for (db, stroke, middle) in [(self.rms_db, cx.style.rms, true), (self.hold_db, cx.style.hold, false)] {
             if let Some(db) = db
-                && let Some(line) = mark(&scale, rect, self.orientation, db)
+                && let Some(mut line) = inset_mark(&scale, rect, self.orientation, db, stroke.width, cx.ctx.pixels_per_point())
                 && stroke.width.is_finite()
                 && stroke.width > 0.0
             {
-                painter.line_segment(line, stroke);
+                if middle {
+                    line = [line[0].lerp(line[1], 0.25), line[0].lerp(line[1], 0.75)];
+                }
+                draw.clipped(rect, |draw| {
+                    if cx.style.marker_outline != Color32::TRANSPARENT {
+                        draw.stroke(
+                            &PaintShape::Path(line.to_vec()),
+                            DataWidth::points(stroke.width + 2.0 / cx.ctx.pixels_per_point()),
+                            DataColor::new(cx.style.marker_outline),
+                        );
+                    }
+                    draw.stroke(&PaintShape::Path(line.to_vec()), DataWidth::points(stroke.width), DataColor::new(stroke.color));
+                });
             }
         }
-        response
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
 
@@ -316,6 +429,50 @@ pub fn mark(scale: &MeterScale, rect: Rect, orientation: MeterOrientation, db: f
         MeterOrientation::Horizontal => [line.center_top(), line.center_bottom()],
         MeterOrientation::Vertical => [line.left_center(), line.right_center()],
     })
+}
+
+/// The marker center line, inset for the stroke width and pixel snapping.
+#[doc(hidden)]
+pub fn inset_mark(
+    scale: &MeterScale,
+    rect: Rect,
+    orientation: MeterOrientation,
+    db: f32,
+    width: f32,
+    pixels_per_point: f32,
+) -> Option<[egui::Pos2; 2]> {
+    if !width.is_finite() || width <= 0.0 || !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return None;
+    }
+    let mut line = mark(scale, rect, orientation, db)?;
+    let length = match orientation {
+        MeterOrientation::Horizontal => rect.width(),
+        MeterOrientation::Vertical => rect.height(),
+    };
+    let inset = (width / 2.0 + 0.5 / pixels_per_point).min(length / 2.0);
+    let mut inside = rect.shrink2(match orientation {
+        MeterOrientation::Horizontal => Vec2::new(inset, 0.0),
+        MeterOrientation::Vertical => Vec2::new(0.0, inset),
+    });
+    if inset >= length / 2.0 {
+        match orientation {
+            MeterOrientation::Horizontal => {
+                inside.min.x = rect.center().x;
+                inside.max.x = inside.min.x;
+            }
+            MeterOrientation::Vertical => {
+                inside.min.y = rect.center().y;
+                inside.max.y = inside.min.y;
+            }
+        }
+    }
+    if !rect.is_positive() {
+        return None;
+    }
+    for point in &mut line {
+        *point = inside.clamp(*point);
+    }
+    Some(line)
 }
 
 /// A held peak for one channel: it follows a rising level at once, stays for a hold time, then
@@ -398,11 +555,35 @@ impl PeakHold {
     }
 
     fn held_at(&self, now: f64) -> f32 {
+        if self.fall_db_per_sec == 0.0 {
+            return self.caught_db;
+        }
         let falling = now - self.caught_at - self.hold_secs;
         if falling <= 0.0 || self.caught_db == f32::NEG_INFINITY {
             self.caught_db
         } else {
             (f64::from(self.caught_db) - falling * self.fall_db_per_sec) as f32
         }
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories {
+    use super::{LevelMeter, MeterOrientation};
+    use crate::contract::Show as _;
+    use crate::testing::{Drive, StoryData, StoryOutput, story};
+    use egui::{Ui, Vec2};
+
+    /// The size of the horizontal story meter: a 120-point bar 12 points thick.
+    const BAR: Vec2 = Vec2::new(120.0, 12.0);
+
+    #[story(LevelMeter, covers = [Default], drive = Drive::Never)]
+    fn level_meter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+        LevelMeter::new("Audio level", BAR).level_db(-12.0).rms_db(-18.0).hold_db(-3.0).show(ui).into()
+    }
+
+    #[story(LevelMeter, covers = [], drive = Drive::Never)]
+    fn vertical_level_meter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+        LevelMeter::new("Audio level", Vec2::new(BAR.y, BAR.x)).orientation(MeterOrientation::Vertical).level_db(-12.0).hold_db(0.0).show(ui).into()
     }
 }
