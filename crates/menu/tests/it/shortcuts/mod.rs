@@ -2,12 +2,14 @@
 mod fixture;
 pub(crate) mod hold;
 pub(crate) mod import_offer;
+pub(crate) mod keyboard;
 pub(crate) mod lists;
 pub(crate) mod recorder;
 pub(crate) mod review;
 pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
+pub(crate) mod undo_toggle;
 
 use std::cell::Cell;
 use std::rc::Rc;

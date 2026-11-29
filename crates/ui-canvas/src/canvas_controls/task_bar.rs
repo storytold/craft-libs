@@ -76,7 +76,8 @@ impl TaskBarPlace {
 /// - Area: the bar shows inside `area` (the canvas rect): a move stays inside it, and a stored place outside it comes
 ///   back inside, its left and top edges winning where the bar does not fit. An anchor that leaves no room on either
 ///   side (a crop frame larger than the view) has the bar over it, on its side's edge of the area, with all its
-///   members. Its members continue on a new line when the area is too narrow for them.
+///   members. In an area too narrow for its members, its selects narrow to fit one line first, and the members
+///   continue on a new line only when they do not fit it even at their least.
 /// - Menu: Hide bar reports `hide`; Reset bar position clears the place, so the bar follows its anchor again; Pin bar
 ///   position keeps it where it shows and, picked again, lets it follow its anchor from where it shows.
 /// - `place` is the caller's value (`Bind::bound`): the bar reads it before it shows and writes the pass's change
