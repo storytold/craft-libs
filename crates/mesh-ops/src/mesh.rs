@@ -704,7 +704,12 @@ impl Mesh {
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.tangents.extend_from_slice(&other.tangents);
-        self.tangent_splits.extend(other.tangent_splits.iter().map(|&(original, copy)| (original + base, copy + base)));
+        self.tangent_splits.extend(other.tangent_splits.iter().filter_map(|&(original, copy)| {
+            if original as usize >= other.positions.len() || copy as usize >= other.positions.len() {
+                return None;
+            }
+            Some((original.checked_add(base)?, copy.checked_add(base)?))
+        }));
         self.uvs.extend_from_slice(&other.uvs);
         if !(self.colors.is_empty() && other.colors.is_empty()) {
             // Vertices of the side without colors become white.
@@ -1101,6 +1106,23 @@ mod tests {
         unnamed.append(&quad());
         unnamed.validate().unwrap();
         assert_eq!((unnamed.materials.len(), unnamed.submeshes[1].material), (2, 1));
+    }
+
+    #[test]
+    fn append_skips_invalid_tangent_splits() {
+        for invalid in [4, u32::MAX] {
+            for split in [(invalid, 1), (0, invalid)] {
+                let mut mesh = quad();
+                mesh.tangent_splits = vec![(0, 1)];
+                let mut other = quad();
+                other.tangent_splits = vec![split, (0, 1)];
+                let base = mesh.vertex_count() as u32;
+
+                mesh.append(&other);
+
+                assert_eq!(mesh.tangent_splits, vec![(0, 1), (base, base + 1)]);
+            }
+        }
     }
 
     #[test]
