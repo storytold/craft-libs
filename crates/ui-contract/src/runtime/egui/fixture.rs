@@ -671,9 +671,17 @@ fn flatten_owned(
                     if options.coarse_tessellation_culling && !source_clip.intersects(rect) {
                         continue;
                     }
-                    let points = [transform * rect.left_bottom(), transform * rect.right_bottom()];
-                    let stroke = egui::Stroke { width: text.underline.width * transform.scaling.abs(), color: text.underline.color };
-                    underlines.push(Shape::LineSegment { points, stroke });
+                    let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+                    tessellator.set_clip_rect(source_clip);
+                    let mut mesh = egui::epaint::Mesh::default();
+                    tessellator.tessellate_line_segment([rect.left_bottom(), rect.right_bottom()], text.underline, &mut mesh);
+                    if mesh.is_empty() {
+                        continue;
+                    }
+                    for vertex in &mut mesh.vertices {
+                        vertex.pos = transform * vertex.pos;
+                    }
+                    underlines.push(Shape::Mesh(Arc::new(mesh)));
                 }
                 text.underline = egui::Stroke::NONE;
             }
