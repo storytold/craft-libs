@@ -512,7 +512,9 @@ impl Band<'_> {
     /// triangle other than the pixel's visible one, inside the depth range as in
     /// [`Band::visibility`]. Triangles are
     /// visited in index order over their bounding boxes, and among fragments at equal depth the
-    /// first triangle's is kept. Coverage tests count toward [`Limits::max_work`].
+    /// first triangle's is kept. Coverage tests count toward [`Limits::max_work`], and the pass
+    /// stops with [`RenderError::TooMuchWork`] once the total is over it, reporting `needed` as
+    /// `limit + 1` so the error does not depend on the order of the bands.
     fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<FallbackFragment>>, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
         let mut best: Vec<Option<FallbackFragment>> = filled(rows * w, None)?;
@@ -537,9 +539,8 @@ impl Band<'_> {
                     }
                 }
             }
-            let needed = self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests);
-            if needed > self.limit {
-                return Err(RenderError::TooMuchWork { needed, limit: self.limit });
+            if self.spent.fetch_add(tests, Ordering::Relaxed).saturating_add(tests) > self.limit {
+                return Err(RenderError::TooMuchWork { needed: self.limit.saturating_add(1), limit: self.limit });
             }
         }
         Ok(best)
