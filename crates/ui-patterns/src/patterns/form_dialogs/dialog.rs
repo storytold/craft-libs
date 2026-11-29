@@ -12,7 +12,7 @@ use super::host_requests::HostRequests;
 use super::param::{Param, ParamKind, edited_rows, open_fields, set_color_field};
 use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewState, PreviewView, PreviewZoom};
 
-use super::rows::{ParamRows, ParamRowsOutput};
+use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CollectionEvent, NoValue, Outcome, Remember as _, Sampler as _, SaveKey, Show as _, ShowCollection as _,
@@ -382,6 +382,10 @@ pub struct ParamDialog<'a> {
     /// wide as its text, and a group row's caption heads it ([`CaptionColumn`]).
     #[prop]
     caption_column: bool,
+    /// In a document dialog ([`ParamLayout::Document`]), how the radio rows arrange their caption and options:
+    /// [`RadioLayout::Line`] by default.
+    #[prop]
+    radios: RadioLayout,
     /// Whether the title row has a close action.
     #[prop]
     closable: bool,
@@ -518,6 +522,7 @@ impl<'a> ParamDialog<'a> {
             reset_to: None,
             layout: None,
             caption_column: false,
+            radios: RadioLayout::Line,
             closable: true,
             close_unchanged: false,
             previews: false,
@@ -644,6 +649,7 @@ impl<'a> ParamDialog<'a> {
             reset_to,
             layout,
             caption_column,
+            radios,
             closable,
             close_unchanged,
             previews,
@@ -775,6 +781,7 @@ impl<'a> ParamDialog<'a> {
             // controls filling the rest of the row.
             labels: if layout == ParamLayout::Document && !tabs.is_empty() { Some(LabelScheme::Inspector) } else { layout.labels() },
             caption_column: caption_column && layout == ParamLayout::Document,
+            radios,
             canvas,
             read_only,
         };
@@ -1254,6 +1261,8 @@ struct DialogRows<'p> {
     labels: Option<LabelScheme>,
     /// The rows' captions share one column ([`ParamDialog::caption_column`]).
     caption_column: bool,
+    /// How radio rows arrange their options ([`ParamDialog::radios`]).
+    radios: RadioLayout,
     canvas: Option<egui::Id>,
     /// The dialog shows values only.
     read_only: bool,
@@ -1265,6 +1274,7 @@ impl DialogRows<'_> {
         let mut rows = ParamRows::new(label.clone(), params, Bind::bound(values))
             .preview_colors(self.preview_colors)
             .sliders(self.sliders)
+            .radios(self.radios)
             .read_only(self.read_only || read_only);
         if let Some(source) = self.patterns {
             rows = rows.patterns(source);

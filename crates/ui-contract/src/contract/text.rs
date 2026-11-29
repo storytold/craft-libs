@@ -610,14 +610,19 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
 /// plain click selects the whole text once it is released (`TextState::select_on_click`).
 fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState, by_pointer: bool, select_all: bool) {
     let len = decl.shown.chars().count();
-    // A dialog that opens on this field selects its whole text whatever the codec's caret, so typing replaces it
-    // (photocraft#15540).
+    // A dialog that opens on this single-line field selects its whole text whatever the codec's caret, so typing
+    // replaces it (photocraft#15540).
     let opened = !decl.options.keep_caret_on_open
         && crate::runtime::focus::focused_rec(ctx)
             .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
             .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Open);
     if by_pointer && decl.options.select_on_focus && !opened && !select_all {
         state.select_on_click = true;
+        return;
+    }
+    // A multi-line field opens on its first line with nothing selected, so the text reads from its start.
+    if opened && !select_all && decl.options.multiline() {
+        adapter::select(ctx, widget, 0, 0);
         return;
     }
     match if opened || select_all { Caret::All } else { decl.caret } {
