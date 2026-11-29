@@ -73,8 +73,8 @@ enum Kind {
     Mark,
     /// A zero-width joiner or non-joiner: shapes the conjunct around it, in the same akshara.
     Joiner,
-    /// Malayalam's dot reph: a RA written before the consonant it joins, so it starts an akshara
-    /// with that consonant and no break follows it.
+    /// A sign written before the consonant it joins (Malayalam's dot reph, Kannada's jihvamuliya
+    /// and upadhmaniya), so it starts an akshara with that consonant and no break follows it.
     Reph,
 }
 
@@ -172,9 +172,11 @@ impl Script {
             // archaic consonants.
             (Telugu, 0x04 | 0x55..=0x56 | 0x5D) => Kind::Mark,
             (Telugu, 0x58..=0x5A) => Kind::Consonant,
-            // Length marks, nakaara pollu, jihvamuliya, upadhmaniya, the anusvara above right; FA.
-            (Kannada, 0x55..=0x56 | 0x5D | 0x71..=0x73) => Kind::Mark,
+            // Length marks, nakaara pollu, the anusvara above right; FA; jihvamuliya and
+            // upadhmaniya, which stack on the stop after them.
+            (Kannada, 0x55..=0x56 | 0x5D | 0x73) => Kind::Mark,
             (Kannada, 0x5E) => Kind::Consonant,
+            (Kannada, 0x71..=0x72) => Kind::Reph,
             // The Vedic anusvara, the chillus (dead consonants), the AU length mark; TTTA; the
             // vertical-bar and circular viramas; the dot reph; II.
             (Malayalam, 0x04 | 0x54..=0x57 | 0x7A..=0x7F) => Kind::Mark,
@@ -212,6 +214,9 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     // Has the akshara starting at `i` a vowel (independent, a sign, or the inherent one)? Only a
     // consonant cluster ending in a virama (`ક્`, `ન્ત્`, with or without a joiner) has none.
     let legacy = |k: usize| legacy_dead_letter(script, word, &kinds, k);
+    // Malayalam's samvruthokaram, the U sign and a virama (`ക്കു്`), is a vowel: the virama after
+    // it kills nothing and joins nothing.
+    let vowel_virama = |v: usize| script == Script::Malayalam && v > 0 && word[v] == '\u{0D4D}' && word[v - 1] == '\u{0D41}';
     let live = |i: usize| {
         // A dot reph leads the cluster it joins.
         let mut j = if at(i) == Some(Kind::Reph) { i + 1 } else { i };
@@ -227,7 +232,7 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
             while matches!(at(j), Some(Kind::Mark | Kind::Joiner)) {
                 j += 1;
             }
-            if at(j) != Some(Kind::Virama) {
+            if at(j) != Some(Kind::Virama) || vowel_virama(j) {
                 return true;
             }
             j += 1;
@@ -242,7 +247,7 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     let starts = |i: usize| match script {
         Script::Tamil => at(i - 1) != Some(Kind::Joiner) && tamil_starts(word, &kinds, i),
         _ if legacy(i) => false,
-        _ => ((i >= 3 && legacy(i - 3)) || !matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner | Kind::Reph))) && live(i),
+        _ => ((i >= 3 && legacy(i - 3)) || vowel_virama(i - 1) || !matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner | Kind::Reph))) && live(i),
     };
     (1..word.len()).filter(|&i| matches!(at(i), Some(Kind::Vowel | Kind::Consonant | Kind::Reph)) && starts(i)).collect()
 }
@@ -404,6 +409,8 @@ mod tests {
         let kn = |w: &str| split(Script::Kannada, w);
         assert_eq!(kn("ಕನ್ನಡ"), "ಕ-ನ್ನ-ಡ");
         assert_eq!(kn("ಸಂಸ್ಕೃತ"), "ಸಂ-ಸ್ಕೃ-ತ");
+        assert_eq!(kn("ಅ\u{0CF1}ಕಿ"), "ಅ-\u{0CF1}ಕಿ", "jihvamuliya stacks on the stop after it");
+        assert_eq!(kn("ಅ\u{0CF2}ಪ"), "ಅ-\u{0CF2}ಪ", "upadhmaniya too");
     }
 
     /// Malayalam: conjuncts whole; a chillu ends the syllable before.
@@ -422,6 +429,9 @@ mod tests {
         assert_eq!(ml("അന്ന്\u{200D}മ"), "അന്ന്\u{200D}-മ", "a cluster ending in a chillu is dead");
         assert_eq!(ml("ഭാ\u{0D4E}യ"), "ഭാ-\u{0D4E}യ", "a dot reph leads its akshara");
         assert_eq!(ml("അക്\u{200D}കര"), "അ-ക്\u{200D}ക-ര", "KA has no legacy chillu: a conjunct");
+        assert_eq!(ml("അവൾക്കു്"), "അ-വൾ-ക്കു്", "samvruthokaram is a vowel");
+        assert_eq!(ml("അതു്മാത്രം"), "അ-തു്-മാ-ത്രം", "and joins no conjunct");
+        assert_eq!(ml("കു\u{200D}മ"), "കു\u{200D}മ", "a joiner after the U sign still binds");
         assert_eq!(ml("അവ\u{0D7B}\u{0D4D}\u{0D31}\u{0D46}"), "അ-വ-\u{0D7B}\u{0D4D}\u{0D31}\u{0D46}", "a chillu leading a conjunct");
     }
 
