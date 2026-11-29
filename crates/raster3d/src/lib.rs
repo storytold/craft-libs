@@ -243,9 +243,10 @@ impl Limits {
 }
 
 /// Extra bytes reserved per raster pixel for auxiliary renders: depth (4), normal (12), part ID (4),
-/// band depth comparisons (8), and fallback triangle indices and weights (16).
+/// band depth comparisons (`size_of::<Option<raster::AuxSurface>>()`, currently 56), and
+/// fallback triangle indices and weights (16), currently totaling 96 bytes.
 /// The band buffers are bounded by the full raster, including when bands run in parallel.
-const AUX_BYTES_PER_PIXEL: u64 = 44;
+const AUX_BYTES_PER_PIXEL: u64 = 20 + std::mem::size_of::<Option<raster::AuxSurface>>() as u64 + 16;
 
 /// Bytes a resolve with auxiliary outputs holds per output pixel: color (16), depth (4),
 /// normal (12) and part ID (4).
@@ -253,19 +254,19 @@ const AUX_BYTES_PER_OUTPUT: u64 = 36;
 
 #[cfg(test)]
 mod tests {
-    use super::{Limits, MAX_ALLOC_BYTES, RenderError};
+    use super::{AUX_BYTES_PER_PIXEL, BYTES_PER_PIXEL, Limits, MAX_ALLOC_BYTES, RenderError};
 
     #[test]
     fn auxiliary_byte_check_counts_concurrent_band_buffers() {
         let limits = Limits { max_pixels: u64::MAX, ..Limits::default() };
         #[cfg(target_pointer_width = "64")]
-        let (w, h) = (1 << 30, 120_000_000);
+        let (w, h) = (1 << 30, 80_000_000);
         #[cfg(target_pointer_width = "32")]
-        let (w, h) = (1 << 20, 30);
+        let (w, h) = (1 << 20, 20);
         let pixels = u64::from(w) * u64::from(h);
         assert!(limits.check(w, h).is_ok());
-        assert!(pixels * (40 + 20) <= MAX_ALLOC_BYTES);
-        assert!(pixels * (40 + 20 + 8 + 16) > MAX_ALLOC_BYTES);
+        assert!(pixels * (40 + 20 + 8 + 16) <= MAX_ALLOC_BYTES);
+        assert!(pixels * (BYTES_PER_PIXEL + AUX_BYTES_PER_PIXEL) > MAX_ALLOC_BYTES);
         assert_eq!(limits.check_aux(w, h, None), Err(RenderError::TooLarge(w, h)));
         assert_eq!(limits.check_aux(w, h, Some(2)), Err(RenderError::TooLarge(w, h)));
     }
