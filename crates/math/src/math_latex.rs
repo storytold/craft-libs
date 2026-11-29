@@ -227,6 +227,45 @@ impl Lp {
         nary_operands(out, self.depth)
     }
 
+    /// Whether a script operator comes next, past any `\color` declarations: `seq` still attaches
+    /// that script to the item before the declarations, so a wrapper must stay one item.
+    fn script_follows(&self) -> bool {
+        let mut i = self.i;
+        loop {
+            match self.t.get(i) {
+                Some(Tok::Sup | Tok::Sub) => return true,
+                Some(Tok::Cmd(c)) if c == "color" => i += 1,
+                _ => return false,
+            }
+            // The model (`[HTML]`) and the colour, as `color_arg` reads them.
+            if self.t.get(i) == Some(&Tok::Ch('[')) {
+                i += 1;
+                while let Some(Tok::Ch(c)) = self.t.get(i) {
+                    i += 1;
+                    if *c == ']' {
+                        break;
+                    }
+                }
+            }
+            match self.t.get(i) {
+                Some(Tok::Open) => {
+                    let mut level = 0usize;
+                    while let Some(t) = self.t.get(i) {
+                        i += 1;
+                        match t {
+                            Tok::Open => level += 1,
+                            Tok::Close if level == 1 => break,
+                            Tok::Close => level -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+                Some(Tok::Ch(_)) => i += 1,
+                _ => {}
+            }
+        }
+    }
+
     /// A command argument: a `{group}` or one token.
     fn arg(&mut self) -> Arg {
         match self.peek() {
@@ -527,7 +566,7 @@ impl Lp {
             // The tree infers math classes from the contents of these wrappers.
             "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => {
                 let a = self.arg();
-                if a.len() > 1 && matches!(self.peek(), Some(Tok::Sup | Tok::Sub)) { one(group(a)) } else { a }
+                if a.len() > 1 && self.script_follows() { one(group(a)) } else { a }
             }
             "mathit" => {
                 let a = self.arg();
@@ -1538,6 +1577,30 @@ mod tests {
         assert_eq!(parse_latex(r"x\color{red}^2"), vec![expected]);
         let expected = MNode::Script { kind: ScriptKind::SubSup, base: vec![run("x")], sub: vec![styled("a", red)], sup: vec![styled("2", blue)] };
         assert_eq!(parse_latex(r"x\color{red}_a\color{blue}^2"), vec![expected]);
+    }
+
+    /// A colour declaration between a multi-atom class wrapper and its script keeps the wrapper
+    /// as the script base, and colours only the script.
+    #[test]
+    fn color_declarations_keep_the_class_wrapper_as_script_base() {
+        let red = Some(Rgb(255, 0, 0));
+        let blue = Some(Rgb(0, 0, 255));
+        let styled = |text, color| MNode::Run(MRun { color, ..MRun::new(text) });
+        let base = || vec![group(vec![run("ab")])];
+        for class in ["mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner"] {
+            let sup = MNode::Script { kind: ScriptKind::Sup, base: base(), sub: Vec::new(), sup: vec![styled("2", red)] };
+            assert_eq!(parse_latex_checked(&format!(r"\{class}{{ab}}\color{{red}}^2")), Ok(vec![sup]), "{class}");
+        }
+        let sub = MNode::Script { kind: ScriptKind::Sub, base: base(), sub: vec![styled("1", red)], sup: Vec::new() };
+        assert_eq!(parse_latex(r"\mathord{ab}\color[HTML]{FF0000}_1"), vec![sub]);
+        let both = MNode::Script { kind: ScriptKind::SubSup, base: base(), sub: vec![styled("1", red)], sup: vec![styled("2", blue)] };
+        assert_eq!(parse_latex(r"\mathord{ab}\color{red}_1\color{blue}^2"), vec![both.clone()]);
+        assert_eq!(parse_latex(r"\mathord{ab}\color{red}\color{red}_1\color{blue}^2"), vec![both]);
+        // A colour the wrapper already has stays; the new one goes to the script only.
+        let kept = MNode::Script { kind: ScriptKind::Sup, base: vec![group(vec![styled("ab", blue)])], sub: Vec::new(), sup: vec![styled("2", red)] };
+        assert_eq!(parse_latex(r"\color{blue}\mathord{ab}\color{red}^2"), vec![kept]);
+        // Without a script after the declaration there is nothing to attach to the wrapper.
+        assert!(!parse_latex(r"\mathord{ab}\color{red}c").iter().any(|n| matches!(n, MNode::Script { .. } | MNode::Delim { .. })));
     }
 
     /// The checked reader names what the tree can't carry; the plain one still reads it.
