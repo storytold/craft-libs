@@ -111,18 +111,57 @@ impl Chart {
 /// Area-weighted smooth normals over the index buffer, as [`Mesh::compute_normals`] computes
 /// them, returned instead of stored.
 pub(crate) fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
+    fn root(groups: &mut [usize], mut v: usize) -> usize {
+        while groups[v] != v {
+            groups[v] = groups[groups[v]];
+            v = groups[v];
+        }
+        v
+    }
+    let mut groups: Vec<usize> = (0..mesh.positions.len()).collect();
+    for &(a, b) in &mesh.tangent_splits {
+        let (a, b) = (a as usize, b as usize);
+        if a < groups.len() && b < groups.len() && mesh.positions[a] == mesh.positions[b] {
+            let a = root(&mut groups, a);
+            let b = root(&mut groups, b);
+            groups[b] = a;
+        }
+    }
+    for v in 0..groups.len() {
+        groups[v] = root(&mut groups, v);
+    }
     let mut normals = vec![DVec3::ZERO; mesh.positions.len()];
     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
         let (a, b, c) = (a as usize, b as usize, c as usize);
         let (Some(pa), Some(pb), Some(pc)) = (mesh.positions.get(a), mesh.positions.get(b), mesh.positions.get(c)) else { continue };
         let face = (pb.as_dvec3() - pa.as_dvec3()).cross(pc.as_dvec3() - pa.as_dvec3());
         for v in [a, b, c] {
-            if let Some(x) = normals.get_mut(v) {
+            if let Some(x) = normals.get_mut(groups[v]) {
                 *x += face;
             }
         }
     }
-    normals.into_iter().map(|v| v.try_normalize().map(|normal| normal.as_vec3()).unwrap_or(Vec3::Y)).collect()
+    groups.into_iter().map(|v| normals[v].try_normalize().map(|normal| normal.as_vec3()).unwrap_or(Vec3::Y)).collect()
+}
+
+/// The tangent-split pairs in the unwrapped index space: per chart, the new vertices of an
+/// original and its copy. `remap` maps (old vertex, chart) to the new vertex.
+fn remap_tangent_splits(splits: &[(u32, u32)], remap: &HashMap<(u32, u32), u32>) -> Vec<(u32, u32)> {
+    let mut vertex_charts: HashMap<u32, Vec<(u32, u32)>> = splits.iter().map(|&(original, _)| (original, Vec::new())).collect();
+    for (&(v, chart), &vertex) in remap {
+        if let Some(charts) = vertex_charts.get_mut(&v) {
+            charts.push((chart, vertex));
+        }
+    }
+    let mut out = Vec::new();
+    for &(original, copy) in splits {
+        for &(chart, vertex) in vertex_charts.get(&original).into_iter().flatten() {
+            if let Some(&copy) = remap.get(&(copy, chart)) {
+                out.push((vertex, copy));
+            }
+        }
+    }
+    out
 }
 
 /// The checks [`auto_unwrap`] makes before it changes anything. The size limits come first.
@@ -384,6 +423,7 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
             return Err(GeomError::Invalid(format!("unwrapping would produce more than {MAX_UNWRAP_VERTICES} vertices")));
         }
     }
+    let tangent_splits = remap_tangent_splits(&mesh.tangent_splits, &remap);
     let charts = charts.len();
     // The new arrays replace the mesh's only once the tangents and the final check have passed.
     let old = (
@@ -393,10 +433,11 @@ pub fn auto_unwrap(mesh: &mut Mesh, padding_texels: f32, resolution: u32) -> Res
         std::mem::replace(&mut mesh.colors, colors),
         std::mem::replace(&mut mesh.indices, indices),
         std::mem::take(&mut mesh.tangents),
+        std::mem::replace(&mut mesh.tangent_splits, tangent_splits),
     );
     mesh.compute_tangents();
     if let Err(e) = mesh.validate() {
-        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents) = old;
+        (mesh.positions, mesh.normals, mesh.uvs, mesh.colors, mesh.indices, mesh.tangents, mesh.tangent_splits) = old;
         return Err(e);
     }
     Ok(charts)

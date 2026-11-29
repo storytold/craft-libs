@@ -81,7 +81,13 @@ impl BoundaryHit {
         #[cfg(test)]
         BOUNDARY_WORK.with(|work| work.set(work.get() + 1));
         let shared_corner = self.corner && other.corner && self.triangle[0] == other.triangle[0];
-        if shared_corner { wedges_overlap(self.wedge, other.wedge) } else { triangles_intersect(&self.triangle, &other.triangle) }
+        let directions = [self.wedge.0, self.wedge.1, other.wedge.0, other.wedge.1];
+        let ambiguous = |a: DVec2, b: DVec2| cross(a, b).abs() <= 1e-15 * ((a.x * b.y).abs() + (a.y * b.x).abs());
+        if shared_corner && !(0..4).any(|i| (i + 1..4).any(|j| ambiguous(directions[i], directions[j]))) {
+            wedges_overlap(self.wedge, other.wedge)
+        } else {
+            triangles_intersect(&self.triangle, &other.triangle)
+        }
     }
 }
 
@@ -294,6 +300,14 @@ pub(crate) fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
     expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
+fn unique_triangles(mesh: &Mesh, material: usize) -> Vec<usize> {
+    let mut triangles = std::collections::BTreeSet::new();
+    for triangle in mesh.triangles_of(material) {
+        triangles.insert(triangle);
+    }
+    triangles.into_iter().collect()
+}
+
 impl UvGBuffer {
     /// Rasterize the triangles of material `material` at `width × height`.
     ///
@@ -307,9 +321,7 @@ impl UvGBuffer {
         let bands = h.div_ceil(BAND) as usize;
         // Each triangle once, even when two of the material's submeshes list it; distinct
         // triangles with the same UVs still overlap.
-        let mut triangles: Vec<usize> = mesh.triangles_of(material).collect();
-        triangles.sort_unstable();
-        triangles.dedup();
+        let triangles = unique_triangles(mesh, material);
         let span = |t: usize| -> Option<(usize, usize)> {
             let [a, b, c] = mesh.tri(t)?;
             let (ua, ub, uc) = (mesh.uvs.get(a)?, mesh.uvs.get(b)?, mesh.uvs.get(c)?);
@@ -787,6 +799,39 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert!(g.covered_count() > 0);
         assert_eq!(g.overlaps, 0);
+    }
+
+    #[test]
+    fn repeated_ranges_do_not_expand_the_triangle_allocation() {
+        let mut m = primitives::plane(1.0, 1);
+        let once = unique_triangles(&m, 0);
+        let range = m.submeshes[0].clone();
+        m.submeshes.extend(std::iter::repeat_n(range, 4096));
+        m.validate().unwrap();
+        let repeated = unique_triangles(&m, 0);
+        assert_eq!(repeated, once);
+        assert!(repeated.capacity() <= once.capacity().max(4));
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
+        assert!(g.covered_count() > 0);
+        assert_eq!(g.overlaps, 0);
+    }
+
+    #[test]
+    fn shared_corner_overlap_survives_rounded_wedge_directions() {
+        let tiny = 2.0f32.powi(-58);
+        let uv = vec![Vec2::ZERO, Vec2::new(0.0, 0.25), Vec2::splat(0.5), Vec2::new(0.0, tiny), Vec2::new(0.0, tiny * 2.0)];
+        for (indices, inner_start) in [(vec![0, 1, 2, 3, 4, 2], 3), (vec![3, 4, 2, 0, 1, 2], 0)] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ZERO, Vec3::X], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1023, 1023).unwrap();
+            let corner = 511 * 1023 + 511;
+            assert!(g.covered(corner));
+            let mut inner = m.clone();
+            inner.submeshes[0].start = inner_start;
+            inner.submeshes[0].count = 3;
+            let covered = UvGBuffer::new(&inner, 0, 1023, 1023).unwrap().covered_count();
+            assert!(covered > 0);
+            assert_eq!(g.overlaps as usize, covered);
+        }
     }
 
     #[test]
