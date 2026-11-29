@@ -21,8 +21,9 @@
 //!
 //! A dead consonant written as a letter of its own — Bengali's khanda ta (`ৎ`), Malayalam's chillus
 //! (`ൻ`, `ർ`), Telugu's and Kannada's nakaara pollu — ends the syllable before, as a mark does:
-//! `উৎ-সব`, `കർ-മ്മം`. So does a chillu written the older way, as a consonant, the virama and a
-//! zero-width joiner (`ന്` U+200D): the one place a break follows a joiner. Gurmukhi's addak (`ੱ`) and tippi (`ੰ`) are marks too: `ਪੱ-ਕਾ`.
+//! `উৎ-সব`, `കർ-മ്മം`. So does a chillu or khanda ta written the older way, as its consonant, the
+//! virama and a zero-width joiner (`ന്` U+200D, `ত্` U+200D): the one place a break follows a
+//! joiner. Gurmukhi's addak (`ੱ`) and tippi (`ੰ`) are marks too: `ਪੱ-ਕਾ`.
 //!
 //! **Tamil** joins no conjuncts: a consonant with a visible virama (pulli) closes the syllable
 //! before it, so the break goes after the pulli, not before the consonant (`பக்-கம்`, `தமிழ்-நா-டு`).
@@ -210,12 +211,17 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
     let at = |i: usize| kinds.get(i).copied();
     // Has the akshara starting at `i` a vowel (independent, a sign, or the inherent one)? Only a
     // consonant cluster ending in a virama (`ક્`, `ન્ત્`, with or without a joiner) has none.
+    let legacy = |k: usize| legacy_dead_letter(script, word, &kinds, k);
     let live = |i: usize| {
         // A dot reph leads the cluster it joins.
         let mut j = if at(i) == Some(Kind::Reph) { i + 1 } else { i };
         loop {
             if at(j) != Some(Kind::Consonant) {
                 return true;
+            }
+            // A dead letter written the older way ends the cluster, whatever follows it.
+            if legacy(j) {
+                return false;
             }
             j += 1;
             while matches!(at(j), Some(Kind::Mark | Kind::Joiner)) {
@@ -233,21 +239,24 @@ pub fn points(script: Script, word: &[char]) -> Vec<usize> {
             }
         }
     };
-    let chillu = |k: usize| script == Script::Malayalam && legacy_chillu(word, &kinds, k);
     let starts = |i: usize| match script {
         Script::Tamil => at(i - 1) != Some(Kind::Joiner) && tamil_starts(word, &kinds, i),
-        _ if chillu(i) => false,
-        _ => ((i >= 3 && chillu(i - 3)) || !matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner | Kind::Reph))) && live(i),
+        _ if legacy(i) => false,
+        _ => ((i >= 3 && legacy(i - 3)) || !matches!(at(i - 1), Some(Kind::Virama | Kind::Joiner | Kind::Reph))) && live(i),
     };
     (1..word.len()).filter(|&i| matches!(at(i), Some(Kind::Vowel | Kind::Consonant | Kind::Reph)) && starts(i)).collect()
 }
 
-/// Is a Malayalam chillu written the older way, as NNA, NA, RA, LA or LLA, the virama and a
-/// zero-width joiner (`ന്` U+200D), at `k`? Like a chillu letter (`ൻ`), it ends the syllable before.
-fn legacy_chillu(word: &[char], kinds: &[Kind], k: usize) -> bool {
-    matches!(word.get(k), Some('\u{0D23}' | '\u{0D28}' | '\u{0D30}' | '\u{0D32}' | '\u{0D33}'))
-        && kinds.get(k + 1) == Some(&Kind::Virama)
-        && word.get(k + 2) == Some(&'\u{200D}')
+/// Is a dead letter written the older way, as its consonant, the virama and a zero-width joiner
+/// (`ന്` U+200D), at `k`: a Malayalam chillu (NNA, NA, RA, LA or LLA) or Bengali khanda ta (TA)?
+/// Like the letter itself (`ൻ`, `ৎ`), it ends the syllable before.
+fn legacy_dead_letter(script: Script, word: &[char], kinds: &[Kind], k: usize) -> bool {
+    let base = match script {
+        Script::Malayalam => matches!(word.get(k), Some('\u{0D23}' | '\u{0D28}' | '\u{0D30}' | '\u{0D32}' | '\u{0D33}')),
+        Script::Bengali => word.get(k) == Some(&'\u{09A4}'),
+        _ => false,
+    };
+    base && kinds.get(k + 1) == Some(&Kind::Virama) && word.get(k + 2) == Some(&'\u{200D}')
 }
 
 /// Does a syllable start at `i`, a consonant or vowel, in a Tamil word? Not at a consonant with a
@@ -368,6 +377,9 @@ mod tests {
         assert_eq!(bn("বিদ্যাল\u{09AF}\u{09BC}"), "বি-দ্যা-ল-\u{09AF}\u{09BC}", "YA with nukta");
         assert_eq!(bn("বিদ্যাল\u{09DF}"), "বি-দ্যা-ল-\u{09DF}", "precomposed YYA");
         assert_eq!(bn("উৎসব"), "উৎ-স-ব");
+        assert_eq!(bn("মহোত\u{09CD}\u{200D}সব"), "ম-হোত\u{09CD}\u{200D}-স-ব", "khanda ta written with a joiner");
+        assert_eq!(bn("মহোৎসব"), "ম-হোৎ-স-ব", "as with the khanda ta letter");
+        assert_eq!(bn("উদ\u{09CD}\u{200D}যম"), "উ-দ\u{09CD}\u{200D}য-ম", "DA has no khanda form: a conjunct");
         assert_eq!(bn("ৰাজ্য"), "ৰা-জ্য");
     }
 
@@ -407,6 +419,7 @@ mod tests {
         assert_eq!(ml("കല\u{200D}മ"), "ക-ല\u{200D}മ", "a joiner after no virama still binds");
         assert_eq!(ml("അസ്\u{200D}മ"), "അ-സ്\u{200D}മ", "SA has no chillu: a conjunct");
         assert_eq!(ml("പാര്\u{200D}ക്ക്"), "പാര്\u{200D}ക്ക്", "nor is a dead cluster carried over");
+        assert_eq!(ml("അന്ന്\u{200D}മ"), "അന്ന്\u{200D}-മ", "a cluster ending in a chillu is dead");
         assert_eq!(ml("ഭാ\u{0D4E}യ"), "ഭാ-\u{0D4E}യ", "a dot reph leads its akshara");
         assert_eq!(ml("അക്\u{200D}കര"), "അ-ക്\u{200D}ക-ര", "KA has no legacy chillu: a conjunct");
         assert_eq!(ml("അവ\u{0D7B}\u{0D4D}\u{0D31}\u{0D46}"), "അ-വ-\u{0D7B}\u{0D4D}\u{0D31}\u{0D46}", "a chillu leading a conjunct");
