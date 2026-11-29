@@ -459,7 +459,7 @@ fn a_glyph_that_paints_with_draw_lays_out_text_in_the_themes_type() {
     let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(34.0, 34.0));
     let color = ink_color(&tokens, Ink::OnPanel);
     let mut frames = Frames::new();
-    let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::OnPanel };
+    let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::OnPanel, mark: FlagMark::default() };
     let (asks, dot) = (MarkGlyph, DotGlyph);
     let mut theme_font = None;
     let record = RefCell::new(PaintRecord::default());

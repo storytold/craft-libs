@@ -192,14 +192,13 @@ impl Component for IconButton<'_> {
         let face = face::icon_face(cx);
         let over_picture = cx.variant == OVER_PICTURE;
         // A picture control keeps the scrim and its ink while selected or in a rail with muted icons.
-        let (surface, glyph) = if over_picture {
+        let (mut surface, mut glyph) = if over_picture {
             let parts = cx.variant_look();
             (SurfaceLook::new(parts.fill).radius(face.surface.radius), IconLook::new(face.glyph.side, parts.text))
         } else {
             (face.surface, face.glyph)
         };
         let marker = MarkerStyle::of(cx);
-        let (mut surface, mut glyph) = (face.surface, face.glyph);
         // On a side menu's brand surface the glyph reads in the menu's ink and its bands lie over the brand colour, as a
         // `Button` row's do.
         if cx.env::<super::ControlPlace>() == super::ControlPlace::SideMenu {
