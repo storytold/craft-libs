@@ -173,6 +173,40 @@ struct DeviceBacking {
     pending: Vec<PendingRead>,
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+impl DeviceBacking {
+    fn check_device_valid(&self) -> Result<(), GpuFault> {
+        // wgpu-core 30.0.1 checks device validity before rejecting empty buffer usage.
+        // A valid device produces a scoped validation error; device loss bypasses the scope.
+        // Both paths return before HAL allocation or fence waits.
+        // Device owners must synchronize concurrent destroy calls with uploads.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            drop(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 0,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            }));
+            pollster::block_on(scope.pop())
+        }));
+        self.health.probe(&self.device);
+        self.health.device_status()?;
+        match result {
+            Ok(None) => {
+                self.health.confirm_device_lost("the device was destroyed or lost".into());
+            }
+            Err(_) => self.health.record_device_loss("the device stopped responding".into()),
+            Ok(Some(_)) => {}
+        }
+        self.health.device_status()?;
+        if let Some(fault) = self.health.polling_fault() {
+            return Err(fault.into());
+        }
+        Ok(())
+    }
+}
+
 /// wgpu's `COPY_BUFFER_ALIGNMENT`: every buffer with copy usage, and every `write_buffer` /
 /// `copy_buffer_to_buffer` size, must be a multiple of this (4 bytes). Uploading or reading back
 /// a buffer length that doesn't land on this boundary (`b"xy"`, two bytes) is a validation error
@@ -431,11 +465,8 @@ impl GpuContext for WgpuContext {
                     d.health.caught(&d.device, &err);
                     return Err(GpuFault::Operation(format!("upload_buffer: device reported an allocation error writing the buffer: {err}")));
                 }
-                // A caller that shares the device can destroy it at any time. wgpu delivers the
-                // loss callback only on a later poll, and the scopes above do not catch a loss,
-                // so poll once and fail the upload when the device is gone.
-                d.health.probe(&d.device);
-                d.health.device_status()?;
+                // Loss bypasses error scopes and its callback can wait for pending queue work.
+                d.check_device_valid()?;
                 let id = u32::try_from(d.buffers.len()).map_err(|_| GpuFault::Operation("too many buffers".into()))?;
                 d.buffers.push(Some((buffer, true_len)));
                 Ok(HandleId(id))
