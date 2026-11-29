@@ -14,7 +14,7 @@ use crate::runtime::measure::Resolve;
 use crate::runtime::pass_state;
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler};
-use craft_behavior::{EditCommand, KeyOwner, OwnerClass, CommandFlags, pick_instance};
+use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press, PressKind,
     Problem, Scopes, Trigger, TypingRule,
@@ -2331,15 +2331,6 @@ pub(crate) fn begin(ctx: &Context) {
                     .filter(|_| !typing && !modal_at_start)
                     .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
-                if std::thread::current().name().is_some_and(|name| name.ends_with("keyboard_shortcuts_dialog_assigns_live_and_cancel_restores")) {
-                    eprintln!(
-                        "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: press {:?} typing {typing} scopes {:?} tap {:?} focused {:?}",
-                        key,
-                        keys.scopes,
-                        tap.as_ref().map(|tap| tap.command.key_text().into_owned()),
-                        focus::focused_rec(ctx).map(|rec| (rec.stop.id, rec.stop.root)),
-                    );
-                }
                 match (hold, tap) {
                     (Some((key, hold)), tap) => wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport }),
                     (None, Some(tap)) => {

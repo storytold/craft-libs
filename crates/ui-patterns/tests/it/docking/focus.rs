@@ -106,6 +106,21 @@ impl DockPanels<usize> for PlayBody {
 #[trial]
 fn the_hosts_focus_request_puts_key_focus_in_the_panels_body() {
     let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1, 2], 0));
+    request_reaches_the_play_body(root, "Panel 1");
+}
+
+/// Panel 0 is a tab behind panel 1 in group A: the host's request for 0 still puts key focus in 0's body, so a key
+/// reaches its control. Guards against a request that focused the body shown until its pick (FilmCraft's History
+/// behind the Project panel, whose Left then never undid), and against the pick's next pass, which no longer asks.
+#[trial]
+fn the_hosts_focus_request_for_a_tab_behind_another_puts_key_focus_in_its_body() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1, 0], 0), Node::tabs(vec![2], 0));
+    request_reaches_the_play_body(root, "Panel 2");
+}
+
+/// With the user's focus on the group whose tab is `other` (a press on its body), the host's focus request for panel 0
+/// moves key focus out of it, and Space reaches the Play button in 0's body.
+fn request_reaches_the_play_body(root: Node<usize>, other: &str) {
     let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
     let (request, plays) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
     let (asked, played, specs) = (Rc::clone(&request), Rc::clone(&plays), Tracked::new(Numbered));
@@ -118,13 +133,13 @@ fn the_hosts_focus_request_puts_key_focus_in_the_panels_body() {
         let _ = area.show(ui);
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
-    let tab = fixture.by_label("Panel 1").expect("B's tab").rect;
+    let tab = fixture.by_label(other).expect("the other group's tab").rect;
     fixture.click_at(Pos2::new(tab.center().x, tab.bottom() + 200.0)).idle(1);
-    let b_stop = fixture.focused_stop().expect("a press on B's body focuses B's stop");
+    let other_stop = fixture.focused_stop().expect("a press on the other group's body focuses its stop");
 
     request.set(Some(0));
     fixture.idle(2);
-    assert_ne!(fixture.focused_stop(), Some(b_stop), "the request moves key focus out of B");
+    assert_ne!(fixture.focused_stop(), Some(other_stop), "the request moves key focus out of the other group");
     fixture.key(Key::Space, Modifiers::NONE).idle(1);
     assert!(plays.get() > 0, "Space reaches the control in 0's body");
 }

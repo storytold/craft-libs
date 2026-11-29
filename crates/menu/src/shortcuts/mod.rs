@@ -635,18 +635,34 @@ enum Act {
     Close,
 }
 
+impl Act {
+    /// The button's key part under the dialog's key. A read-only dialog's Close is its Cancel button.
+    const fn part(self) -> &'static str {
+        match self {
+            Act::Undo => "undo",
+            Act::Redo => "redo",
+            Act::ResetAll => "resetAll",
+            Act::Summarize => "summarize",
+            Act::Ok => "ok",
+            Act::Cancel => "cancel",
+            Act::Close => "close",
+        }
+    }
+}
+
 /// Whether the footer shows Undo and Redo: an editable dialog in the table layout. Without them, a reassignment's
 /// message offers its own Undo.
 pub(crate) fn footer_undoes(options: &Options) -> bool {
     options.editable && options.layout != Layout::CommandLists
 }
 
-/// The footer's buttons and what each one does. Their enabled state is set after the body has run.
+/// The footer's buttons and what each one does. Their enabled state is set after the body has run. Each button is keyed
+/// by what it does under the dialog's key (`<key>.ok`, `<key>.cancel`, ...).
 fn footer(env: &Env<'_>) -> (Vec<FooterButton>, Vec<Act>) {
     let mut buttons = Vec::new();
     let mut acts = Vec::new();
     let mut add = |act: Act, label: String, role: DialogRole, stays_open: bool| {
-        buttons.push(FooterButton::new(label, role).stays_open(stays_open));
+        buttons.push(FooterButton::new(label, role).stays_open(stays_open).key(act.part()));
         acts.push(act);
     };
     let editable = env.options.editable;

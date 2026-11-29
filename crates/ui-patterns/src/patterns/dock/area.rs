@@ -179,9 +179,10 @@ pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     #[prop(quantity = "panel and grab point")]
     continue_move: Option<(P, Vec2)>,
     /// Moves key focus into the panel's body and picks its tab, as a click on the tab does (which leaves key focus
-    /// where it was): the first stop of the body takes focus in the pass the body shows, so the keys of the panel's
-    /// scope (`PanelSpec::command_scope`) and its controls reach it; a body with no stop leaves focus on the group's
-    /// stop, as a press on the group's empty body does. The pick is one of the pass's `actions`. A floating window that holds the panel comes to the front of the windows it
+    /// where it was): the group shows the panel in the request's pass, also when its tab is behind another, and the
+    /// first stop of the body takes focus, so the keys of the panel's scope (`PanelSpec::command_scope`) and its
+    /// controls reach it; a body with no stop leaves focus on the group's stop, as a press on the group's empty body
+    /// does. The pick is one of the pass's `actions`. A floating window that holds the panel comes to the front of the windows it
     /// overlaps (`FloatingGroup::raise`); that order is the view's, and the workspace does not keep it. A request of
     /// the pass: a host that focuses a panel itself (it opened something in it) sets it for one pass. A panel the area
     /// does not show in this pass (hidden, pruned by a maximize, in a closed flyout, or in a group the host's
@@ -1397,7 +1398,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     fn group(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, members: &[P], active: usize, look: Look, at: GroupAt) -> Option<f32> {
         let scene = self.scene;
         let anchor = members.first()?;
-        let active = active.min(members.len() - 1);
+        // The layout's front tab, which the host's pick and the user's click are changes of.
+        let front = active.min(members.len() - 1);
+        // The host's focus request, when it names a panel of this group. The group shows that panel in the request's
+        // pass, as the pick it makes will, so the body the request puts key focus in is the one that shows.
+        let focus = scene.focus.filter(|panel| members.contains(panel));
+        let active = focus.and_then(|panel| members.iter().position(|member| member == panel)).unwrap_or(front);
         // A tool rail (a panel with a grid) that the host shows itself gets the dock's grip strip on top, under its
         // column bar, as the references' toolbar: the host's view takes the room under it.
         let grip = if members.get(active).is_some_and(|panel| scene.spec(panel).grid.is_some()) { scene.sizes.grip } else { 0.0 };
@@ -1407,8 +1413,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             return Some(height + grip);
         }
         let shown = &members[active];
-        // The host's focus request, when it names a panel of this group.
-        let focus = scene.focus.filter(|panel| members.contains(panel));
         let words = body.words::<MenuWords>();
         let ctx = ui.ctx().clone();
         let panels = self.panels;
@@ -1537,9 +1541,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     None => {
                         let group = make(active, look.minimized);
                         // The host's focus request puts key focus in the panel's body, on its first stop; a body with
-                        // none, or another panel's that shows until the pick, leaves it on the group's stop.
+                        // none leaves it on the group's stop.
                         let group = if focus.is_some() { group.take_focus() } else { group };
-                        let into_body = focus == Some(shown);
+                        let into_body = focus.is_some();
                         Some(
                             group
                                 .show_at(ui, rect, |ui, body| {
@@ -1621,10 +1625,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.picked = Some(panel.clone());
         }
         // The host's focus request picks its panel's tab as a click does; the user's click of the pass wins. A click on
-        // the shown tab is a pick for the host, and no change of the workspace.
+        // the front tab is a pick for the host, and no change of the workspace.
+        let front = &members[front];
         let picked = match clicked {
-            Some(panel) => (panel != shown).then_some(panel),
-            None => focus.filter(|panel| *panel != shown),
+            Some(panel) => (panel != front).then_some(panel),
+            None => focus.filter(|panel| *panel != front),
         };
         if let Some(panel) = picked {
             self.report.actions.push(Action::activate(panel.clone()));
