@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/20-metadata-date.patch` | Metadata date in XMP | `interchange/metadata.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -482,3 +483,19 @@ metadata for the original synthetic gradient, all sampled layouts/depths and mas
 raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
+
+## 20: metadata date in XMP
+
+Upstream writes `xmp:CreateDate` and `xmp:ModifyDate` but no `xmp:MetadataDate`, so the
+shared writer's packet was missing the field two consumers already patch in after export
+(storytold/craft-libs#471): DesignCraft's PDF/X path injects `xmp:MetadataDate` and
+`xmpMM:VersionID` because its `validate-pdf` flags the missing date as a defect, and
+PdfCraft's demo postprocess writes one into the packet it assembles.
+
+`serialize_xmp_metadata` now also calls `xmp.metadata_date`, from the same instant as the
+modification date (the metadata last changed when the file did). The document information
+dictionary is unchanged: it has no metadata-date entry. A caller needing a different instant
+would add a builder field beside the creation and modification dates, where both consumers
+write it today.
+
+Tests: `crates/pdf/tests/writing.rs`
