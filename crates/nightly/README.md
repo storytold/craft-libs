@@ -22,6 +22,7 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
   requires `HOME` on Unix and `APPDATA`/`LOCALAPPDATA` on Windows, and refuses invalid configured
   platform directories. Resolving a default nightly path is not a substitute for this validation.
 - Validate each app's actual stable paths and environment overrides, not just its package ID.
+  Set `AppProfileSpec::portable_layout` to the former app-specific storage conventions, or `PortableLayoutPolicy::default()` when no additional policy is required.
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
   literal arguments, and platform-specific storage behavior before rollout.
 
