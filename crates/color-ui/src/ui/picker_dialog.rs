@@ -670,8 +670,11 @@ impl ColorPickerDialog {
     }
 
     /// Picks `swatch` of the Color Swatches view as a click on it would, for automation and scripts: the colour becomes
-    /// the swatch's and its library the one shown. `None` when the view has no such swatch.
+    /// the swatch's and its library the one shown. `None` when the layout is not Full or the view has no such swatch.
     pub fn pick_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
+        if self.layout != ColorPickerDialogLayout::Full {
+            return None;
+        }
         let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
         self.current = Some(PickedColor::rgb(*color));
         self.memory.library = swatch.library;
@@ -814,17 +817,17 @@ impl StackDialog for ColorPickerDialog {
         Ok(())
     }
 
-    /// Sets the fields in order; when one is refused, the colour, the swatch it was picked from and the memory are put
-    /// back as they were after the dialog's start, which any set runs first.
+    /// Sets the fields in order; when one is refused, the fields and startup state are restored to their earlier values.
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
         if fields.is_empty() {
             return Ok(());
         }
+        let before =
+            (self.started, self.host.clone(), self.opening, self.current, self.picked_swatch, self.memory.clone(), self.tab, self.on_swatches);
         self.start_headless(ctx);
-        let before = (self.current, self.picked_swatch, self.memory.clone());
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
-                (self.current, self.picked_swatch, self.memory) = before;
+                (self.started, self.host, self.opening, self.current, self.picked_swatch, self.memory, self.tab, self.on_swatches) = before;
                 return Err(refusal);
             }
         }
