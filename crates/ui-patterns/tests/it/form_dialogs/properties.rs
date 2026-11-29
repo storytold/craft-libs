@@ -114,3 +114,37 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     fixture.click(&preview).idle(4);
     assert_eq!(listed(&host, id).get("preview"), Some(&json!(true)), "the check box writes the field the host lists");
 }
+
+#[trial]
+fn a_measuring_run_keeps_the_hosted_dialogs_tab() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = super::hosted::measured_fixture(&host);
+    let ctx = fixture.ctx().clone();
+    let dialog =
+        HostedPropertiesDialog::new("properties", DialogFields::new(), |values| PropertiesDialog::new("properties", "Properties", tabs(), values));
+    let id = host.borrow_mut().open(dialog);
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "tab", json!("paragraph")), Ok(()), "the dialog opens on its second tab");
+    fixture.frame(Vec::new());
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "the first frame keeps the opening tab");
+    fixture.idle(4);
+    assert_eq!(listed(&host, id).get("tab"), Some(&json!("paragraph")), "later frames keep it too");
+    assert!(fixture.by_label("Indent").is_some(), "the dialog shows the second tab's rows");
+}
+
+#[trial]
+fn a_closed_dialog_leaves_its_bound_tab_alone() {
+    let tab = Rc::new(Cell::new(1_usize));
+    let (held, values) = (Rc::clone(&tab), Rc::new(RefCell::new(DialogFields::new())));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut at = held.get();
+        let mut open = false;
+        let _ = PropertiesDialog::new("properties", "Properties", tabs(), Bind::bound(&mut *values.borrow_mut()))
+            .opened(Bind::bound(&mut open))
+            .tab(Bind::bound(&mut at))
+            .show(ui);
+        held.set(at);
+    });
+    fixture.room(Vec2::new(900.0, 700.0));
+    fixture.idle(4);
+    assert_eq!(tab.get(), 1, "a dialog that shows no body writes no tab");
+}
