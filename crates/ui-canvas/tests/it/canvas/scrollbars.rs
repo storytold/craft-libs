@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CanvasView};
-use craft_ui::canvas::{Canvas, CanvasScrollbars, NavigationOptions, Rulers, canvas_space};
+use craft_ui::canvas::{Canvas, CanvasScrollbars, NavigationOptions, RotateView, Rulers, canvas_space};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::Label;
@@ -503,4 +503,36 @@ fn after_a_thumb_drag_the_bars_follow_a_new_zoom() {
     page_to_the_end(&mut fixture);
     let first = shown_range(&view.get(), Axis::X).0;
     assert!((first - fresh).abs() < 1.0, "after a thumb drag paging reaches the same end: shows from {first}, without the drag {fresh}");
+}
+
+/// The Rotate View compass of a turned view, placed in `CanvasScrollbars::clear_of` the window, sits clear of the
+/// vertical bar, and that rect stops above the horizontal bar, with or without the document chrome.
+#[trial]
+fn the_rotate_view_compass_placed_clear_of_the_bars_is_not_covered_by_them() {
+    for chrome in [false, true] {
+        let large = Size::new(4000.0, 3000.0);
+        let clear = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&clear);
+        let mut view = CanvasView::new(DOCUMENT_WINDOW, Point::new(2000.0, 1500.0), 1.0).rotation(30.0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut turn = view.rotation;
+            Canvas::new("Document").document(large).view(view).show_at(ui, DOCUMENT_WINDOW, |ui, _| {
+                let room = CanvasScrollbars::clear_of(ui, DOCUMENT_WINDOW, chrome, false);
+                seen.set(room);
+                let _ = RotateView::new("Rotation", Bind::bound(&mut turn), false).show_at(ui, RotateView::compass_rect(ui, room));
+            });
+            let doc = DocRect::from_origin_size(Point::ZERO, large);
+            let bars = CanvasScrollbars::new("Scroll bars", Bind::bound(&mut view), doc);
+            let bars = if chrome { bars.document_chrome() } else { bars };
+            let _ = bars.show_at(ui, DOCUMENT_WINDOW);
+        });
+        fixture.room(vec2(760.0, 560.0)).settle();
+        let compass = fixture.by_label("Rotation compass").expect("the compass").rect;
+        let vertical = fixture.by_label("Vertical scroll bar").expect("the vertical bar").rect;
+        let horizontal = fixture.by_label("Horizontal scroll bar").expect("the horizontal bar").rect;
+        assert!(compass.right() <= vertical.left() + TOLERANCE, "chrome {chrome}: the compass {compass:?} reaches under the bar {vertical:?}");
+        let room = clear.get();
+        assert!(room.right() <= vertical.left() + TOLERANCE, "chrome {chrome}: {room:?} reaches the vertical bar {vertical:?}");
+        assert!(room.bottom() <= horizontal.top() + TOLERANCE, "chrome {chrome}: {room:?} reaches the horizontal bar {horizontal:?}");
+    }
 }
