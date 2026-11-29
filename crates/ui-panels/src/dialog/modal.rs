@@ -566,6 +566,12 @@ impl Container for Dialog<'_> {
         } else {
             &self.buttons[..]
         };
+        // Side buttons in a window too short for their column stand in a row.
+        let column = match self.place {
+            ButtonPlace::Foot => false,
+            ButtonPlace::Side => !cx.footer_across(),
+            ButtonPlace::Body => true,
+        };
         frame::footer_in(
             ui,
             cx,
@@ -573,7 +579,7 @@ impl Container for Dialog<'_> {
             buttons,
             self.enter,
             frame::FooterHost { picked: &mut self.picked, guard: &mut self.guard, on_pick: &mut self.on_pick, settle: &mut self.settle },
-            self.place != ButtonPlace::Foot,
+            column,
         );
         if let (Some(at), Some(0)) = (close, self.picked) {
             self.picked = Some(at);

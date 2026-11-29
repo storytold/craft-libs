@@ -29,6 +29,7 @@ pub struct BodyCx<'a> {
     gate_mixed: bool,
     close: Option<CloseReason>,
     exiting: bool,
+    footer_across: bool,
     field_message: Option<(Message, craft_theme::variant::Tone)>,
     owner: Option<BodyOwner<'a>>,
 }
@@ -48,7 +49,7 @@ impl<'a> BodyCx<'a> {
         memory.claim(id);
         let (gate_mixed, field_message, owner) =
             shared.map_or((false, None, None), |shared| (shared.gate_mixed, shared.field_message, Some(shared.owner)));
-        BodyCx { id, env, resolved, rect, memory, open, gate, gate_mixed, close: None, exiting: false, field_message, owner }
+        BodyCx { id, env, resolved, rect, memory, open, gate, gate_mixed, close: None, exiting: false, footer_across: false, field_message, owner }
     }
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener
@@ -69,6 +70,17 @@ impl<'a> BodyCx<'a> {
     pub(crate) fn with_exiting(mut self, exiting: bool) -> Self {
         self.exiting = exiting;
         self
+    }
+
+    pub(crate) fn with_footer_across(mut self, across: bool) -> Self {
+        self.footer_across = across;
+        self
+    }
+
+    /// Whether a footer placed in the end region lays its buttons out in a row this pass, because the end region's
+    /// column with the footer in it is taller than the room: in a row the buttons stay inside the room.
+    pub fn footer_across(&self) -> bool {
+        self.footer_across
     }
 
     /// Whether the container has closed and its body only stays on screen while it fades out. `is_open` reads true

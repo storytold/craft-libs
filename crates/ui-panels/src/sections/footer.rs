@@ -765,6 +765,7 @@ impl FooterBar {
                 let default_at = buttons.iter().position(|button| button.role == DialogRole::Accept && button.live(armed_for));
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
+                let buttons_id = bar.resolved.id;
                 let place = |ui: &mut Ui, shown: &mut Shown| {
                     for at in display_order(&roles, os == Os::Windows, column) {
                         let button = &buttons[at];
@@ -779,7 +780,8 @@ impl FooterBar {
                             },
                         };
                         let live = button.live(armed_for);
-                        let mut widget = Button::new(button.label.clone()).variant(variant).enabled(live).least_width(least);
+                        let mut widget =
+                            Button::new(button.label.clone()).id(buttons_id.with(("button", at))).variant(variant).enabled(live).least_width(least);
                         if column {
                             widget = widget.sizing(Sizing::FillWidth);
                         }
