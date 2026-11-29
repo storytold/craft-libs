@@ -777,6 +777,10 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
+pub(crate) fn held_reset_answers(ctx: &Context, viewport: ViewportId) -> Vec<egui::ImeResetId> {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.reset_answers())
+}
+
 /// The mode the current frame's root theme resolves to on `ctx`.
 fn effective_mode(ctx: &Context) -> Mode {
     let root = pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.root.clone()));

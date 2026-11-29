@@ -57,6 +57,11 @@ struct Engine {
     /// it interrupted, oldest first, unanswered yet: their completions and retirements are the app's and stay in
     /// egui's input for it, fence or not. The latest one published while the fence is up is the fence's `reset`.
     host_resets: Vec<egui::ImeResetId>,
+    /// Those requests answered in the current input hook, or held back with their answers from an earlier one.
+    host_answered_now: Vec<egui::ImeResetId>,
+    /// Those requests whose answers the key stage held back for the next frame (`defer_after`): the next input hook
+    /// still leaves the answers in egui's input for the app.
+    host_answers: Vec<egui::ImeResetId>,
 }
 
 /// An app's own editor holding the IME: the owner and context generation of the IME output it wrote, and whether it
@@ -216,11 +221,16 @@ impl Engine {
     /// only its own request and, when the fence waits for it, leaves the end hook to ask again.
     fn host_answered(&mut self, event: &Event) {
         let (Event::ImeResetCompleted { request_id: id } | Event::ImeResetRetired { request_id: id }) = event else { return };
+        if self.host_answers.contains(id) {
+            self.host_answers.retain(|own| own != id);
+            self.host_answered_now.push(*id);
+        }
         let Some(at) = self.host_resets.iter().position(|own| own == id) else { return };
         let answered: Vec<_> = match event {
             Event::ImeResetCompleted { .. } => self.host_resets.drain(..=at).collect(),
             _ => vec![self.host_resets.remove(at)],
         };
+        self.host_answered_now.extend(answered.iter().copied());
         if self.reset.is_some_and(|reset| answered.contains(&reset)) {
             self.reset = None;
             if matches!(event, Event::ImeResetCompleted { .. }) {
@@ -266,11 +276,22 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
 /// the app's own reset requests always stay in egui's input for it; when the fence waits for one of them, its
 /// completion ends the fence too.
 pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) -> Vec<(Arrived, usize)> {
+    let held_answers = crate::runtime::frame::held_reset_answers(ctx, viewport);
     with(ctx, viewport, |engine| {
         let take = engine.owner.is_some() || engine.reset.is_some();
         let host_resets = engine.host_resets.clone();
+        engine.host_answers.retain(|id| {
+            held_answers.contains(id)
+                || events.iter().any(|arrived| {
+                    matches!(arrived.event, Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } if request_id == *id)
+                })
+        });
+        let host_answers = engine.host_answers.clone();
+        engine.host_answered_now.clear();
         let host_answer = |event: &Event| match event {
-            Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => host_resets.contains(request_id),
+            Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => {
+                host_resets.contains(request_id) || host_answers.contains(request_id)
+            }
             _ => false,
         };
         let completed =
@@ -278,7 +299,7 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
         // The events after the completion are the app's; the completion too when it answers the app's own request.
         let mut after = match engine.reset {
             Some(id) if engine.owner.is_none() => {
-                let own = host_resets.contains(&id);
+                let own = host_resets.contains(&id) || host_answers.contains(&id);
                 events.iter().position(completed(id)).map(|at| events.split_off(if own { at } else { at + 1 }))
             }
             _ => None,
@@ -315,6 +336,22 @@ pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, tak
             inserted += 1;
         }
     }
+    // The answers to the app's own reset requests held back with the later input stay the app's in the next frame.
+    with(ctx, viewport, |engine| {
+        let answers: Vec<_> = later
+            .iter()
+            .filter_map(|arrived| match arrived.event {
+                Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => Some(request_id),
+                _ => None,
+            })
+            .filter(|id| engine.host_answered_now.contains(id))
+            .collect();
+        for id in answers {
+            if !engine.host_answers.contains(&id) {
+                engine.host_answers.push(id);
+            }
+        }
+    });
 }
 
 /// Whether an `interrupt` of the engine of `viewport` asks the platform to discard the marked text: once for each
