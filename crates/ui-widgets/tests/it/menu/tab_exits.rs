@@ -2,10 +2,12 @@
 //! running a row; without it, Tab stays in the menu.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{Bind, Overlay, Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
-use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::popover::Popover;
+use craft_ui::runtime::focus::{self, FocusTarget, TabReach};
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::TextField;
 use egui::{Id, Key, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -116,6 +118,45 @@ fn tab_stays_in_a_trapping_submenu_of_a_tab_exits_menu() {
     }
 }
 
+/// A modal mounted by an exiting menu owns traversal, even though its parent would let Tab leave.
+#[trial]
+fn tab_stays_in_a_dialog_opened_inside_a_tab_exits_menu() {
+    let open = Rc::new(Cell::new(false));
+    let first = Rc::new(Cell::new(None));
+    let last = Rc::new(Cell::new(None));
+    let (shown_open, shown_first, shown_last) = (open.clone(), first.clone(), last.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Button::new("Before options").show(ui);
+        let opener = Button::new("Options").show(ui);
+        Menu::new("Options menu").opened_by(&opener, Trigger::Click).tab_exits().show(ui, |ui, _| {
+            MenuItem::new("Menu option").show(ui);
+            let mut dialog_open = shown_open.get();
+            Popover::new("Option details", Bind::bound(&mut dialog_open)).overlay(|_| Overlay::dialog()).show(ui, |ui, _| {
+                shown_first.set(Some(Button::new("First dialog control").show(ui).id));
+                shown_last.set(Some(Button::new("Last dialog control").show(ui).id));
+            });
+            shown_open.set(dialog_open);
+        });
+        Button::new("After options").show(ui);
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Options").expect("the menu's opener");
+    fixture.click(&opener).settle();
+    assert!(fixture.by_label("Menu option").is_some(), "the exiting menu is open before its dialog is mounted");
+    open.set(true);
+    fixture.settle();
+    let first = first.get().expect("the dialog's first control");
+    let last = last.get().expect("the dialog's last control");
+    for (start, end, modifiers) in [(last, first, Modifiers::NONE), (first, last, Modifiers::SHIFT)] {
+        focus::request(fixture.ctx(), FocusTarget::Id(start));
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(start), "traversal starts inside the dialog");
+        fixture.key(Key::Tab, modifiers).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(end), "Tab wraps inside the dialog for {modifiers:?}");
+        assert!(open.get(), "the dialog stays open for {modifiers:?}");
+    }
+}
+
 #[trial]
 fn tab_leaves_a_tab_exits_menu_for_the_stop_after_its_opener() {
     let mut rig = rig(true);
@@ -208,4 +249,34 @@ fn tab_that_reaches_only_fields_leaves_a_tab_exits_menu_for_the_field_beside_its
     fixture.settle();
     assert!(fixture.by_label("Linear").is_none(), "Tab leaves the menu");
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), after.get(), "Tab goes on to the field after the opener");
+}
+
+/// In a fields-only dialog the opener is not a Tab entry; reverse Tab must still use its place between fields.
+#[trial]
+fn shift_tab_in_a_fields_only_dialog_leaves_the_menu_for_the_field_before_its_opener() {
+    let before = Rc::new(Cell::new(None));
+    let opener = Rc::new(Cell::new(None));
+    let (shown_before, shown_opener) = (before.clone(), opener.clone());
+    let mut names = (String::new(), String::new());
+    let mut fixture = Fixture::new(move |ui| {
+        Popover::new("Preset options", Bind::given(true)).overlay(|_| Overlay::dialog()).show(ui, |ui, _| {
+            shown_before.set(Some(TextField::new("Preset name", Bind::bound(&mut names.0)).show(ui).response.id));
+            let pick = Button::new("Choose effect").show(ui);
+            shown_opener.set(Some(pick.id));
+            Menu::new("Effects").opened_by(&pick, Trigger::Press).tab_exits().show(ui, |ui, _| {
+                MenuItem::new("Smooth").show(ui);
+            });
+            TextField::new("Preset notes", Bind::bound(&mut names.1)).show(ui);
+        });
+    });
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.dialog_tab = TabReach::Fields;
+    fixture.root(root).settle();
+    focus::request(fixture.ctx(), FocusTarget::Id(opener.get().expect("the dialog's menu opener")));
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Smooth").is_some(), "the menu is open inside the dialog");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert!(fixture.by_label("Smooth").is_none(), "Shift+Tab closes the menu");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), before.get(), "Shift+Tab lands on the field before the non-field opener");
 }
