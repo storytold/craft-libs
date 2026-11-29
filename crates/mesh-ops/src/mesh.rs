@@ -244,7 +244,12 @@ impl Mesh {
     /// Faces with coincident corners stay in the mesh but are omitted from MikkTSpace. Their
     /// corners reuse a generated frame for the same vertex when one is available.
     /// Edge-connected regions containing a face whose f32 UV gradients overflow, underflow or reverse the UV orientation use the fallback.
-    /// Both paths use the stored UVs. Each triangle with usable UV gradients has one handedness sign.
+    /// Both paths use the stored UVs. The generated corner frames of a triangle with usable UV
+    /// gradients share one handedness sign. The stored per-vertex frames need not: a vertex shared
+    /// by mirrored triangles keeps the first one's frame. [`Mesh::compute_tangents_split`] keeps
+    /// both sides of a mirrored seam when the mesh passes its input checks (indices in range, an
+    /// index count that is a multiple of 3, and no colors or one color per vertex) and each copy's
+    /// index fits in `u32`.
     pub fn compute_tangents(&mut self) {
         let n = self.positions.len();
         if self.all_faces_collapsed() {
