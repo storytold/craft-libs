@@ -343,7 +343,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                 let mut asked: Vec<Ask> = Vec::new();
                 match style {
                     NamedPresetStyle::Buttons => {
-                        file_buttons(ui, files, held.as_ref(), &key, &mut asked);
+                        file_buttons(ui, files, held.as_ref(), &key);
                         let _ = keyed(Button::new(Label::Empty).command(NamedPresetCommands::New).keeps_name(true), key("save")).show(ui);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
@@ -361,7 +361,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                         let _ = keyed(save, key("save")).show(ui);
                         let delete = IconButton::command(IconId::new("trash"), NamedPresetCommands::Delete).keeps_name(true);
                         let _ = keyed(delete, key("delete")).show(ui);
-                        file_buttons(ui, files, held.as_ref(), &key, &mut asked);
+                        file_buttons(ui, files, held.as_ref(), &key);
                         if let Some(field) = &field {
                             let _ = Menu::new(words.more.clone()).opened_by(field, Trigger::Context).show(ui, |ui, _| {
                                 let _ = MenuItem::command(NamedPresetCommands::Rename).show(ui);
@@ -381,9 +381,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                             }
                             for command in commands {
                                 let item = MenuItem::command(command).enabled(files.enabled(command, held.as_ref()));
-                                if keyed(item, file_part(command).and_then(&key)).show(ui).ran {
-                                    asked.push(Ask::File(command));
-                                }
+                                let _ = keyed(item, file_part(command).and_then(&key)).show(ui);
                             }
                         });
                     }
@@ -394,6 +392,16 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                         NamedPresetCommands::Rename => Ask::Rename,
                         NamedPresetCommands::Delete => Ask::Delete,
                     });
+                }
+                // The file entries are bound to their commands, which fire instead of a click: the row takes those its
+                // own entries offer, whichever style showed them and whether a click or the automation ran them.
+                if let Some(files) = files {
+                    let offered = files.commands();
+                    while let Some((command, _)) = row.take_command::<PresetCommands>() {
+                        if offered.contains(&command) {
+                            asked.push(Ask::File(command));
+                        }
+                    }
                 }
                 for ask in asked {
                     match ask {
@@ -442,15 +450,13 @@ fn keyed<C: crate::contract::Props>(component: C, key: Option<Arc<str>>) -> C {
     }
 }
 
-/// The file entries as buttons after a row's own buttons; a click asks for its command.
-fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, key: &dyn Fn(&str) -> Option<Arc<str>>, asked: &mut Vec<Ask>) {
+/// The file entries as buttons after a row's own buttons, each bound to its command.
+fn file_buttons<K>(ui: &mut Ui, files: Option<&PresetFiles<'_, K>>, held: Option<&K>, key: &dyn Fn(&str) -> Option<Arc<str>>) {
     let Some(files) = files else { return };
     for command in files.commands() {
         let enabled = files.enabled(command, held);
         let button = Button::new(Label::Empty).command(command).keeps_name(true).enabled(enabled);
-        if clicked(&keyed(button, file_part(command).and_then(key)).show(ui)) {
-            asked.push(Ask::File(command));
-        }
+        let _ = keyed(button, file_part(command).and_then(key)).show(ui);
     }
 }
 
