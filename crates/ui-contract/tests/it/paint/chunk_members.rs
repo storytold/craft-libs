@@ -403,12 +403,13 @@ fn mirrored_text_has_ordered_layout_bounds_and_preserves_glyph_positions() {
         let reported = fixture.texts().iter().find(|text| text.rect.max == mirrored.pos).expect("the mirrored text is reported");
         assert_eq!(mirrored.galley.rect.translate(mirrored.pos.to_vec2()), reported.rect);
         for (row, source) in mirrored.galley.rows.iter().zip(&original.galley.rows) {
-            assert_eq!(row.pos, source.pos * transform.scaling);
-            for (glyph, source) in row.row.glyphs.iter().zip(&source.row.glyphs) {
-                assert_eq!(glyph.pos, source.pos * transform.scaling);
+            for (glyph, original_glyph) in row.row.glyphs.iter().zip(&source.row.glyphs) {
+                let expected = (source.pos + original_glyph.pos.to_vec2()) * transform.scaling;
+                assert!((row.pos + glyph.pos.to_vec2()).distance(expected) < 0.001);
             }
-            for (vertex, source) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
-                assert_eq!(vertex.pos, source.pos * transform.scaling);
+            for (vertex, original_vertex) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
+                let expected = (source.pos + original_vertex.pos.to_vec2()) * transform.scaling;
+                assert!((row.pos + vertex.pos.to_vec2()).distance(expected) < 0.001);
             }
         }
         assert_eq!(tessellated_with_options(ClippedShape::new(clip, Shape::Text(mirrored.clone())), options), expected);
@@ -721,6 +722,174 @@ fn chunk_members_with_invalid_transforms_are_not_reported() {
             assert_eq!(texts.len(), 1);
             assert_eq!(texts[0].pos, TEXT_AT);
         }
+    }
+}
+
+#[trial]
+fn identity_chunk_members_outside_their_clip_are_not_reported() {
+    let clip = Rect::from_min_max(pos2(200.0, 100.0), pos2(300.0, 200.0));
+    for nested in [false, true] {
+        for coarse_culling in [false, true] {
+            let paint = move |ui: &mut Ui| {
+                ui.ctx().tessellation_options_mut(|options| options.coarse_tessellation_culling = coarse_culling);
+                let galley = ui.painter().layout_no_wrap("hidden identity".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+                let parent = if nested { TSTransform::new(vec2(40.0, 20.0), 2.0) } else { TSTransform::IDENTITY };
+                let members = [Shape::rect_filled(BOX, 0.0, FILL), Shape::galley(TEXT_AT, galley, Color32::WHITE)].map(|shape| ClippedShape {
+                    clip_rect: parent.inverse() * clip,
+                    shape: Shape::Vec(vec![shape]),
+                    transform_after_tessellation: parent.inverse(),
+                });
+                let chunk = Shape::PaintChunk(Arc::from(members));
+                let chunk = if nested {
+                    Shape::PaintChunk(Arc::from([ClippedShape { clip_rect: clip, shape: chunk, transform_after_tessellation: parent }]))
+                } else {
+                    chunk
+                };
+                let expected = tessellated_with_options(ClippedShape::new(clip, chunk.clone()), ui.ctx().tessellation_options(|options| *options));
+                assert!(expected.iter().all(|bounds| !bounds.is_positive()));
+                ui.painter().add(chunk);
+            };
+            let mut fixture = Fixture::new(paint);
+            fixture.settle();
+            assert!(!fixture.texts().iter().any(|text| text.text == "hidden identity"));
+            assert!(!fixture.shape_bounds().contains(&BOX));
+            for shapes in [
+                fixture.frame_shapes(),
+                fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(),
+                Frames::new().frame_shapes(paint),
+            ] {
+                assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
+                assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "hidden identity")));
+            }
+        }
+    }
+}
+
+#[trial]
+fn positively_transformed_culled_ellipses_are_excluded_from_bounds() {
+    let transform = TSTransform::new(vec2(20.0, 10.0), 1.5);
+    let source_clip = Rect::from_min_max(pos2(115.0, 170.0), pos2(125.0, 180.0));
+    let clip = transform * source_clip;
+    let ellipse = egui::epaint::EllipseShape {
+        center: pos2(120.0, 120.0),
+        radius: vec2(80.0, 10.0),
+        fill: FILL,
+        stroke: egui::Stroke::NONE,
+        angle: std::f32::consts::FRAC_PI_2,
+    };
+    let bounds = (transform * ellipse.visual_bounding_rect()).intersect(clip);
+    assert!(bounds.is_positive());
+    let member = ClippedShape { clip_rect: clip, shape: Shape::Ellipse(ellipse), transform_after_tessellation: transform };
+    assert!(tessellated(member.clone()).is_empty());
+    for in_chunk in [false, true] {
+        let member = member.clone();
+        let paint = move |ui: &mut Ui| {
+            if in_chunk {
+                ui.painter().add(Shape::PaintChunk(Arc::from([member.clone()])));
+            } else {
+                let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("culled ellipse"));
+                let painter = egui::Painter::new(ui.ctx().clone(), layer, source_clip);
+                painter.add(member.shape.clone());
+                ui.ctx().transform_layer_shapes_after_rounding(layer, transform);
+            }
+        };
+        let mut fixture = Fixture::new(paint.clone());
+        fixture.settle();
+        assert!(!fixture.shape_bounds().contains(&bounds));
+        for shapes in
+            [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+        {
+            assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Ellipse(ellipse) if ellipse.fill == FILL)));
+        }
+    }
+}
+
+#[trial]
+fn mirrored_textured_rectangles_preserve_tessellated_positions_and_uvs() {
+    let transform = TSTransform::new(vec2(300.0, 300.0), -1.0);
+    let clip = Rect::from_min_max(pos2(100.0, 100.0), pos2(260.0, 260.0));
+    let uv = Rect::from_min_max(pos2(0.125, 0.25), pos2(0.75, 0.875));
+    let source = egui::epaint::RectShape::filled(Rect::from_min_max(pos2(80.0, 80.0), pos2(160.0, 160.0)), 0.0, Color32::WHITE)
+        .with_texture(egui::TextureId::User(7), uv);
+    let member = ClippedShape { clip_rect: clip, shape: Shape::Rect(source), transform_after_tessellation: transform };
+    let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, feathering: false, ..Default::default() };
+    let vertices = |shape| {
+        egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new())
+            .tessellate_shapes(vec![shape])
+            .into_iter()
+            .flat_map(|primitive| match primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.into_iter().map(|vertex| (vertex.pos, vertex.uv)).collect::<Vec<_>>(),
+                egui::epaint::Primitive::Callback(_) => Vec::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = vertices(member.clone());
+    assert!(!expected.is_empty());
+    let paint = move |ui: &mut Ui| {
+        ui.ctx().tessellation_options_mut(|current| *current = options);
+        ui.painter().add(Shape::PaintChunk(Arc::from([member.clone()])));
+    };
+    let mut fixture = Fixture::new(paint.clone());
+    fixture.settle();
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        let rects: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+        assert_eq!(rects.len(), 1);
+        let actual = vertices(ClippedShape::new(clip, Shape::Rect(rects[0].clone())));
+        assert_eq!(actual.len(), expected.len());
+        for vertex in &expected {
+            assert!(actual.contains(vertex), "the mirrored rectangle preserves position and UV {vertex:?}");
+        }
+    }
+}
+
+#[trial]
+fn mirrored_text_rows_have_ordered_rects_and_unchanged_tessellation() {
+    let transform = TSTransform::new(vec2(300.0, 300.0), -2.0);
+    let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+    let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, round_text_to_pixels: false, ..Default::default() };
+    let paint = move |ui: &mut Ui| {
+        ui.ctx().tessellation_options_mut(|current| *current = options);
+        let galley = ui.painter().layout_no_wrap("first\n\nsecond\n".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+        let members = [TSTransform::IDENTITY, transform].map(|transform| ClippedShape {
+            clip_rect: clip,
+            shape: Shape::galley(TEXT_AT, galley.clone(), Color32::WHITE),
+            transform_after_tessellation: transform,
+        });
+        ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+    };
+    let mut fixture = Fixture::new(paint);
+    fixture.settle();
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+        assert_eq!(texts.len(), 2);
+        let (original, mirrored) = (texts[0], texts[1]);
+        assert_eq!(mirrored.galley.rows.len(), original.galley.rows.len());
+        for (row, source) in mirrored.galley.rows.iter().zip(&original.galley.rows) {
+            let expected = transform.scaling * source.rect();
+            assert_eq!(row.rect(), Rect::from_two_pos(expected.min, expected.max));
+            assert!(row.rect().min.x <= row.rect().max.x && row.rect().min.y <= row.rect().max.y);
+            assert_eq!(row.glyphs.len(), source.glyphs.len());
+            assert_eq!(row.visuals.mesh.vertices.len(), source.visuals.mesh.vertices.len());
+            for (glyph, source_glyph) in row.glyphs.iter().zip(&source.glyphs) {
+                let expected = (source.pos + source_glyph.pos.to_vec2()) * transform.scaling;
+                assert!((row.pos + glyph.pos.to_vec2()).distance(expected) < 0.001);
+            }
+            for (vertex, source_vertex) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
+                let expected = (source.pos + source_vertex.pos.to_vec2()) * transform.scaling;
+                assert!((row.pos + vertex.pos.to_vec2()).distance(expected) < 0.001);
+                assert_eq!(vertex.uv, source_vertex.uv);
+            }
+        }
+        let expected = tessellated_with_options(
+            ClippedShape { clip_rect: clip, shape: Shape::Text(original.clone()), transform_after_tessellation: transform },
+            options,
+        );
+        assert!(!expected.is_empty());
+        assert_eq!(tessellated_with_options(ClippedShape::new(clip, Shape::Text(mirrored.clone())), options), expected);
     }
 }
 
