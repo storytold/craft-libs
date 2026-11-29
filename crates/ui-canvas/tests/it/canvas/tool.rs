@@ -1045,6 +1045,31 @@ fn a_pass_with_only_a_key_or_modifier_change_re_hovers_a_still_pointer_and_re_dr
     rig.fixture.frame(vec![pointer::release(at + BY)]);
 }
 
+/// A pointer move to the position of the last move does not hover the still pointer again, in any number of passes. A
+/// move somewhere else hovers once, and so does a move back in after the pointer left the window.
+#[trial]
+fn a_move_to_the_same_position_does_not_re_hover_a_still_pointer() {
+    let log = Log::default();
+    let mut rig = Rig::with(Probe::new("main", &log), &log, None, Setup::default());
+    let at = rig.centre();
+    let count = |rig: &Rig| rig.calls().iter().filter(|logged| logged.as_str() == "main hover").count();
+
+    rig.fixture.frame(vec![pointer::moved(at)]).idle(2);
+    rig.log.borrow_mut().clear();
+    for _ in 0..3 {
+        rig.fixture.frame(vec![pointer::moved(at)]);
+    }
+    rig.fixture.frame(vec![pointer::moved(at), pointer::moved(at)]);
+    assert_eq!(count(&rig), 0, "moves to the same position hover nothing: {:?}", rig.calls());
+
+    rig.fixture.frame(vec![pointer::moved(at + BY)]);
+    assert_eq!(count(&rig), 1, "a move somewhere else hovers once: {:?}", rig.calls());
+
+    rig.log.borrow_mut().clear();
+    rig.fixture.frame(vec![pointer::gone()]).frame(vec![pointer::moved(at + BY)]);
+    assert_eq!(count(&rig), 1, "a move back in at the same position hovers once: {:?}", rig.calls());
+}
+
 /// What the drag session of `DropperTool` carries.
 #[derive(Clone, Debug, PartialEq)]
 struct Parcel(u32);
