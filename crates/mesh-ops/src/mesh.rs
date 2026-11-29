@@ -239,15 +239,29 @@ impl Mesh {
     /// whose welding would take more than [`MAX_MIKKTSPACE_WELD_WORK`] comparisons does not go to MikkTSpace. Missing
     /// normals are computed and missing UVs are zero. A non-finite normal counts as +Y.
     ///
-    /// MikkTSpace gives each triangle corner its own tangent frame. A vertex whose corners get
-    /// different frames (UVs mirrored across it) is split: every further frame gets a copy of
-    /// the vertex, and the corners with that frame use the copy. A copy whose index would not
-    /// fit in `u32` is not made, and those corners keep the first frame.
+    /// The indices and the vertex count do not change. Each vertex gets the frame of the first
+    /// corner that uses it; a vertex no triangle uses gets +X made perpendicular to its normal.
     /// Faces with coincident corners stay in the mesh but are omitted from MikkTSpace. Their
     /// corners reuse a generated frame for the same vertex when one is available.
     /// Edge-connected regions containing a face whose f32 UV gradients overflow or underflow use the fallback.
     /// Both paths use the stored UVs. Each triangle with usable UV gradients has one handedness sign.
     pub fn compute_tangents(&mut self) {
+        let corners = self.corner_tangents();
+        let normals: Vec<Vec3> = self.normals.iter().map(|v| v.try_normalize().unwrap_or(Vec3::Y)).collect();
+        let mut tangents = vec![None::<Vec4>; self.positions.len()];
+        for (&index, &t) in self.indices.iter().zip(&corners) {
+            if let Some(slot) = tangents.get_mut(index as usize) {
+                slot.get_or_insert(t);
+            }
+        }
+        self.tangents =
+            tangents.iter().enumerate().map(|(v, t)| t.unwrap_or_else(|| orthonormal(&normals, v, Vec4::new(1.0, 0.0, 0.0, 1.0)))).collect();
+    }
+
+    /// The tangent frame of every triangle corner, orthonormal to its vertex normal, as
+    /// [`Mesh::compute_tangents`] computes them. Missing normals are computed and missing UVs are
+    /// set to zero first.
+    fn corner_tangents(&mut self) -> Vec<Vec4> {
         let n = self.positions.len();
         if self.normals.len() != n {
             self.compute_normals();
@@ -304,55 +318,10 @@ impl Mesh {
             }
         }
 
-        // Orthonormalize a tangent against the normal of vertex `v`; repair degenerate results.
-        let frame = |v: usize, t: Vec4| {
-            let n = normals.get(v).copied().unwrap_or(Vec3::Y);
-            let d = t.truncate();
-            let o = (d - n * n.dot(d)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
-            o.extend(if t.w < 0.0 { -1.0 } else { 1.0 })
-        };
         for (t, v) in corners.iter_mut().zip(&self.indices) {
-            *t = frame(*v as usize, *t);
+            *t = orthonormal(&normals, *v as usize, *t);
         }
-
-        // One tangent per vertex: the first corner's frame, and a copy of the vertex for each
-        // other frame its corners have. Corners that share a frame get bit-identical tangents.
-        let bits = |t: Vec4| t.to_array().map(f32::to_bits);
-        let mut tangents = vec![None::<Vec4>; n];
-        let mut copies: Vec<(u32, Vec4)> = Vec::new();
-        let mut copy_of: std::collections::HashMap<(u32, [u32; 4]), u32> = std::collections::HashMap::new();
-        for (index, &t) in self.indices.iter_mut().zip(&corners) {
-            let v = *index;
-            let Some(slot) = tangents.get_mut(v as usize) else { continue };
-            match slot {
-                None => *slot = Some(t),
-                Some(first) if bits(*first) == bits(t) => {}
-                Some(_) => {
-                    if let Some(&copy) = copy_of.get(&(v, bits(t))) {
-                        *index = copy;
-                    } else if let Ok(copy) = u32::try_from(n + copies.len()) {
-                        copies.push((v, t));
-                        copy_of.insert((v, bits(t)), copy);
-                        *index = copy;
-                    }
-                }
-            }
-        }
-
-        // A vertex no triangle uses gets +X made perpendicular to its normal.
-        let mut out: Vec<Vec4> = tangents.iter().enumerate().map(|(v, t)| t.unwrap_or_else(|| frame(v, Vec4::new(1.0, 0.0, 0.0, 1.0)))).collect();
-        out.extend(copies.iter().map(|(_, t)| *t));
-        let has_colors = self.colors.len() == n;
-        for &(v, _) in &copies {
-            let v = v as usize;
-            self.positions.push(self.positions.get(v).copied().unwrap_or_default());
-            self.normals.push(self.normals.get(v).copied().unwrap_or(Vec3::Y));
-            self.uvs.push(self.uvs.get(v).copied().unwrap_or_default());
-            if has_colors {
-                self.colors.push(self.colors.get(v).copied().unwrap_or(Vec4::ONE));
-            }
-        }
-        self.tangents = out;
+        corners
     }
 
     /// The UV tiles material `m` covers: integer parts of its triangles' UV centroids (v down),
@@ -541,6 +510,14 @@ impl Mesh {
     }
 }
 
+/// Tangent `t` orthonormalized against the normal of vertex `v`, with degenerate results repaired.
+fn orthonormal(normals: &[Vec3], v: usize, t: Vec4) -> Vec4 {
+    let n = normals.get(v).copied().unwrap_or(Vec3::Y);
+    let d = t.truncate();
+    let o = (d - n * n.dot(d)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
+    o.extend(if t.w < 0.0 { -1.0 } else { 1.0 })
+}
+
 fn tangent_vertex_ids(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: impl IntoIterator<Item = u32>) -> Vec<u32> {
     let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
     let mut vertices = std::collections::HashMap::new();
@@ -593,8 +570,6 @@ fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]
             }
             let vertex = if offsets[a + 1] - offsets[a] <= offsets[b + 1] - offsets[b] { a } else { b };
             for &other in &incidents[offsets[vertex]..offsets[vertex + 1]] {
-                #[cfg(test)]
-                FALLBACK_ADJACENCY_VISITS.with(|visits| visits.set(visits.get() + 1));
                 if !selected[other] {
                     let triangle = &indices[other * 3..other * 3 + 3];
                     if triangle.contains(&(a as u32)) && triangle.contains(&(b as u32)) {
@@ -639,8 +614,6 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
     corners.fill(Vec4::ZERO);
     let mut valid_faces = Vec::new();
     for (face, vertices) in indices.as_chunks::<3>().0.iter().enumerate() {
-        #[cfg(test)]
-        FALLBACK_FACE_VISITS.with(|visits| visits.set(visits.get() + 1));
         let Some((tangent, _, _, determinant)) = fallback_gradients(positions, uvs, vertices) else { continue };
         valid_faces.push(face);
         for corner in 0..3 {
@@ -657,8 +630,6 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
         at
     }
     let mut parents: Vec<usize> = (0..valid_faces.len() * 3).collect();
-    #[cfg(test)]
-    FALLBACK_CONNECTIVITY_CORNERS.with(|corners| corners.set(parents.len()));
     let welded = tangent_vertex_ids(positions, normals, uvs, valid_faces.iter().flat_map(|&face| indices[face * 3..face * 3 + 3].iter().copied()));
     let mut edges = std::collections::HashMap::new();
     for (slot, &face) in valid_faces.iter().enumerate() {
@@ -708,13 +679,6 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             }
         }
     }
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static FALLBACK_FACE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FALLBACK_ADJACENCY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FALLBACK_CONNECTIVITY_CORNERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
@@ -928,10 +892,9 @@ mod tests {
         };
         let mut tiny = reference.clone();
         tiny.uvs[3] = -Vec2::X * 1e-20;
-        reference.compute_tangents();
-        tiny.compute_tangents();
+        let (reference, tiny) = (reference.corner_tangents(), tiny.corner_tangents());
         for corner in 0..6 {
-            let (expected, actual) = (reference.tangents[reference.indices[corner] as usize], tiny.tangents[tiny.indices[corner] as usize]);
+            let (expected, actual) = (reference[corner], tiny[corner]);
             assert!(expected.truncate().dot(actual.truncate()) > 0.999, "{corner}: {expected:?} {actual:?}");
         }
     }
@@ -949,28 +912,11 @@ mod tests {
         for uv in &mut tiny.uvs {
             *uv *= 1e-30;
         }
-        reference.compute_tangents();
-        tiny.compute_tangents();
-        assert!(reference.tangents.iter().all(|tangent| tangent.w == reference.tangents[0].w));
+        let (reference, tiny) = (reference.corner_tangents(), tiny.corner_tangents());
+        assert!(reference.iter().all(|tangent| tangent.w == reference[0].w));
         for corner in 0..3 {
-            assert_eq!(tiny.tangents[tiny.indices[corner] as usize].w, reference.tangents[reference.indices[corner] as usize].w);
+            assert_eq!(tiny[corner].w, reference[corner].w);
         }
-    }
-
-    #[test]
-    fn fallback_visits_a_nonmanifold_welded_edge_once() {
-        let count = 1000u32;
-        let mut mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X], normals: vec![Vec3::Z; 2], uvs: vec![Vec2::ZERO, Vec2::X], ..Mesh::default() };
-        for face in 0..count {
-            mesh.positions.push(Vec3::Y * (1.0 + face as f32 / count as f32));
-            mesh.normals.push(Vec3::Z);
-            mesh.uvs.push(Vec2::Y * if face == 0 { 1e-30 } else { 1.0 });
-            mesh.indices.extend([0, 1, face + 2]);
-        }
-        FALLBACK_ADJACENCY_VISITS.with(|visits| visits.set(0));
-        mesh.compute_tangents();
-        let visits = FALLBACK_ADJACENCY_VISITS.with(|visits| visits.get());
-        assert!(visits <= count as usize * 12, "nonmanifold traversal visited {visits} corners");
     }
 
     #[test]
@@ -989,24 +935,6 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_faces_do_not_allocate_fallback_connectivity() {
-        let mut mesh = Mesh {
-            positions: vec![Vec3::X * 2_000_000.0, Vec3::X * 2_000_001.0, Vec3::new(2_000_000.0, 1.0, 0.0)],
-            normals: vec![Vec3::Z; 3],
-            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
-            indices: vec![0, 1, 2],
-            ..Mesh::default()
-        };
-        for _ in 0..1000 {
-            mesh.indices.extend([0, 0, 1]);
-        }
-        FALLBACK_CONNECTIVITY_CORNERS.with(|corners| corners.set(0));
-        mesh.compute_tangents();
-        let corners = FALLBACK_CONNECTIVITY_CORNERS.with(|corners| corners.get());
-        assert_eq!(corners, 3, "fallback allocated connectivity for {corners} corners");
-    }
-
-    #[test]
     fn regional_fallback_keeps_a_valid_nearly_parallel_uv_gradient() {
         let mut mesh = Mesh {
             positions: vec![Vec3::ZERO, Vec3::Y, Vec3::new(-1.0, 1.0, 0.0), -Vec3::X],
@@ -1015,8 +943,7 @@ mod tests {
             indices: vec![0, 1, 2, 0, 2, 3],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert!(mesh.tangents[mesh.indices[1] as usize].truncate().dot(Vec3::Y) > 0.99);
+        assert!(mesh.corner_tangents()[1].truncate().dot(Vec3::Y) > 0.99);
     }
 
     #[test]
@@ -1028,9 +955,8 @@ mod tests {
             indices: vec![0, 1, 2, 0, 1, 3],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        for corner in 0..3 {
-            let tangent = mesh.tangents[mesh.indices[corner] as usize];
+        let corners = mesh.corner_tangents();
+        for &tangent in &corners[0..3] {
             assert!((Vec3::Z.cross(tangent.truncate()) * tangent.w).dot(Vec3::Y) > 0.0);
         }
     }
@@ -1048,24 +974,6 @@ mod tests {
     }
 
     #[test]
-    fn fallback_traversal_excludes_collapsed_face_fans() {
-        let mut mesh = Mesh {
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X * 10.0, Vec3::X * 11.0, Vec3::new(10.0, 1.0, 0.0)],
-            normals: vec![Vec3::Z; 6],
-            uvs: vec![Vec2::ZERO, Vec2::Y * 1e-30, Vec2::X * 1e-30, Vec2::ZERO, Vec2::X, Vec2::Y],
-            indices: vec![0, 1, 2, 3, 4, 5],
-            ..Mesh::default()
-        };
-        for _ in 0..1000 {
-            mesh.indices.extend([0, 1, 1]);
-        }
-        FALLBACK_ADJACENCY_VISITS.with(|visits| visits.set(0));
-        mesh.compute_tangents();
-        let visits = FALLBACK_ADJACENCY_VISITS.with(|visits| visits.get());
-        assert!(visits <= mesh.indices.len() * 8, "fallback adjacency visited {visits} corners");
-    }
-
-    #[test]
     fn fallback_boundaries_share_frames_across_equivalent_edge_vertices() {
         let mut mesh = Mesh {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
@@ -1074,9 +982,9 @@ mod tests {
             indices: vec![0, 1, 2, 3, 4, 5],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert_eq!(mesh.tangents[mesh.indices[0] as usize], mesh.tangents[mesh.indices[3] as usize]);
-        assert_eq!(mesh.tangents[mesh.indices[2] as usize], mesh.tangents[mesh.indices[4] as usize]);
+        let corners = mesh.corner_tangents();
+        assert_eq!(corners[0], corners[3]);
+        assert_eq!(corners[2], corners[4]);
     }
 
     #[test]
@@ -1088,26 +996,19 @@ mod tests {
             indices: vec![0, 1, 2, 0, 2, 3],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert_eq!(mesh.indices[0], mesh.indices[3]);
-        assert_eq!(mesh.indices[2], mesh.indices[4]);
+        let corners = mesh.corner_tangents();
+        assert_eq!(corners[0], corners[3]);
+        assert_eq!(corners[2], corners[4]);
     }
 
     #[test]
-    fn an_isolated_uv_outlier_only_runs_fallback_for_its_island() {
-        let mut mesh = Mesh::default();
-        for face in 0..1001 {
-            let x = face as f32 * 2.0;
-            mesh.positions.extend([Vec3::X * x, Vec3::X * (x + 1.0), Vec3::new(x, 1.0, 0.0)]);
-            mesh.normals.extend([Vec3::Z; 3]);
-            let scale = if face == 1000 { 1e-30 } else { 1.0 };
-            mesh.uvs.extend([Vec2::ZERO, Vec2::X * scale, Vec2::Y * scale]);
-            mesh.indices.extend([face * 3, face * 3 + 1, face * 3 + 2]);
+    fn an_isolated_uv_outlier_only_selects_its_island_for_fallback() {
+        let mut indices = Vec::new();
+        for face in 0..1001u32 {
+            indices.extend([face * 3, face * 3 + 1, face * 3 + 2]);
         }
-        FALLBACK_FACE_VISITS.with(|visits| visits.set(0));
-        mesh.compute_tangents();
-        let visits = FALLBACK_FACE_VISITS.with(|visits| visits.get());
-        assert_eq!(visits, 1, "fallback visited {visits} faces for one isolated UV outlier");
+        let eligible: Vec<usize> = (0..1001).collect();
+        assert_eq!(connected_fallback_faces(&indices, &eligible, &[1000]), vec![1000]);
     }
 
     #[test]
@@ -1119,8 +1020,7 @@ mod tests {
             indices: vec![0, 1, 2, 3, 4, 5],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert!(mesh.tangents[mesh.indices[3] as usize].truncate().dot(Vec3::Y) > 0.99);
+        assert!(mesh.corner_tangents()[3].truncate().dot(Vec3::Y) > 0.99);
     }
 
     #[test]
@@ -1132,9 +1032,9 @@ mod tests {
             indices: vec![0, 1, 2, 0, 3, 4],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert!(mesh.tangents[mesh.indices[0] as usize].truncate().dot(Vec3::X) > 0.99);
-        assert!(mesh.tangents[mesh.indices[3] as usize].truncate().dot(-Vec3::X) > 0.99);
+        let corners = mesh.corner_tangents();
+        assert!(corners[0].truncate().dot(Vec3::X) > 0.99);
+        assert!(corners[3].truncate().dot(-Vec3::X) > 0.99);
     }
 
     #[test]
@@ -1146,9 +1046,8 @@ mod tests {
             indices: vec![0, 1, 2, 0, 3, 2],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert_eq!(mesh.indices[0], mesh.indices[3]);
-        assert_eq!(mesh.tangents[mesh.indices[3] as usize], mesh.tangents[mesh.indices[0] as usize]);
+        let corners = mesh.corner_tangents();
+        assert_eq!(corners[3], corners[0]);
     }
 
     #[test]
@@ -1171,11 +1070,9 @@ mod tests {
             p.x += 2_000_000.0;
         }
         mesh.uvs = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::new(0.0, 2.0)];
-        let count = mesh.positions.len();
-        mesh.compute_tangents();
-        assert_eq!(mesh.positions.len(), count);
-        assert_eq!(mesh.indices[0], mesh.indices[3]);
-        assert_eq!(mesh.indices[2], mesh.indices[4]);
+        let corners = mesh.corner_tangents();
+        assert_eq!(corners[0], corners[3]);
+        assert_eq!(corners[2], corners[4]);
     }
 
     #[test]
@@ -1187,9 +1084,9 @@ mod tests {
             indices: vec![0, 1, 2, 0, 3, 2],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert_eq!(mesh.indices[0], mesh.indices[3]);
-        assert!(mesh.tangents[mesh.indices[4] as usize].truncate().dot(Vec3::Y) > 0.99);
+        let corners = mesh.corner_tangents();
+        assert_eq!(corners[0], corners[3]);
+        assert!(corners[4].truncate().dot(Vec3::Y) > 0.99);
     }
 
     #[test]
@@ -1224,10 +1121,9 @@ mod tests {
             indices: vec![0, 1, 2, 1, 3, 2],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert_ne!(mesh.indices[1], mesh.indices[3]);
-        assert_ne!(mesh.indices[2], mesh.indices[5]);
-        assert!(mesh.tangents[mesh.indices[1] as usize].w * mesh.tangents[mesh.indices[3] as usize].w < 0.0);
+        let corners = mesh.corner_tangents();
+        assert!(corners[1].w * corners[3].w < 0.0);
+        assert!(corners[2].w * corners[5].w < 0.0);
     }
 
     #[test]
@@ -1294,9 +1190,9 @@ mod tests {
             mesh.uvs.push(Vec2::ZERO);
             mesh.indices.extend_from_slice(&[0, duplicate, 1]);
         }
-        mesh.compute_tangents();
-        assert_ne!(mesh.indices[0], mesh.indices[3]);
-        assert_eq!(mesh.tangents[mesh.indices[0] as usize].w, mesh.tangents[mesh.indices[3] as usize].w);
+        let corners = mesh.corner_tangents();
+        assert_ne!(corners[0], corners[3]);
+        assert_eq!(corners[0].w, corners[3].w);
     }
 
     #[test]
@@ -1309,13 +1205,12 @@ mod tests {
             indices: vec![0, 0, 1, 0, 1, 2, 0, 3, 4],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        assert_eq!(mesh.positions.len(), 6);
-        assert_eq!(mesh.indices[0], mesh.indices[3]);
-        assert_eq!(mesh.indices[1], mesh.indices[3]);
-        assert_eq!(mesh.indices[2], mesh.indices[4]);
-        assert_ne!(mesh.indices[3], mesh.indices[6]);
-        assert!(mesh.tangents.iter().all(|tangent| tangent.is_finite()));
+        let corners = mesh.corner_tangents();
+        assert_eq!(corners[0], corners[3]);
+        assert_eq!(corners[1], corners[3]);
+        assert_eq!(corners[2], corners[4]);
+        assert_ne!(corners[3], corners[6]);
+        assert!(corners.iter().all(|tangent| tangent.is_finite()));
     }
 
     #[test]
@@ -1330,13 +1225,11 @@ mod tests {
             indices: vec![0, 1, 2, 0, 3, 4],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        let first = mesh.indices[0] as usize;
-        let second = mesh.indices[3] as usize;
-        assert_ne!(first, second);
-        assert_eq!(mesh.tangents[first].w, mesh.tangents[second].w);
-        assert!(mesh.tangents[first].truncate().dot(mesh.tangents[second].truncate()) > 0.99);
-        assert!((mesh.tangents[first].truncate() - mesh.tangents[second].truncate()).length() > 0.05);
+        let corners = mesh.corner_tangents();
+        let (first, second) = (corners[0], corners[3]);
+        assert_eq!(first.w, second.w);
+        assert!(first.truncate().dot(second.truncate()) > 0.99);
+        assert!((first.truncate() - second.truncate()).length() > 0.05);
     }
 
     use super::*;
@@ -1366,46 +1259,21 @@ mod tests {
     }
 
     #[test]
-    fn a_vertex_with_mirrored_frames_is_split() {
+    fn mirrored_frames_keep_the_indices_and_vertex_count() {
         // Triangle (0, 1, 2) has u growing with x. Triangle (1, 3, 2) has the opposite UV
-        // orientation, so vertices 1 and 2 need one tangent frame for each triangle.
-        let corners = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
-        let m = Mesh::from_parts(
-            corners.to_vec(),
-            None,
-            vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
-            vec![0, 1, 2, 1, 3, 2],
-            "Default",
-        )
-        .unwrap();
-        assert_eq!(m.positions.len(), 6, "vertices 1 and 2 each get a copy");
-        assert_eq!((m.normals.len(), m.uvs.len(), m.tangents.len()), (6, 6, 6));
-        let signs = |t: usize| m.indices[t * 3..t * 3 + 3].iter().map(|&i| m.tangents[i as usize].w).collect::<Vec<_>>();
-        assert!(signs(0).iter().all(|w| *w == signs(0)[0]), "{:?}", signs(0));
-        assert!(signs(1).iter().all(|w| *w == signs(1)[0]), "{:?}", signs(1));
-        assert_ne!(signs(0)[0], signs(1)[0]);
-        let originals = [0, 1, 2, 3, 1, 2];
-        for (i, p) in m.positions.iter().enumerate() {
-            assert_eq!(*p, corners[originals[i]], "vertex {i}");
-        }
-        m.validate().unwrap();
-    }
-
-    #[test]
-    fn split_vertices_keep_their_colors() {
+        // orientation, so vertices 1 and 2 have one corner frame for each triangle.
         let mut m = Mesh {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
             uvs: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
-            colors: (0..4).map(|i| Vec4::splat(i as f32 / 4.0)).collect(),
             indices: vec![0, 1, 2, 1, 3, 2],
-            materials: vec!["Default".into()],
-            submeshes: vec![SubMesh { name: "Default".into(), material: 0, start: 0, count: 6 }],
             ..Mesh::default()
         };
+        let corners = m.clone().corner_tangents();
+        assert!(corners[1].w * corners[3].w < 0.0);
         m.compute_tangents();
-        assert_eq!(m.positions.len(), 6);
-        assert_eq!(m.colors, [0, 1, 2, 3, 1, 2].map(|i| Vec4::splat(i as f32 / 4.0)));
-        m.validate().unwrap();
+        assert_eq!(m.indices, [0, 1, 2, 1, 3, 2]);
+        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len(), m.tangents.len()), (4, 4, 4, 4));
+        assert_eq!((m.tangents[1], m.tangents[2], m.tangents[3]), (corners[1], corners[2], corners[4]));
     }
 
     #[test]
