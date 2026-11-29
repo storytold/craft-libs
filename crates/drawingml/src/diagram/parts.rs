@@ -327,8 +327,15 @@ pub fn text_size(data: &El) -> Option<f64> {
             .collect();
         // A run without `a:rPr` inherits its size, so it counts as unsized like one without `sz`.
         let rprs: Vec<Option<&El>> = if kept.is_empty() {
-            // A whitespace-only node is a styled run with no paragraph end mark.
-            paras.iter().map(|p| p.child(Local("endParaRPr")).or_else(|| text_carriers(p).first().and_then(|r| r.child(Local("rPr"))))).collect()
+            // A whitespace-only node is styled runs with no paragraph end mark, and every one of
+            // them counts; a paragraph with no run at all has only its end mark.
+            paras
+                .iter()
+                .flat_map(|p| match text_carriers(p) {
+                    runs if runs.is_empty() => vec![p.child(Local("endParaRPr"))],
+                    runs => runs.into_iter().map(|r| r.child(Local("rPr"))).collect(),
+                })
+                .collect()
         } else {
             kept.iter().flat_map(|p| text_carriers(p)).map(|r| r.child(Local("rPr"))).collect()
         };
@@ -918,6 +925,11 @@ mod tests {
         let blank = xml.replacen("<a:t>A</a:t>", "<a:t> </a:t>", 1);
         assert_eq!(size(&blank), Some(18.5));
         assert_eq!(size(&blank.replacen("sz=\"1850\"", "sz=\"2000\"", 1)), None);
+        // Every run of such a node counts: a second one at another size, or unsized, is no shared size.
+        let second = |rpr: &str| size(&blank.replacen("<a:t> </a:t></a:r>", &format!("<a:t> </a:t></a:r><a:r>{rpr}<a:t> </a:t></a:r>"), 1));
+        assert_eq!(second("<a:rPr lang=\"en-US\" sz=\"1850\"/>"), Some(18.5));
+        assert_eq!(second("<a:rPr lang=\"en-US\" sz=\"2000\"/>"), None);
+        assert_eq!(second(""), None);
         // A field alone is the node's text, so its size is the node's.
         let only_field = xml.replacen("<a:r>", "<a:fld id=\"{1}\" type=\"x\">", 1).replacen("</a:r>", "</a:fld>", 1);
         assert_eq!(size(&only_field), Some(18.5));
