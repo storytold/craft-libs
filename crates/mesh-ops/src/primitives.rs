@@ -564,6 +564,13 @@ mod tests {
         for uv in &m.uvs {
             assert!((0.0..=max_u).contains(&uv.x) && (0.0..=1.0).contains(&uv.y), "{uv:?}");
         }
+        for (index, tangent) in m.tangents.iter().enumerate() {
+            let normal = m.normals[index];
+            assert!(tangent.truncate().is_finite(), "{tangent:?}");
+            assert!((tangent.truncate().length() - 1.0).abs() < 1e-3, "{tangent:?}");
+            assert!(tangent.truncate().dot(normal).abs() < 1e-3, "{tangent:?}, {normal:?}");
+            assert!(tangent.w == 1.0 || tangent.w == -1.0, "{tangent:?}");
+        }
         let (mut opposed, mut tested) = (0, 0);
         for &[a, b, c] in m.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
@@ -578,11 +585,31 @@ mod tests {
                 let tangent = m.tangents[vertex];
                 let reconstructed = m.normals[vertex].as_dvec3().cross(tangent.truncate().as_dvec3()) * tangent.w as f64;
                 tested += 1;
-                opposed += usize::from(reconstructed.dot(bitangent) < 0.0);
+                let alignment = reconstructed.dot(bitangent);
+                assert!(alignment.is_finite(), "vertex {vertex}: {alignment}");
+                opposed += usize::from(alignment < 0.0);
             }
         }
         assert!(tested > 0);
         assert!(opposed * 50 < tested, "{opposed} tangent frames oppose increasing v");
+    }
+
+    #[test]
+    fn check_rejects_invalid_tangent_frames() {
+        let mesh = cube(2.0).unwrap();
+        for tangent in [
+            Vec3::ZERO.extend(1.0),
+            (mesh.tangents[0].truncate() * 0.5).extend(mesh.tangents[0].w),
+            mesh.normals[0].extend(mesh.tangents[0].w),
+            Vec3::splat(f32::NAN).extend(1.0),
+            Vec3::splat(f32::INFINITY).extend(1.0),
+            mesh.tangents[0].truncate().extend(0.0),
+            mesh.tangents[0].truncate().extend(f32::NAN),
+        ] {
+            let mut invalid = mesh.clone();
+            invalid.tangents[0] = tangent;
+            assert!(std::panic::catch_unwind(|| check(&invalid, 1.0)).is_err(), "{tangent:?}");
+        }
     }
 
     #[test]
