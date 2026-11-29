@@ -3,6 +3,7 @@
 
 pub(crate) mod drawer;
 pub(crate) mod locate;
+pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
@@ -109,6 +110,33 @@ fn dragging_a_press_away_opens_the_flyout_and_releasing_over_a_row_picks_it() {
     dragged.fixture.frame(vec![craft_ui::testing::pointer::moved(row.center())]);
     dragged.fixture.release_at(row.center()).idle(2);
     assert_eq!(*dragged.selected.borrow(), [REDO], "releasing over Redo picks it and nothing else");
+}
+
+/// The flyout marks only the shown tool, with a check, as the reference application's tool flyouts do: the other
+/// rows draw no mark, not the empty ring of an unchosen radio row (photocraft#17102).
+#[trial]
+fn the_flyout_checks_the_shown_tool_and_marks_no_other_row() {
+    let mut held = rig(true);
+    let target = button(&held);
+    held.fixture.press(&target);
+    held.fixture.advance(HELD);
+    held.fixture.idle(3);
+    assert!(!held.fixture.by_role(Role::MENU).is_empty(), "a held press opens the flyout");
+    // The rows, not the rail button that also bears the shown tool's name.
+    let checked = |fixture: &Fixture, label: &str| {
+        let rows = fixture.by_role(Role::MENU_ITEM_CHECK_BOX);
+        let row = rows.iter().find(|row| fixture.tree().name_of(row.node) == Some(label));
+        fixture.tree().toggled_of(row.unwrap_or_else(|| panic!("the flyout lists {label}")).node)
+    };
+    assert_eq!(checked(&held.fixture, "Undo"), Some(Mixed::Same(true)), "the shown tool's row is checked");
+    assert_eq!(checked(&held.fixture, "Redo"), Some(Mixed::Same(false)), "another tool's row is not");
+    let rings = held
+        .fixture
+        .frame_shapes()
+        .iter()
+        .filter(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.stroke.width > 0.0 && circle.fill == egui::Color32::TRANSPARENT))
+        .count();
+    assert_eq!(rings, 0, "no row of the flyout draws an empty ring");
 }
 
 /// A flyout of a tool low on the rail, too tall for the room under the tool's top, slides up to stay in the window
@@ -390,6 +418,28 @@ fn dragging_the_flyout_bar_clicking_it_or_releasing_a_hold_over_it_reports_the_t
     let at = first_button(&plain.fixture).center();
     open_by_context(&mut plain.fixture, at);
     assert!(plain.fixture.by_label(TEAR_OFF).is_none(), "a flyout without tear_off has no bar");
+}
+
+/// The flyout is wide enough for its tear-off bar: the bar is not clipped at the flyout's edge, and the three lines of
+/// its grip paint whole inside the clip they paint under.
+#[trial]
+fn the_flyout_tear_off_bar_is_not_clipped_and_draws_its_grip() {
+    let mut rig = tear_rig(true);
+    let at = first_button(&rig.fixture).center();
+    open_by_context(&mut rig.fixture, at);
+    let bar = bar(&rig.fixture).rect;
+    let grip: Vec<(Rect, Rect)> = rig
+        .fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+        .filter(|(_, bounds)| bounds.is_finite() && bounds.width() < bar.width() && bar.expand(1.0).contains_rect(*bounds))
+        .collect();
+    assert_eq!(grip.len(), 3, "the bar paints its three grip lines: {grip:?} in {bar:?}");
+    for (clip, line) in &grip {
+        assert!(clip.width() >= bar.width() - 0.5, "the bar's clip is as wide as the bar, not cut by the flyout's edge: {clip:?} for {bar:?}");
+        assert!(clip.contains_rect(*line), "the grip line paints inside its clip: {line:?} under {clip:?}");
+    }
 }
 
 /// Where the pointer holds the window a group floats in, from its top left: on its title row.

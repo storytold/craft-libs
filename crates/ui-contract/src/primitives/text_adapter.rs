@@ -56,6 +56,7 @@ pub(crate) struct Preedit {
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
+    pub edit_target: Option<egui::IdSalt>,
     pub draft: Option<String>,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
@@ -192,6 +193,8 @@ pub(crate) struct AdapterOut {
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
     pub baseline: Option<f32>,
+    /// Where the laid-out text's origin sits on screen, after the multi-line scroll.
+    pub origin: Pos2,
 }
 
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
@@ -441,6 +444,11 @@ pub(crate) fn select(ctx: &Context, id: Id, anchor: usize, caret: usize) {
     text_edit::select(ctx, id, anchor, caret);
 }
 
+/// Forgets the Undo/Redo history of the text widget `id`.
+pub(crate) fn clear_history(ctx: &Context, id: Id) {
+    text_edit::clear_history(ctx, id);
+}
+
 /// `TextOptions::arrows_from_end`: before the widget reads a plain Left or Right, a selection of the whole text
 /// collapses to its end.
 fn arrows_from_end(ctx: &Context, widget: Id, len: usize) {
@@ -582,6 +590,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         muted_hint: input.options.look == crate::style::FieldLook::Quiet,
         mono: input.options.mono,
         role: input.options.role,
+        size: input.options.size,
+        top: input.options.top,
         ink: input.ink,
         filter,
         char_limit: input.options.limit,
@@ -595,6 +605,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         baseline,
         scroll,
         line_break: line_break(input.options.submit_key),
+        colors: input.options.color_ranges.as_deref(),
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
@@ -668,7 +679,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline }
+    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.
@@ -720,6 +731,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             muted_hint: false,
             mono: false,
             role: run.role,
+            size: None,
+            top: false,
             ink,
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
@@ -733,6 +746,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) {
             baseline: None,
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
+            colors: None,
         },
     );
     crate::runtime::pointer::record_text_widget(&ctx, widget, owner);

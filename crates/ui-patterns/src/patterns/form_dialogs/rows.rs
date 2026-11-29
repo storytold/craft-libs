@@ -13,8 +13,8 @@ use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _, Sampler as _,
-    Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
+    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
+    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
 };
 use crate::display::Text;
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -451,10 +451,9 @@ impl Line<'_> {
         // the captions share a column ([`CaptionColumn`]), where it stands beside the group as every caption does.
         let env = Env::of(ui);
         let view = env.view();
-        if matches!(self.param.kind, ParamKind::Custom(_))
-            && view.get::<LabelScheme>() == LabelScheme::Inline
-            && !view.get::<CaptionColumn>().shared()
-        {
+        let own_caption = view.get::<LabelScheme>() == LabelScheme::Inline && !view.get::<CaptionColumn>().shared();
+        let heading = matches!(self.param.kind, ParamKind::Custom(_)) && own_caption;
+        if heading {
             field = field.layout(FieldLayout::Above);
         }
         if self.compact {
@@ -463,16 +462,40 @@ impl Line<'_> {
         if let Some(tip) = self.param.tooltip_text() {
             field = field.tooltip(tip.clone());
         }
-        if self.param.option().resettable() {
+        let options = self.param.option();
+        if options.resettable() {
             field = field.side(SideLabel::new().reset_dot(true));
+        } else if options.hides_caption() && !heading {
+            field = field.side(SideLabel::new().kind(LabelKind::Hidden));
+            if own_caption {
+                field = field.layout(FieldLayout::Above);
+            }
         }
-        field.show(ui, |ui, _| match self.param.option().help_link() {
+        field.show(ui, |ui, _| match options.help_link() {
             None => body(ui),
             Some(_) => beside(ui, |ui| {
                 body(ui);
                 self.help_button(ui);
             }),
         });
+    }
+
+    /// Shows `body` in a field named by the row with its caption hidden: where the rows of the form share a label
+    /// column, `body` starts past that column, where the controls of the captioned rows and the check boxes start. A
+    /// `bare` row and a row in a shared line show `body` where they stand.
+    fn show_uncaptioned(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+        if self.bare || self.compact {
+            body(ui);
+            return;
+        }
+        let env = Env::of(ui);
+        let view = env.view();
+        let own_caption = view.get::<LabelScheme>() == LabelScheme::Inline && !view.get::<CaptionColumn>().shared();
+        let mut field = Field::new(self.name.clone()).id_salt(self.key).enabled(self.enabled).side(SideLabel::new().kind(LabelKind::Hidden));
+        if own_caption {
+            field = field.layout(FieldLayout::Above);
+        }
+        field.show(ui, |ui, _| body(ui));
     }
 
     /// The help button after a row's control: a press is noted for the pass, which reports the row's link.
@@ -504,8 +527,14 @@ impl Line<'_> {
         fixed: bool,
     ) -> NumberField<'static> {
         let unit = self.param.unit;
-        let field = bound_field(units, self.name.clone(), value, decimals, unit, codec, fixed);
-        if let Some(unit) = unit { field.unit_kind(unit) } else { field }
+        let mut field = bound_field(units, self.name.clone(), value, decimals, unit, codec, fixed);
+        if let Some(unit) = unit {
+            field = field.unit_kind(unit);
+        }
+        if let Some(text) = self.param.unit_label_text() {
+            field = field.unit(text.clone());
+        }
+        field
     }
 
     /// Shows `body` across the form for a full-width row, without a label, or else beside the row's label.
@@ -873,6 +902,12 @@ impl<'p> Pass<'p> {
             if let Some(kind) = line.param.unit {
                 slider = slider.unit_kind(kind);
             }
+            if let Some(lengths) = option.length() {
+                slider = slider.lengths(lengths);
+            }
+            if let Some(text) = line.param.unit_label_text() {
+                slider = slider.unit(text.clone());
+            }
             if layout == SliderFieldLayout::Stacked {
                 slider = slider.id_salt(line.key).enabled(line.enabled);
                 if let Some(tip) = line.param.tooltip_text() {
@@ -906,24 +941,40 @@ impl<'p> Pass<'p> {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
         let step = set_step.unwrap_or(default_step);
-        let unit = line.param.unit.map(|kind| (kind, self.units.symbol(kind)));
+        let lengths = line.param.option().length();
+        let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
+        let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
-                let mut field = NumberField::new(line.name.clone(), line.bind(Some(value), default))
-                    .range(range.clone())
-                    .popup_slider(range.clone())
-                    .snap_popup_slider(set_step.is_some())
-                    .commit_decimals(decimals_for_step(step))
-                    .scrub_by_label();
-                if set_step.is_some() || default_step != 1.0 {
+                let bind = line.bind(Some(value), default);
+                let mut field = match lengths {
+                    // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
+                    // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
+                    Some(lengths) => {
+                        let field = NumberField::length(line.name.clone(), bind, lengths);
+                        match (set_step, self.units.length_scale(lengths)) {
+                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
+                            _ => field,
+                        }
+                    }
+                    None => NumberField::new(line.name.clone(), bind).commit_decimals(decimals_for_step(step)),
+                }
+                .range(range.clone())
+                .popup_slider(range.clone())
+                .snap_popup_slider(set_step.is_some())
+                .scrub_by_label();
+                if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
-                if let Some((kind, _)) = &unit {
-                    field = field.unit_kind(*kind).unit_placement(UnitPlacement::After);
+                if let Some(kind) = kind {
+                    field = field.unit_kind(kind);
+                }
+                if symbol.is_some() {
+                    field = field.unit_placement(UnitPlacement::After);
                 }
                 let shown = field.show(ui);
-                if let Some((_, symbol)) = &unit {
+                if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
                 self.alert(shown.out_of_range);
@@ -947,6 +998,9 @@ impl<'p> Pass<'p> {
                 (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, self.shaded),
             }
             .step(step);
+            if let Some(text) = line.param.unit_label_text() {
+                field = field.unit(text.clone());
+            }
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
@@ -1176,15 +1230,16 @@ impl<'p> Pass<'p> {
     }
 
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
-    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side.
+    /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side. In a form whose
+    /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
         if line.param.option().options_in_row() {
-            self.radio_group(ui, line, options, details, true);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             return;
         }
         if line.param.option().stacked_options() {
-            self.radio_group(ui, line, options, details, false);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
             return;
         }
         // A document dialog sets the caption and its options on one line, as production's do; the caption is left out
@@ -1200,7 +1255,7 @@ impl<'p> Pass<'p> {
             return;
         }
         Section::fixed(line.name.clone()).strength(HeaderStrength::Caption).id_salt(line.key).show(ui, |ui, _| {
-            self.radio_group(ui, line, options, details, false);
+            line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
 
