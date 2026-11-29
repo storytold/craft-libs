@@ -163,6 +163,9 @@ impl<'a> Ribbon<'a> {
         // The row folds the groups that no longer fit. Groups are planned in drawing order, so a
         // group reads its level by its position on the row.
         let levels = self.groups.map(|groups| fit::plan(groups, inner_rect.width(), 0.0, self.collapse).levels).unwrap_or_default();
+        // The groups take their ids from this one and their position on the row, so a group that
+        // folds does not hand its id to the group after it.
+        let ribbon_id = response.id.with("craft_ribbon");
         let inner = ui
             .scope_builder(egui::UiBuilder::new().max_rect(inner_rect).layout(Layout::left_to_right(Align::Min)), |ui| {
                 // Within the parent's clip, never past it: a ribbon partly inside a clipped panel
@@ -173,6 +176,7 @@ impl<'a> Ribbon<'a> {
                     d.insert_temp(captions_id(), captions);
                     d.insert_temp(levels_id(), levels);
                     d.insert_temp(group_index_id(), 0usize);
+                    d.insert_temp(ribbon_id_key(), ribbon_id);
                 });
                 add(ui)
             })
@@ -199,6 +203,12 @@ fn levels_id() -> egui::Id {
 /// How many groups of this frame's row have been drawn: the next group's position.
 fn group_index_id() -> egui::Id {
     egui::Id::unique("craft_ribbon_group_index")
+}
+
+/// The ribbon body's own id. Groups derive theirs from it and their position in the row, so
+/// folding earlier groups never moves a later group's id.
+fn ribbon_id_key() -> egui::Id {
+    egui::Id::unique("craft_ribbon_id")
 }
 
 /// What a group reports.
@@ -246,11 +256,13 @@ impl<'a> RibbonGroup<'a> {
             index
         });
         let level = ui.data(|d| d.get_temp::<Vec<Level>>(levels_id())).and_then(|levels| levels.get(index).copied()).unwrap_or_default();
-        if level == Level::Compact { self.show_folded(ui, add) } else { self.show_rows(ui, add, level) }
+        let ribbon_id = ui.data(|d| d.get_temp::<egui::Id>(ribbon_id_key())).unwrap_or_else(|| ui.id());
+        let group_id = ribbon_id.with(("group", index));
+        if level == Level::Compact { self.show_folded(ui, add, group_id) } else { self.show_rows(ui, add, level, group_id) }
     }
 
     /// The group in its rows, under its caption.
-    fn show_rows<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R, level: Level) -> GroupResponse<R> {
+    fn show_rows<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R, level: Level, group_id: egui::Id) -> GroupResponse<R> {
         let s = self.style;
         let captions = ui.data(|d| d.get_temp::<bool>(captions_id())).unwrap_or(true);
         let bands = Bands { tabs: 0.0, commands: s.content_height, labels: if captions { s.label_band } else { 0.0 } };
@@ -273,8 +285,8 @@ impl<'a> RibbonGroup<'a> {
         let launcher = if self.launcher.is_some() { LAUNCHER_W } else { 0.0 };
         let width = fit::group_width(used.width(), caption_w, launcher, GROUP_PAD);
         let rect = Rect::from_min_size(top, vec2(width, bands.card()));
-        // The group's own id, so two groups with the same caption get distinct launchers.
-        let group_id = ui.advance_cursor_after_rect(rect);
+        // The rect advances the row; the group's interactions use its stable id, computed above.
+        ui.advance_cursor_after_rect(rect);
         let mut launcher_clicked = false;
         if captions {
             launcher_clicked = caption_row(ui, s, bands.label_band(rect), self.caption, self.launcher, group_id.with("launcher"));
@@ -288,7 +300,7 @@ impl<'a> RibbonGroup<'a> {
 
     /// The group folded to one row: its name and a chevron in the command band, its name again in
     /// the label band, and the whole group in the drop-down the row opens.
-    fn show_folded<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> GroupResponse<R> {
+    fn show_folded<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R, group_id: egui::Id) -> GroupResponse<R> {
         let s = self.style;
         let captions = ui.data(|d| d.get_temp::<bool>(captions_id())).unwrap_or(true);
         let bands = Bands { tabs: 0.0, commands: s.content_height, labels: if captions { s.label_band } else { 0.0 } };
@@ -296,7 +308,7 @@ impl<'a> RibbonGroup<'a> {
         let text_w = ui.fonts_mut(|f| f.layout_no_wrap(self.caption.to_string(), FontId::proportional(s.caption_font), s.icon).size().x);
         let width = fit::compact_width(text_w, 0.0, CHEVRON, COMPACT_PAD, COMPACT_MIN).max(text_w + GROUP_PAD * 2.0);
         let rect = Rect::from_min_size(top, vec2(width, bands.card()));
-        let group_id = ui.advance_cursor_after_rect(rect);
+        ui.advance_cursor_after_rect(rect);
         let button = bands.command_band(rect);
         let resp = ui.interact(button, group_id.with("folded"), Sense::click());
         if resp.hovered() {
@@ -313,15 +325,23 @@ impl<'a> RibbonGroup<'a> {
         let resp = resp.on_hover_text(self.caption);
         let mut launcher_clicked = false;
         let mut inner = None;
-        // The drop-down sits above the card and holds the group as designed; its width is capped at
-        // the window, so a wide folded group wraps inside a narrow one.
+        // The drop-down sits above the card and holds the group as designed. Its width is capped at
+        // the window, so the group's controls wrap onto further rows, and one wider than the window
+        // scrolls: the popup never draws past the screen's edge, nor shrinks a group that fits.
+        let max_width = (ui.ctx().content_rect().width() - 16.0).max(80.0);
+        let max_height = (ui.ctx().content_rect().height() - 32.0).max(120.0);
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::IgnoreClicks).show(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            ui.set_max_width((ui.ctx().content_rect().width() - 16.0).max(80.0));
-            let content = ui
-                .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                    add(ui)
+            ui.set_max_width(max_width);
+            let content = egui::ScrollArea::both()
+                .max_width(max_width)
+                .max_height(max_height)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                        add(ui)
+                    })
+                    .inner
                 })
                 .inner;
             if captions {

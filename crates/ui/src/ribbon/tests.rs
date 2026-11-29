@@ -145,8 +145,12 @@ fn the_first_group_that_does_not_fit_and_the_rest_fold_to_one_row() {
     assert_eq!(fits.levels, vec![Level::Natural, Level::Natural, Level::Natural]);
     let one = fit::plan(&groups, 260.0, 0.0, fit::Collapse::FirstMisfit);
     assert_eq!(one.levels, vec![Level::Natural, Level::Natural, Level::Compact]);
-    let none = fit::plan(&groups, 120.0, 0.0, fit::Collapse::FirstMisfit);
-    assert_eq!(none.levels, vec![Level::Natural, Level::Compact, Level::Compact]);
+    // The folded suffix counts against the budget: a 120-point row holds all three folded groups
+    // exactly, so the natural prefix gives way instead of overflowing the card.
+    let folded = fit::plan(&groups, 120.0, 0.0, fit::Collapse::FirstMisfit);
+    assert_eq!(folded.levels, vec![Level::Compact, Level::Compact, Level::Compact]);
+    assert!((folded.used - 120.0).abs() < 0.01, "{folded:?}");
+    assert!(!folded.overflow, "the folded row fits: {folded:?}");
     // The edge room comes off the budget: a row that only fits flush does not fit here.
     let flush = fit::plan(&groups, 320.0, 0.0, fit::Collapse::FirstMisfit);
     let edged = fit::plan(&groups, 320.0, 40.0, fit::Collapse::FirstMisfit);

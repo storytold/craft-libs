@@ -214,7 +214,7 @@ impl<'a> Slider<'a> {
                 }
                 thumb_fraction = self.fraction(v);
             } else if let Some(p) = response.interact_pointer_pos()
-                && (response.dragged() || response.clicked() || response.drag_started())
+                && (response.dragged() || response.clicked() || response.drag_started() || response.drag_stopped())
             {
                 let f = f64::from(((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0));
                 ui.data_mut(|d| d.insert_temp(drag_id, f));
@@ -225,9 +225,9 @@ impl<'a> Slider<'a> {
                     response.mark_changed();
                 }
             }
-            // The release frame has no drag position of its own: report where the drag ended, so a
-            // caller that applies on release (and re-seeds `value` from its model every frame) gets
-            // the dragged-to value, not the one it started from.
+            // The release frame may report no pointer position of its own: report where the drag
+            // ended, so a caller that applies on release (and re-seeds `value` from its model every
+            // frame) gets the dragged-to value, not the one it started from.
             if response.drag_stopped()
                 && let Some(f) = ui.data(|d| d.get_temp::<f64>(drag_id))
             {
@@ -319,12 +319,22 @@ impl<'a> Slider<'a> {
         let label = self.label.to_string();
         let text = self.field.or(self.text).map(|(d, suffix)| format!("{value:.d$}{suffix}"));
         response.widget_info(|| egui::WidgetInfo { current_text_value: text.clone(), ..egui::WidgetInfo::slider(enabled, value, &label) });
-        // The range and step, in the value's own units, as egui's slider reports them.
+        // The range and step, in the value's own units, as egui's slider reports them, plus the two
+        // actions this slider honours: each is advertised only while the value can still move that
+        // way. `widget_info` does not add them.
+        let (low, high, current) = (*self.range.start(), *self.range.end(), *self.value);
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_min_numeric_value(*self.range.start());
-            node.set_max_numeric_value(*self.range.end());
+            use egui::accesskit::Action;
+            node.set_min_numeric_value(low);
+            node.set_max_numeric_value(high);
             if let Some(step) = self.step {
                 node.set_numeric_value_step(step);
+            }
+            if current < high {
+                node.add_action(Action::Increment);
+            }
+            if low < current {
+                node.add_action(Action::Decrement);
             }
         });
         let mut response = response.on_hover_text(self.label);
@@ -344,6 +354,12 @@ impl<'a> Slider<'a> {
                 vec2(widest + 2.0 * ui.spacing().button_padding.x + 4.0, HEIGHT),
                 egui::DragValue::new(&mut v)
                     .range(range)
+                    // Typing a long number must not widen the fixed-size field: the text scrolls
+                    // inside it instead of moving the controls beside it.
+                    .clip_text(true)
+                    // A value outside the range is shown as it is until the user edits it: adding
+                    // the field must not clamp an untouched value.
+                    .clamp_existing_to_range(false)
                     .speed(0.0)
                     .custom_formatter(move |v, _| format!("{v:.decimals$}{suffix_owned}"))
                     .custom_parser(move |t| parse_typed(t, &typed_suffix)),

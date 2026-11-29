@@ -55,22 +55,30 @@ impl<'a> StatusBar<'a> {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, s.fill);
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, s.border));
         let inner = rect.shrink2(vec2(PAD_X, 2.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)), |ui| {
-            // Right-hand controls wider than the bar stop at its edge instead of reaching over the
-            // panel beside it.
-            ui.shrink_clip_rect(rect);
-            ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
-            right(ui);
-            // Never inverted: in a window too narrow for the right-hand controls the left zone is
-            // simply empty.
-            let rest = Rect::from_min_max(inner.min, pos2((ui.min_rect().left() - GAP * 2.0).max(inner.min.x), inner.bottom()));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
-                ui.shrink_clip_rect(rest);
-                ui.spacing_mut().item_spacing = vec2(GAP * 3.0, 0.0);
-                left(ui);
-            });
+        // A child Ui, not a scope: the zones lay out inside the bar without growing or moving the
+        // bar's own allocation in the parent, so the widget after the bar starts below it.
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
+        // Right-hand controls wider than the bar stop at its edge instead of reaching over the
+        // panel beside it.
+        row.shrink_clip_rect(rect);
+        row.spacing_mut().item_spacing = vec2(GAP, 0.0);
+        right(&mut row);
+        // Never inverted: in a window too narrow for the right-hand controls the left zone is
+        // simply empty.
+        let rest = Rect::from_min_max(inner.min, pos2((row.min_rect().left() - GAP * 2.0).max(inner.min.x), inner.bottom()));
+        row.scope_builder(egui::UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.shrink_clip_rect(rest);
+            ui.spacing_mut().item_spacing = vec2(GAP * 3.0, 0.0);
+            left(ui);
         });
         response
+    }
+}
+
+/// The keyboard-focus ring a status-bar control draws when it has focus, pointer or not.
+fn focus_ring(ui: &Ui, response: &Response, rect: Rect) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, CornerRadius::same(3), ui.visuals().selection.stroke, StrokeKind::Inside);
     }
 }
 
@@ -81,6 +89,7 @@ pub fn item(ui: &mut Ui, style: &StatusBarStyle, text: &str) -> Response {
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }
+    focus_ring(ui, &response, rect);
     ui.painter().galley(pos2(rect.left() + 4.0, rect.center().y - galley.size().y / 2.0), galley, style.text);
     let (text, enabled) = (text.to_string(), ui.is_enabled());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text));
@@ -96,6 +105,8 @@ pub fn view_button(ui: &mut Ui, style: &StatusBarStyle, selected: bool, label: &
     } else if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }
+    // Independent of `selected`: a selected, focused view still shows the keyboard focus.
+    focus_ring(ui, &response, rect);
     paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), style.icon);
     let (label, enabled) = (label.to_string(), ui.is_enabled());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, &label));
@@ -109,6 +120,7 @@ pub fn text_button(ui: &mut Ui, style: &StatusBarStyle, label: &str, paint: impl
     if response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(3), style.hover);
     }
+    focus_ring(ui, &response, rect);
     paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 11.0, rect.center().y), vec2(13.0, 13.0)), style.icon);
     ui.painter().text(pos2(rect.left() + 21.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(style.font), style.text);
     let (label, enabled) = (label.to_string(), ui.is_enabled());
@@ -168,5 +180,31 @@ mod tests {
         for (zone, clip) in [("left", left_clip), ("right", right_clip)] {
             assert!(inside.contains_rect(clip) || !clip.is_positive(), "{zone}: {clip:?} outside {inside:?}");
         }
+    }
+
+    /// The bar takes only its own room: a right-hand control wider than the bar does not grow its
+    /// parent, and the widget after the bar starts below it instead of overlapping it.
+    #[test]
+    fn the_bar_keeps_the_parent_bounds_and_the_next_widget_below_it() {
+        let ctx = egui::Context::default();
+        let style = StatusBarStyle::from_visuals(&egui::Visuals::light());
+        let (mut bar, mut parent, mut next) = (Rect::NOTHING, Rect::NOTHING, Rect::NOTHING);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(60.0, 40.0))), ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| {
+            bar = StatusBar::new(&style)
+                .show(
+                    ui,
+                    |_| {},
+                    |ui| {
+                        ui.allocate_exact_size(vec2(200.0, 10.0), Sense::hover());
+                    },
+                )
+                .rect;
+            parent = ui.min_rect();
+            next = ui.allocate_exact_size(vec2(20.0, 10.0), Sense::hover()).0;
+        });
+        full.textures_delta.clear();
+        assert!(parent.width() <= bar.width() + 0.01, "the bar grew its parent: {parent:?} for {bar:?}");
+        assert!(next.top() >= bar.bottom() - 0.01, "the next widget overlaps the bar: {next:?} {bar:?}");
     }
 }

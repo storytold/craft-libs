@@ -125,3 +125,59 @@ fn a_disabled_box_shows_its_hint_and_ignores_clicks() {
     let update = full.platform_output.accesskit_update.expect("accesskit");
     assert!(update.nodes.iter().any(|(_, n)| n.value() == Some("Inter")), "the hint is shown");
 }
+
+/// Typing in the size field commits when focus moves away, even though egui transfers focus at the
+/// start of the next pass: the pending buffer has to outlive the frame that was editing.
+#[test]
+fn a_pending_size_survives_the_focus_transfer() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let (_, full) = run(&ctx, &mut family, &mut size, vec![]);
+    let chevron = centre(&full, "Font Size");
+    let field = egui::pos2(chevron.x - 20.0, chevron.y);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::PointerMoved(field), click(field, true)]);
+    run(&ctx, &mut family, &mut size, vec![click(field, false)]);
+    run(&ctx, &mut family, &mut size, vec![egui::Event::Text("4".into())]);
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+    let mut changed = false;
+    for events in [vec![tab], vec![]] {
+        let (r, _) = run(&ctx, &mut family, &mut size, events);
+        changed |= r.size_changed;
+    }
+    assert!(changed, "leaving the field commits what was typed");
+    assert_ne!(size, Some(11.0), "the typed size reached the caller");
+}
+
+/// Disabling the box while a family is being typed discards the pending text: the focus the disable
+/// takes from the field is not a commit.
+#[test]
+fn disabling_the_box_discards_pending_text() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let style = FontBoxStyle::from_visuals(&egui::Visuals::light());
+    let families = vec!["Inter".to_string(), "Georgia".to_string()];
+    let labels =
+        FontBoxLabels { font: "Font", size: "Font Size", grow: "Increase Font Size", shrink: "Decrease Font Size", clear: "Clear Formatting" };
+    let (mut family, mut size) = ("Inter".to_string(), Some(11.0));
+    let mut frame = |events: Vec<egui::Event>, enabled: bool| {
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0))), events, ..Default::default() };
+        let mut out = FontBoxResponse::default();
+        let mut full = ctx.run_ui(input, |ui| out = FontBox::new(&mut family, &mut size, &families, &style, labels).enabled(enabled).show(ui));
+        full.textures_delta.clear();
+        (out, full)
+    };
+    let (_, full) = frame(vec![], true);
+    let chevron = centre(&full, "Font");
+    let field = egui::pos2(chevron.x - 30.0, chevron.y);
+    frame(vec![egui::Event::PointerMoved(field), click(field, true)], true);
+    frame(vec![click(field, false)], true);
+    frame(vec![egui::Event::Text("Georgia".into())], true);
+    for _ in 0..2 {
+        let (r, _) = frame(vec![], false);
+        assert!(!r.family_changed, "a disabled box reports no change");
+    }
+    drop(frame);
+    assert_eq!(family, "Inter", "the abandoned text never reached the caller");
+}

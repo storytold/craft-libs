@@ -196,8 +196,27 @@ fn plan_first_misfit(groups: &[Group], budget: f64) -> Plan {
         }
         used += width;
     }
-    let levels: Vec<Level> = groups.iter().enumerate().map(|(i, group)| if i < break_at { group.widest() } else { Level::Compact }).collect();
-    let used = used_width(groups, &levels);
+    let mut levels: Vec<Level> = groups.iter().enumerate().map(|(i, group)| if i < break_at { group.widest() } else { Level::Compact }).collect();
+    // The folded suffix costs room too: the natural prefix plus the groups folded after it can be
+    // wider than the budget even though every group folds. Extend the folded run leftward, from the
+    // end of the prefix, until the row fits; a row that already fits keeps the selection above.
+    let mut used = used_width(groups, &levels);
+    while used > budget && break_at > 0 {
+        break_at -= 1;
+        let Some(group) = groups.get(break_at) else { break };
+        let Some(level) = levels.get_mut(break_at) else { break };
+        if *level == Level::Compact {
+            continue;
+        }
+        let current = f64::from(group.width_at(*level));
+        let Some(compact) = group.width(Level::Compact) else { continue };
+        let compact = f64::from(compact);
+        if compact >= current {
+            continue;
+        }
+        used += compact - current;
+        *level = Level::Compact;
+    }
     Plan { levels, used: used as f32, overflow: longer || used > budget }
 }
 

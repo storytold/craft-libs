@@ -162,6 +162,14 @@ impl<'a> FontBox<'a> {
         let id = ui.scope_id().with("craft_font_box").with(ui.next_auto_id());
         let enabled = self.enabled;
         let hint = if enabled { None } else { self.hint };
+        if !enabled {
+            // Becoming disabled abandons whatever was being typed: egui takes focus from a disabled
+            // field, and neither that nor the next frame may commit the abandoned text.
+            ui.data_mut(|d| {
+                d.remove::<String>(id.with("family").with("buf"));
+                d.remove::<String>(id.with("size").with("buf"));
+            });
+        }
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -258,8 +266,10 @@ fn field(
     let filter_id = id.with("filter");
     let popup_id = id.with("popup");
     let mut open = ui.is_enabled() && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    let editing = ui.memory(|m| m.has_focus(id.with("edit")));
-    let mut buf = if editing { ui.data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| shown.to_string()) } else { shown.to_string() };
+    // A pending edit outlives the focus change: egui moves focus at the start of the next pass, so
+    // the frame that sees `lost_focus()` is no longer the one that was editing. `shown` stands in
+    // only while nothing is pending.
+    let mut buf = ui.data(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| shown.to_string());
 
     let chevron = Rect::from_min_max(pos2(rect.right() - CHEVRON_W, rect.top()), rect.max);
     let text_rect = Rect::from_min_max(pos2(rect.left() + 6.0, rect.top()), pos2(chevron.left(), rect.bottom()));
@@ -345,6 +355,8 @@ fn field(
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p));
         if committed.is_some() || clicked_outside || ui.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
+            // A list pick, a click elsewhere or Escape ends the edit: nothing is left to commit.
+            ui.data_mut(|d| d.remove::<String>(buf_id));
             if committed.is_some() {
                 ui.memory_mut(|m| m.surrender_focus(id.with("edit")));
             }

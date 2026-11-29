@@ -338,3 +338,25 @@ fn a_drag_reports_where_it_ended_to_a_caller_that_applies_on_release() {
     assert_eq!(applied.len(), 1, "{applied:?}");
     assert!((model - 400.0).abs() < 1e-6, "the release applies the end of the range, got {model}");
 }
+
+/// The slider advertises the accessibility actions it honours, and only those the value can still
+/// take: none of them is added by `widget_info`.
+#[test]
+fn assistive_technology_offers_only_the_actions_the_value_can_take() {
+    use egui::accesskit::Action;
+    let node = |value: f64| {
+        let mut t = SliderTest::new(value);
+        let (_, out) = t.frame(vec![]);
+        let update = out.platform_output.accesskit_update.expect("accesskit is on");
+        update.nodes.into_iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Slider).expect("a slider node")
+    };
+    let interior = node(100.0);
+    assert!(interior.supports_action(Action::Increment), "an interior value can still rise");
+    assert!(interior.supports_action(Action::Decrement), "an interior value can still fall");
+    let low = node(10.0);
+    assert!(low.supports_action(Action::Increment), "the lower end can still rise");
+    assert!(!low.supports_action(Action::Decrement), "the lower end cannot fall");
+    let high = node(400.0);
+    assert!(!high.supports_action(Action::Increment), "the upper end cannot rise");
+    assert!(high.supports_action(Action::Decrement), "the upper end can still fall");
+}
