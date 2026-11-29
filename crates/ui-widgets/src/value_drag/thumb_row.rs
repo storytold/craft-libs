@@ -390,7 +390,7 @@ impl<const N: usize> RowRules<'_, N> {
         let scale = self.scale_of(i);
         let open = if self.wrap.is_some() { (f64::NEG_INFINITY, f64::INFINITY) } else { (scale.min, scale.max) };
         if self.push && self.wrap.is_none() {
-            let (lowest, highest) = self.push_room();
+            let (lowest, highest) = self.push_room(values, i);
             return (lowest[i], highest[i]);
         }
         let Order::Between { below, above, gap } = self.thumbs[i].order else { return open };
@@ -420,10 +420,12 @@ impl<const N: usize> RowRules<'_, N> {
     }
 
     /// The lowest and the highest value each thumb can take in a row that pushes: the range's ends, less the gaps of
-    /// the thumbs it would push ahead of it.
-    fn push_room(&self) -> ([f64; N], [f64; N]) {
-        let mut lowest: [f64; N] = std::array::from_fn(|i| self.scale_of(i).min);
-        let mut highest: [f64; N] = std::array::from_fn(|i| self.scale_of(i).max);
+    /// the thumbs it would push ahead of it. A locked thumb other than `moving` stays at its value in `values`, so it
+    /// bounds the thumbs that would push it.
+    fn push_room(&self, values: &[f64; N], moving: usize) -> ([f64; N], [f64; N]) {
+        let fixed = |k: usize| self.thumbs[k].locked && k != moving;
+        let mut lowest: [f64; N] = std::array::from_fn(|k| if fixed(k) { values[k] } else { self.scale_of(k).min });
+        let mut highest: [f64; N] = std::array::from_fn(|k| if fixed(k) { values[k] } else { self.scale_of(k).max });
         let orders = self.orders();
         for _ in 0..N {
             for &(a, b, gap) in &orders {
@@ -448,7 +450,9 @@ impl<const N: usize> RowRules<'_, N> {
                 if to[a] + gap <= to[b] {
                     continue;
                 }
-                let (fixed_a, fixed_b) = (moved.contains(&a), moved.contains(&b));
+                // A locked thumb is never pushed: the bounds kept the move clear of it.
+                let fixed = |k: usize| moved.contains(&k) || self.thumbs[k].locked;
+                let (fixed_a, fixed_b) = (fixed(a), fixed(b));
                 if fixed_a && fixed_b {
                     continue;
                 }
@@ -544,7 +548,8 @@ impl<const N: usize> RowRules<'_, N> {
 
     /// The split partner a move of thumb `i` takes along: none when the thumb is not split or moves `alone`.
     fn taken_along(&self, i: usize, alone: bool) -> Option<usize> {
-        self.partner(i).filter(|_| !alone)
+        // A locked partner is a stationary boundary, not taken along.
+        self.partner(i).filter(|j| !alone && !self.thumbs[*j].locked)
     }
 
     /// Where a move of thumb `i` may take it: with its partner, if it takes one, or else alone among the others.

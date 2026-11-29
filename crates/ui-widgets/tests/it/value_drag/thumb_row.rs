@@ -62,7 +62,24 @@ fn a_split_thumb_moves_as_a_pair_and_with_alt_as_one_half() {
     assert_eq!(rules.apply(&RowOp::new(0, ThumbOp::Set(250.0)), &at), Mixed::each([245.0, 255.0]));
 }
 
-const FIELD: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(276.0, 50.0) };
+/// A locked thumb is a stationary boundary: a split half moves alone up to its locked partner, and in a row that
+/// pushes a thumb stops at a locked neighbour instead of pushing it.
+#[trial]
+fn a_locked_thumb_bounds_a_move_and_is_never_taken_along_or_pushed() {
+    let at = Mixed::each([20.0, 80.0]);
+    let split = ThumbRow::new(Bind::given(at), 0.0..=255.0).step(1.0).thumbs([Thumb::new("low").split(), Thumb::new("high").locked(true)]);
+    assert_eq!(split.rules().apply(&RowOp::new(0, ThumbOp::Set(40.0)), &at), Mixed::each([40.0, 80.0]));
+    assert_eq!(split.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
+
+    let thumbs = [
+        Thumb::new("low").order(Order::between(None, Some(1), 0.0)),
+        Thumb::new("driven").locked(true).order(Order::between(Some(0), None, 0.0)),
+    ];
+    let pushing = ThumbRow::new(Bind::given(at), 0.0..=255.0).step(1.0).thumbs(thumbs).neighbours(Neighbours::Push);
+    assert_eq!(pushing.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
+}
+
+const FIELD: Rect =Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(276.0, 50.0) };
 
 /// A split thumb shown in `FIELD` over 0..=255, holding its values and where its thumbs travel.
 struct Split {
