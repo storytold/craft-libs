@@ -88,6 +88,8 @@ craft_ui::words! {
         /// The Color Profile entry of [`NewDocumentDialog::unmanaged_profile`]: no profile is embedded.
         dont_color_manage: "newDocument.dontColorManage" = "Don't Color Manage";
         background: "newDocument.background" = "Background Contents";
+        /// The disclosure under Background Contents that holds Color Profile and Pixel Aspect Ratio.
+        advanced_options: "newDocument.advancedOptions" = "Advanced Options";
         white: "newDocument.white" = "White";
         black: "newDocument.black" = "Black";
         background_color: "newDocument.backgroundColor" = "Background Color";
@@ -111,7 +113,7 @@ craft_ui::words! {
         depth_1: "newDocument.depth1" = "1 bit";
         depth_8: "newDocument.depth8" = "8 bit";
         depth_16: "newDocument.depth16" = "16 bit";
-        depth_32: "newDocument.depth32" = "32 bit (float)";
+        depth_32: "newDocument.depth32" = "32 bit";
         orientation: "newDocument.orientation" = "Orientation";
         pixel_aspect: "newDocument.pixelAspect" = "Pixel Aspect Ratio";
         square_pixels: "newDocument.pixelAspectSquare" = "Square Pixels";
@@ -468,9 +470,10 @@ fn body<S: DocumentSettings>(ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mu
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
 /// - Details: Name with the Save Document Preset icon, Width and Height with their units, Orientation, Artboards,
-///   Resolution, Color Mode, Depth, Color Profile, Pixel Aspect Ratio (the built-in ratios, then the app's
-///   [`custom_pixel_aspects`](NewDocumentDialog::custom_pixel_aspects)) and Background Contents. Bitmap takes only 1
-///   bit and offers no Transparent background ([`DocumentOptions::fitted`]).
+///   Resolution, Color Mode, Depth, Background Contents, then an Advanced Options disclosure (open by default)
+///   holding Color Profile and Pixel Aspect Ratio (the built-in ratios, then the app's
+///   [`custom_pixel_aspects`](NewDocumentDialog::custom_pixel_aspects)). Bitmap takes only 1 bit and offers no
+///   Transparent background ([`DocumentOptions::fitted`]).
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.

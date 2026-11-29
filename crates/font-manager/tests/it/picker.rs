@@ -385,6 +385,54 @@ fn a_thai_and_a_cjk_face_each_pass_their_own_scripts_filter() {
     assert!(!thai.iter().chain(&japanese).any(|family| family.contains("Inter")), "Inter covers neither");
 }
 
+/// A face named `family` whose `cmap` maps the basic Latin letters and `extra`: only the tables the catalog and the
+/// coverage read, with an empty `glyf` so it counts as drawable.
+fn face_mapping(family: &str, extra: &[char]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::cmap::Cmap;
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::{GlyphId, NameId, Tag};
+
+    let chars: Vec<char> = ('A'..='Z').chain('a'..='z').chain(extra.iter().copied()).collect();
+    let cmap = Cmap::from_mappings(chars.iter().zip(1u32..).map(|(&c, g)| (c, GlyphId::new(g)))).expect("a cmap");
+    let mut records = vec![
+        NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} Regular").into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-Regular", family.replace(' ', "")).into()),
+    ];
+    records.sort_by_key(|r| r.name_id);
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&Os2 { us_weight_class: 400, us_width_class: 5, ..Default::default() }).expect("OS/2");
+    builder.add_table(&cmap).expect("cmap");
+    builder.add_table(&Maxp::new(u16::try_from(chars.len() + 1).expect("few glyphs"))).expect("maxp");
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+/// An Indic script is read from the face's `cmap` (KA and vowel sign AA); no code page marks it. A face with
+/// Devanagari passes the Devanagari filter, not the Gujarati one, and Latin-only and Thai faces pass neither.
+#[trial]
+fn an_indic_face_passes_its_own_scripts_filter() {
+    const THAI: &[u8] = include_bytes!("../../../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+    let deva = face_mapping("Test Devanagari", &['\u{0915}', '\u{093E}']);
+    // A lone KA, as a symbol font might carry, is not coverage.
+    let ka_only = face_mapping("Test Lone Ka", &['\u{0A95}']);
+    let catalog = catalog_of(&[INTER_REGULAR, THAI, &deva, &ka_only]);
+    let with = |script: FontScript| {
+        let mut filters = FontFilters::default();
+        filters.script = Some(script);
+        listed(&catalog, &filters, &[])
+    };
+    let devanagari = with(FontScript::Devanagari);
+    assert!(devanagari.iter().any(|family| family.contains("Test Devanagari")), "Devanagari: {devanagari:?}");
+    assert!(!devanagari.iter().any(|family| family.contains("Inter") || family.contains("Sarabun")), "Devanagari: {devanagari:?}");
+    assert!(with(FontScript::Gujarati).is_empty(), "nothing covers Gujarati: {:?}", with(FontScript::Gujarati));
+}
+
 #[trial]
 fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order() {
     let catalog = three_faces();
@@ -1318,4 +1366,34 @@ fn the_closed_field_skips_building_stops_while_idle_and_steps_on_input() {
     fx.advance(GESTURE_GAP * 2.0).idle(3);
     assert_eq!(seen.borrow().picks.last().map(|(f, _)| f.as_str()), Some(all[2].as_str()), "wheel end commits the stepped family");
     assert_eq!(craft_font_manager::picker::stop_builds(fx.ctx()), after_wheel, "wheel end and idle frames do not rebuild stops");
+}
+
+#[trial]
+fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
+    const THAI: &[u8] = include_bytes!("../../../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, THAI, CJK]);
+    let mut filters = FontFilters::default();
+    filters.script = Some(FontScript::EastAsian);
+
+    let filtered = listed(&catalog, &filters, &[]);
+    assert!(filtered.iter().any(|family| family.contains("CJK")), "expected East Asian family in {filtered:?}");
+    assert!(!filtered.iter().any(|family| family.contains("Inter") || family.contains("Sarabun")), "unexpected non-CJK family in {filtered:?}");
+
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        let _ = FontPicker::new("Asian text font", Bind::bound(&mut family), &catalog)
+            .kind(FontPickerKind::Plain)
+            .filters(Bind::given(filters.clone()))
+            .show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+
+    let words = FontPickerWords::default();
+    assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
+    assert!(present(&fx, "Noto Sans CJK SC"), "plain picker with East Asian filter lists CJK font");
+    assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
+    assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
 }
