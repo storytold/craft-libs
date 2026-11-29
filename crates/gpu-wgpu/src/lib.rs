@@ -396,12 +396,35 @@ impl WgpuContext {
     #[cfg_attr(not(feature = "adapter-probe"), allow(unused_variables, clippy::unused_self))]
     fn wait_between_reads(&mut self, request: ReadRequest) -> Option<GpuFault> {
         #[cfg(feature = "adapter-probe")]
-        if let Backing::Device(d) = &mut self.backing
-            && (d.health.polling_fault().is_some()
-                || d.pending.iter().find(|p| p.request == request).is_some_and(|p| {
-                    !d.health.wait_with_check(&d.device, p.submission.clone(), || !matches!(d.check_device_valid(), Err(GpuFault::DeviceLost(_))))
-                }))
-        {
+        if let Backing::Device(d) = &mut self.backing {
+            let failed = d.health.polling_fault().is_some()
+                || d.pending.iter().find(|p| p.request == request).map(|p| p.submission.clone()).is_some_and(|submission| {
+                    let health = d.health.clone();
+                    let device = d.device.clone();
+                    !health.wait_with_check(&device, submission, || {
+                        let valid = !matches!(d.check_device_valid(), Err(GpuFault::DeviceLost(_)));
+                        let ready_start = self.ready.len();
+                        let mut remaining = Vec::with_capacity(d.pending.len());
+                        for pending in std::mem::take(&mut d.pending) {
+                            let mapped = valid && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
+                            if mapped {
+                                self.ready.push(resolve_pending(pending));
+                            } else {
+                                remaining.push(pending);
+                            }
+                        }
+                        d.pending = remaining;
+                        for outcome in &mut self.ready[ready_start..] {
+                            if let Err(fault) = &mut outcome.result {
+                                *fault = d.prefer_device_loss(fault.clone());
+                            }
+                        }
+                        valid && d.pending.iter().any(|p| p.request == request)
+                    })
+                });
+            if self.ready.iter().any(|outcome| outcome.request == request) || !failed {
+                return None;
+            }
             d.health.probe(&d.device);
             if d.health.device_status().is_err() {
                 return None;
