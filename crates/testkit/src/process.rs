@@ -465,7 +465,7 @@ mod tests {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                unreachable!()
+                Err(rustix::io::Errno::NOSYS)
             }
         } else {
             Ok(())
