@@ -316,23 +316,56 @@ impl<C: Component> PartsCx<'_, C> {
     }
 }
 
-/// Serves the AccessKit requests aimed at the text part: `SetTextSelection` moves the selection and `SetValue`
-/// replaces the draft and commits it.
-fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, shown: &str, read_only: bool) {
+/// Serves the AccessKit requests aimed at the text part: `SetTextSelection` moves the selection, `SetValue` replaces
+/// the draft and commits it, and `ReplaceSelectedText` replaces the selection as typed text does and commits the
+/// draft. The requests apply in the order they came. Returns whether a request set the selection or the caret, which
+/// focus arriving in this pass then keeps.
+fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, decl: &TextPart, shown: &str, read_only: bool) -> bool {
     let (ctx, id) = (core.ctx.clone(), core.id);
-    while let Some(request) = core.intents.take_access_where(text_access::is_text_request) {
+    let mut selected = false;
+    while let Some((request, place)) = core.intents.take_access_placed_where(text_access::is_text_request) {
         if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request) {
             let text = state.draft.as_deref().unwrap_or(shown);
             if let Some(rows) = &state.rows {
                 adapter::select(&ctx, widget, rows.chars(text, anchor), rows.chars(text, focus));
+                selected = true;
             }
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
         {
+            end_composition(&ctx, state, widget, &decl.shown, place);
             state.draft = Some(text);
             state.dirty = true;
             state.end = Some(End::Blur);
+        } else if let Some(text) = text_access::requested_insert(&request)
+            && !read_only
+        {
+            end_composition(&ctx, state, widget, &decl.shown, place);
+            let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
+            let base = state.draft.as_deref().unwrap_or(&decl.shown);
+            state.draft = Some(adapter::replace_selected(&ctx, widget, base, &insert));
+            state.dirty = true;
+            state.end = Some(End::Blur);
+            selected = true;
         }
+    }
+    selected
+}
+
+/// Ends the composition of the text part's widget `widget` before an AccessKit request at `place` among the frame's
+/// events replaces its text: the input method's edits from before the request apply to the draft over `shown` (the
+/// value's own text), the composing text is not put into the new text, and the input method is told to end the
+/// composition. Committed text the input method sent after the request stays queued for the adapter.
+fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id, shown: &str, place: Option<usize>) {
+    let edits = crate::runtime::ime::take_before_replacement(ctx, widget, place.unwrap_or(usize::MAX));
+    let mut text = state.draft.clone().unwrap_or_else(|| shown.to_owned());
+    if adapter::apply_ime(ctx, state, &mut text, widget, edits) {
+        state.draft = Some(text);
+        state.dirty = true;
+    }
+    let _ = crate::runtime::ime::take_leaving(ctx, widget);
+    if state.preedit.take().is_some() || crate::runtime::ime::composing(ctx, widget) {
+        crate::runtime::ime::request_interrupt(ctx, widget);
     }
 }
 
@@ -485,7 +518,9 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // caret.
     let caret_placed =
         state.preedit.is_none() && adapter::place_caret(&ctx, widget, state.draft.as_deref().unwrap_or(&decl.shown), decl.options.caret);
-    serve_access(core, state, widget, current, read_only);
+    // A text request on a part without the focus also focuses it (`route_access`): the arriving focus keeps the
+    // selection or the caret the request left.
+    let access_selected = serve_access(core, state, widget, decl, current, read_only);
     let select_all = (std::mem::take(&mut state.select_all) || decl.options.select_all) && !crate::runtime::ime::composing(&ctx, widget);
     if select_all {
         let len = state.draft.as_deref().unwrap_or(current).chars().count();
@@ -500,7 +535,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     // Focus that arrives while a button is down over the field came with a press on it.
     let frame = crate::runtime::pointer::frame_raw(&ctx);
     let by_pointer = !frame.buttons.is_empty() && frame.pos.is_some_and(|at| core.visible.contains(at));
-    if arrived_before {
+    if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     let out = adapter::run(

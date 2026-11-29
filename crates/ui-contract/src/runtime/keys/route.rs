@@ -248,8 +248,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             }
         }
     }
-    for request in &batch.access {
-        route_access(ctx, request, &nodes, &mut routed, &mut activated);
+    for (request, place) in &batch.access {
+        route_access_at(ctx, request, *place, &nodes, &mut routed, &mut activated);
     }
     current(ctx, |stage| {
         stage.routed = routed;
@@ -1035,6 +1035,25 @@ fn route_access(ctx: &Context, request: &Action, nodes: &HashMap<u64, Node>, rou
         ActionKind::SetValue(value) => routed.entry(owner).or_default().set_value = Some((node.part, value)),
         ActionKind::Focus | ActionKind::Expand | ActionKind::Collapse | ActionKind::Other => {
             push(routed, owner, Intent::Access(request.request(node.part)), false)
+        }
+    }
+}
+
+/// `route_access`, with the intents the request routes given its place `place` among the frame's events, so an editor
+/// reads them in order with its keys and text. Intents routed before it keep their sources.
+fn route_access_at(
+    ctx: &Context,
+    request: &Action,
+    place: usize,
+    nodes: &HashMap<u64, Node>,
+    routed: &mut HashMap<Option<Id>, Routed>,
+    activated: &mut IdMap<Id>,
+) {
+    let starts: HashMap<_, _> = routed.iter().map(|(owner, routed)| (*owner, routed.items.len())).collect();
+    route_access(ctx, request, nodes, routed, activated);
+    for (owner, routed) in routed.iter_mut() {
+        for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
+            item.source = Some(Source { place, shift: false });
         }
     }
 }

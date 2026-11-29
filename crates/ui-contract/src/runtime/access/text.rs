@@ -144,7 +144,8 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
     Service::<Tables>::run(ctx, |tables| tables.0.insert(owner, entries));
 }
 
-/// Whether `request` is a text request the text adapter serves: `SetValue` with text or `SetTextSelection`.
+/// Whether `request` is a text request the text adapter serves: `SetValue` or `ReplaceSelectedText` with text, or
+/// `SetTextSelection`.
 pub(crate) fn is_text_request(request: &AccessRequest) -> bool {
     adapter::is_text_request(request)
 }
@@ -152,6 +153,11 @@ pub(crate) fn is_text_request(request: &AccessRequest) -> bool {
 /// The text a `SetValue` request carries.
 pub(crate) fn requested_value(request: &AccessRequest) -> Option<String> {
     adapter::requested_value(request)
+}
+
+/// The text a `ReplaceSelectedText` request puts in place of the selection.
+pub(crate) fn requested_insert(request: &AccessRequest) -> Option<String> {
+    adapter::requested_insert(request)
 }
 
 /// The selection a `SetTextSelection` request names, as line and byte positions of the last report.

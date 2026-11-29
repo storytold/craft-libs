@@ -338,6 +338,37 @@ fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (u
     text_edit::select(ctx, widget, caret, caret);
 }
 
+/// `text` with the selection of the text widget `widget` replaced by `insert` as typed text replaces it, the caret put
+/// after it. A widget with no selection takes `insert` at the end of the text.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
+    let end = text.chars().count();
+    let mut text = text.to_owned();
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
+    text
+}
+
+/// Applies the IME engine's edits `edits` to the draft `text`; returns whether the text changed.
+pub(crate) fn apply_ime(ctx: &Context, state: &mut TextState, text: &mut String, widget: Id, edits: Vec<EditorInput>) -> bool {
+    let mut changed = false;
+    let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
+    for edit in edits {
+        match edit {
+            EditorInput::Preedit { text: composing, .. } => {
+                state.preedit = (!composing.is_empty())
+                    .then(|| Preedit { at: state.preedit.as_ref().map_or_else(|| selection(text).1, |p| p.at), text: composing.to_string() });
+            }
+            EditorInput::ImeCommit => {}
+            EditorInput::Text(typed) => {
+                let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
+                replace_selection(ctx, widget, text, at, &typed);
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
 /// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed.
 fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id) -> bool {
     let ctx = input.ctx;
@@ -356,21 +387,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     if !input.focused {
         return changed;
     }
-    for edit in edits {
-        match edit {
-            EditorInput::Preedit { text: composing, .. } => {
-                state.preedit = (!composing.is_empty())
-                    .then(|| Preedit { at: state.preedit.as_ref().map_or_else(|| selection(text).1, |p| p.at), text: composing.to_string() });
-            }
-            EditorInput::ImeCommit => {}
-            EditorInput::Text(typed) => {
-                let at = state.preedit.take().map_or_else(|| selection(text), |p| (p.at, p.at));
-                replace_selection(ctx, widget, text, at, &typed);
-                changed = true;
-            }
-            _ => {}
-        }
-    }
+    changed |= apply_ime(ctx, state, text, widget, edits);
     while let Some(command) = input.intents.take_edit() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
