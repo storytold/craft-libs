@@ -1400,3 +1400,32 @@ fn an_empty_list_s_message_keeps_the_footer_below_the_body() {
         assert!(above(after, ok), "{message:?}: the footer is below the body, not over its last control");
     }
 }
+
+/// An empty table's message adds to the width its header asks for in a form measured from its content: the table
+/// stays as wide as its columns, with a short message and with none.
+#[trial]
+fn an_empty_table_in_a_form_keeps_its_header_s_width() {
+    use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+    use craft_ui::contract::{ColumnSpec, ShowCollection as _};
+    use craft_ui::list::ListRow;
+    use craft_ui::table::Table;
+    const WIDE: f32 = 520.0;
+    for message in [Some("None"), None] {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = FormDialog::own("Fields").show(ui, |ui, _cx, _value: &mut String| {
+                let keys: Vec<usize> = Vec::new();
+                let columns = vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(WIDE))];
+                let table = Table::new("Fields", columns).max_rows(6);
+                let table = match message {
+                    Some(message) => table.empty(message),
+                    None => table,
+                };
+                let _ = table.show_items(ui, &keyed(&keys, |at| *at), &mut |_, _| ListRow::new("x"));
+                true
+            });
+        });
+        fixture.idle(10);
+        let table = fixture.by_label("Fields").expect("the table").rect;
+        assert!(table.width() >= WIDE, "{message:?}: the empty table is {} wide, narrower than its column", table.width());
+    }
+}

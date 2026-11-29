@@ -1250,13 +1250,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        // No rows: the empty state asks for its message on one line, up to the room. A body measured from its content
-        // leaves a collection of no width out of its size, which would leave no room for the message.
-        let asked = if self.source.is_empty() {
-            from_content.then(|| comp.empty_width(ui, scx).min(room.x))
-        } else {
-            from_content.then(|| self.width_from_content(comp, (ui, env), id, room, item, scx))
-        };
+        // No rows: the empty state's message on one line adds to what the collection asks for from its content (a
+        // table's header, a grid's cell), up to the room. A body measured from its content leaves a collection of no
+        // width out of its size, which would leave no room for the message.
+        let asked = from_content.then(|| {
+            let content = self.width_from_content(comp, (ui, env), id, room, item, scx);
+            if self.source.is_empty() { content.max(comp.empty_width(ui, scx)).min(room.x) } else { content }
+        });
         let width = match (bounded, self.content_sized(comp)) {
             (true, false) => asked.unwrap_or(room.x),
             // No rows: the empty state takes the room, or its message's width where the room is unbounded.
