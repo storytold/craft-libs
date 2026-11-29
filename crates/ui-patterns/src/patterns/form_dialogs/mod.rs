@@ -23,7 +23,7 @@ pub use dialog::{
 };
 pub use form::{FormButtons, FormCx, FormDialog, FormDialogWords, FormOutput};
 pub use host_requests::{HostRequests, PreviewRequest};
-pub use path_row::{PathRow, PathRowOutput, PathRowWords};
+pub use path_row::{BrowseLook, PathRow, PathRowOutput, PathRowWords};
 pub use preview::{
     PagerStep, PagerUnit, PaneOverlay, PanePager, PreviewOutput, PreviewPane, PreviewPaneStyle, PreviewState, PreviewView, PreviewWords, PreviewZoom,
     PreviewZoomOutput,
