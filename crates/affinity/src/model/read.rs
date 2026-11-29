@@ -544,14 +544,23 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         let attached = s.objs(id, b"AdCh");
         let mut mask: Option<Path> = None;
         let mut pixels: Option<Image> = None;
+        let mut vector_limit_reached = false;
         for a in attached {
             let class = s.class(a).unwrap_or(Tag(0));
             if s.bool(a, b"Visi") == Some(false) {
                 continue;
             }
             if class == Tag::of(b"PCrv") || class == Tag::of(b"ShpN") || class == Tag::of(b"Comp") {
+                if vector_limit_reached {
+                    continue;
+                }
                 let local = s.floats::<6>(a, b"Xfrm").map(Affine::from_xfrm).unwrap_or(Affine::IDENTITY).then(world);
                 if let Some((p, _)) = crate::geometry::outline(self, a, class, local) {
+                    if self.budget.spend(p.subpaths.iter().map(|sp| sp.segments.len() + 1).sum()).is_err() {
+                        self.warn("attached masks beyond the geometry work limit (left out)");
+                        vector_limit_reached = true;
+                        continue;
+                    }
                     mask.get_or_insert_with(Path::default).subpaths.extend(p.transformed(local).subpaths);
                 }
             } else if class == Tag::of(b"MRst") {
@@ -698,11 +707,104 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+    use crate::model::Pixels;
+    use crate::synth::{self, F, Method, tag};
 
     #[test]
     fn shared_work_is_bounded() {
         let mut b = Budget::FULL;
         assert!(b.spend(MAX_DOCUMENT_WORK).is_ok());
         assert_eq!(b.spend(1), Err(Error::Limit("too much shared geometry or page data")));
+    }
+
+    #[test]
+    fn attached_qr_masks_share_the_document_geometry_budget() -> Result<(), Error> {
+        for (class, text) in [(b"SpQR", "HELLO".to_owned()), (b"SpQR", "x".repeat(7090)), (b"ShpE", String::new())] {
+            let shape = F::Def(
+                100,
+                vec![tag(b"ShpN")],
+                vec![
+                    (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                    (tag(b"Shpe"), F::Def(101, vec![tag(class), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str(text))])),
+                ],
+            );
+            let later_shape = F::Def(
+                102,
+                vec![tag(b"ShpN")],
+                vec![
+                    (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                    (tag(b"Shpe"), F::Def(103, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("LATER".to_owned()))])),
+                ],
+            );
+            let data = synth::stream(&[(
+                tag(b"DocR"),
+                F::Def(1, vec![tag(b"Grup")], vec![(tag(b"AdCh"), F::Shared(vec![shape, F::Ref(100), F::Ref(100), later_shape]))]),
+            )]);
+            let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+            let mut archive = Archive::open(&bytes, Limits::default())?;
+            let s = stream::parse(&data)?;
+            let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+            let shape = s.objs(group, b"AdCh")[0];
+            let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+            let Kind::Shape { path, .. } = r.kind(shape, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+                return Err(Error::Malformed("test shape"));
+            };
+            let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+            assert_eq!(Budget::FULL.work - r.budget.work, vertices);
+            r.warnings.clear();
+            let slots = s.array_len(group, b"AdCh").unwrap_or(0);
+            r.budget.work = slots + 2 * vertices;
+            let cached_codes = r.qr_loops.len();
+            let (mask, _) = r.attached_masks(group, Affine::IDENTITY, None)?;
+            let mask = mask.ok_or(Error::Malformed("test mask"))?;
+            assert_eq!(mask.subpaths.len(), 2 * path.subpaths.len());
+            assert_eq!(mask.subpaths.iter().map(|sp| sp.segments.len() + 1).sum::<usize>(), 2 * vertices);
+            assert_eq!(r.budget.work, 0);
+            assert_eq!(r.qr_loops.len(), cached_codes);
+            assert!(r.warnings.contains_key("attached masks beyond the geometry work limit (left out)"), "{:?}", r.warnings);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn attached_pixel_mask_survives_the_vector_geometry_budget_limit() -> Result<(), Error> {
+        let shape = F::Def(
+            100,
+            vec![tag(b"ShpN")],
+            vec![(tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])), (tag(b"Shpe"), F::Def(101, vec![tag(b"ShpE"), tag(b"Shpe")], vec![]))],
+        );
+        let pixels = F::Def(
+            102,
+            vec![tag(b"MRst")],
+            vec![(
+                tag(b"Bitm"),
+                F::Obj(
+                    tag(b"DyBm"),
+                    vec![
+                        (tag(b"Frmt"), F::Enum(6, 0)),
+                        (tag(b"BmpW"), F::I32(1)),
+                        (tag(b"BmpH"), F::I32(1)),
+                        (tag(b"TWi1"), F::I32(1)),
+                        (tag(b"THi1"), F::I32(1)),
+                        (tag(b"Sta1"), F::U8s(vec![2])),
+                    ],
+                ),
+            )],
+        );
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"AdCh"), F::Shared(vec![shape, pixels]))]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        r.budget.work = s.array_len(group, b"AdCh").unwrap_or(0);
+        let (mask, pixels) = r.attached_masks(group, Affine::IDENTITY, None)?;
+        assert!(mask.is_none());
+        assert!(r.warnings.contains_key("attached masks beyond the geometry work limit (left out)"), "{:?}", r.warnings);
+        let pixels = pixels.ok_or(Error::Malformed("test pixel mask"))?;
+        assert_eq!((pixels.width, pixels.height), (1, 1));
+        assert_eq!(pixels.transform, Affine::IDENTITY);
+        assert!(matches!(pixels.pixels, Pixels::Rgba8(ref rgba) if rgba == &[255, 255, 255, 255]));
+        Ok(())
     }
 }

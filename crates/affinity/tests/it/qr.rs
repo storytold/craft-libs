@@ -124,21 +124,26 @@ fn text_and_url_codes_are_their_content() {
 }
 
 #[test]
-fn text_past_the_largest_code_is_cut_at_a_character() {
-    carries(&read(Some(b"QRTX"), vec![(b"text", s(&"7".repeat(4000)))]), &"7".repeat(2953));
-    // 1476 two-byte characters fit in 2953 bytes; the 1477th would end past it.
-    carries(&read(Some(b"QRTX"), vec![(b"text", s(&"\u{e9}".repeat(1500)))]), &"\u{e9}".repeat(1476));
-    // Escaped text is cut the same way: 2941 bytes of %20 escapes follow the 12-byte start.
-    let escaped = |prefix: &str| format!("{prefix}{}", "%20".repeat(981)).chars().take(2953).collect::<String>();
-    carries(&read(Some(b"QRUR"), vec![(b"url ", s(&format!("https://e.x/{}x", " ".repeat(4000))))]), &escaped("https://e.x/"));
-    let mail = read(Some(b"QREM"), vec![(b"addr", s("a")), (b"subj", s(&" ".repeat(4000))), (b"body", s("b"))]);
-    carries(&mail, &format!("mailto:a?subject={}", "%20".repeat((2953 - "mailto:a?subject=".len()) / 3)));
-    let sms = read(Some(b"QRSM"), vec![(b"numb", s("12")), (b"mesg", s(&" ".repeat(4000)))]);
-    carries(&sms, &format!("sms:12?body={}", "%20".repeat((2953 - "sms:12?body=".len()) / 3)));
+fn text_uses_the_complete_payload_and_its_encoding_mode() {
+    carries(&read(Some(b"QRTX"), vec![(b"text", s(&"7".repeat(4000)))]), &"7".repeat(4000));
+    carries(&read(Some(b"QRTX"), vec![(b"text", s(&"A".repeat(4000)))]), &"A".repeat(4000));
 }
 
 #[test]
-fn query_fields_stop_before_a_character_that_does_not_fit() {
+fn oversized_content_is_the_bounding_ellipse() {
+    for value in ["7".repeat(7090), "A".repeat(4297), "x".repeat(2954), "\u{e9}".repeat(1500)] {
+        unreadable(&read(Some(b"QRTX"), vec![(b"text", s(&value))]));
+        unreadable(&read(None, vec![(b"Payl", s(&value))]));
+    }
+    unreadable(&read(Some(b"QRUR"), vec![(b"url ", s(&format!("https://e.x/{}x", " ".repeat(4000))))]));
+    let mail = read(Some(b"QREM"), vec![(b"addr", s("a")), (b"subj", s(&" ".repeat(4000))), (b"body", s("b"))]);
+    unreadable(&mail);
+    let sms = read(Some(b"QRSM"), vec![(b"numb", s("12")), (b"mesg", s(&" ".repeat(4000)))]);
+    unreadable(&sms);
+}
+
+#[test]
+fn query_fields_require_every_character_to_fit() {
     for (class, field, prefix, recipient) in [
         (b"QRSM", b"mesg", "sms:12?body=", b"numb"),
         (b"QREM", b"subj", "mailto:a?subject=", b"addr"),
@@ -149,10 +154,59 @@ fn query_fields_stop_before_a_character_that_does_not_fit() {
             let padding = "x".repeat(2953 - prefix.len() - remaining);
             let value = format!("{padding}\u{e9}z");
             let document = read(Some(class), vec![(recipient, s(if recipient == b"addr" { "a" } else { "12" })), (field, s(&value))]);
-            let suffix = if remaining == 6 { "%C3%A9" } else { "" };
-            carries(&document, &format!("{prefix}{padding}{suffix}"));
+            unreadable(&document);
         }
     }
+}
+
+#[test]
+fn mail_recipients_percent_encode_reserved_and_utf8_bytes() {
+    carries(&read(Some(b"QREM"), vec![(b"addr", s("unlikely?address@example.com"))]), "mailto:unlikely%3Faddress@example.com");
+    carries(
+        &read(Some(b"QREM"), vec![(b"addr", s("a%?#& \u{e9};=/[]@example.com")), (b"subj", s("hello"))]),
+        "mailto:a%25%3F%23%26%20%C3%A9%3B%3D%2F%5B%5D@example.com?subject=hello",
+    );
+}
+
+#[test]
+fn mail_recipient_lists_keep_literal_comma_separators() {
+    carries(
+        &read(Some(b"QREM"), vec![(b"addr", s("a?@example.com,b\u{e9}@example.com")), (b"subj", s("Hi"))]),
+        "mailto:a%3F@example.com,b%C3%A9@example.com?subject=Hi",
+    );
+}
+
+#[test]
+fn mail_recipient_lists_encode_commas_inside_quotes() {
+    for (address, expected) in [
+        (r#""last,first"@example.com,b@example.com"#, "mailto:%22last%2Cfirst%22@example.com,b@example.com"),
+        (r#""last\",first"@example.com,b@example.com"#, "mailto:%22last%5C%22%2Cfirst%22@example.com,b@example.com"),
+        (r#""last\\"@example.com,b@example.com"#, "mailto:%22last%5C%5C%22@example.com,b@example.com"),
+    ] {
+        carries(&read(Some(b"QREM"), vec![(b"addr", s(address))]), expected);
+    }
+}
+
+#[test]
+fn mail_recipient_lists_trim_spaces_after_separators() {
+    carries(&read(Some(b"QREM"), vec![(b"addr", s("a@example.com, b@example.com"))]), "mailto:a@example.com,b@example.com");
+}
+
+#[test]
+fn mail_recipients_encode_at_signs_inside_quotes() {
+    carries(&read(Some(b"QREM"), vec![(b"addr", s(r#""not@me"@example.org"#))]), "mailto:%22not%40me%22@example.org");
+}
+
+#[test]
+fn content_limits_apply_to_selected_and_formatted_fields() {
+    let padding = " ".repeat(7090);
+    carries(&read(Some(b"QRDM"), vec![(b"pvvl", s("preview")), (b"dfld", s(&padding))]), "preview");
+    carries(&read(Some(b"QRDM"), vec![(b"pvvl", s(&format!("{padding}preview{padding}")))]), "preview");
+    carries(&read(Some(b"QRFT"), vec![(b"reci", s(&format!("{padding}a@b.example{padding}")))]), "facetime:a@b.example");
+    carries(&read(Some(b"QRPH"), vec![(b"numb", s(&format!("1{padding}2")))]), "tel:12");
+    carries(&read(Some(b"QRLO"), vec![(b"lat ", s(&format!("{padding}+1{padding}"))), (b"long", s("2"))]), "geo:1,2");
+    carries(&read(Some(b"QRWA"), vec![(b"numb", s(&format!("1x{padding}")))]), "https://wa.me/1");
+    carries(&read(Some(b"QRTX"), vec![(b"text", s("short")), (b"dfld", s(&padding))]), "short");
 }
 
 #[test]
@@ -480,6 +534,11 @@ fn contact_and_event_codes_require_the_complete_text_to_fit() {
         unreadable(&document(&format!("{};", &padding[..padding.len() - 1])));
         unreadable(&document(&format!("{}\u{e9}", &padding[..padding.len() - 1])));
     }
+}
+
+#[test]
+fn a_contact_with_a_huge_escaped_note_is_the_bounding_ellipse() {
+    unreadable(&read(Some(b"QRCA"), vec![(b"note", s(&";\\\n".repeat(1_000_000)))]));
 }
 
 #[test]
