@@ -524,13 +524,19 @@ impl<'a> CanvasScrollbars<'a> {
 impl Component for CanvasScrollbars<'_> {
     const ROLE: Role = Role::GROUP;
     const KEYS: KeyUse = KeyUse::CANVAS;
+    // The bars bind the canvas view, not a value the wheel edits: without this they register a
+    // gated wheel taker over the whole canvas, which a thumb drag arms and then never reads, so
+    // the wheel stops scrolling the canvas until a click clears it. The canvas owns the wheel.
+    const BINDS_VIEW: bool = true;
     type Style = ScrollbarsStyle;
     type Output = CanvasScrollbarsOutput;
 
     fn style(cx: &StyleCx<'_>, key: CanvasScrollbarsStyleKey) -> ScrollbarsStyle {
         let mut look = cx.scroll_bar_of(ScrollBarKind::Docked);
         let (thickness, margin) = bar_size(cx.tokens, key.document_chrome);
-        look.thickness = thickness;
+        // Slimmer on the document canvas: a thick docked bar eats room at the window's edges.
+        // Document chrome keeps its full thickness for arrows and a corner, and tests pin that size.
+        look.thickness = if key.document_chrome { thickness } else { 14.0 };
         let document = key.document_chrome.then(|| {
             let color = &cx.tokens.color;
             look.track = Stateful::new(cx.color(color.surface.sunken));
