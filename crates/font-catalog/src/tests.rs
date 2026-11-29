@@ -537,6 +537,30 @@ fn a_confined_folder_follows_only_links_that_stay_inside_it() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A FIFO named like a font, in a scanned folder or named by a lister, is skipped: opening it
+/// would block the scan until something writes to it. A link loop beside it ends too.
+#[cfg(unix)]
+#[test]
+fn the_scan_skips_fifos_and_link_loops() {
+    let root = temp("fifo");
+    let dir = root.join("fonts");
+    write(&dir.join("sub/Real.ttf"), font(&spec("Real Face", "Regular", 400)));
+    let fifo = dir.join("trap.ttf");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    std::os::unix::fs::symlink(&dir, dir.join("sub/loop")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let scan_dir = dir.clone();
+    std::thread::spawn(move || {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![fifo.clone()]));
+        cat.set_app_dirs(vec![scan_dir]);
+        let _ = tx.send(cat.families().iter().any(|f| f == "Real Face"));
+    });
+    let found = rx.recv_timeout(Duration::from_secs(30)).expect("the scan hung");
+    assert!(found, "the real font beside them was found");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 /// A language the typographic family records leave out names the family by its legacy record, so an English-only
 /// typographic family keeps its Japanese legacy name; a language they cover keeps the typographic name.
 #[test]
