@@ -27,7 +27,7 @@ fn rows(quick_mask: Option<u8>, layer_mask: Option<u8>) -> Vec<ChannelRow<u8>> {
     rows
 }
 
-/// The chord painted beside each row's name (on the name's line), in row order.
+/// Any text painted beside each row's name (on the name's line), in row order: the row's chord when it shows one.
 fn shown(rows: Vec<ChannelRow<u8>>) -> Vec<Option<String>> {
     let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
     let mut fixture = Fixture::new(move |ui| {
@@ -39,10 +39,7 @@ fn shown(rows: Vec<ChannelRow<u8>>) -> Vec<Option<String>> {
         .iter()
         .map(|name| {
             let label = texts.iter().find(|run| &run.text == name).unwrap_or_else(|| panic!("the {name} row is painted"));
-            texts
-                .iter()
-                .find(|run| run.text != *name && run.rect.y_range().contains(label.rect.center().y) && (2..=9).any(|n| run.text == chord(n)))
-                .map(|run| run.text.clone())
+            texts.iter().find(|run| run.text != *name && run.rect.y_range().contains(label.rect.center().y)).map(|run| run.text.clone())
         })
         .collect()
 }
