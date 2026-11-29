@@ -158,7 +158,7 @@ fn gradient_rotation_survives_a_save() {
         GradientKind::Linear { angle: 90.0, scaled: false },
     );
     g.rot_with_shape = true;
-    d.settings.page_gradient = Some(g);
+    d.settings.page_gradient = Some(g.clone());
     let xml = document_xml(&craft_docx::write(&d).expect("write"));
     assert!(xml.contains(r#"rotate="t""#), "{xml}");
     assert!(rt(&d).settings.page_gradient.as_ref().is_some_and(|g| g.rot_with_shape));
