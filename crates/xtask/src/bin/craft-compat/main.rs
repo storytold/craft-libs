@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    match parse(args).and_then(|config| root().and_then(|root| run_compat(root, config))) {
+    match parse(args).and_then(|config| root().and_then(|root| run_compat(&root, config))) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -30,11 +30,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn root() -> Result<&'static Path, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .filter(|p| p.join("Cargo.toml").is_file())
+fn root() -> Result<PathBuf, String> {
+    // Test archives can run from a different checkout than the one that built the binary.
+    let cwd = std::env::current_dir().map_err(|error| format!("cannot read the current directory: {error}"))?;
+    let build_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent);
+    cwd.ancestors()
+        .chain(build_root)
+        .find(|path| path.join("Cargo.toml").is_file() && path.join("crates/xtask/Cargo.toml").is_file())
+        .map(Path::to_path_buf)
         .ok_or_else(|| "cannot locate the craft-libs workspace root".into())
 }
 
