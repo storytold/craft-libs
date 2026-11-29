@@ -778,6 +778,12 @@ struct ClosedInput {
     wheel_ended: bool,
 }
 
+/// Keeps `inputs` for the closed field to replay in the next pass, and asks for that pass now.
+fn defer_inputs(cx: &mut Cx<'_, FontPicker<'_>>, inputs: Vec<ClosedInput>) {
+    cx.memory::<Typing>().steps = inputs;
+    craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, 0.0);
+}
+
 /// The interface language code of the host, English without one.
 fn ui_language(env: &EnvView<'_>) -> String {
     env.host().and_then(|host| host.i18n_shared().map(|i18n| i18n.code(host.lang()).to_owned())).unwrap_or_else(|| "en".to_owned())
@@ -1015,11 +1021,12 @@ impl<'a> FontPicker<'a> {
 
     /// Applies the closed field's step onto `all[at]`: a host row is reported as `host_picked`; a family clears it and
     /// is written, by the wheel's run when `phase` is given, otherwise as the pick. Arrows that end where they started
-    /// (`start`) apply nothing.
-    fn apply_stop(&mut self, cx: &mut Cx<'_, Self>, all: &[Stop], start: Option<usize>, last: Option<(usize, Option<WheelPhase>)>) {
-        let Some((at, phase)) = last else { return };
-        if phase.is_none() && start == Some(at) {
-            return;
+    /// (`start`) apply nothing, and so does a wheel step that ends there while no wheel run is open. True when it
+    /// applied the stop.
+    fn apply_stop(&mut self, cx: &mut Cx<'_, Self>, all: &[Stop], start: Option<usize>, last: Option<(usize, Option<WheelPhase>)>) -> bool {
+        let Some((at, phase)) = last else { return false };
+        if start == Some(at) && (phase.is_none() || !cx.in_wheel_run()) {
+            return false;
         }
         match (all.get(at), phase) {
             (Some(Stop::Host(key)), _) => self.host_picked = Some(key.clone()),
@@ -1032,8 +1039,92 @@ impl<'a> FontPicker<'a> {
                 self.picked = Some(family.clone());
                 cx.set(family.clone());
             }
-            (None, _) => {}
+            (None, _) => return false,
         }
+        true
+    }
+
+    /// Replays the closed field's queued `inputs` over the stops `all`, from the stop `current` holds.
+    fn replay(&mut self, cx: &mut Cx<'_, Self>, all: &[Stop], mut current: Option<usize>, inputs: Vec<ClosedInput>) {
+        let stops: Vec<usize> = (0..all.len()).collect();
+        let is_family = |stop: &Option<(usize, Option<WheelPhase>)>| matches!(stop, Some((at, _)) if matches!(all.get(*at), Some(Stop::Family(_))));
+        // Queued inputs replay as one move: only the stop the last of them reaches is applied, so a family stepped
+        // past on the way to a host row (or the other way round) is neither written nor reported. `last` holds that
+        // stop, with the wheel phase when the wheel reached it (a run's start is kept).
+        let mut last: Option<(usize, Option<WheelPhase>)> = None;
+        let mut start = current;
+        // A lone input (this pass's) replays as it comes: a new gesture's start commits a run that is still open.
+        let queued = inputs.len() > 1;
+        let mut inputs = inputs.into_iter();
+        while let Some(ClosedInput { moves, wheel_along, wheel_ended }) = inputs.next() {
+            // In a queue that replays while a run from an earlier pass is open, the run's own ticks and end replay
+            // into it. Arrow moves or a new gesture end the run here, and they and the inputs after them replay in
+            // the next pass, so the run's pick is reported on its own; arrows that cannot move leave it open. Once a
+            // tick reached a host row, the inputs after it stay in this pass's one move, which goes on from that row
+            // without running it.
+            let arrows_move = moves.iter().fold(current, |at, &forward| step_stop(&stops, at, forward)) != current;
+            if queued
+                && cx.in_wheel_run()
+                && (last.is_none() || (is_family(&last) && matches!(last, Some((_, Some(_))))))
+                && (arrows_move || matches!(wheel_along, Some((WheelPhase::Start, _))))
+            {
+                self.apply_stop(cx, all, start, last.take());
+                cx.wheel_run(WheelPhase::End, None);
+                defer_inputs(cx, std::iter::once(ClosedInput { moves, wheel_along, wheel_ended }).chain(inputs).collect());
+                return;
+            }
+            // A new gesture that begins in the pass the last one ended commits that gesture's stop, and this input
+            // (its arrow moves included) and the inputs after it replay in the next pass, from the value the commit
+            // leaves. Each gesture stays its own edit, also for a caller that writes only committed picks back. A
+            // gesture that ended where it started commits nothing, and the replay goes on in this pass. A gesture that
+            // reached a host row stays in this pass's one move, so the row runs once.
+            if matches!(wheel_along, Some((WheelPhase::Start, _)))
+                && matches!(last, Some((_, Some(_))))
+                && is_family(&last)
+                && (self.apply_stop(cx, all, start, last.take()) || cx.in_wheel_run())
+            {
+                cx.wheel_run(WheelPhase::End, None);
+                defer_inputs(cx, std::iter::once(ClosedInput { moves, wheel_along, wheel_ended }).chain(inputs).collect());
+                return;
+            }
+            if !moves.is_empty() {
+                let here = current;
+                let mut to = here;
+                for forward in moves {
+                    to = step_stop(&stops, to, forward);
+                }
+                current = to;
+                if to != here {
+                    last = to.map(|at| (at, None));
+                }
+            }
+            // The wheel steps one stop a line down for a step forward, as one run the wheel's end commits.
+            if wheel_ended {
+                // Only a wheel run's commit of a family splits the replay; a host row or an arrow's stop stays in this
+                // pass's one move, which later inputs can still move on from.
+                let (host, arrow) = (last.is_some() && !is_family(&last), matches!(last, Some((_, None))));
+                let open = cx.in_wheel_run();
+                let applied = self.apply_stop(cx, all, start, last.take());
+                let committed = !host && !arrow && (applied || open);
+                start = current;
+                cx.wheel_run(WheelPhase::End, None);
+                if committed && !inputs.as_slice().is_empty() {
+                    defer_inputs(cx, inputs.collect());
+                    return;
+                }
+            } else if let Some((phase, along)) = wheel_along {
+                let mut stop = current;
+                for _ in 0..along.abs().round() as usize {
+                    stop = step_stop(&stops, stop, along < 0.0);
+                }
+                current = stop;
+                if let Some(at) = stop {
+                    let started = matches!(last, Some((_, Some(WheelPhase::Start))));
+                    last = Some((at, Some(if started { WheelPhase::Start } else { phase })));
+                }
+            }
+        }
+        self.apply_stop(cx, all, start, last);
     }
 
     /// The families in the list's narrowed order (the bound filters and the host's sets apply) without the Recent
@@ -1266,46 +1357,11 @@ impl Component for FontPicker<'_> {
             cx.memory::<Typing>().steps = inputs;
             return;
         };
-        let stops: Vec<usize> = (0..all.len()).collect();
-        let mut current = match self.current_host.as_deref() {
+        let current = match self.current_host.as_deref() {
             Some(key) => all.iter().position(|stop| matches!(stop, Stop::Host(host) if host == key)),
             None => cx.value().and_then(|current| all.iter().position(|stop| matches!(stop, Stop::Family(family) if family == current))),
         };
-        // Queued inputs replay as one move: only the stop the last of them reaches is applied, so a family stepped
-        // past on the way to a host row (or the other way round) is neither written nor reported. `last` holds that
-        // stop, with the wheel phase when the wheel reached it (a run's start is kept).
-        let mut last: Option<(usize, Option<WheelPhase>)> = None;
-        let mut start = current;
-        for ClosedInput { moves, wheel_along, wheel_ended } in inputs {
-            if !moves.is_empty() {
-                let here = current;
-                let mut to = here;
-                for forward in moves {
-                    to = step_stop(&stops, to, forward);
-                }
-                current = to;
-                if to != here {
-                    last = to.map(|at| (at, None));
-                }
-            }
-            // The wheel steps one stop a line down for a step forward, as one run the wheel's end commits.
-            if wheel_ended {
-                self.apply_stop(cx, &all, start, last.take());
-                start = current;
-                cx.wheel_run(WheelPhase::End, None);
-            } else if let Some((phase, along)) = wheel_along {
-                let mut stop = current;
-                for _ in 0..along.abs().round() as usize {
-                    stop = step_stop(&stops, stop, along < 0.0);
-                }
-                current = stop;
-                if let Some(at) = stop {
-                    let started = matches!(last, Some((_, Some(WheelPhase::Start))));
-                    last = Some((at, Some(if started { WheelPhase::Start } else { phase })));
-                }
-            }
-        }
-        self.apply_stop(cx, &all, start, last);
+        self.replay(cx, &all, current, inputs);
     }
 
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {

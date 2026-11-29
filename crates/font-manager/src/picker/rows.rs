@@ -681,7 +681,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut stamp = DefaultHasher::new();
     let narrowed_by = (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, &narrowing.sets);
     (&query, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
-    let banner_family = lead.unwrap_or_else(|| family.clone());
+    // A lead whose family the rows no longer show draws no banner; the preview ends below.
+    let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());
     let texts = picker.sample_texts;
     let chosen = chosen_sample(texts, settings.as_ref());
     let mut sample_key = settings.as_ref().and_then(|s| s.sample_text.clone());
@@ -869,12 +870,14 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.over_rows = over_rows;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
-    // proposes again.
-    let (by_pointer, led) = {
+    // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
+    // however it was led.
+    let (by_pointer, led, lead_gone) = {
         let typing = cx.memory::<Typing>();
-        (typing.lead_by_pointer, typing.lead.is_some())
+        let gone = typing.lead.as_deref().is_some_and(|lead| !slots.iter().any(|slot| slot.family() == Some(lead)));
+        (typing.lead_by_pointer, typing.lead.is_some(), gone)
     };
-    if by_pointer && !over_rows {
+    if lead_gone || (by_pointer && !over_rows) {
         end_preview(picker, cx);
     } else if over_rows
         && !led

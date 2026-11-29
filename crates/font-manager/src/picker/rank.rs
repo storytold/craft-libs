@@ -115,6 +115,9 @@ impl ReadKind {
     }
 }
 
+/// How long a pass waits before retrying outline reads that no lane is running.
+const READ_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+
 struct Reads {
     jobs: Arc<dyn craft_host::Jobs>,
     queue: JobQueue<(String, ReadKind), FontRead>,
@@ -253,7 +256,8 @@ impl FamilyInfos {
         None
     }
 
-    fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>) {
+    /// Runs the web build's inline read and, while the list waits on reads (`pending`), asks for the retry.
+    fn advance_reads(&self, cx: &Cx<'_, FontPicker<'_>>, pending: bool) {
         if Runtime::current() == Runtime::Web
             && let Some(reads) = lock(&self.reads).as_mut()
         {
@@ -262,6 +266,12 @@ impl FamilyInfos {
                 reads.inline_frame = Some(frame);
                 reads.queue.run_inline(1);
             }
+        }
+        // A host that drops a lane unrun, when it is given or later, sends no wake, so while this pass's list waits on
+        // reads and none is running, the pass asks for a later one, whose `resume` tries again. Reads a cleared filter
+        // left behind ask for nothing.
+        if pending && lock(&self.reads).as_ref().is_some_and(|reads| !reads.waiting.is_empty() && reads.queue.counts().running == 0) {
+            craft_ui::runtime::frame::request_repaint_after(&cx.response.ctx, READ_RETRY.as_secs_f64());
         }
     }
 
@@ -275,11 +285,16 @@ impl FamilyInfos {
         shape
     }
 
-    /// Whether the family has every property `properties` chooses.
-    fn has(&self, family: &str, properties: &FontProperties, read: &impl Fn(&str, ReadKind) -> Option<FontRead>) -> bool {
+    /// Whether the family has the weight and width `properties` chooses, from the scan's records alone.
+    fn has_scanned(&self, family: &str, properties: &FontProperties) -> bool {
         let Some(info) = self.families.get(family) else { return false };
         let held = |grades: &[bool; 3], chosen: Option<Grade>| chosen.is_none_or(|grade| grades[grade as usize]);
-        if !held(&info.weights, properties.weight) || !held(&info.widths, properties.width) {
+        held(&info.weights, properties.weight) && held(&info.widths, properties.width)
+    }
+
+    /// Whether the family has every property `properties` chooses.
+    fn has(&self, family: &str, properties: &FontProperties, read: &impl Fn(&str, ReadKind) -> Option<FontRead>) -> bool {
+        if !self.has_scanned(family, properties) {
             return false;
         }
         let FontProperties { height, contrast, case, figures, .. } = *properties;
@@ -523,15 +538,16 @@ fn union(boxes: &[Box2]) -> Option<Box2> {
 }
 
 /// The thickest stroke of a ring over its thinnest, from the outer contour's box and the largest box inside it: the
-/// sides' stroke against the top and bottom's. `None` without an inner contour or with a stroke of no thickness.
+/// widest of the four clearances between them (left, right, top and bottom) over the narrowest, so a counter set off
+/// center counts. `None` without an inner contour or with a stroke of no thickness.
 fn stroke_ratio(boxes: &[Box2]) -> Option<f32> {
     let area = |b: &Box2| (b[2] - b[0]) * (b[3] - b[1]);
     let outer = boxes.iter().copied().max_by(|a, b| area(a).total_cmp(&area(b)))?;
     let inside = |b: &&Box2| **b != outer && b[0] > outer[0] && b[1] > outer[1] && b[2] < outer[2] && b[3] < outer[3];
     let inner = boxes.iter().filter(inside).max_by(|a, b| area(a).total_cmp(&area(b)))?;
-    let sides = ((outer[2] - outer[0]) - (inner[2] - inner[0])) / 2.0;
-    let ends = ((outer[3] - outer[1]) - (inner[3] - inner[1])) / 2.0;
-    let (thin, thick) = (sides.min(ends), sides.max(ends));
+    let clearances = [inner[0] - outer[0], outer[2] - inner[2], inner[1] - outer[1], outer[3] - inner[3]];
+    let thin = clearances.iter().copied().fold(f32::INFINITY, f32::min);
+    let thick = clearances.iter().copied().fold(0.0, f32::max);
     (thin > 0.0).then(|| thick / thin)
 }
 
@@ -732,7 +748,7 @@ pub(super) fn ui_list(
         pending.set(pending.get() || read.is_none());
         read
     });
-    infos.advance_reads(cx);
+    infos.advance_reads(cx, pending.get());
     (rows, comparable, pending.get())
 }
 
@@ -795,6 +811,10 @@ fn list_with_read(
     let on = active(listing.sets, filters);
     for set in &on {
         rows.retain(|r| set.position(&r.family).is_some());
+    }
+    // Weight and width come from the scan, so they narrow the rows before the script read.
+    if filters.properties.weight.is_some() || filters.properties.width.is_some() {
+        rows.retain(|r| infos.has_scanned(&r.family, &filters.properties));
     }
     if let Some(script) = filters.script {
         rows.retain(|r| matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script)));

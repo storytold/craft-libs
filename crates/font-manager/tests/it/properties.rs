@@ -50,6 +50,9 @@ struct Face {
     /// The top of `o`'s outer contour is a quadratic curve whose control point stands this far above it, so the
     /// curve rises half as far.
     o_bulge: i16,
+    /// The counter of `o` sits this far left of center, so its left stroke is this much thinner and its right one
+    /// this much thicker.
+    o_shift: i16,
     /// A `wght` axis from 100 (the default) to 900 with a Regular instance at 400; at 900 the top of `x` rises by
     /// this much.
     x_rise: Option<i16>,
@@ -68,6 +71,7 @@ fn face(family: &'static str) -> Face {
         o_strokes: (80, 80),
         caps_only: false,
         o_bulge: 0,
+        o_shift: 0,
         x_rise: None,
     }
 }
@@ -106,7 +110,7 @@ fn font(f: &Face) -> Vec<u8> {
             let top = f.small_top;
             let outer =
                 vec![point(50, 0, true), point(50, top, true), point(275, top + f.o_bulge, false), point(500, top, true), point(500, 0, true)];
-            vec![Contour::from(outer), rect(50 + sides, ends, 500 - sides, top - ends)]
+            vec![Contour::from(outer), rect(50 + sides - f.o_shift, ends, 500 - sides - f.o_shift, top - ends)]
         } else {
             vec![rect(50, 0, 450, f.small_top)]
         };
@@ -246,20 +250,24 @@ fn a_named_instance_is_measured_at_its_own_location() {
     assert!(kept(&catalog, with(|p| p.height = Some(Grade::Low))).is_empty(), "the default's short x does not count");
 }
 
-/// Contrast compares the sides of `o` with its top and bottom, whichever is thicker. A curved edge counts as far as the
-/// curve reaches, not as far as its control point stands.
+/// Contrast compares the thickest stroke of `o` with its thinnest, side by side. A curved edge counts as far as the
+/// curve reaches, not as far as its control point stands: the domed top is 80 thick against 40 elsewhere, where its
+/// control point would make it 120.
 #[trial]
 fn contrast_compares_the_strokes_of_o() {
     let catalog = catalog_of(&[
         face("Even"),
         Face { o_strokes: (100, 20), ..face("Sharp") },
         Face { o_strokes: (20, 40), ..face("Reversed") },
-        Face { o_strokes: (40, 40), o_bulge: 160, ..face("Domed") },
+        Face { o_strokes: (40, 40), o_bulge: 80, ..face("Domed") },
+        // 10 on the left and 70 on the right: the sides average 40, as thick as the ends.
+        Face { o_strokes: (40, 40), o_shift: 30, ..face("Offset") },
     ]);
     assert_eq!(kept(&catalog, with(|p| p.contrast = Some(Grade::Low))), ["Even"]);
     let medium = kept(&catalog, with(|p| p.contrast = Some(Grade::Medium)));
     assert_eq!(medium, ["Domed", "Reversed"], "strokes twice as thick on the ends, the domed top's by the curve's height");
-    assert_eq!(kept(&catalog, with(|p| p.contrast = Some(Grade::High))), ["Sharp"]);
+    let high = kept(&catalog, with(|p| p.contrast = Some(Grade::High)));
+    assert_eq!(high, ["Offset", "Sharp"], "an offset counter is measured at its thinnest side");
 }
 
 /// A face whose small letters draw as its capitals is caps only; oldstyle figures stand near the x-height.
@@ -369,6 +377,132 @@ fn outline_properties_resume_after_the_host_drops_a_lane() {
     assert!(listed(&fx, "Book"));
 }
 
+/// A host that drops every lane it is given until `ready` is set, and then hands them to `jobs`.
+struct Refusing {
+    ready: std::sync::atomic::AtomicBool,
+    jobs: craft_host::ManualJobs,
+}
+
+impl craft_host::Jobs for Refusing {
+    fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+        if self.ready.load(std::sync::atomic::Ordering::Relaxed) {
+            craft_host::Jobs::spawn(&self.jobs, name, job);
+        }
+    }
+}
+
+/// A host that drops every lane sends no wake, so the list asks for a later pass itself: once the host takes lanes
+/// again, that pass alone starts the reads.
+#[trial]
+fn outline_reads_dropped_by_the_host_ask_for_a_later_pass() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let setup = |outline| {
+        let jobs = Arc::new(Refusing { ready: AtomicBool::new(false), jobs: craft_host::ManualJobs::new() });
+        let family = Rc::new(RefCell::new("Book".to_owned()));
+        let shown = Rc::clone(&family);
+        let catalog = catalog_of(&[face("Book"), face("Poster")]);
+        let mut filters = FontFilters::default();
+        if outline {
+            filters.properties.height = Some(Grade::Medium);
+        }
+        let mut fx = Fixture::new(move |ui| {
+            FontPicker::new("Font family", Bind::bound(&mut *shown.borrow_mut()), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+        });
+        let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+        fx.host(Arc::new(host));
+        fx.in_room(Room::Window);
+        fx.settle();
+        fx.key(Key::Tab, Modifiers::NONE);
+        (fx, jobs, family)
+    };
+    let (mut control, control_jobs, _) = setup(false);
+    let (mut fx, jobs, family) = setup(true);
+    // The arrow's pass submits the reads and asks for the retry. The key's own immediate passes come first, and the
+    // focused field's caret asks for a pass of its own, so the wait is compared with a control that has no reads.
+    for fx in [&mut control, &mut fx] {
+        fx.key(Key::ArrowDown, Modifiers::NONE);
+        fx.idle(2);
+    }
+    assert_eq!(control_jobs.jobs.waiting(), 0, "the control needs no outline reads");
+    let control_delay = control.repaint_delay().expect("the focused control asks for a caret pass");
+    let delay = fx.repaint_delay().expect("the waiting reads ask for a later pass");
+    assert!(delay < control_delay, "the pending reads ask for an earlier pass: {delay:?} versus {control_delay:?}");
+    jobs.ready.store(true, Ordering::Relaxed);
+    fx.advance(delay.as_secs_f64()).idle(1);
+    assert!(jobs.jobs.waiting() > 0, "the requested pass retries the dropped lane");
+    jobs.jobs.run_all();
+    fx.settle();
+    assert_eq!(family.borrow().as_str(), "Poster", "the arrow waited for the reads");
+}
+
+/// How many host jobs an open list over Book and Poster runs with the Latin script filter on, with Heavy chosen in
+/// the Weight dropdown when `heavy`.
+fn script_reads_with_weight(heavy: bool) -> usize {
+    use craft_font_manager::picker::FontScript;
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    filters.borrow_mut().script = Some(FontScript::Latin);
+    if heavy {
+        filters.borrow_mut().properties.weight = Some(Grade::High);
+    }
+    let mut fx = properties_rig_on(filters, FilterLayout::Toolbar, true, Some(jobs.clone()));
+    let mut ran = 0;
+    for _ in 0..4 {
+        ran += jobs.run_all();
+        fx.settle();
+    }
+    // Poster is the field's value, so Book's row is the one that shows what the filters kept.
+    assert_eq!(listed(&fx, "Book"), !heavy, "Book is Latin and regular");
+    assert!(fx.texts().iter().all(|text| text.text != "Font information is loading."), "every read finished");
+    ran
+}
+
+/// The weight and width come from the scan, so a family they rule out queues no script read: Heavy leaves only
+/// Poster's reads, at most half of what both families run.
+#[trial]
+fn weight_and_width_narrow_the_list_before_script_reads() {
+    let (heavy, all) = (script_reads_with_weight(true), script_reads_with_weight(false));
+    assert!(heavy > 0, "Poster's script is read");
+    assert!(heavy * 2 <= all, "the regular family is never read: {heavy} jobs with Heavy, {all} without");
+}
+
+/// A keyboard preview ends when its family leaves the rows, even while the new results are still loading.
+#[trial]
+fn a_keyboard_preview_ends_when_its_family_leaves_the_list() {
+    use craft_behavior::Preview;
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let preview = Rc::new(RefCell::new(None::<String>));
+    let shown = Rc::clone(&preview);
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let bound = Rc::clone(&filters);
+    let catalog = catalog_of(&[face("Book"), Face { style: "Black", weight: 900, ..face("Poster") }]);
+    let mut family = "Poster".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut filters = bound.borrow_mut();
+        let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+        match out.preview {
+            Preview::Shows(family) => *shown.borrow_mut() = Some(family),
+            Preview::Ended => *shown.borrow_mut() = None,
+            _ => {}
+        }
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    fx.key(Key::ArrowDown, Modifiers::ALT);
+    fx.settle();
+    fx.key(Key::ArrowUp, Modifiers::NONE);
+    fx.settle();
+    assert_eq!(preview.borrow().as_deref(), Some("Book"), "the arrow leads Book");
+    // A height choice waits on outline reads, so the rows go empty while they load.
+    filters.borrow_mut().properties.height = Some(Grade::Medium);
+    fx.settle();
+    assert!(jobs.waiting() > 0, "the outline reads are still pending");
+    assert_eq!(*preview.borrow(), None, "Book left the list, so its preview ends");
+}
+
 #[trial]
 fn outline_properties_follow_replacement_host_jobs() {
     let first = Arc::new(craft_host::ManualJobs::new());
@@ -434,6 +568,112 @@ fn closed_field_wheel_waits_for_outline_properties() {
     jobs.run_all();
     fx.settle();
     assert_eq!(family.borrow().as_str(), "Poster", "the deferred wheel uses the complete filtered order");
+}
+
+/// Two wheel gestures queued while outline reads are pending stay two edits: the second gesture's start commits the
+/// first one's stop, so Book to Middle and Middle to Poster are two picks.
+#[trial]
+fn closed_field_queued_wheel_gestures_stay_separate_edits() {
+    assert_eq!(queued_wheel_gesture_picks(false, -1.0, false), ["Middle", "Poster"], "each gesture commits its own stop");
+}
+
+/// A caller that writes back only committed picks also gets both edits.
+#[trial]
+fn closed_field_queued_wheel_gestures_stay_separate_for_a_commit_only_caller() {
+    assert_eq!(queued_wheel_gesture_picks(true, -1.0, false), ["Middle", "Poster"], "each gesture commits its own stop");
+}
+
+#[trial]
+fn closed_field_queued_wheel_gestures_with_an_explicit_end_stay_separate_for_a_commit_only_caller() {
+    assert_eq!(queued_wheel_gesture_picks(true, -1.0, true), ["Middle", "Poster", "Title"], "each gesture commits its own stop");
+}
+
+/// A queued gesture that ends where it started, a notch up from the first family, picks nothing.
+#[trial]
+fn closed_field_queued_wheel_gesture_that_stays_put_picks_nothing() {
+    assert_eq!(queued_wheel_gesture_picks(false, 1.0, false), ["Middle"], "only the second gesture moves");
+}
+
+/// A queued gesture that scrolls past the last family, after one that reached it, picks nothing more.
+#[trial]
+fn closed_field_queued_wheel_gesture_past_the_last_family_picks_nothing() {
+    assert_eq!(queued_wheel_gesture_picks(true, -3.0, false), ["Title"], "the second gesture cannot move");
+}
+
+/// A queued gesture that ends where it started and then ends explicitly, before the next gesture, picks nothing.
+#[trial]
+fn closed_field_queued_wheel_gesture_that_stays_put_with_an_explicit_end_picks_nothing() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = Rc::clone(&picks);
+    let mut filters = FontFilters::default();
+    filters.properties.height = Some(Grade::Medium);
+    let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster")]);
+    let mut family = "Book".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let out = FontPicker::new("Font family", Bind::given(family.clone()), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+        if let Some(picked) = &out.picked {
+            family = picked.clone();
+        }
+        seen.borrow_mut().extend(out.picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.frame(vec![moved(field.center()), wheel_lines(1.0)]);
+    assert!(jobs.waiting() > 0, "the outline reads are still pending");
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+    assert!(picks.borrow().is_empty(), "both ends wait for the outline reads");
+    jobs.run_all();
+    fx.settle();
+    assert_eq!(*picks.borrow(), ["Middle"], "only the second gesture moves");
+}
+
+/// Wheel notches queue in separate gestures while outline reads load: `first` lines, then one line down. With
+/// `end_first`, an idle frame ends the first gesture before two more notches. With `commit_only`, the field is given
+/// its value and takes back only committed picks.
+fn queued_wheel_gesture_picks(commit_only: bool, first: f32, end_first: bool) -> Vec<String> {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = Rc::clone(&picks);
+    let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster"), face("Title")]);
+    let mut family = "Book".to_owned();
+    let mut filters = FontFilters::default();
+    filters.properties.height = Some(Grade::Medium);
+    let mut fx = Fixture::new(move |ui| {
+        let bind = if commit_only { Bind::given(family.clone()) } else { Bind::bound(&mut family) };
+        let out = FontPicker::new("Font family", bind, &catalog).filters(Bind::bound(&mut filters)).show(ui);
+        if commit_only && let Some(picked) = &out.picked {
+            family = picked.clone();
+        }
+        seen.borrow_mut().extend(out.picked);
+    });
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    fx.key(Key::Tab, Modifiers::NONE);
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.frame(vec![moved(field.center()), wheel_lines(first)]);
+    if end_first {
+        fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(1);
+        fx.frame(vec![wheel_lines(-1.0)]);
+    }
+    // The next notch lands in the pass where the previous gesture ends: one `Start` share and no `End` between them.
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0);
+    fx.frame(vec![wheel_lines(-1.0)]);
+    assert!(picks.borrow().is_empty(), "the gestures wait for the outline reads");
+    jobs.run_all();
+    fx.settle();
+    fx.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+    picks.take()
 }
 
 #[trial]
