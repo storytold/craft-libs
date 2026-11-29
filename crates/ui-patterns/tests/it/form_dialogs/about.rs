@@ -190,6 +190,24 @@ fn the_listed_about_is_a_wide_dialog() {
     assert!(listed > centred + 200.0, "the listed About is a wide dialog: {listed} against {centred}");
 }
 
+/// The column layout keeps its About tab narrow, as DeckCraft's, and opens its credit tables as wide as the listed
+/// layout's, so their toolbars and columns show whole.
+#[trial]
+fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
+    let width = |tab: AboutTab| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Column).tab(Bind::given(tab)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let about = width(AboutTab::About);
+    for tab in [AboutTab::Contributors, AboutTab::Models] {
+        let credits = width(tab);
+        assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
+    }
+}
+
 /// The listed layout's tabs are tab faces, as WordCraft's About's strip: each title is set in from its tab's start edge.
 /// The centred layout's are their text alone, starting at the tab's edge.
 #[trial]
