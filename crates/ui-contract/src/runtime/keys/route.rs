@@ -212,15 +212,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
     let escapes = craft_behavior::focus::route_escapes(kept.len(), press_captured);
-    if !batch.escapes.is_empty() {
-        eprintln!(
-            "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: route escapes {} kept {} captured {press_captured} cancels {} pass {}",
-            batch.escapes.len(),
-            kept.len(),
-            escapes.cancels_press,
-            crate::runtime::egui::pass::pass_nr(ctx, crate::runtime::egui::pass::current_viewport(ctx))
-        );
-    }
     let mut cancel_mods = None;
     // With a captured press the first kept Escape is the press's; the others are the components' cancels.
     for escape in kept.iter().skip(usize::from(escapes.cancels_press)) {
