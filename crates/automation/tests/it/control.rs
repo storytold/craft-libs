@@ -65,6 +65,35 @@ fn a_request_without_a_deadline_is_dispatched_after_its_reply_receiver_is_droppe
     assert!(channel.next_request().is_none(), "the request runs once");
 }
 
+/// A request that arrives after the app took its requests for a frame asks for the next frame, also when the frame
+/// runs twice: the transport's own wake, sent before the frame, is spent on its first pass.
+#[trial]
+fn a_request_left_waiting_at_a_frame_end_asks_for_the_next_frame() {
+    let ctx = Context::default();
+    let (tx, rx) = channel();
+    let mut channel = ControlChannel::new(rx);
+    let host = WindowHost::of(&ctx);
+    let wakes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = wakes.clone();
+    ctx.set_request_repaint_callback(move |info| sink.lock().expect("wakes").push(info.current_cumulative_pass_nr));
+    let frame = |ui: &mut dyn FnMut(&mut egui::Ui)| ctx.run_ui(egui::RawInput::default(), ui).textures_delta.clear();
+    frame(&mut |_| {});
+    frame(&mut |_| {});
+    let (request, _reply) = ControlRequest::new("engine.execute", json!({}));
+    tx.send(request).expect("sent");
+    ctx.request_repaint();
+    frame(&mut |ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a layout change");
+        }
+        channel.poll_input(&host);
+    });
+    // eframe keeps a wake only while the pass number it names is at most one pass old.
+    let now = ctx.cumulative_pass_nr();
+    assert!(wakes.lock().expect("wakes").iter().any(|nr| now <= nr + 1), "the frame asks for the next one");
+    assert_eq!(channel.next_request().map(|request| request.method), Some("engine.execute".to_owned()), "the request still runs");
+}
+
 /// A job's reply goes to the requests waiting on that job only, as the app built it (an error with partial results
 /// keeps both); the other job's waiter keeps waiting.
 #[trial]
