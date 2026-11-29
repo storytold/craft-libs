@@ -452,6 +452,16 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_upload_to_a_destroyed_shared_device_fails_without_a_poll_first() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        opened.device.destroy();
+        assert!(matches!(ctx.upload_buffer("after-destroy", b"abcd"), Err(GpuFault::DeviceLost(_))));
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.buffers.is_empty(), "no handle is kept for the failed upload");
+    }
+
+    #[test]
     fn no_work_goes_to_a_device_whose_health_recorded_an_error() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
