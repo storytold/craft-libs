@@ -84,6 +84,7 @@ impl Builder {
             submeshes: vec![SubMesh { name: material.into(), material: 0, start: 0, count }],
             materials: vec![material.into()],
             diagonals: self.diag,
+            tangent_splits: Vec::new(),
         }
     }
 }

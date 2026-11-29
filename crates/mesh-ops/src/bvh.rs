@@ -285,11 +285,10 @@ impl Bvh {
         let e2 = t[2].as_dvec3() - a;
         let p = d.cross(e2);
         let det = e1.dot(p);
-        // det = d · (e2 × e1): parallel when it is small next to |d| times twice the area, so
-        // the test follows the triangle's scale. Zero-area triangles are never hit.
-        let n2 = e1.cross(e2).length_squared();
-        // |det| below 1e-12 of |d| times twice the area (squared on both sides).
-        if n2 == 0.0 || det * det <= 1e-24 * n2 * d.length_squared() {
+        let terms = e1.x.abs() * ((d.y * e2.z).abs() + (d.z * e2.y).abs())
+            + e1.y.abs() * ((d.z * e2.x).abs() + (d.x * e2.z).abs())
+            + e1.z.abs() * ((d.x * e2.y).abs() + (d.y * e2.x).abs());
+        if det.abs() <= 8.0 * f64::EPSILON * terms {
             return None;
         }
         let inv = 1.0 / det;
@@ -597,6 +596,17 @@ mod tests {
     }
 
     #[test]
+    fn shallow_rays_hit_large_triangles() {
+        let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::X * 100.0, Vec3::Y * 100.0], indices: vec![0, 1, 2], ..Mesh::default() };
+        let bvh = Bvh::new(&mesh);
+        let origin = Vec3::new(25.0, 25.0, 1e-13);
+        let direction = Vec3::new(1.0, 0.0, -1e-13);
+        let hit = bvh.closest(origin, direction, 2.0).unwrap();
+        assert!((hit.t - 1.0).abs() < 1e-6);
+        assert!(bvh.occluded(origin, direction, 2.0));
+    }
+
+    #[test]
     fn rays_hit_tiny_triangles() {
         let s = 1e-7;
         let mesh = Mesh { positions: vec![Vec3::ZERO, Vec3::new(s, 0.0, 0.0), Vec3::new(0.0, s, 0.0)], indices: vec![0, 1, 2], ..Mesh::default() };
@@ -734,6 +744,7 @@ mod tests {
             submeshes: Vec::new(),
             materials: Vec::new(),
             diagonals: Vec::new(),
+            tangent_splits: Vec::new(),
         };
 
         let bvh = Bvh::new(&mesh);
@@ -781,6 +792,7 @@ mod tests {
             submeshes: Vec::new(),
             materials: Vec::new(),
             diagonals: Vec::new(),
+            tangent_splits: Vec::new(),
         };
 
         let bvh = Bvh::new(&mesh);
