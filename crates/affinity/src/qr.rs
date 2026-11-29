@@ -237,7 +237,16 @@ fn mailto<'a>(f: impl Fn(&[u8; 4]) -> &'a str) -> Option<String> {
         encode_query(&mut out, "?subject=", subject)?;
     }
     if !body.is_empty() {
-        encode_query(&mut out, if subject.is_empty() { "?body=" } else { "&body=" }, body)?;
+        let mut normalized = Bounded(String::new());
+        let mut chars = body.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' if chars.peek() == Some(&'\n') => {}
+                '\r' | '\n' => normalized.push_str("\r\n")?,
+                _ => normalized.push(c)?,
+            }
+        }
+        encode_query(&mut out, if subject.is_empty() { "?body=" } else { "&body=" }, &normalized.0)?;
     }
     Some(out)
 }
@@ -277,7 +286,7 @@ fn event(r: &Reader, p: ObjId) -> Option<String> {
         out.push_str(value)?;
         out.push_str("\r\n")?;
     }
-    out.push_str("END:VEVENT")?;
+    out.push_str("END:VEVENT\r\n")?;
     Some(out.0)
 }
 
@@ -358,14 +367,7 @@ fn vcard(r: &Reader, p: ObjId) -> Option<String> {
     // numbers without a `+` (RFC 5870, section 3.3).
     let geo = f(b"geo0");
     if !geo.is_empty() {
-        let starts = geo.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"geo:"));
-        let uri = if starts {
-            geo.to_owned()
-        } else {
-            let numbers: Vec<_> = geo.split([';', ',']).map(|n| trim(n).strip_prefix('+').unwrap_or(trim(n))).collect();
-            format!("geo:{}", numbers.join(","))
-        };
-        line("GEO:", &uri)?;
+        vcard_geo(&mut out, geo)?;
     }
     // NOTE (section 6.7.2), with its line breaks at the start and end kept.
     let note = s.str(p, b"note").unwrap_or_default();
@@ -374,8 +376,30 @@ fn vcard(r: &Reader, p: ObjId) -> Option<String> {
         text_into(&mut out, note)?;
         out.push_str("\r\n")?;
     }
-    out.push_str("END:VCARD")?;
+    out.push_str("END:VCARD\r\n")?;
     Some(out.0)
+}
+
+fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<()> {
+    out.push_str("GEO:")?;
+    if geo.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"geo:")) {
+        out.push_str(geo)?;
+    } else {
+        out.push_str("geo:")?;
+        let mut numbers = geo.split([';', ',']);
+        for i in 0..3 {
+            let Some(number) = numbers.next() else { break };
+            if i > 0 {
+                out.push(',')?;
+            }
+            let number = trim(number);
+            out.push_str(number.strip_prefix('+').unwrap_or(number))?;
+        }
+        if numbers.next().is_some() {
+            return None;
+        }
+    }
+    out.push_str("\r\n")
 }
 
 /// A vCard 4.0 date or timestamp in basic form (RFC 6350, sections 4.3.1, 4.3.4 and 4.3.5): a

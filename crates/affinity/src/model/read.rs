@@ -349,7 +349,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
                 // property object in `phrp`, while older documents use `ABEn`. Ordinary shapes
                 // in that fixture have neither. See the pinned corpus and validation audit.
                 if s.bool(id, b"ABEn") == Some(true) || s.obj(id, b"phrp").is_some_and(|p| s.is(p, b"aprp")) {
-                    return Ok(self.artboard(id, world));
+                    return self.artboard(id, world);
                 }
                 let Some((local, even_odd)) = crate::geometry::outline(self, id, class, world) else {
                     self.warn(format!("a {} that could not be read", describe(class)));
@@ -666,11 +666,11 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         Some(nodes)
     }
 
-    fn artboard(&mut self, id: ObjId, world: Affine) -> Kind {
+    fn artboard(&mut self, id: ObjId, world: Affine) -> Result<Kind, Error> {
         let s = self.s;
         let Some(b) = s.floats::<4>(id, b"ShpB").map(rect).filter(|b| b.x1 > b.x0 && b.y1 > b.y0) else {
             self.warn("an artboard without valid bounds (its children are kept without clipping)");
-            return Kind::Unsupported;
+            return Ok(Kind::Unsupported);
         };
         let corners =
             [Point { x: b.x0, y: b.y0 }, Point { x: b.x1, y: b.y0 }, Point { x: b.x1, y: b.y1 }, Point { x: b.x0, y: b.y1 }].map(|p| world.apply(p));
@@ -688,7 +688,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
         };
         if ![rect.x0, rect.y0, rect.x1, rect.y1].iter().all(|v| v.is_finite()) || rect.x1 <= rect.x0 || rect.y1 <= rect.y0 {
             self.warn("an artboard with an invalid transformed size (its children are kept without clipping)");
-            return Kind::Unsupported;
+            return Ok(Kind::Unsupported);
         }
         let class = s.class(id).unwrap_or(Tag::of(b"ShpN"));
         let (path, even_odd) = crate::geometry::outline(self, id, class, world).unwrap_or_else(|| {
@@ -699,8 +699,9 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             }
             (Path { subpaths: vec![crate::shapes::rectangle(b.x0, b.y0, b.x1, b.y1)] }, false)
         });
+        self.budget.spend(path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum())?;
         let (background, strokes) = paint::node_paint(self, id, world);
-        Kind::Artboard { rect, path: path.transformed(world), even_odd, background, strokes }
+        Ok(Kind::Artboard { rect, path: path.transformed(world), even_odd, background, strokes })
     }
 }
 
@@ -715,6 +716,53 @@ mod budget_tests {
         let mut b = Budget::FULL;
         assert!(b.spend(MAX_DOCUMENT_WORK).is_ok());
         assert_eq!(b.spend(1), Err(Error::Limit("too much shared geometry or page data")));
+    }
+
+    #[test]
+    fn shared_qr_artboards_charge_each_retained_outline() -> Result<(), Error> {
+        for artboard in [false, true] {
+            let shapes = (100..103)
+                .map(|id| {
+                    let shape = if id == 100 {
+                        F::Def(110, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("x".repeat(1000)))])
+                    } else {
+                        F::Ref(110)
+                    };
+                    F::Def(
+                        id,
+                        vec![tag(b"ShpN")],
+                        vec![(tag(b"ABEn"), F::Bool(artboard)), (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])), (tag(b"Shpe"), shape)],
+                    )
+                })
+                .collect();
+            let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"Chld"), F::Shared(shapes))]))]);
+            let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+            let mut archive = Archive::open(&bytes, Limits::default())?;
+            let s = stream::parse(&data)?;
+            let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+            let shapes = s.objs(group, b"Chld");
+            let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+            let kind = r.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)?;
+            let path = match &kind {
+                Kind::Artboard { path, .. } if artboard => path,
+                Kind::Shape { path, .. } if !artboard => path,
+                _ => return Err(Error::Malformed("test QR outline")),
+            };
+            let vertices: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+            assert!(vertices > 0);
+            assert_eq!(Budget::FULL.work - r.budget.work, vertices);
+            r.budget.work = 2 * vertices;
+            for &shape in &shapes[..2] {
+                r.kind(shape, tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)?;
+            }
+            assert_eq!(r.budget.work, 0);
+            assert!(matches!(
+                r.kind(shapes[2], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY),
+                Err(Error::Limit("too much shared geometry or page data"))
+            ));
+            assert_eq!(r.qr_loops.len(), 1);
+        }
+        Ok(())
     }
 
     #[test]

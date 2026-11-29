@@ -222,10 +222,20 @@ fn phone_message_and_mail_codes() {
     carries(&read(Some(b"QRFT"), vec![(b"reci", s(" a@b.example\n"))]), "facetime:a@b.example");
     // RFC 6068: `&`, `=`, `/`, `?` and `#` in a header field value are percent-encoded.
     let mail = read(Some(b"QREM"), vec![(b"addr", s("a@b.example")), (b"subj", s("Hi & \"you\"")), (b"body", s("1\n2 = ok%/?#"))]);
-    carries(&mail, "mailto:a@b.example?subject=Hi%20%26%20%22you%22&body=1%0A2%20%3D%20ok%25%2F%3F%23");
+    carries(&mail, "mailto:a@b.example?subject=Hi%20%26%20%22you%22&body=1%0D%0A2%20%3D%20ok%25%2F%3F%23");
     carries(&read(Some(b"QREM"), vec![(b"addr", s("a@b.example")), (b"body", s("only"))]), "mailto:a@b.example?body=only");
     carries(&read(Some(b"QRWA"), vec![(b"numb", s("+1 555-0100")), (b"mesg", s("a<b>"))]), "https://wa.me/15550100?text=a%3Cb%3E");
     carries(&read(Some(b"QRWA"), vec![(b"numb", s("1"))]), "https://wa.me/1");
+}
+
+#[test]
+fn mail_body_normalizes_every_line_break_to_crlf() {
+    for newline in ["\r\n", "\n", "\r"] {
+        carries(
+            &read(Some(b"QREM"), vec![(b"addr", s("a@b.example")), (b"body", s(&format!("{newline}one{newline}{newline}two{newline}")))]),
+            "mailto:a@b.example?body=%0D%0Aone%0D%0A%0D%0Atwo%0D%0A",
+        );
+    }
 }
 
 #[test]
@@ -278,11 +288,11 @@ fn location_network_and_event_codes() {
     carries(
         &event,
         "BEGIN:VEVENT\r\nSUMMARY:Meet\\; plan\\, 1\\\\2\r\nLOCATION:Room 1\r\nURL:https://e.x/a%20b\r\nDESCRIPTION:one\\ntwo\\nthree\r\n\
-         DTSTART:20300101T090000\r\nDTEND:20300101T100000\r\nEND:VEVENT",
+         DTSTART:20300101T090000\r\nDTEND:20300101T100000\r\nEND:VEVENT\r\n",
     );
     // A date is marked as one; properties without a value, and an end in another form, are left out.
     let event = read(Some(b"QREV"), vec![(b"name", s("Meet")), (b"stim", s("20300102")), (b"etim", s("20300101Z"))]);
-    carries(&event, "BEGIN:VEVENT\r\nSUMMARY:Meet\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT");
+    carries(&event, "BEGIN:VEVENT\r\nSUMMARY:Meet\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT\r\n");
     // A data merge field shows its preview value (escaped when it is a web address), or its name.
     carries(&read(Some(b"QRDM"), vec![(b"dfld", s("Field")), (b"pvvl", s(""))]), "Field");
     carries(&read(Some(b"QRDM"), vec![(b"dfld", s("Field")), (b"pvvl", s(" value "))]), "value");
@@ -306,7 +316,7 @@ fn event_starts_accept_valid_calendar_dates_and_clock_limits() {
         "20300101T235860",
     ] {
         let parameter = if start.len() == 8 { ";VALUE=DATE" } else { "" };
-        carries(&read(Some(b"QREV"), vec![(b"stim", s(start))]), &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\nEND:VEVENT"));
+        carries(&read(Some(b"QREV"), vec![(b"stim", s(start))]), &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\nEND:VEVENT\r\n"));
     }
 }
 
@@ -338,7 +348,7 @@ fn event_ends_require_a_matching_form_and_later_value() {
         let parameter = if start.len() == 8 { ";VALUE=DATE" } else { "" };
         let end_line = if include { format!("DTEND{parameter}:{end}\r\n") } else { String::new() };
         let document = read(Some(b"QREV"), vec![(b"stim", s(start)), (b"etim", s(end))]);
-        carries(&document, &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\n{end_line}END:VEVENT"));
+        carries(&document, &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\n{end_line}END:VEVENT\r\n"));
     }
 }
 
@@ -378,7 +388,7 @@ fn contact_dates_convert_only_the_extended_syntax() {
     ] {
         carries(
             &read(Some(b"QRCA"), vec![(b"bday", s(stored))]),
-            &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nBDAY:{expected}\r\nEND:VCARD"),
+            &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nBDAY:{expected}\r\nEND:VCARD\r\n"),
         );
     }
 }
@@ -411,7 +421,20 @@ fn contact_revisions_require_a_basic_timestamp_after_conversion() {
         ("\u{e9}9951031T222710Z", None),
     ] {
         let revision = expected.map_or_else(String::new, |value| format!("REV:{value}\r\n"));
-        carries(&read(Some(b"QRCA"), vec![(b"revn", s(stored))]), &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\n{revision}END:VCARD"));
+        carries(&read(Some(b"QRCA"), vec![(b"revn", s(stored))]), &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\n{revision}END:VCARD\r\n"));
+    }
+}
+
+#[test]
+fn contact_geo_supports_only_three_delimited_components() {
+    for (stored, expected) in [(" +1 ; +2 ", "geo:1,2"), ("+1,+2;+3", "geo:1,2,3"), ("GEO:1,2,3", "GEO:1,2,3")] {
+        carries(
+            &read(Some(b"QRCA"), vec![(b"geo0", s(stored))]),
+            &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nGEO:{expected}\r\nEND:VCARD\r\n"),
+        );
+    }
+    for stored in ["1;2;3;4".to_owned(), ";".repeat(100_000), "1".repeat(100_000), format!("geo:{}", "1".repeat(100_000))] {
+        unreadable(&read(Some(b"QRCA"), vec![(b"geo0", s(&stored))]));
     }
 }
 
@@ -454,7 +477,7 @@ fn contact_cards() {
         &card,
         "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Dr. Ann\\;B Lee\\,C. Jr.\r\nN:Lee\\,C.;Ann\\;B;;Dr.;Jr.\r\nTEL:+15550100\r\nEMAIL:a@b.example\r\n\
          URL:https://b.example/a%20b\r\nORG:Acme\r\nTITLE:Boss\r\nADR;TYPE=work:;;1 Main St\\; Unit\\\\2;Town;CA;12345;US\r\nTZ:-05:00\r\n\
-         BDAY:20000102\r\nUID;VALUE=text:u-1\r\nGEO:geo:1,2\r\nNOTE:one\\ntwo\\nthree\\n\r\nEND:VCARD",
+         BDAY:20000102\r\nUID;VALUE=text:u-1\r\nGEO:geo:1,2\r\nNOTE:one\\ntwo\\nthree\\n\r\nEND:VCARD\r\n",
     );
     // Every number gets its own TEL line; home and work addresses carry their TYPE, the others none.
     let mut phones = [""; 13];
@@ -472,7 +495,7 @@ fn contact_cards() {
     carries(
         &card,
         "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\nN:;A;;;\r\nTEL:1\r\nTEL:2\r\nADR:;;;;;;Dom\r\nADR:;;Post 1;;;;\r\n\
-         ADR;TYPE=home:;;Home 2;;;;\r\nADR;TYPE=work:;;Work 3;;;;\r\nEND:VCARD",
+         ADR;TYPE=home:;;Home 2;;;;\r\nADR;TYPE=work:;;Work 3;;;;\r\nEND:VCARD\r\n",
     );
 }
 
@@ -524,8 +547,8 @@ fn unreadable(document: &Document) {
 #[test]
 fn contact_and_event_codes_require_the_complete_text_to_fit() {
     for (class, field, prefix, suffix) in [
-        (b"QRCA", b"note", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nNOTE:", "\r\nEND:VCARD"),
-        (b"QREV", b"desc", "BEGIN:VEVENT\r\nDESCRIPTION:", "\r\nDTSTART;VALUE=DATE:20300101\r\nEND:VEVENT"),
+        (b"QRCA", b"note", "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nNOTE:", "\r\nEND:VCARD\r\n"),
+        (b"QREV", b"desc", "BEGIN:VEVENT\r\nDESCRIPTION:", "\r\nDTSTART;VALUE=DATE:20300101\r\nEND:VEVENT\r\n"),
     ] {
         let padding = "x".repeat(2953 - prefix.len() - suffix.len());
         let document = |value: &str| read(Some(class), vec![(field, s(value)), (b"stim", s("20300101"))]);
