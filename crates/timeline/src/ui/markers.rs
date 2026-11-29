@@ -15,7 +15,7 @@ use craft_behavior::{
 use craft_theme::Opacity;
 use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
-    Role, SetPosition, WordSetCx as _, clicked,
+    Role, SetPosition, WordSetCx as _,
 };
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
@@ -608,7 +608,7 @@ impl Outcome for MarkerStripOutput {
     fn story_facts(&self) -> craft_ui::testing::StoryOutput {
         craft_ui::testing::StoryOutput {
             id: Some(self.response.id),
-            clicked: clicked(&self.response),
+            clicked: craft_ui::contract::clicked(&self.response),
             edits: self.span.iter().filter_map(craft_ui::testing::EditKind::of).collect(),
             ..craft_ui::testing::StoryOutput::default()
         }
