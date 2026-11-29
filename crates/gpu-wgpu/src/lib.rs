@@ -516,6 +516,10 @@ impl GpuContext for WgpuContext {
                 }
                 // Loss bypasses error scopes and its callback can wait for pending queue work.
                 d.check_device_valid()?;
+                // The probe's poll can run queue callbacks that record an out-of-memory error.
+                if let Some(fault) = d.health.fault() {
+                    return Err(fault.into());
+                }
                 let id = u32::try_from(d.buffers.len()).map_err(|_| GpuFault::Operation("too many buffers".into()))?;
                 d.buffers.push(Some((buffer, true_len)));
                 Ok(HandleId(id))
@@ -675,11 +679,18 @@ impl GpuContext for WgpuContext {
         let mut outcomes = std::mem::take(&mut self.ready);
         #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
         if let Backing::Device(d) = &mut self.backing {
-            // A non-blocking poll that also runs after an error other than a loss was recorded,
-            // and records a loss instead of panicking when the device is gone.
-            d.health.probe(&d.device);
-            let validity =
-                if d.pending.iter().any(|p| p.state.lock().map(|state| state.is_none()).unwrap_or(true)) { d.check_device_valid() } else { Ok(()) };
+            // The idle validity check includes the poll.
+            let validity = if d.pending.is_empty() {
+                d.check_device_valid()
+            } else {
+                d.health.probe(&d.device);
+                if d.pending.iter().any(|p| p.state.lock().map(|state| state.is_none()).unwrap_or(true)) {
+                    // Waiting reads need a validity check, which polls again.
+                    d.check_device_valid()
+                } else {
+                    Ok(())
+                }
+            };
             let fault = d.health.polling_fault().map(GpuFault::from).or_else(|| validity.err());
             if let Some(fault) = fault {
                 let fault = d.prefer_device_loss(fault);
