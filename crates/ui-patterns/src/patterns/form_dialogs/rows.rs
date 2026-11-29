@@ -181,6 +181,20 @@ pub struct ParamRows<'a> {
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
     heading: Option<Label>,
+    radios: RadioLayout,
+}
+
+/// How a radio row of a document dialog (`LabelScheme::Inline`) arranges its caption and options. Rows with
+/// [`options_in_row`](Param::options_in_row) or [`stacked_options`](Param::stacked_options) keep their own arrangement,
+/// and other label schemes always put the caption over a column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RadioLayout {
+    /// The caption and its options share one line, wrapping when the room is short, so a document dialog stays short.
+    #[default]
+    Line,
+    /// The caption heads the options, one per line (DeckCraft's Set Up Show and Paste Special).
+    Column,
 }
 
 impl<'a> ParamRows<'a> {
@@ -198,7 +212,14 @@ impl<'a> ParamRows<'a> {
             sliders: SliderFieldLayout::Inline,
             labels: None,
             heading: None,
+            radios: RadioLayout::Line,
         }
+    }
+
+    /// How a document dialog's radio rows arrange their caption and options ([`RadioLayout`]).
+    pub fn radios(mut self, layout: RadioLayout) -> Self {
+        self.radios = layout;
+        self
     }
 
     /// The heading the rows stand under, when the host shows one. In a `LabelScheme::Inline` form a radio row of the
@@ -258,7 +279,7 @@ impl<'a> ParamRows<'a> {
 
     /// Shows the rows across the width offered.
     pub fn show(self, ui: &mut Ui) -> ParamRowsOutput {
-        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading } = self;
+        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading, radios } = self;
         let env = Env::of(ui);
         let words = env.words::<ParamWords>();
         let units = env.units();
@@ -266,6 +287,7 @@ impl<'a> ParamRows<'a> {
         let mut pass = Pass::new(&words, &units, patterns, canvas);
         pass.previews = preview_colors;
         pass.sliders = sliders;
+        pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
         pass.heading = heading.map(|heading| plain(&heading).as_str().to_owned());
         let mut changed = false;
@@ -397,6 +419,8 @@ struct Pass<'p> {
     previews: &'p [(String, Srgba)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
+    /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
+    radios: RadioLayout,
     /// The pass's edits of the whole values, lifted from the rows' controls.
     events: EditEvents<DialogFields>,
     /// A number or length field holds text that does not parse.
@@ -567,6 +591,7 @@ impl<'p> Pass<'p> {
             canvas,
             previews: &[],
             sliders: SliderFieldLayout::Inline,
+            radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
             help_link: None,
@@ -1239,7 +1264,7 @@ impl<'p> Pass<'p> {
     /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side. In a form whose
     /// rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
-        let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
+        let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline && self.radios == RadioLayout::Line;
         if line.param.option().options_in_row() {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
             return;
@@ -1510,7 +1535,8 @@ impl<'p> Pass<'p> {
     fn text(&mut self, ui: &mut Ui, line: &Line<'_>, default: &str) {
         let value = self.work.text(line.key).unwrap_or(default).to_owned();
         let browse = line.param.browse.clone();
-        line.show(ui, |ui| {
+        let across = line.param.option().full_width();
+        line.show_body(ui, |ui| {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
@@ -1543,6 +1569,9 @@ impl<'p> Pass<'p> {
                     }
                     if let Some(hint) = line.param.hint_text() {
                         field = field.placeholder(hint.clone());
+                    }
+                    if across {
+                        field = field.sizing(Sizing::FillWidth);
                     }
                     field.show(ui).value().cloned()
                 }

@@ -558,6 +558,23 @@ fn an_empty_event_log_says_so_in_the_collections_empty_text() {
     assert!(fixture.by_role(Role::STATUS).is_empty(), "no notice");
 }
 
+/// DeckCraft's Custom Shows with no shows: a content-sized list with no rows takes its empty text's width, not the
+/// whole room, so a dialog sized from its rows stays inside the window.
+#[trial]
+fn an_empty_content_sized_list_takes_its_empty_texts_width_not_the_room() {
+    use craft_ui::contract::{Role, Sizing};
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: [u64; 0] = [];
+        let source = keyed(&keys, |key: &u64| *key);
+        let _ =
+            List::new("Shows").sizing(Sizing::Content).empty("No shows").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key as usize]));
+    });
+    fixture.settle();
+    let list = fixture.by_role(Role::LIST).into_iter().next().expect("the list");
+    let room = fixture.ctx().content_rect().width();
+    assert!(list.rect.width() < room / 2.0, "the empty list keeps to its text: {} in {room}", list.rect.width());
+}
+
 /// A single click on a finding activates it, so the app goes to what it is about.
 #[trial]
 fn a_click_on_a_finding_activates_it() {

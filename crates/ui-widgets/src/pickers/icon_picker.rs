@@ -133,6 +133,10 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// picker in a menu or popover, whose search field stays in view above the rows.
     #[prop]
     max_rows: Option<u16>,
+    /// The columns of cells the picker asks for where it takes its width from its content (a dialog sized from its
+    /// rows): its width holds this many cells. 0 asks for one cell, and the room offered decides the rest.
+    #[prop]
+    columns: usize,
 }
 
 /// Whether the icon picker draws its search field.
@@ -204,14 +208,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             search: IconPickerSearch::default(),
             natural_height: false,
             max_rows: None,
+            columns: 0,
         }
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows } = self;
-        let shown = Stack::new()
-            .show(ui, |ui, cx| Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height, max_rows)));
+        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows, columns } = self;
+        let shown = Stack::new().show(ui, |ui, cx| {
+            Self::body(ui, cx, &label, &mut value, groups, (group_display, empty.as_ref(), search, natural_height, max_rows, columns))
+        });
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
     }
 
@@ -223,7 +229,14 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows): (IconPickerGroups, Option<&Label>, IconPickerSearch, bool, Option<u16>),
+        (group_display, empty, search, natural_height, max_rows, columns): (
+            IconPickerGroups,
+            Option<&Label>,
+            IconPickerSearch,
+            bool,
+            Option<u16>,
+            usize,
+        ),
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
@@ -312,6 +325,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             .activate(ActivateOn::Click)
             .caption(CaptionPlace::None)
             .content_cells()
+            .card_columns(columns)
             .groups(&shown_groups)
             .collapsible()
             .selection(Bind::given(selection))

@@ -1304,9 +1304,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let asked = (from_content && !self.source.is_empty()).then(|| self.width_from_content(comp, (ui, env), id, room, item, scx));
         let width = match (bounded, self.content_sized(comp)) {
             (true, false) => asked.unwrap_or(room.x),
-            // No rows: the empty state has no ideal width, so it takes the room, or none where the room is unbounded.
+            // No rows: a collection that takes its width from its content, or is measured for a body sized from its
+            // content, takes its header's and empty text's width, so an empty list leaves a dialog its rows' width;
+            // otherwise the empty state takes the room, or none where the room is unbounded.
             (_, _) if self.source.is_empty() => {
-                if bounded {
+                if self.from_content.0 || self.content_sized(comp) {
+                    self.width_from_content(comp, (ui, env), id, room, item, scx)
+                } else if bounded {
                     room.x
                 } else {
                     0.0
