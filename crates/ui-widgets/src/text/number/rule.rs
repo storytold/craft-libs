@@ -82,10 +82,14 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     (value * scale).round() / scale
 }
 
-/// `value` cut toward zero to `decimals` decimal places.
+/// `value` cut toward zero to `decimals` decimal places. A value already at that precision stays: 1.15 scaled by 100 is
+/// a hair under 115 in binary, and is still 1.15, while 1.159 is 1.15 and 2.5 at no decimals is 2.
 fn truncate_to(value: f64, decimals: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
-    (value * scale).trunc() / scale
+    let scaled = value * scale;
+    let nearest = scaled.round();
+    let cut = if (scaled - nearest).abs() <= 1e-9 * nearest.abs().max(1.0) { nearest } else { scaled.trunc() };
+    cut / scale
 }
 
 /// The scale of a step by an arrow key: Shift moves `LARGE_STEPS` steps, Alt a share of one where the field's
@@ -270,5 +274,17 @@ impl<V: NumberValue> Codec for Ruled<V> {
 
     fn sample(&self, current: &V) -> Cow<'_, str> {
         Cow::Owned(self.samples(current).max_by_key(|text| text.chars().count()).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_to;
+
+    #[test]
+    fn truncation_cuts_toward_zero_and_keeps_values_at_the_precision() {
+        for (value, decimals, want) in [(2.5, 0, 2.0), (-2.5, 0, -2.0), (1.159, 2, 1.15), (1.15, 2, 1.15), (-1.15, 2, -1.15), (0.29, 2, 0.29)] {
+            assert_eq!(truncate_to(value, decimals), want, "{value} at {decimals} decimals");
+        }
     }
 }
