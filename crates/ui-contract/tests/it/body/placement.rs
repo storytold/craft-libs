@@ -5,9 +5,9 @@
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, Place, PlacementChange, PlacementKind};
+use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
 use craft_ui::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
     Show as _, ShowContainer as _, Sizing,
 };
 use craft_ui::layout::BodyLayout;
@@ -332,6 +332,60 @@ fn a_layer_with_bounds_shows_inside_them_hung_or_placed() {
         assert!(rect.is_positive(), "{name}: the layer shows: {rect:?}");
         assert!(BOUNDS.expand(SLACK).contains_rect(rect), "{name}: the layer lies inside {BOUNDS:?}: {rect:?}");
     }
+}
+
+/// A float placed by its top share within bounds keeps its top at that share of the bounds' height, centered across
+/// them, whether its scrolling body is short or taller than the bounds: the tall one is held to the room below the top
+/// and scrolls. Guards against a room measured on the whole screen, where a tall body outgrew the bounds and the keep
+/// rule pushed the layer's top up.
+#[trial]
+fn a_float_placed_by_its_top_share_keeps_its_top_within_bounds_as_its_body_grows() {
+    let top = BOUNDS.top() + BOUNDS.height() * 0.2;
+    for height in [40.0, BOUNDS.height() * 2.0] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay = Overlay::floating().place(Place::Float(FloatPlace::top_centered(0.2))).bounds(BOUNDS);
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).scroll(Scroll::vertical());
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("top-share").show(ui, |ui, _| {
+                Probe::new(&seen).size(Vec2::new(BODY.x, height)).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let rect = shown.get();
+        assert!(rect.is_positive(), "body {height}: the layer shows: {rect:?}");
+        assert!((rect.top() - top).abs() < SLACK, "body {height}: the top is 20% of the bounds' height down, at {top}: {rect:?}");
+        assert!((rect.center().x - BOUNDS.center().x).abs() < SLACK, "body {height}: the layer is centered across {BOUNDS:?}: {rect:?}");
+        assert!(rect.bottom() <= BOUNDS.bottom() + SLACK, "body {height}: the layer stays inside {BOUNDS:?}: {rect:?}");
+    }
+}
+
+/// A resizable float placed by its top share within bounds, with a default size taller than the bounds, takes at most
+/// the room below its top: its top stays at the share and it ends inside the bounds. Guards against a default size
+/// held only to the screen, which the keep rule then pushed up past the share.
+#[trial]
+fn a_resizable_float_placed_by_its_top_share_holds_its_default_size_to_the_room_below_its_top() {
+    let top = BOUNDS.top() + BOUNDS.height() * 0.2;
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::floating()
+            .place(Place::Float(FloatPlace::top_centered(0.2)))
+            .bounds(BOUNDS)
+            .fit(OverlayFit::Resizable)
+            .size(Vec2::new(BODY.x, BOUNDS.height() * 2.0));
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).scroll(Scroll::vertical());
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("top-share-sized").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let rect = shown.get();
+    assert!(rect.is_positive(), "the layer shows: {rect:?}");
+    assert!((rect.top() - top).abs() < SLACK, "the top is 20% of the bounds' height down, at {top}: {rect:?}");
+    assert!(rect.bottom() <= BOUNDS.bottom() + SLACK, "the layer stays inside {BOUNDS:?}: {rect:?}");
 }
 
 /// A layer anchored `Parent` hangs from the placed panel of the layer whose body opened it, not from its own cursor.
