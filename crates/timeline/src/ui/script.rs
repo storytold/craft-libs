@@ -1219,8 +1219,10 @@ impl<'a> LinedScript<'a> {
                     if let Some(mut done) = held.take() {
                         if click {
                             self.clicked(&done, rows, events);
-                        } else {
-                            // The release's own point decides, over the rows as they are in this pass.
+                        } else if !matches!(done.grab, Grab::Pending) {
+                            // A release no drag moved (a press on a drag-only part that stayed within slop) reports
+                            // nothing; after a drag the release's own point decides, over the rows as they are in
+                            // this pass.
                             self.follow(&mut done, pos, geometry);
                             self.commit(done, geometry, events);
                         }
