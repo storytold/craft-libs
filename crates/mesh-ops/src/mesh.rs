@@ -247,12 +247,7 @@ impl Mesh {
     /// Both paths use the stored UVs. Each triangle with usable UV gradients has one handedness sign.
     pub fn compute_tangents(&mut self) {
         let n = self.positions.len();
-        let (triangles, trailing_indices) = self.indices.as_chunks::<3>();
-        if triangles.iter().all(|vertices| {
-            let [Some(a), Some(b), Some(c)] = vertices.map(|index| self.positions.get(index as usize)) else { return false };
-            a == b || a == c || b == c
-        }) && trailing_indices.iter().all(|&index| (index as usize) < n)
-        {
+        if self.all_faces_collapsed() {
             if self.normals.len() != n {
                 self.compute_normals();
             }
@@ -287,6 +282,88 @@ impl Mesh {
             }
         }
         self.tangents = tangents;
+    }
+
+    /// Whether every index is in range and every triangle has coincident corners.
+    fn all_faces_collapsed(&self) -> bool {
+        let n = self.positions.len();
+        let (triangles, trailing_indices) = self.indices.as_chunks::<3>();
+        triangles.iter().all(|vertices| {
+            let [Some(a), Some(b), Some(c)] = vertices.map(|index| self.positions.get(index as usize)) else { return false };
+            a == b || a == c || b == c
+        }) && trailing_indices.iter().all(|&index| (index as usize) < n)
+    }
+
+    /// The tangents of [`Mesh::compute_tangents`], with a vertex split where its corners get
+    /// different frames (UVs mirrored across it). The first frame stays on the vertex; every
+    /// further frame gets a copy of the vertex (position, normal, UV and color), and the corners
+    /// with that frame use the copy. A copy whose index would not fit in `u32` is not made, and
+    /// those corners keep the first frame. Corners that share a frame get bit-identical tangents.
+    ///
+    /// This changes the indices and can add vertices. The result lists, in order, the original
+    /// vertex each copy was made from, so per-vertex data held outside the mesh can be extended
+    /// to match: copy `i` is vertex `old_count + i`.
+    ///
+    /// [`Mesh::wire_edges`] matches the two sides of a polygon diagonal by vertex index, so a
+    /// hidden diagonal whose endpoints were split on one side is drawn afterwards.
+    /// Out-of-range indices or an index buffer length that is not a multiple of 3 leave
+    /// the topology unchanged, compute tangents with
+    /// [`Mesh::compute_tangents`], and return an empty list.
+    pub fn compute_tangents_split(&mut self) -> Vec<u32> {
+        if !self.indices.len().is_multiple_of(3)
+            || self.indices.iter().any(|&index| index as usize >= self.positions.len())
+            || self.all_faces_collapsed()
+        {
+            self.compute_tangents();
+            return Vec::new();
+        }
+        let corners = self.corner_tangents();
+        let n = self.positions.len();
+        let bits = |t: Vec4| t.to_array().map(|component| if component == 0.0 { 0 } else { component.to_bits() });
+        let mut tangents = vec![None::<Vec4>; n];
+        let mut copies: Vec<(u32, Vec4)> = Vec::new();
+        let mut copy_of: std::collections::HashMap<(u32, [u32; 4]), u32> = std::collections::HashMap::new();
+        for (index, &t) in self.indices.iter_mut().zip(&corners) {
+            let v = *index;
+            let Some(slot) = tangents.get_mut(v as usize) else { continue };
+            match slot {
+                None => *slot = Some(t),
+                Some(first) if bits(*first) == bits(t) => {}
+                Some(_) => {
+                    if let Some(&copy) = copy_of.get(&(v, bits(t))) {
+                        *index = copy;
+                    } else if let Ok(copy) = u32::try_from(n + copies.len()) {
+                        copies.push((v, t));
+                        copy_of.insert((v, bits(t)), copy);
+                        *index = copy;
+                    }
+                }
+            }
+        }
+        drop(corners);
+
+        // A vertex no triangle uses gets +X made perpendicular to its normal.
+        let mut out: Vec<Vec4> = (0..n)
+            .map(|v| {
+                tangents[v].unwrap_or_else(|| {
+                    let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).try_normalize().unwrap_or(Vec3::Y);
+                    orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0))
+                })
+            })
+            .collect();
+        out.extend(copies.iter().map(|(_, t)| *t));
+        let has_colors = self.colors.len() == n;
+        for &(v, _) in &copies {
+            let v = v as usize;
+            self.positions.push(self.positions.get(v).copied().unwrap_or_default());
+            self.normals.push(self.normals.get(v).copied().unwrap_or(Vec3::Y));
+            self.uvs.push(self.uvs.get(v).copied().unwrap_or_default());
+            if has_colors {
+                self.colors.push(self.colors.get(v).copied().unwrap_or(Vec4::ONE));
+            }
+        }
+        self.tangents = out;
+        copies.into_iter().map(|(v, _)| v).collect()
     }
 
     /// The tangent frame of every triangle corner, orthonormal to its vertex normal, as
@@ -1343,6 +1420,130 @@ mod tests {
     }
 
     #[test]
+    fn a_vertex_with_mirrored_frames_is_split() {
+        // Triangle (0, 1, 2) has u growing with x. Triangle (1, 3, 2) has the opposite UV
+        // orientation, so vertices 1 and 2 need one tangent frame for each triangle.
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
+        let mut m = Mesh::from_parts(
+            corners.to_vec(),
+            None,
+            vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
+            vec![0, 1, 2, 1, 3, 2],
+            "Default",
+        )
+        .unwrap();
+        assert_eq!(m.positions.len(), 4, "compute_tangents does not split");
+        assert_eq!(m.compute_tangents_split(), [1, 2]);
+        assert_eq!(m.positions.len(), 6, "vertices 1 and 2 each get a copy");
+        assert_eq!((m.normals.len(), m.uvs.len(), m.tangents.len()), (6, 6, 6));
+        let signs = |t: usize| m.indices[t * 3..t * 3 + 3].iter().map(|&i| m.tangents[i as usize].w).collect::<Vec<_>>();
+        assert!(signs(0).iter().all(|w| *w == signs(0)[0]), "{:?}", signs(0));
+        assert!(signs(1).iter().all(|w| *w == signs(1)[0]), "{:?}", signs(1));
+        assert_ne!(signs(0)[0], signs(1)[0]);
+        let originals = [0, 1, 2, 3, 1, 2];
+        for (i, p) in m.positions.iter().enumerate() {
+            assert_eq!(*p, corners[originals[i]], "vertex {i}");
+        }
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn signed_zero_frames_share_vertices_and_copies() {
+        for earlier_frame in [false, true] {
+            let scale = 1e-30;
+            let mut mesh = Mesh {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)],
+                normals: vec![Vec3::Z; 6],
+                uvs: vec![Vec2::ZERO, Vec2::X * scale, Vec2::Y * scale, Vec2::ONE * scale, Vec2::X * (2.0 * scale), Vec2::ONE * scale],
+                indices: vec![0, 2, 1, 2, 3, 1],
+                ..Mesh::default()
+            };
+            if earlier_frame {
+                mesh.indices.splice(0..0, [1, 4, 5]);
+            }
+            let offset = if earlier_frame { 3 } else { 0 };
+            let corners = mesh.clone().corner_tangents();
+            assert_eq!(corners[offset + 2], corners[offset + 5]);
+            assert_ne!(corners[offset + 2].to_array().map(f32::to_bits), corners[offset + 5].to_array().map(f32::to_bits));
+            let original = mesh.indices.clone();
+            let copies = mesh.compute_tangents_split();
+            if earlier_frame {
+                assert_eq!(copies, [1]);
+            } else {
+                assert!(copies.is_empty());
+                assert_eq!(mesh.indices, original);
+            }
+            assert_eq!(mesh.indices[offset + 2], mesh.indices[offset + 5]);
+            assert_eq!(mesh.indices[offset + 1], mesh.indices[offset + 3]);
+        }
+    }
+
+    #[test]
+    fn split_vertices_keep_their_colors() {
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
+            uvs: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
+            colors: (0..4).map(|i| Vec4::splat(i as f32 / 4.0)).collect(),
+            indices: vec![0, 1, 2, 1, 3, 2],
+            materials: vec!["Default".into()],
+            submeshes: vec![SubMesh { name: "Default".into(), material: 0, start: 0, count: 6 }],
+            ..Mesh::default()
+        };
+        m.compute_tangents_split();
+        assert_eq!(m.positions.len(), 6);
+        assert_eq!(m.colors, [0, 1, 2, 3, 1, 2].map(|i| Vec4::splat(i as f32 / 4.0)));
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn collapsed_meshes_are_not_split() {
+        let mut m = Mesh { positions: vec![Vec3::ZERO, Vec3::X], indices: vec![0, 0, 1, 1, 1, 0], ..Mesh::default() };
+        assert!(m.compute_tangents_split().is_empty());
+        assert_eq!((m.positions.len(), m.tangents.len()), (2, 2));
+    }
+
+    #[test]
+    fn invalid_indices_do_not_become_tangent_copies() {
+        for suffix in [vec![0], vec![0, 1], vec![4], vec![4, 0, 1], vec![5, 0, 1]] {
+            let mut mesh = Mesh {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
+                normals: vec![Vec3::Z; 4],
+                uvs: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
+                indices: vec![0, 1, 2, 1, 3, 2],
+                ..Mesh::default()
+            };
+            let mut valid = mesh.clone();
+            assert!(!valid.compute_tangents_split().is_empty());
+            mesh.indices.extend(suffix);
+            let mut expected = mesh.clone();
+            expected.compute_tangents();
+            assert!(mesh.compute_tangents_split().is_empty());
+            assert_eq!(mesh, expected);
+            assert!(mesh.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn split_tangents_match_the_corner_frames() {
+        let angle = 0.1f32;
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(angle.cos(), angle.sin(), 0.0), Vec3::new(-angle.sin(), angle.cos(), 0.0)],
+            normals: vec![Vec3::Z; 5],
+            uvs: vec![Vec2::ZERO, Vec2::Y, Vec2::X, Vec2::Y, Vec2::X],
+            indices: vec![0, 0, 1, 0, 1, 2, 0, 3, 4],
+            ..Mesh::default()
+        };
+        let corners = mesh.clone().corner_tangents();
+        mesh.compute_tangents_split();
+        assert_eq!(mesh.positions.len(), 6);
+        assert_eq!(mesh.indices[0], mesh.indices[3]);
+        assert_ne!(mesh.indices[3], mesh.indices[6]);
+        for (corner, &index) in mesh.indices.iter().enumerate() {
+            assert_eq!(mesh.tangents[index as usize], corners[corner], "corner {corner}");
+        }
+    }
+
+    #[test]
     fn mirrored_frames_keep_the_indices_and_vertex_count() {
         // Triangle (0, 1, 2) has u growing with x. Triangle (1, 3, 2) has the opposite UV
         // orientation, so vertices 1 and 2 have one corner frame for each triangle.
@@ -1466,6 +1667,17 @@ mod tests {
         a.append(&m);
         assert_eq!(a.diagonals, vec![0, 0b100, 0b001]);
         assert_eq!(crate::primitives::plane(1.0, 2).wire_edges()[0].len(), 12, "a 2×2 grid of quads has 12 edges");
+    }
+
+    #[test]
+    fn unrelated_coincident_edges_do_not_hide_seam_exposed_diagonals() {
+        let mut mesh = quad();
+        mesh.positions.extend([mesh.positions[0], mesh.positions[0], mesh.positions[2], Vec3::Z]);
+        mesh.uvs.extend([mesh.uvs[0], mesh.uvs[0], mesh.uvs[2], Vec2::ZERO]);
+        mesh.indices = vec![0, 1, 2, 4, 2, 3, 5, 6, 7];
+        mesh.submeshes[0].count = mesh.indices.len() as u32;
+        mesh.diagonals = vec![0b100, 0b001, 0];
+        assert_eq!(mesh.wire_edges(), vec![vec![(0, 1), (1, 2), (0, 2), (2, 4), (2, 3), (3, 4), (5, 6), (6, 7), (5, 7)]]);
     }
 
     #[test]
