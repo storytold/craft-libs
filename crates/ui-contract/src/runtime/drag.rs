@@ -366,6 +366,7 @@ fn board<R>(ctx: &Context, f: impl FnOnce(&mut Board) -> R) -> R {
 /// the session follows that window's pointer.
 ///
 /// ```no_run
+/// # extern crate craft_ui_contract as craft_ui;
 /// use craft_ui::runtime::drag::{self, DragPreview};
 /// use craft_ui::runtime::env::Env;
 /// use std::sync::Arc;
