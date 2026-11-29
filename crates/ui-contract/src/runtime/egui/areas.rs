@@ -165,10 +165,15 @@ pub(crate) fn body_layer(parent: LayerId, root: Id) -> LayerId {
 /// `rect`, given in `layer`'s space, in the space of the layer `layer` is a transformed sublayer of (a transformed
 /// body's parent), where it shows; `rect` itself on any other layer. Access nodes report where a component shows.
 pub(crate) fn out_of_sublayer(ctx: &Context, layer: LayerId, rect: Rect) -> Rect {
-    let Some(parent) = ctx.memory(|memory| memory.areas().parent_layer(layer)) else { return rect };
-    let Some(map) = layer_map(ctx, layer) else { return rect };
-    let screen = Rect::from_two_pos(map.to_screen(rect.min), map.to_screen(rect.max));
-    layer_map(ctx, parent).map_or(screen, |parent| Rect::from_two_pos(parent.to_layer(screen.min), parent.to_layer(screen.max)))
+    to_parent(ctx, layer).map_or(rect, |to_parent| to_parent * rect)
+}
+
+/// The mapping of `layer`, a transformed sublayer, into the space of its parent (`out_of_sublayer`); `None` on any other
+/// layer.
+pub(crate) fn to_parent(ctx: &Context, layer: LayerId) -> Option<TSTransform> {
+    let parent = ctx.memory(|memory| memory.areas().parent_layer(layer))?;
+    let to_screen = ctx.layer_transform_to_global(layer)?;
+    Some(ctx.layer_transform_to_global(parent).map_or(to_screen, |parent| parent.inverse() * to_screen))
 }
 
 /// What a transformed body's forwarding widget carries: the root it stands for, the root's sense and interact rect, in

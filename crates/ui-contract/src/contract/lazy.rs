@@ -141,6 +141,7 @@ impl Lazy {
             }
         }
         let layout = *ui.layout();
+        let access = crate::runtime::egui::access::builds_nodes(&ctx);
         let place = Place {
             room: available,
             clip: ui.clip_rect(),
@@ -148,7 +149,8 @@ impl Lazy {
             layout,
             pixels_per_point: ctx.pixels_per_point(),
             atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
-            access: crate::runtime::egui::access::builds_nodes(&ctx),
+            access,
+            access_map: access.then(|| crate::runtime::egui::areas::to_parent(&ctx, ui.layer_id())).flatten(),
             opacity: ui.opacity(),
             env: env.key,
             flow: env.flow(),
