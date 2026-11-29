@@ -50,14 +50,15 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
-        // A body that takes its room (`takes_room`) and does not scroll takes it whatever its content takes: a change in
-        // what its content took leaves the container's size as it was, so it does not run the pass again. A share of a
-        // scrolling view takes at least its content, so its body is still compared. Only a `Stack` and a `Row` from its
-        // start edge place their children without this pass's measuring run: a `Row` at its center or end, a `Row` that
-        // spreads its children and a `Grid` place them from what their content took, so their body is still compared.
-        let places_from_content =
-            !matches!(self.props.layout, layout::BodyLayout::Stack | layout::BodyLayout::Row { align: layout::RowAlign::Start, .. });
-        let body_fixed = self.takes_room && scroll_of(&self.props).is_none() && !places_from_content;
+        // A non-scrolling `Stack` that takes its room (`takes_room`) skips body-size comparison with `Sizing::Fill`, or
+        // with `Sizing::FillWidth` when its header is not inline. Rows, grids, other content-sized bodies, animated
+        // collapses, and children that fill a share still compare their measured body sizes.
+        let inline = self.props.header.is_some_and(|header| header.inline);
+        let skips = matches!(self.props.layout, layout::BodyLayout::Stack)
+            && (self.sizing(&self.props) == Sizing::Fill || (self.sizing(&self.props) == Sizing::FillWidth && !inline))
+            && !self.props.collapse.is_some_and(|collapse| collapse.animated)
+            && !self.fills_share;
+        let body_fixed = self.takes_room && scroll_of(&self.props).is_none() && skips;
         [
             ("body", self.body_size.filter(|_| !body_fixed)),
             ("header", self.header_size),
@@ -249,6 +250,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
             drop(fresh);
             self.takes_room = takes_room;
         }
+        self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
         let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
         // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
         // bars, the strips) and how far it scrolls.
