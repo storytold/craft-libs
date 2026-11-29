@@ -148,6 +148,44 @@ fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
     assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
 }
 
+/// A scrolling row that overflows ends on a whole group: no label shows under the end chevron or cut by the row's
+/// edge, and the groups before it still show.
+#[trial]
+fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
+    const GROUPS: [(&str, [&str; 3]); 5] = [
+        ("one", ["One1", "One2", "One3"]),
+        ("two", ["Two1", "Two2", "Two3"]),
+        ("three", ["Three1", "Three2", "Three3"]),
+        ("four", ["Four1", "Four2", "Four3"]),
+        ("five", ["Five1", "Five2", "Five3"]),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &GROUPS {
+                group(row, *key, *key, labels);
+            }
+        });
+    });
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+    let chevron = fixture.by_label("Scroll ribbon right").expect("the row overflows the room").rect;
+    let labels: Vec<_> = GROUPS.iter().flat_map(|(_, labels)| labels.iter().copied()).collect();
+    let shown: Vec<_> = fixture
+        .texts()
+        .iter()
+        .filter(|run| labels.contains(&run.text.as_str()))
+        .filter(|run| run.rect.intersect(run.clip).width() > 0.0)
+        .cloned()
+        .collect();
+    assert!(shown.iter().any(|run| run.text == "One1"), "the first group shows");
+    for run in &shown {
+        assert!(run.rect.right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
+        assert!(run.rect.right() <= run.clip.right() + 0.5, "{} shows whole, not cut by the row's edge", run.text);
+    }
+}
+
 /// A row wider than its room stands as high as the same row in a room it fits: its overflow shows as the edge
 /// chevrons, and no scroll bar takes height under the groups, so what follows the ribbon stays put on every tab.
 #[trial]
