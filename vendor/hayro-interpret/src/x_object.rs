@@ -1063,6 +1063,9 @@ fn decode_context<'a>(
         target_dimension,
         width: obj.width,
         height: obj.height,
+        // Craft patch: a colour space the dictionary names (other than the device grey and RGB ones)
+        // defines what the samples mean, so a codec must not convert them.
+        native_samples: obj.color_space.as_ref().is_some_and(|cs| !cs.is_device_gray_or_rgb()),
     };
 
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,

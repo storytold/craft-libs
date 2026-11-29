@@ -63,6 +63,9 @@ pub struct ImageDecodeParams {
     pub width: u32,
     /// The height of the image as indicated by the image dictionary.
     pub height: u32,
+    /// Craft patch: the image dictionary names a colour space other than `DeviceGray` and `DeviceRGB`, and the
+    /// samples are then taken as written in that space: a codec that would convert them to sRGB leaves them alone.
+    pub native_samples: bool,
 }
 
 impl<'a> Stream<'a> {

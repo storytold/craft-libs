@@ -58,14 +58,16 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
     }
     // The samples go on as `DeviceGray` or `DeviceRGB`, which are sRGB-like, so the codestream's own
     // encoding (linear, a wide gamut, HDR transfer) is converted to sRGB first; jxl-oxide would
-    // otherwise hand out native samples. An indexed image keeps its raw samples (they are indices).
+    // otherwise hand out native samples. An indexed image keeps its raw samples (they are indices), and so does
+    // an image whose dictionary names a colour space of its own: that space says what the samples mean.
     //
     // Premultiplied colour is a different case: the divide by alpha must happen where colour is still
     // linear in light, because sRGB(c * a) is not a * sRGB(c). Such an image is rendered as linear
     // light with the sRGB primaries (a linear transform, so premultiplication survives it), divided by
     // alpha, and only then given the sRGB transfer curve here.
     let associated = has_alpha && image.image_header().metadata.ec_info.iter().any(|info| info.alpha_associated() == Some(true));
-    if !image_params.is_indexed {
+    let convert = !image_params.is_indexed && !image_params.native_samples;
+    if convert {
         let intent = RenderingIntent::Relative;
         let gray = matches!(color_space, ImageColorSpace::Gray);
         image.request_color_encoding(match (gray, associated) {
@@ -101,7 +103,9 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
             // An indexed image's colour samples are indices: nothing to divide or encode.
             if associated && !indexed {
                 unpremultiply(px);
-                srgb_encode_colours(px);
+                if convert {
+                    srgb_encode_colours(px);
+                }
             }
             for (i, (v, o)) in px.iter().zip(out.iter_mut()).enumerate() {
                 let is_alpha = has_alpha && i + 1 == channels;
@@ -299,6 +303,17 @@ mod tests {
         assert_eq!([quantise(px[0]), quantise(px[1]), quantise(px[2]), quantise(px[3])], [188, 188, 188, 128]);
         assert_eq!([srgb_encode(0.0), srgb_encode(-1.0)], [0.0, 0.0]);
         assert!((srgb_encode(1.0) - 1.0).abs() < 1e-6 && (srgb_encode(2.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_dictionary_colour_space_of_its_own_takes_the_samples_as_written() {
+        // The fixture is tagged sRGB, so its samples are the same either way; the flag only skips the request.
+        let native = ImageDecodeParams { native_samples: true, ..params(0, 0) };
+        assert_eq!(decode(LOSSLESS, &native, usize::MAX, 1 << 28).unwrap().data.as_ref(), expected().as_slice());
+        assert_eq!(
+            decode(GREY, &ImageDecodeParams { native_samples: true, ..params(0, 0) }, usize::MAX, 1 << 28).unwrap().data.as_ref(),
+            grey_expected().as_slice()
+        );
     }
 
     #[test]
