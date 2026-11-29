@@ -261,6 +261,8 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "nightly")]
+pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -329,6 +331,8 @@ pub use craft_pst as pst;
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
 pub use craft_raster_codecs as raster_codecs;
+#[cfg(feature = "raster3d")]
+pub use craft_raster3d as raster3d;
 #[cfg(feature = "raw")]
 pub use craft_raw as raw;
 #[cfg(feature = "review")]

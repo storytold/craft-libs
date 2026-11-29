@@ -17,7 +17,22 @@ use super::fixture;
 
 #[trial]
 fn shortcut_replacement_is_unavailable_on_an_app_tab() {
+    shortcut_edit_is_unavailable_on_an_app_tab("replace", json!({"old": "Cmd+S", "new": "Cmd+E"}));
+}
+
+#[trial]
+fn shortcut_removal_is_unavailable_on_an_app_tab() {
+    shortcut_edit_is_unavailable_on_an_app_tab("remove", json!("Cmd+S"));
+}
+
+#[trial]
+fn a_new_shortcut_cannot_be_pressed_on_an_app_tab() {
+    shortcut_edit_is_unavailable_on_an_app_tab("pressed", json!("Cmd+E"));
+}
+
+fn shortcut_edit_is_unavailable_on_an_app_tab(field: &'static str, value: serde_json::Value) {
     for (tab, app_tab) in [("menus", true), ("unknown", false)] {
+        let value = value.clone();
         let result = Rc::new(RefCell::new(None));
         let observed = result.clone();
         let drawn = Rc::new(Cell::new(false));
@@ -31,19 +46,14 @@ fn shortcut_replacement_is_unavailable_on_an_app_tab() {
             })];
             if observed.borrow().is_none() {
                 ShortcutsDialog::new(&mut keys).tabs(&mut tabs).set_json_field(ui, &mut state, "command", &json!("file.save")).unwrap();
-                let answer = ShortcutsDialog::new(&mut keys).tabs(&mut tabs).set_json_field(
-                    ui,
-                    &mut state,
-                    "replace",
-                    &json!({"old": "Cmd+S", "new": "Cmd+E"}),
-                );
+                let answer = ShortcutsDialog::new(&mut keys).tabs(&mut tabs).set_json_field(ui, &mut state, field, &value);
                 *observed.borrow_mut() = Some(answer);
             }
             ShortcutsDialog::new(&mut keys).tabs(&mut tabs).show(ui, &mut state);
         });
         fixture.settle();
         assert_eq!(drawn.get(), app_tab);
-        assert_eq!(result.borrow().as_ref().unwrap().is_err(), app_tab);
+        assert_eq!(result.borrow().as_ref().unwrap().is_err(), app_tab, "{field} on {tab}");
     }
 }
 

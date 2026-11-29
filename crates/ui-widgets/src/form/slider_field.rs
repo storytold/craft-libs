@@ -133,7 +133,9 @@ pub struct SliderField<'a> {
     /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
     /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
     /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
-    /// `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only.
+    /// `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only. A `number_codec` reads and
+    /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
+    /// amount is in `lengths.stored`.
     #[prop]
     lengths: Option<LengthUnits>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
@@ -162,6 +164,10 @@ pub struct SliderField<'a> {
     /// ([`NumberField::select_on_focus`]): a click on the value selects it, a drag across it keeps the range.
     #[prop(flag)]
     select_on_focus: bool,
+    /// The number field writes a positive value with its sign ([`NumberField::explicit_plus`]), and a value that
+    /// rounds to zero unsigned: the slider and its field show that value the same way.
+    #[prop(flag)]
+    explicit_plus: bool,
     /// The number field's width from this pass's measure (its `Proposal::Ideal` call, which runs before `paint`).
     field_width: f32,
     /// The field's range alert of this pass, which `finish` reports.
@@ -228,6 +234,7 @@ impl<'a> SliderField<'a> {
             marks: None,
             short: false,
             select_on_focus: false,
+            explicit_plus: false,
             field_width: 0.0,
             out_of_range: None,
         }
@@ -273,6 +280,7 @@ impl<'a> SliderField<'a> {
             marks: self.marks.clone(),
             short: self.short,
             select_on_focus: self.select_on_focus,
+            explicit_plus: self.explicit_plus,
         }
     }
 }
@@ -311,6 +319,7 @@ struct Look {
     marks: Option<FieldMarks>,
     short: bool,
     select_on_focus: bool,
+    explicit_plus: bool,
 }
 
 /// The composite's check, which its children check their values with.
@@ -393,9 +402,14 @@ impl Look {
         if let Some(lengths) = self.lengths {
             // The decimals below are in the stored unit; a length field keeps the shown unit's own. A set step is in the
             // stored unit, so the field steps by it in the shown unit and snaps typed values to it; without one the field
-            // keeps the shown unit's own step.
-            let field =
-                NumberField::length(name.clone(), bind, lengths).range(self.range.clone()).scrub_by_label().pointer_modifiers(self.pointer_modifiers);
+            // keeps the shown unit's own step. The key policy's amount is in the stored unit too, and the field's
+            // accessibility step is in the shown one; a pair with no scale shows the stored value, as the field does.
+            let access_step = self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0) * length_scale.unwrap_or(1.0);
+            let field = NumberField::length(name.clone(), bind, lengths)
+                .range(self.range.clone())
+                .scrub_by_label()
+                .pointer_modifiers(self.pointer_modifiers)
+                .scalar_access_step(access_step);
             let field = match (self.set_step(), length_scale) {
                 (Some(step), Some(scale)) => field.step(step * scale).snap_typed(self.typed_decimals.is_none()),
                 _ => field,
@@ -445,6 +459,7 @@ impl Look {
             None => field,
         };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
+        let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
