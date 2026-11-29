@@ -128,7 +128,7 @@ impl Body<'_> {
             .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {
-            self.push(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
+            self.push_from_complete(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
         }
     }
 
@@ -206,6 +206,9 @@ impl Body<'_> {
     fn set_color(&mut self, target: PanelTarget, color: Srgba) {
         let before = self.colors[target.index()];
         let name = self.words.title.as_str();
-        self.push(target, EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None));
+        self.push_from_complete(
+            target,
+            EditEvent::set(Mixed::Same(PickedColor::rgb(before)), PickedColor::rgb(color.with_alpha(before.a)), name.into(), None),
+        );
     }
 }

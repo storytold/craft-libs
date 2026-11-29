@@ -149,6 +149,12 @@ impl Overlay {
         }
         overlay
     }
+
+    /// `room` within what the safe rect `bounds`, cut to the overlay's own bounds (`within_bounds`) as the layer is
+    /// placed in them, leaves a float placed by its top share ([`FloatPlace::room_in`](super::FloatPlace)).
+    pub(crate) fn room_in(&self, bounds: Rect, room: egui::Vec2) -> egui::Vec2 {
+        self.place.room_in(within_bounds(self, bounds), room)
+    }
 }
 
 pub(super) fn anchor_rect(ctx: &Context, layer: &Layer<'_>, bounds: Rect, memory: &mut LayerMemory) -> Rect {
@@ -222,18 +228,33 @@ pub(crate) fn measuring_room(
     let bounds = screen_for(ctx, env, overlay);
     let resolved = resolve_anchor(ctx, id, overlay, own, own_to_screen);
     let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).pointer_at);
-    Some(content_room(overlay, covers, bounds, kept_in(overlay, resolved, bounds, inset), anchor, rtl))
+    let kept = off_edge(overlay, kept_in(overlay, resolved, bounds, inset), anchor, inset);
+    Some(content_room(overlay, covers, bounds, kept, anchor, rtl))
+}
+
+/// The rect an anchored layer of `overlay` is placed in from the rect `bounds` it is kept in: for a layer that keeps
+/// off the edges ([`Overlay::off_edge`]) `bounds` less `inset` on every side, widened to take in the part of its
+/// `anchor` inside `bounds`, so a list still lines up with a control nearer the edge than `inset`. `bounds` when the
+/// inset leaves no room, and for every other layer. The fit's cap stays a share of `bounds`.
+fn off_edge(overlay: &Overlay, bounds: Rect, anchor: Rect, inset: f32) -> Rect {
+    let shrunk = bounds.shrink(inset);
+    if !overlay.off_edge || !shrunk.is_positive() {
+        return bounds;
+    }
+    let held = anchor.intersect(bounds);
+    if held.is_negative() { shrunk } else { shrunk.union(held) }
 }
 
 /// The most a layer's body may take: the fit's share of the safe rect `bounds`, at least as wide as the layer's
-/// least width, or the whole safe rect.
+/// least width, or the whole safe rect; for a float placed by its top share, no taller than the room below its top.
 fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
-    match overlay.fit {
+    let cap = match overlay.fit {
         OverlayFit::ContentCapped(share) => {
             egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), bounds.height() * share.y)
         }
         _ => bounds.size(),
-    }
+    };
+    overlay.room_in(bounds, cap)
 }
 
 /// The room a layer offers its content before it is placed: the cap (a share of the safe rect `bounds`), and for an
@@ -280,7 +301,7 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
     let cap = cap(layer.overlay, bounds, anchor);
     match &layer.overlay.place {
         Place::Anchored { side, align, flips_across, offset, clear, .. } => {
-            let kept = layer_bounds(layer, bounds);
+            let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
                 let room = content_room(layer.overlay, covers, bounds, kept, anchor, rtl);
                 return Placed { at: anchor.left_bottom().clamp(kept.min, kept.max), side: None, asked: None, room };
@@ -307,7 +328,7 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
         Place::Float(float) => {
             let kept = within_bounds(layer.overlay, bounds);
             let size = size.unwrap_or(egui::Vec2::ZERO);
-            let min = float.top_left(size).unwrap_or_else(|| kept.center() - size / 2.0);
+            let min = float.top_left_in(kept, size);
             let rect = Rect::from_min_size(min, size);
             let at = layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min;
             let inside = crate::contract::body::keep_inside(rect, kept).min;
