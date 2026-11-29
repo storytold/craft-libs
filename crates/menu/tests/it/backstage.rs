@@ -41,7 +41,7 @@ fn fixture(keyboard: bool) -> (Fixture, Rc<Seen>) {
         let focus = out.focus.get();
         out.passes.set(out.passes.get() + 1);
         AppShell::embedded(WindowKey::main())
-            .page(true, BackstageCommands::SCOPE, |ui, cx, _: &mut ()| {
+            .page(true, BackstageCommands::SCOPE, |_| None, |ui, cx, _: &mut ()| {
                 let first = [BackstageEntry::page(HOME, "Home", IconId::new("home")), BackstageEntry::page(NEW, "New", IconId::new("file_plus"))];
                 let second = [
                     BackstageEntry::action(SAVE, "Save", IconId::new("save")),
