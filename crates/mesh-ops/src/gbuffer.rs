@@ -71,18 +71,21 @@ type Wedge = (DVec2, DVec2);
 #[derive(Clone, Copy)]
 struct BoundaryHit {
     wedge: Wedge,
-    edge: Option<[DVec2; 3]>,
+    /// The hit triangle's corners; for a corner hit, the corner at the wedge comes first.
+    triangle: [DVec2; 3],
+    corner: bool,
 }
 
 impl BoundaryHit {
+    /// Two hits overlap when their wedges do, or when their finite triangles intersect with
+    /// positive area by the exact test. Corner hits at one shared corner are decided by their
+    /// wedges alone.
     fn overlaps(self, other: Self) -> bool {
         if wedges_overlap(self.wedge, other.wedge) {
             return true;
         }
-        match (self.edge, other.edge) {
-            (Some(a), Some(b)) => triangles_intersect(&a, &b),
-            _ => false,
-        }
+        let shared_corner = self.corner && other.corner && self.triangle[0] == other.triangle[0];
+        !shared_corner && triangles_intersect(&self.triangle, &other.triangle)
     }
 }
 
@@ -93,13 +96,13 @@ fn cross(a: DVec2, b: DVec2) -> f64 {
 /// The wedge around a texel center on edge `e0`–`e1` on the side of corner `c`.
 fn edge_wedge(e0: DVec2, e1: DVec2, c: DVec2) -> BoundaryHit {
     let start = if edge(e0, e1, c) > 0.0 { e1 - e0 } else { e0 - e1 };
-    BoundaryHit { wedge: (start, -start), edge: Some([e0, e1, c]) }
+    BoundaryHit { wedge: (start, -start), triangle: [e0, e1, c], corner: false }
 }
 
 /// The wedge of the triangle's corner at `v` between its edges toward `q` and `r`.
 fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> BoundaryHit {
     let (a, b) = (q - v, r - v);
-    BoundaryHit { wedge: if cross(a, b) >= 0.0 { (a, b) } else { (b, a) }, edge: None }
+    BoundaryHit { wedge: if cross(a, b) >= 0.0 { (a, b) } else { (b, a) }, triangle: [v, q, r], corner: true }
 }
 
 /// Whether direction `x` lies strictly inside the open wedge.
@@ -577,6 +580,26 @@ mod tests {
         for indices in [vec![0, 1, 2, 3, 4, 5], vec![3, 4, 5, 0, 1, 2]] {
             let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
             let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        }
+    }
+
+    #[test]
+    fn opposing_corner_tips_overlap_at_an_interior_center() {
+        // Each tip reaches 2^-24 past the center, so both hits are corner hits with disjoint
+        // wedges while the triangles overlap.
+        let d = 2.0f32.powi(-24);
+        let uv = vec![
+            Vec2::new(0.5 - d, 0.5),
+            Vec2::new(1.0, 0.25),
+            Vec2::new(1.0, 0.75),
+            Vec2::new(0.5 + d, 0.5),
+            Vec2::new(0.0, 0.75),
+            Vec2::new(0.0, 0.25),
+        ];
+        for indices in [vec![0, 1, 2, 3, 4, 5], vec![3, 4, 5, 0, 1, 2], vec![2, 1, 0, 5, 4, 3]] {
+            let mesh = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&mesh, 0, 1, 1).unwrap();
             assert_eq!((g.covered_count(), g.overlaps), (1, 1));
         }
     }
