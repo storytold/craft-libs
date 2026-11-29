@@ -284,17 +284,14 @@ pub(crate) fn run_frame(
     }
     let mut flat = Vec::new();
     for clipped in &output.shapes {
-        flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, &mut flat);
+        flatten_ref(&clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, &mut flat);
     }
     let (pixels_per_point, options) = (output.pixels_per_point, ctx.tessellation_options(|options| *options));
     // A shape shows only inside its clip rect.
     let (bounds, overshoot): (Vec<Rect>, Vec<f32>) = flat
         .iter()
-        .filter_map(|(shape, transform, clip)| {
-            if !transform.is_valid() || !clip.is_positive() || is_shadow(shape) {
-                return None;
-            }
-            if transform.scaling < 0.0 && !egui_draws(shape, *transform, *clip, pixels_per_point, options) {
+        .filter_map(|(shape, transform, clip, in_chunk)| {
+            if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) || is_shadow(shape) {
                 return None;
             }
             let rect = shape.visual_bounding_rect();
@@ -313,15 +310,12 @@ pub(crate) fn run_frame(
     let mut painted_before: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let texts = flat
         .iter()
-        .filter_map(|(shape, transform, clip)| match shape {
+        .filter_map(|(shape, transform, clip, in_chunk)| match shape {
             Shape::Text(text) => {
                 let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
                 let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
                 *nth += 1;
-                if !transform.is_valid() || !clip.is_positive() {
-                    return None;
-                }
-                if *transform != TSTransform::IDENTITY && !egui_draws(shape, *transform, *clip, pixels_per_point, options) {
+                if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) {
                     return None;
                 }
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
@@ -520,6 +514,19 @@ fn egui_draws(shape: &Shape, transform: TSTransform, clip: Rect, pixels_per_poin
     })
 }
 
+fn fixture_draws(
+    shape: &Shape,
+    transform: TSTransform,
+    clip: Rect,
+    in_chunk: bool,
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+) -> bool {
+    transform.is_valid()
+        && clip.is_positive()
+        && ((!in_chunk && transform == TSTransform::IDENTITY) || egui_draws(shape, transform, clip, pixels_per_point, options))
+}
+
 fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
     let corner_radius = if let Shape::Rect(rect) = shape { Some(rect.corner_radius) } else { None };
     shape.transform(transform);
@@ -548,6 +555,10 @@ fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
         }
         Shape::Rect(rect) => {
             rect.rect = Rect::from_two_pos(rect.rect.min, rect.rect.max);
+            if let Some(brush) = &mut rect.brush {
+                let uv = &mut Arc::make_mut(brush).uv;
+                std::mem::swap(&mut uv.min, &mut uv.max);
+            }
             if let Some(corner_radius) = corner_radius {
                 rect.corner_radius = egui::CornerRadius { nw: corner_radius.se, ne: corner_radius.sw, sw: corner_radius.ne, se: corner_radius.nw }
                     * transform.scaling.abs();
@@ -588,27 +599,28 @@ fn stroke_width(shape: &Shape) -> f32 {
 
 /// Pushes each shape in `shape`, nested shapes flattened, with the transform and clip rect egui paints it under: a paint
 /// chunk's member moves by its own transform after the chunk's and shows only inside its own clip rect within the chunk's.
-fn flatten_ref<'a>(shape: &'a Shape, transform: TSTransform, clip: Rect, out: &mut Vec<(&'a Shape, TSTransform, Rect)>) {
+fn flatten_ref<'a>(shape: &'a Shape, transform: TSTransform, clip: Rect, in_chunk: bool, out: &mut Vec<(&'a Shape, TSTransform, Rect, bool)>) {
     match shape {
-        Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, transform, clip, out)),
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten_ref(shape, transform, clip, in_chunk, out)),
         Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
             let clip = clip.intersect(transform * clipped.clip_rect);
-            flatten_ref(&clipped.shape, transform * clipped.transform_after_tessellation, clip, out);
+            flatten_ref(&clipped.shape, transform * clipped.transform_after_tessellation, clip, true, out);
         }),
-        other => out.push((other, transform, clip)),
+        other => out.push((other, transform, clip, in_chunk)),
     }
 }
 
 /// Pushes each shape in `clipped`, nested shapes flattened as [`flatten_ref`] lists them, moved by its transform, with
 /// the clip rect it shows inside.
 pub(crate) fn flatten(clipped: ClippedShape, pixels_per_point: f32, options: egui::epaint::TessellationOptions, out: &mut Vec<(Shape, Rect)>) {
-    flatten_owned(clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, pixels_per_point, options, out);
+    flatten_owned(clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, pixels_per_point, options, out);
 }
 
 fn flatten_owned(
     shape: Shape,
     transform: TSTransform,
     clip: Rect,
+    in_chunk: bool,
     pixels_per_point: f32,
     options: egui::epaint::TessellationOptions,
     out: &mut Vec<(Shape, Rect)>,
@@ -617,14 +629,14 @@ fn flatten_owned(
         return;
     }
     match shape {
-        Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten_owned(shape, transform, clip, pixels_per_point, options, out)),
+        Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten_owned(shape, transform, clip, in_chunk, pixels_per_point, options, out)),
         Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
             let clip = clip.intersect(transform * clipped.clip_rect);
             let transform = transform * clipped.transform_after_tessellation;
-            flatten_owned(clipped.shape.clone(), transform, clip, pixels_per_point, options, out);
+            flatten_owned(clipped.shape.clone(), transform, clip, true, pixels_per_point, options, out);
         }),
         mut other => {
-            if transform != TSTransform::IDENTITY && !egui_draws(&other, transform, clip, pixels_per_point, options) {
+            if !fixture_draws(&other, transform, clip, in_chunk, pixels_per_point, options) {
                 return;
             }
             if transform != TSTransform::IDENTITY {
@@ -633,7 +645,8 @@ fn flatten_owned(
                     && let Shape::Text(text) = &mut other
                 {
                     for placed in &mut Arc::make_mut(&mut text.galley).rows {
-                        for glyph in &mut Arc::make_mut(&mut placed.row).glyphs {
+                        let row = Arc::make_mut(&mut placed.row);
+                        for glyph in &mut row.glyphs {
                             glyph.pos *= transform.scaling;
                             glyph.advance_width *= transform.scaling;
                             glyph.line_height *= transform.scaling;
@@ -643,6 +656,18 @@ fn flatten_owned(
                             glyph.font_face_height *= transform.scaling;
                             glyph.uv_rect.offset *= transform.scaling;
                             glyph.uv_rect.size *= transform.scaling;
+                        }
+                        if transform.scaling < 0.0 {
+                            let offset = row.size;
+                            placed.pos += offset;
+                            row.size = -offset;
+                            for glyph in &mut row.glyphs {
+                                glyph.pos -= offset;
+                            }
+                            for vertex in &mut row.visuals.mesh.vertices {
+                                vertex.pos -= offset;
+                            }
+                            row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(-offset);
                         }
                     }
                 }
