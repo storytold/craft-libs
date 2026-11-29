@@ -1815,7 +1815,7 @@ fn retained_owner_batches_survive_nested_rebuilds_and_release_hidden_children() 
     let retained_value = peek_retained_owner(&frames, "retained-owner-child") + 1;
     {
         use craft_ui::runtime::memory::Remember as _;
-        let mut stage = craft_ui::testing::memory::Stage::open_peek(&frames.ctx, Id::unique("retained-owner-child"));
+        let mut stage = craft_ui::testing::memory::Stage::open(&frames.ctx, Id::unique("retained-owner-child"));
         *stage.memory::<u32>() = retained_value;
         stage.finish();
     }
