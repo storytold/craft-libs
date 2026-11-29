@@ -1,6 +1,6 @@
 //! `Node`: the one item type of a `NodeGraph`.
 
-use super::kind::{NodeEvent, NodeId, NodeKind, NodeShape, PortDirection, PortLabels, PortRef, PortSide, WireDrag};
+use super::kind::{NodeEvent, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide, WireDrag};
 use crate::contract::{
     Access, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Role, Styled as _,
@@ -46,6 +46,8 @@ pub struct NodeStyle {
     failed: StyleColor,
     /// The width of a bypassed node's strike.
     strike: StrokeWidth,
+    /// The sizes of the title's and the footer's roles, which `NodeTextBounds` keeps on screen.
+    text_sizes: (f32, f32),
 }
 
 /// The output of a node: its response and what its kind reported.
@@ -94,6 +96,8 @@ pub struct Node<'r, E: 'static = ()> {
     fed: Vec<Option<(u64, PortRef)>>,
     /// When the ports' names show.
     port_labels: PortLabels,
+    /// The bounds the title and footer keep on screen, and the graph's zoom.
+    text: (NodeTextBounds, f32),
     /// The node's top left in document units, from the graph's `positions`: `WireEnded::loose` is the release
     /// mapped through it.
     #[prop(name = "placed", vis = "pub(super)")]
@@ -113,6 +117,7 @@ impl<'r, E: 'static> Node<'r, E> {
             dot: kind.shape() == NodeShape::Dot,
             fed: Vec::new(),
             port_labels: PortLabels::default(),
+            text: (NodeTextBounds::default(), 1.0),
             place: Pos2::ZERO,
         }
         .label(kind.title().to_owned());
@@ -123,9 +128,10 @@ impl<'r, E: 'static> Node<'r, E> {
     }
 
     /// The node as a member of a graph: `fed[port]` is the id and source port of the wire that ends at that input
-    /// port, and `port_labels` says when the ports' names show.
-    pub(super) fn in_graph(self, fed: Vec<Option<(u64, PortRef)>>, port_labels: PortLabels) -> Self {
-        Node { fed, port_labels, ..self }
+    /// port, `port_labels` says when the ports' names show, and `text` gives the bounds its title and footer keep on
+    /// screen at the graph's zoom.
+    pub(super) fn in_graph(self, fed: Vec<Option<(u64, PortRef)>>, port_labels: PortLabels, text: (NodeTextBounds, f32)) -> Self {
+        Node { fed, port_labels, text, ..self }
     }
 
     /// The node's key.
@@ -281,6 +287,7 @@ impl<E: 'static> Component for Node<'_, E> {
             dot_fill: StyleColor(raised.fill),
             failed: cx.color(color.status.bad.solid),
             strike: StrokeWidth::Medium,
+            text_sizes: (cx.tokens.typography.get(TypeRole::Label).size, cx.tokens.typography.get(TypeRole::Caption).size),
         }
     }
 
@@ -369,6 +376,9 @@ impl<E: 'static> Component for Node<'_, E> {
             (self.kind.header(scx), (0..self.kind.port_count()).map(|port| self.kind.port_tone(port, scx)).collect::<Vec<_>>())
         });
         let footer = self.kind.footer();
+        let (bounds, zoom) = self.text;
+        let title_scale = NodeTextBounds::scale(bounds.title, style.text_sizes.0, zoom);
+        let footer_scale = NodeTextBounds::scale(bounds.footer, style.text_sizes.1, zoom);
         let over_part = (0..self.kind.port_count()).any(|port| cx.part(PORT.at(port as u64)).hovered) || (self.dot && cx.part(BODY).hovered);
         let hovered = cx.hit() || over_part;
         let mut below = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + style.title_height), inner.max);
@@ -405,17 +415,21 @@ impl<E: 'static> Component for Node<'_, E> {
                             title.max.x = mark.left();
                         }
                         let ink = ui.with_style(variant, |scx| scx.ink_on(header.tone));
-                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role).color(ink).elide());
+                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).color(ink).elide());
                         below.min.y = band.bottom() + style.pad;
                     }
                     None => {
                         let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.title_height));
-                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role));
+                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale));
                     }
                 }
                 if let Some(footer) = &footer {
                     let band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - footer.height), rect.max);
-                    let caption = TextRun::new(footer.text).role(TypeRole::Caption).color(draw.role(|c| c.text.muted)).align(HAlign::Center);
+                    let caption = TextRun::new(footer.text)
+                        .role(TypeRole::Caption)
+                        .size_scale(footer_scale)
+                        .color(draw.role(|c| c.text.muted))
+                        .align(HAlign::Center);
                     draw.text(band.shrink2(Vec2::new(style.pad, 0.0)), &caption.elide());
                     below.max.y = below.max.y.min(band.top());
                 }
