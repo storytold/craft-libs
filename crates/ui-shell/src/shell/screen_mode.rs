@@ -156,6 +156,17 @@ impl ScreenModeCommands {
     }
 }
 
+/// What a pass of [`ScreenModeFollow::follow`] goes by besides the binding.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FollowBy {
+    /// Whether the shell brings its window to the mode (not an embedded shell).
+    pub(super) os: bool,
+    /// The modes the cycle commands step through.
+    pub(super) set: ScreenModeSet,
+    /// The mode a page holds the window in while it shows, without writing the binding.
+    pub(super) held: Option<ScreenMode>,
+}
+
 /// The shell's record of how its window follows the screen mode, kept between passes.
 ///
 /// A hold brings the window to its target without writing the bound mode, so hiding a presentation restores the
@@ -176,7 +187,7 @@ pub(super) struct ScreenModeFollow {
 
 impl ScreenModeFollow {
     /// Reads `bind` and drains only the commands delivered to this pass; a second pass does not replay them.
-    /// With `os`, brings the window to `held` or the bound mode; an embedded shell only changes its own region.
+    /// With `by.os`, brings the window to `by.held` or the bound mode; an embedded shell only changes its own region.
     /// A hold never writes the binding; an OS exit keeps its target at Standard until `held` is None. Writes a changed bound mode
     /// under `name`. Returns that bound mode and whether the window target differs from the last applied target.
     pub(super) fn follow(
@@ -185,10 +196,9 @@ impl ScreenModeFollow {
         cx: &mut BodyCx<'_>,
         mut bind: BindMut<'_, ScreenMode>,
         name: Arc<str>,
-        os: bool,
-        set: ScreenModeSet,
-        held: Option<ScreenMode>,
+        by: FollowBy,
     ) -> (ScreenMode, bool) {
+        let FollowBy { os, set, held } = by;
         let before = match bind.read(cx) {
             Some(Mixed::Same(held)) => held,
             _ => ScreenMode::default(),
