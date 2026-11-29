@@ -2,7 +2,7 @@
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh, WarpSplit};
+use craft_imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpFieldValues, WarpFields, WarpGrid, WarpMesh, WarpSplit, WarpStyleEntry};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -383,4 +383,33 @@ fn cylinder_handles_drag_their_values_and_keep_them_sound() {
     h.fixture.key(egui::Key::ArrowRight, Modifiers::SHIFT);
     near(h.values(), [100.0, 200.0, 291.0, 80.0, 0.5, 0.5, 0.85], "Shift and an arrow");
     assert_eq!(h.count(Seen::Set), 2);
+}
+
+/// Over a type layer the Warp group shows no Split tools, greys Grid, and lists a style marked
+/// greyed over type (Custom) disabled, with the styles not offered over type (None) left out
+/// (PhotoCraft #12499).
+#[trial]
+fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
+    let styles = vec![
+        WarpStyleEntry::new("none", "None").over_type(false),
+        WarpStyleEntry::new("arc", "Arc").preset(true),
+        WarpStyleEntry::new("custom", "Custom").greyed_over_type(true),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WarpFields::new(&styles, WarpFieldValues::new("arc")).on_type().show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Split Warp Crosswise").is_none(), "no Split tools over type");
+    let grid = fixture.by_label("Grid").expect("the Grid select is shown");
+    assert!(fixture.tree().is_disabled_key(grid.node), "Grid is greyed over type");
+    let warp = fixture.by_label("Warp").expect("the style select");
+    fixture.click(&warp);
+    fixture.settle();
+    let tree = fixture.tree();
+    let named = |name: &str| tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(name)).collect::<Vec<_>>();
+    let custom = named("Custom");
+    assert!(!custom.is_empty(), "Custom is listed over type");
+    assert!(custom.iter().all(|key| tree.is_disabled_key(*key)), "and greyed");
+    assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
+    assert!(named("None").is_empty(), "None is not offered over type");
 }
