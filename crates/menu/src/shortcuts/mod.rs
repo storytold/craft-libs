@@ -723,11 +723,13 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
         .show(ui, |ui, cx| {
             let mut guard = session.borrow_mut();
             let Session { env, state } = &mut *guard;
-            let (undo, redo) = match env.options.undo {
-                UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
-                UndoButtons::History => (state.can_undo(), state.can_redo()),
-            };
-            while let Some(step) = cx.take_step(!state.modal() && undo, !state.modal() && redo) {
+            loop {
+                // Each step can change what the next may do: in Toggle mode an undo turns the next step into a redo.
+                let (undo, redo) = match env.options.undo {
+                    UndoButtons::Toggle => (state.can_toggle() && !state.toggle_redoes(), state.can_toggle() && state.toggle_redoes()),
+                    UndoButtons::History => (state.can_undo(), state.can_redo()),
+                };
+                let Some(step) = cx.take_step(!state.modal() && undo, !state.modal() && redo) else { break };
                 match step {
                     Step::Undo => state.undo(env),
                     Step::Redo => state.redo(env),
