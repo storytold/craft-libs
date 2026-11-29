@@ -128,6 +128,26 @@ fn an_uncapped_tiled_display_with_a_coarse_wrap_base_still_reads_detail() {
     assert!(f64::from(finest) * zoom <= 1.0, "the view reads the document no coarser than a device pixel: {reads:?}");
 }
 
+/// A huge prime-sided document has no factor to wrap at but its side: the uncapped display finds it from the sides'
+/// common divisors, not by trying every factor up to the side (a billion checks here), and reads detail finer than it.
+#[trial]
+fn an_uncapped_tiled_display_of_a_huge_prime_document_wraps_at_its_side() {
+    const PRIME: u32 = 1_000_000_007;
+    let document = Document::new(PRIME, PRIME);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(f64::from(PRIME) / 2.0, f64::from(PRIME) / 2.0), 1e-6);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    assert!(reads.iter().any(|(_, factor)| *factor == PRIME), "the base wraps at the only common divisor that fits: {reads:?}");
+    assert!(reads.iter().any(|(_, factor)| *factor < PRIME), "detail reads finer than the wrapping base: {reads:?}");
+}
+
 #[trial]
 fn a_pass_the_display_skipped_loses_no_damage() {
     let mut rig = rig(Document::new(400, 300), 1.0);
