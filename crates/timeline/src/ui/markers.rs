@@ -9,8 +9,8 @@ pub use dialog::{MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDra
 use std::sync::Arc;
 
 use craft_behavior::{
-    Arrows, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, Input, Intent, Metrics, Mixed, NavShape, PartKey, PointerButton,
-    PressPhase, PressState, Roving, Sense,
+    Arrows, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, Input, Intent, Metrics, Mixed, NavShape, PartKey, PartRef,
+    PointerButton, PressPhase, PressState, Roving, Sense,
 };
 use craft_theme::Opacity;
 use craft_ui::contract::{
@@ -233,8 +233,9 @@ impl<'a> MarkerStrip<'a> {
 
     /// What a press on marker `id`'s flag asks for besides a drag: a seek, the dialog, the menu, and the marker held
     /// under a secondary press, which `MarkerStripOutput::context_held` reports each pass until the release.
-    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, report: &mut Report) {
-        let part = MARKER.at(id.0);
+    /// A secondary press on `part`, the flag or the end of marker `id`: the marker holds the context press, and a
+    /// context click opens its menu.
+    fn menu_press(cx: &mut Cx<'_, Self>, id: MarkerId, part: PartRef, press: PressState, report: &mut Report) {
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Secondary => *cx.press_slot::<MarkerId>() = Some(id),
             PressPhase::Release { start, .. } | PressPhase::Cancel { start, .. } if start.button == PointerButton::Secondary => {
@@ -242,6 +243,13 @@ impl<'a> MarkerStrip<'a> {
             }
             _ => {}
         }
+        if context_menu(cx, part).is_some() {
+            report.context = Some(id);
+        }
+    }
+
+    fn flag_press(cx: &mut Cx<'_, Self>, id: MarkerId, press: PressState, report: &mut Report) {
+        let part = MARKER.at(id.0);
         // `Down` comes once per press (its first pass), so a press seeks once; Cmd-click deletes instead. The second
         // press of a double click seeks again, then opens the dialog below.
         if let PressPhase::Down { start, .. } = press.phase
@@ -252,9 +260,6 @@ impl<'a> MarkerStrip<'a> {
         }
         if press.double_pressed() {
             report.edits.push(MarkerEdit::Open(id));
-        }
-        if context_menu(cx, part).is_some() {
-            report.context = Some(id);
         }
         if cx.part_activated(part) == Some(craft_ui::runtime::commands::FireSource::Key) {
             report.edits.push(MarkerEdit::Open(id));
@@ -358,7 +363,7 @@ impl Component for MarkerStrip<'_> {
             if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| (rect.left() - half..=rect.right() + half).contains(end)) {
                 let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.top() + height));
                 cx.part(MARKER_END.at(marker.id.0), hit)
-                    .sense(Sense::DRAG)
+                    .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("the marker's flag takes the keys; Alt on its drag sets the length too");
@@ -387,6 +392,7 @@ impl Component for MarkerStrip<'_> {
             for (part, end) in [(MARKER.at(marker.id.0), false), (MARKER_END.at(marker.id.0), true)] {
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let press = result.press;
+                Self::menu_press(cx, marker.id, part, press, &mut report);
                 if !end {
                     Self::flag_press(cx, marker.id, press, &mut report);
                 }
