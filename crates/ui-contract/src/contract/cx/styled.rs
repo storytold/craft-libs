@@ -81,10 +81,8 @@ impl CxCore<'_> {
                 flags |= Flags::FOCUS_VISIBLE;
             }
         }
-        // A part whose popup is open (a split button's arrow while its menu shows) shows open, as a control does.
-        if self.toggles.iter().any(|toggle| toggle.part == part && toggle.open) {
-            flags |= Flags::OPEN;
-        }
+        // A part whose popup is open (`Flags::OPEN`: a split button's arrow while its menu shows) shows pressed, as a
+        // control does.
         let pressed = result.pressed();
         let state = if !self.looks_enabled() || result.inactive {
             craft_theme::State::Disabled
