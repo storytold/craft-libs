@@ -212,9 +212,9 @@ fn a_region_names_generic_components_and_lists_text_values() {
     let key = Id::NULL.with("trial.inspect.generic");
     let seen = Rc::new(RefCell::new(None));
     let out = Rc::clone(&seen);
-    let (mut choice, mut text) = (1u8, String::from("abc"));
+    let (mut choice, mut text) = (String::from("one"), String::from("abc"));
     let mut fixture = Fixture::new(move |ui| {
-        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two")];
+        let entries = [Entry::new(String::from("one"), "One"), Entry::new(String::from("two"), "Two")];
         let (_, recorded) = inspect::record(ui, key, |ui| {
             Select::new("Pick", Bind::bound(&mut choice), &entries).show(ui);
             TextField::new("Name", Bind::bound(&mut text)).show(ui);
@@ -243,6 +243,7 @@ struct Grid {
 fn grid(props: &mut Grid, ui: &mut Ui) {
     Button::new(props.label).show(ui);
     craft_ui::text::TextField::new("Name", Bind::given(props.text.to_owned())).show(ui);
+    craft_ui::text::TextField::new("Password", Bind::given(String::from("never-inspect-this"))).masked().show(ui);
 }
 
 /// A recorded element and its index in the record.
@@ -290,9 +291,35 @@ fn a_region_keeps_the_components_of_a_memoized_view_in_the_passes_it_replays() {
         assert!(slot.rect.is_positive() && slot.facts.as_ref().is_some_and(|facts| facts.interactive), "frame {frame}: {slot:?}");
         assert!(recorded.hits.iter().any(|hit| hit.owner == slot.id && hit.rect.is_positive()), "frame {frame}: the view's button has its hit area");
         assert!(slot.stop.is_some() && slot.stop < footer.stop, "frame {frame}: Tab order runs through both, the view's button first");
-        let field = recorded.elements.iter().find(|element| element.component == "TextField");
-        let value = field.and_then(|field| field.facts.as_ref()).and_then(|facts| facts.value.as_deref());
-        assert_eq!(value, Some("abc"), "frame {frame}: the view's text field keeps the value its run recorded");
+        let fields: Vec<_> = recorded.elements.iter().filter(|element| element.component == "TextField" && element.part.is_none()).collect();
+        assert_eq!(fields.len(), 2, "frame {frame}: both text fields are recorded");
+        let values: Vec<_> = fields.iter().map(|field| field.facts.as_ref().and_then(|facts| facts.value.as_deref())).collect();
+        assert_eq!(values, [Some("abc"), None], "frame {frame}: replay keeps the displayed value and excludes the masked one");
     }
     assert!(replays > 0, "the view replayed in some of the passes");
+}
+
+/// Inspect the same displayed text as AccessKit, but not text from a masked editor.
+#[trial]
+fn a_region_exposes_displayed_text_but_not_masked_text() {
+    use craft_ui::text::TextField;
+    let key = Id::NULL.with("trial.inspect.masked");
+    let seen = Rc::new(RefCell::new(None));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (_, recorded) = inspect::record(ui, key, |ui| {
+            TextField::new("Visible", Bind::given(String::from("shown"))).show(ui);
+            TextField::new("Password", Bind::given(String::from("never-inspect-this"))).masked().show(ui);
+        });
+        if recorded.is_some() {
+            *out.borrow_mut() = recorded;
+        }
+    });
+    fixture.settle();
+    let seen = seen.borrow();
+    let Some(recorded) = seen.as_deref() else { panic!("the region did not run") };
+    let fields: Vec<_> = recorded.elements.iter().filter(|element| element.component == "TextField" && element.part.is_none()).collect();
+    assert_eq!(fields.len(), 2, "both fields are present: {fields:?}");
+    let exposed: Vec<_> = fields.iter().map(|elem| elem.facts.as_ref().and_then(|facts| facts.value.as_deref())).collect();
+    assert_eq!(exposed, [Some("shown"), None], "the masked field’s value stays absent");
 }
