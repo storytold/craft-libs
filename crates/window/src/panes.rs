@@ -227,7 +227,7 @@ impl Pane {
         ctx.set_request_repaint_callback(move |info| host.request_repaint_after_for(info.delay, viewport));
         let shared = window.data_mut(|d| d.get_temp_mut_or_insert_with(shared_id(viewport), || Arc::new(Mutex::new(Shared::default()))).clone());
         // egui keeps one plugin of a type per context: the first pane adds it, and it serves every viewport's panes.
-        window.add_plugin(Plugin);
+        window.add_plugin(Plugin::default());
         let index = {
             let mut shared = lock(&shared);
             shared.slots.push(Slot {
@@ -413,7 +413,12 @@ fn surrender(ctx: &Context) {
 
 /// The window context's side of its panes: routes each viewport's input to its panes before the pass and merges
 /// their output after it.
-struct Plugin;
+#[derive(Default)]
+struct Plugin {
+    /// The viewports whose passes are running, innermost last: by the output hook egui has already left the
+    /// pass, so `Context::viewport_id` names an immediate viewport's parent.
+    passes: Vec<ViewportId>,
+}
 
 impl egui::plugin::Plugin for Plugin {
     fn debug_name(&self) -> &'static str {
@@ -421,6 +426,7 @@ impl egui::plugin::Plugin for Plugin {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        self.passes.push(input.viewport_id);
         let Some(shared) = shared_of(ctx, input.viewport_id) else { return };
         let mut shared = lock(&shared);
         let mut window_events = Vec::with_capacity(input.events.len());
@@ -569,7 +575,7 @@ impl egui::plugin::Plugin for Plugin {
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
-        let viewport_id = ctx.viewport_id();
+        let Some(viewport_id) = self.passes.pop() else { return };
         let Some(shared) = shared_of(ctx, viewport_id) else { return };
         let mut shared = lock(&shared);
         shared.window_tab = ctx.memory(|m| tab_ends(m.focus_candidates()));
@@ -1053,5 +1059,47 @@ mod tests {
         assert!(pressed, "a viewport with no pane keeps its press");
         assert!(out.shapes.is_empty(), "and draws no pane");
         assert!(lock(&panes[&ViewportId::ROOT].shared).slots.iter().all(|s| s.events.is_empty()), "the root's pane gets none of it");
+    }
+
+    #[test]
+    fn a_drag_in_an_immediate_viewports_pane_moves_that_window_not_its_parent() {
+        use std::cell::RefCell;
+        thread_local! {
+            static CHILD: RefCell<Option<FullOutput>> = const { RefCell::new(None) };
+        }
+        let child = ViewportId::from_hash_of("second window");
+        let ctx = Context::default();
+        ctx.set_embed_viewports(false);
+        Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            let mut raw = RawInput { viewport_id: viewport.ids.this, ..Default::default() };
+            raw.viewports.insert(viewport.ids.this, egui::ViewportInfo::default());
+            let mut out = ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui));
+            out.textures_delta.clear();
+            CHILD.with(|c| *c.borrow_mut() = Some(out));
+        });
+        let mut pane = None;
+        let mut frame = |drag: bool| {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                ui.ctx().show_viewport_immediate(child, egui::ViewportBuilder::default(), |ui, _| {
+                    let pane = pane.get_or_insert_with(|| Pane::new(ui.ctx(), "title", Place::Before));
+                    pane.show(ui.ctx(), 1.0, Pos2::ZERO, Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 40.0)), |ui| {
+                        if drag {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+        // The first pane adds the plugin mid-pass; the drag comes in a later pass, as a real one does.
+        frame(false);
+        let parent = frame(true);
+        let starts = |out: &FullOutput, id| {
+            out.viewport_output.get(&id).is_some_and(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)))
+        };
+        let child_out = CHILD.with(|c| c.borrow_mut().take()).expect("the child viewport ran");
+        assert!(starts(&child_out, child), "the drag goes to the window whose title bar was dragged");
+        assert!(!starts(&parent, ViewportId::ROOT), "and not to its parent");
     }
 }
