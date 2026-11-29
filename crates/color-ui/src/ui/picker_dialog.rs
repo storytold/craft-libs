@@ -547,7 +547,12 @@ impl ColorPickerDialog {
     /// what the sRGB colour converts to (storytold/photocraft#4196).
     #[must_use]
     pub fn kept(mut self, values: craft_theme::ModelValues) -> ColorPickerDialog {
-        for held in [&mut self.opening, &mut self.current].into_iter().flatten() {
+        if let Some(held) = &mut self.opening {
+            held.model = Some(values);
+        }
+        if self.picked_swatch.is_none()
+            && let Some(held) = &mut self.current
+        {
             held.model = Some(values);
         }
         self
@@ -721,6 +726,29 @@ impl ColorPickerDialog {
         }
     }
 
+    /// Sets one JSON field after the dialog's start: `swatch`, `color` or a memory field.
+    fn set_field(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if field == "swatch" {
+            if value.is_null() {
+                self.picked_swatch = None;
+                return Ok(());
+            }
+            let index = |i: usize| value.get(i).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
+            let swatch = match (value.as_array().map(Vec::len), index(0), index(1)) {
+                (Some(2), Some(library), Some(index)) => PickedSwatch { library, index },
+                _ => return Err(FieldRefusal::Rejects(&value).message(field)),
+            };
+            return self.pick_swatch(swatch).ok_or_else(|| FieldRefusal::Rejects(&value).message(field));
+        }
+        if field != "color" {
+            return set_serde_field(&mut self.memory, field, value);
+        }
+        let parsed = value.as_str().and_then(Srgba::from_hex);
+        let color = parsed.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+        self.set_color(PickedColor { color, model: None });
+        Ok(())
+    }
+
     /// The first pass: recalls the remembered field component and Only Web Colors, and with Only Web Colors on snaps
     /// the opening colour, which the compare swatch's current half follows (storytold/photocraft#4995).
     fn start(&mut self, host: Option<&Arc<Host>>) {
@@ -798,27 +826,7 @@ impl StackDialog for ColorPickerDialog {
     }
 
     fn set_json_field(&mut self, ctx: &Context, field: &str, value: serde_json::Value) -> Result<(), String> {
-        // The dialog's start recalls the memory and snaps the opening colour; a field set before it would be overwritten.
-        self.start_headless(ctx);
-        if field == "swatch" {
-            if value.is_null() {
-                self.picked_swatch = None;
-                return Ok(());
-            }
-            let index = |i: usize| value.get(i).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
-            let swatch = match (value.as_array().map(Vec::len), index(0), index(1)) {
-                (Some(2), Some(library), Some(index)) => PickedSwatch { library, index },
-                _ => return Err(FieldRefusal::Rejects(&value).message(field)),
-            };
-            return self.pick_swatch(swatch).ok_or_else(|| FieldRefusal::Rejects(&value).message(field));
-        }
-        if field != "color" {
-            return set_serde_field(&mut self.memory, field, value);
-        }
-        let parsed = value.as_str().and_then(Srgba::from_hex);
-        let color = parsed.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
-        self.set_color(PickedColor { color, model: None });
-        Ok(())
+        self.set_json_fields(ctx, &[(field.to_owned(), value)])
     }
 
     /// Sets the fields in order; when one is refused, the fields and startup state are restored to their earlier values.
@@ -830,7 +838,7 @@ impl StackDialog for ColorPickerDialog {
             (self.started, self.host.clone(), self.opening, self.current, self.picked_swatch, self.memory.clone(), self.tab, self.on_swatches);
         self.start_headless(ctx);
         for (field, value) in fields {
-            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+            if let Err(refusal) = self.set_field(field, value.clone()) {
                 (self.started, self.host, self.opening, self.current, self.picked_swatch, self.memory, self.tab, self.on_swatches) = before;
                 return Err(refusal);
             }
@@ -927,6 +935,7 @@ impl StackDialog for ColorPickerDialog {
         let color = current.map(|current| current.color);
         let web_only = memory.web_colors;
         let mut clicked = None;
+        let mut restored = false;
         let shown = Dialog::new(title.clone())
             .opened(Bind::bound(open))
             .buttons(buttons)
@@ -989,7 +998,9 @@ impl StackDialog for ColorPickerDialog {
                     picker = picker.compare(compare);
                 }
                 picker = picker.compare_none(*no_current);
-                if let Some(gesture) = picker.show(ui).screen_pick {
+                let output = picker.show(ui);
+                restored = output.restored;
+                if let Some(gesture) = output.screen_pick {
                     *pending_screen = Some(gesture);
                 }
             });
@@ -997,7 +1008,7 @@ impl StackDialog for ColorPickerDialog {
         // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
         if clicked.is_some() {
             self.picked_swatch = clicked;
-        } else if after != self.current {
+        } else if restored || after != self.current {
             self.picked_swatch = None;
         }
         self.current = after;
