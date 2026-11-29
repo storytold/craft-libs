@@ -75,7 +75,7 @@ struct R<'a> {
     sources: HashMap<(MobId, u32, String), usize>,
     /// Composition mobs read as nested compositions: their index in `doc.nested`.
     nests: HashMap<(MobId, Option<u32>), usize>,
-    slot_preview: bool,
+    deferred: Option<&'a HashMap<MobId, usize>>,
     /// The compositions being read, outermost first.
     open: Vec<MobId>,
 }
@@ -94,7 +94,7 @@ const MAX_NESTING: usize = 16;
 
 pub(crate) fn read(bytes: &[u8], options: &super::ReadOptions, report: &mut Report) -> Result<Document> {
     let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
-    document(&root, options, report, false, |_, _, _| {})
+    document(&root, options, report, None, |_, _, _| {})
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -102,7 +102,7 @@ pub(super) fn document(
     root: &Obj,
     options: &super::ReadOptions,
     report: &mut Report,
-    slot_preview: bool,
+    deferred: Option<&HashMap<MobId, usize>>,
     mut file: impl FnMut(usize, MobId, &Obj),
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
@@ -121,7 +121,7 @@ pub(super) fn document(
     }
     let mut r = R {
         report,
-        slot_preview,
+        deferred,
         options: *options,
         mobs,
         essence,
@@ -184,7 +184,7 @@ impl R<'_> {
     fn composition(&mut self, c: &Obj, slot: Option<u32>) -> Composition {
         let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
-        let primary_clock = if self.slot_preview {
+        let primary_clock = if self.deferred.is_some() {
             slots
                 .iter()
                 .filter(|s| s.class == cls::TIMELINE_MOB_SLOT && s.strong(pid::SEGMENT).is_some_and(|seg| data_kind(seg) == DataKind::Timecode))
@@ -224,7 +224,7 @@ impl R<'_> {
         };
         let (mut nv, mut na) = (0, 0);
         for s in slots {
-            if slot.is_some() && s.u32(pid::SLOT_ID) != slot {
+            if slot.is_some() && s.u32(pid::SLOT_ID) != slot && !primary_clock.is_some_and(|clock| std::ptr::eq(clock, s)) {
                 continue;
             }
             let Some(seg) = s.strong(pid::SEGMENT) else { continue };
@@ -470,7 +470,7 @@ impl R<'_> {
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
         // A seekable extraction must retain the referenced slot in a multi-track nest.
         // The editable whole-document reader still exposes the complete nested composition.
-        let selected_slot = self.slot_preview.then_some(slot_id);
+        let selected_slot = self.deferred.map(|_| slot_id);
         let nest_key = (id, selected_slot);
         let index = match self.nests.get(&nest_key) {
             Some(&i) => i,
@@ -590,7 +590,12 @@ impl R<'_> {
         }
         // a source mob: file (has a file descriptor) or physical (tape / import)
         let desc = mob.strong(pid::ESSENCE_DESCRIPTION);
-        let is_file = desc.is_some_and(|d| d.get(pid::SAMPLE_RATE).is_some() || d.get(pid::LOCATOR).is_some() || self.essence.contains_key(&id));
+        let is_file = desc.is_some_and(|d| {
+            d.get(pid::SAMPLE_RATE).is_some()
+                || d.get(pid::LOCATOR).is_some()
+                || self.essence.contains_key(&id)
+                || self.deferred.is_some_and(|streams| streams.contains_key(&id))
+        });
         if !is_file {
             return None;
         }

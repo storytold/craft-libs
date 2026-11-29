@@ -385,7 +385,9 @@ fn is_picture(o: &Obj) -> bool {
 fn premiere_style_layers_and_nested_compositions_are_read() {
     let r = FrameRate::FPS_24;
     // "Outer": media on V1 and V3, the sequence "S" nested on V2 with its sound on A1
-    let inner = document();
+    let mut inner = document();
+    let nested_start = 37_000;
+    inner.compositions[0].start_tc = nested_start;
     let mut sources = inner.sources.clone();
     for kind in [CKind::Picture, CKind::Sound] {
         let mut nest = source("seq:2", "S", kind, r, 16, None);
@@ -443,6 +445,7 @@ fn premiere_style_layers_and_nested_compositions_are_read() {
         .unwrap();
     let [addressed] = doc.nested[nested].tracks.as_slice() else { panic!("preview lost the addressed slot") };
     assert_eq!(addressed.kind, CKind::Sound);
+    assert_eq!(doc.nested[nested].start_tc, nested_start);
 
     let want = read_clean(&ours);
     let got = read_clean(&theirs);
@@ -678,4 +681,20 @@ fn preview_uses_the_primary_clock_when_auxiliary_clocks_follow() {
     let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
     let p = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
     assert_eq!(p.document().compositions[0].start_tc, doc.compositions[0].start_tc);
+}
+
+#[test]
+fn preview_retains_embedded_source_with_incomplete_descriptor() {
+    let pcm = crate::testdoc::pcm_ramp(400, 2, 17);
+    let mut root = store::read(&written(&crate::testdoc::sound_only(Some(pcm)), false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mob =
+        objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some_and(|d| d.class == cls::PCM_DESCRIPTOR)).unwrap();
+    strong_mut(mob, pid::ESSENCE_DESCRIPTION).props.retain(|(p, _)| !matches!(*p, pid::SAMPLE_RATE | pid::LOCATOR));
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let eager = read_clean(&bytes);
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, eager.compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_none());
 }
