@@ -170,7 +170,10 @@ pub struct Policy<'a> {
     pub ui_min_layer: u8,
     /// UI crates that any crate may use as a dev-dependency.
     pub ui_dev_allowed: &'a [&'a str],
-    /// Dev-dependencies `(from, to)` that pass whatever the layers of the two crates.
+    /// Dev-dependencies `(from, to)` that pass whatever the layers of the two crates. The pair
+    /// applies only from a layered or testkit crate to a layered or standalone crate: a standalone
+    /// crate's dependencies still follow `standalone_deps`, and a dependency on an exempt package is
+    /// still reported.
     pub dev_exceptions: &'a [(&'a str, &'a str)],
     /// The workspace crates each [`Class::Standalone`] crate may depend on. Each one must itself be
     /// standalone, in the same layer or lower.
@@ -1277,6 +1280,13 @@ mod tests {
     #[test]
     fn layered_crate_may_not_use_an_exempt_package() {
         let v = check(&[c("app-ui-egui", &[("app-cli", Normal, true)])]);
+        assert!(matches!(v[..], [Violation::OnExempt { .. }]), "{v:?}");
+    }
+
+    #[test]
+    fn dev_exception_does_not_lift_a_dependency_on_an_exempt_package() {
+        let policy = Policy { dev_exceptions: &[("app-ui-egui", "app-cli")], ..POLICY };
+        let v = check_with(&policy, &[c("app-ui-egui", &[("app-cli", Dev, true)])]);
         assert!(matches!(v[..], [Violation::OnExempt { .. }]), "{v:?}");
     }
 
