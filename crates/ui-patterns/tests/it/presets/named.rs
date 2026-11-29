@@ -1,10 +1,12 @@
 //! `NamedPresetRow`: F2 on the picker renames a user preset and nothing else; New… opens the name prompt; the Icons
 //! style's Delete deletes only a user preset and its Save opens the prompt under the row.
 
-use craft_ui::contract::{Bind, Role};
+use craft_ui::contract::{Bind, Role, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
 };
+use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
@@ -91,6 +93,25 @@ fn a_keyed_row_names_save_delete_and_the_prompt_parts_in_every_style() {
             assert_eq!(rig.fixture.tree().find_key(key).len(), 1, "{style:?}: {key} once the prompt is open");
         }
     }
+}
+
+/// A row inside a modal dialog (a settings page) keeps its file entries: the modal gate leaves Load… enabled there.
+#[trial]
+fn the_file_entries_of_a_row_inside_a_modal_dialog_stay_enabled() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(MINE, "Mine", 0)]));
+    let mut value = Some(MINE);
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let _ = Dialog::new("Settings").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            let picker = PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state));
+            let files = PresetFiles::new("contours", "Contours", &["json"]);
+            let _ = NamedPresetRow::new("Contour preset", picker).files(&files).automation_key("contour").show(ui);
+        });
+    });
+    fixture.room(egui::Vec2::new(900.0, 700.0)).settle();
+    let import = fixture.tree().find_key("contour.import").into_iter().next().and_then(|node| fixture.target(node)).expect("the row's Load… inside the dialog");
+    assert!(!fixture.tree().is_disabled_key(import.node), "Load… is enabled inside a modal dialog");
 }
 
 #[trial]
