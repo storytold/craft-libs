@@ -68,7 +68,7 @@ impl Preview {
         let mut streams = HashMap::new();
         let root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
         let mut embedded = HashMap::new();
-        let document = read::document(&root, options, report, |index, id, desc| {
+        let document = read::document(&root, options, report, true, |index, id, desc| {
             if let Some(&entry) = streams.get(&id)
                 && let Some(e) = cf.entry(entry)
             {
@@ -78,7 +78,8 @@ impl Preview {
         Ok(Self { cf, document, embedded })
     }
 
-    /// The editorial model. Embedded byte buffers are omitted, even on embedded sources.
+    /// The editorial model. Each nested reference exposes its addressed slot. The primary
+    /// timecode is preferred over auxiliary clocks. Embedded byte buffers are omitted.
     pub fn document(&self) -> &Document {
         &self.document
     }
