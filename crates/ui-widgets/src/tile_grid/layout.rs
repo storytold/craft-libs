@@ -411,7 +411,7 @@ pub fn aspects_of<K>(source: &dyn ItemSource<K>) -> Vec<f32> {
 ///   without a header. A closed group has its header only.
 /// - `inset` pads the sides and the bottom, and the top unless a group header opens the grid: that header sits at
 ///   the top edge. A divider header (`ArrangeSpacing::ruled`) that opens the grid takes no height, and the inset pads
-///   the top.
+///   the top. A divider header between groups has the gap both above and below it.
 pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: Tiling, spacing: ArrangeSpacing, around: Around) -> TileArrangement {
     let sanitized: Vec<f32> = aspects.iter().map(|a| if a.is_finite() && *a > 0.0 { *a } else { 1.0 }).collect();
     let n = sanitized.len();
@@ -449,6 +449,11 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
             let height = if first && ruled { 0.0 } else { group_header };
             out.headers.push(Rect::from_min_size(pos2(inset, y), vec2(content, height)));
             y += height;
+            // A divider between groups has the gap below it as well as above it, so its rule sits midway between the
+            // rows.
+            if ruled && height > 0.0 {
+                y += gap;
+            }
             if !groups[index].open {
                 continue;
             }
