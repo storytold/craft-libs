@@ -541,7 +541,7 @@ impl Component for RasterDisplay<'_> {
         // at its texel extent, so it must read at a factor that divides the document; a document with none that fits
         // the side keeps the capped copies.
         let wrap = (self.uncapped && self.extent == Extent::Tiled && self.mapping.is_none())
-            .then(|| (factor..=size.width.min(size.height)).find(|f| size.width % f == 0 && size.height % f == 0))
+            .then(|| (factor..=size.width.min(size.height)).find(|f| size.width.is_multiple_of(*f) && size.height.is_multiple_of(*f)))
             .flatten()
             .map(|divisor| {
                 factor = divisor;
