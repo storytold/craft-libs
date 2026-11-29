@@ -24,8 +24,8 @@ fn thumb(fixture: &Fixture, name: &str) -> Pos2 {
 }
 
 /// With Cmd/Ctrl held over a channel's thumbnail, the cursor is the pointing hand with the mark of the operation the
-/// click makes: none for a new selection, a plus with Shift, a minus with Alt, a cross with both. Without Cmd/Ctrl it
-/// is not the load cursor.
+/// click makes: none for a new selection, a plus with Shift, a minus with Alt, a cross with both. Once Cmd/Ctrl is
+/// released it is none of them, not even the cross the step before left.
 #[trial]
 fn cmd_over_a_channel_thumbnail_shows_the_load_cursor() {
     let mut fixture = panel();
@@ -42,5 +42,8 @@ fn cmd_over_a_channel_thumbnail_shows_the_load_cursor() {
     assert_eq!(cursor_over(&mut fixture, Modifiers::COMMAND | Modifiers::SHIFT), badged(CursorBadge::Add), "Shift adds");
     assert_eq!(cursor_over(&mut fixture, Modifiers::COMMAND | Modifiers::ALT), badged(CursorBadge::Subtract), "Alt subtracts");
     assert_eq!(cursor_over(&mut fixture, Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT), badged(CursorBadge::Intersect), "both intersect");
-    assert_ne!(cursor_over(&mut fixture, Modifiers::NONE), Some(Cursor::System(CursorIcon::PointingHand)), "no Cmd, no load cursor");
+    let loads =
+        [Some(Cursor::System(CursorIcon::PointingHand)), badged(CursorBadge::Add), badged(CursorBadge::Subtract), badged(CursorBadge::Intersect)];
+    let released = cursor_over(&mut fixture, Modifiers::NONE);
+    assert!(!loads.contains(&released), "no Cmd, none of the load cursors: {released:?}");
 }
