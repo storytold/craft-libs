@@ -10,7 +10,7 @@ use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{named_id, widget};
-use craft_ui::testing::input::{key_press, key_repeat, text};
+use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
@@ -147,10 +147,18 @@ impl Session {
 
 const ALT: Modifiers = Modifiers::ALT;
 
-/// The keypad digit key of `digit`; egui names keypad and top-row digits alike.
+/// The logical key of `digit`; egui names keypad and top-row digits alike.
 fn digit_key(digit: char) -> Key {
     const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
     DIGITS[digit.to_digit(10).expect("a decimal digit") as usize]
+}
+
+/// A keypad digit's press, auto-repeat or release with Alt held: its physical key is the keypad one.
+fn keypad(digit: char, pressed: bool, repeat: bool) -> Event {
+    const KEYPAD: [Key; 10] =
+        [Key::Numpad0, Key::Numpad1, Key::Numpad2, Key::Numpad3, Key::Numpad4, Key::Numpad5, Key::Numpad6, Key::Numpad7, Key::Numpad8, Key::Numpad9];
+    let physical = KEYPAD[digit.to_digit(10).expect("a decimal digit") as usize];
+    Event::Key { key: digit_key(digit), physical_key: Some(physical), pressed, repeat, modifiers: ALT }
 }
 
 fn key_release(key: Key, modifiers: Modifiers) -> Event {
@@ -162,15 +170,26 @@ fn alt(down: bool) -> Event {
     Event::ModifiersChanged(if down { ALT } else { Modifiers::NONE })
 }
 
-/// The frame of one digit typed with Alt held: its press with the digit's own text (Linux sends it), then its release.
+/// The frame of one keypad digit typed with Alt held: its press with the digit's own text (Linux sends it), then its
+/// release.
 fn digit(d: char) -> Vec<Event> {
+    vec![keypad(d, true, false), text(&d.to_string()), keypad(d, false, false)]
+}
+
+/// The frame of one top-row digit typed with Alt held.
+fn top_row_digit(d: char) -> Vec<Event> {
     let key = digit_key(d);
     vec![key_press(key, ALT), text(&d.to_string()), key_release(key, ALT)]
 }
 
-/// The frames of an Alt code: Alt down, each digit in a frame of its own, then Alt up.
+/// The frames of an Alt code: Alt down, each keypad digit in a frame of its own, then Alt up.
 fn code(digits: &str) -> Vec<Vec<Event>> {
     std::iter::once(vec![alt(true)]).chain(digits.chars().map(digit)).chain([vec![alt(false)]]).collect()
+}
+
+/// `code(digits)` typed on the top row, which Windows does not compose.
+fn top_row_code(digits: &str) -> Vec<Vec<Event>> {
+    std::iter::once(vec![alt(true)]).chain(digits.chars().map(top_row_digit)).chain([vec![alt(false)]]).collect()
 }
 
 /// `code(digits)`, then a frame in which the platform sends `composed`, the character it made of the code itself.
@@ -206,7 +225,7 @@ fn an_alt_numpad_code_types_its_character_once() {
         assert_eq!(session.send(code("233")), typed("Θ"), "{os:?}: no leading 0 reads the OEM page");
         assert_eq!(session.send(code("8364")), typed("€"), "{os:?}: above 255 the code is the Unicode character");
         // With the repeat counted the code would be 02333, U+091D.
-        let held = vec![key_press(Key::Num3, ALT), text("3"), key_repeat(Key::Num3, ALT), text("3"), key_release(Key::Num3, ALT)];
+        let held = vec![keypad('3', true, false), text("3"), keypad('3', true, true), text("3"), keypad('3', false, false)];
         let held_digit = vec![vec![alt(true)], digit('0'), digit('2'), held, digit('3'), vec![alt(false)]];
         assert_eq!(session.send(held_digit), typed("é"), "{os:?}: a digit's auto-repeat adds nothing and types nothing");
         // Eight digits are kept: 00000233 is é, where all nine (2334) would be U+091E.
@@ -226,6 +245,10 @@ fn an_alt_numpad_code_types_its_character_once() {
                 assert_eq!(other_echo, typed("€¬"), "{os:?}: a different text after a code is typed as normal");
             }
         }
+        // Windows composes keypad codes only: after a top-row code, a different text is what was typed next.
+        let mut top_row_then = top_row_code("0233");
+        top_row_then.push(vec![text("й")]);
+        assert_eq!(session.send(top_row_then), typed("éй"), "{os:?}: the text after a top-row code is typed as normal");
 
         // Focus going to another window ends the code: its Alt release types nothing and is no lone Alt.
         let away = vec![vec![alt(true)], digit('0'), digit('2'), vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true), alt(false)]];
@@ -356,6 +379,15 @@ fn a_composed_character_on_a_key_press_of_its_own_is_typed_once() {
     refocused.push(composed_on_key(Key::Backslash, "\\"));
     let (_, keys) = send(&mut frames, &mut show, refocused);
     assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a focus loss ends the code's echo");
+    // Windows composes nothing for a top-row code: a key with no physical key in egui that types the code's character
+    // right after it, with no focus change, is the user's.
+    let top_row = || {
+        let mut frames = top_row_code("0092");
+        frames.push(composed_on_key(Key::Backslash, "\\"));
+        frames
+    };
+    let (_, keys) = send(&mut frames, &mut show, top_row());
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a press after a top-row code reaches egui");
 
     click(&mut frames, AT.center(), &mut show);
     frames.idle(1, &mut show);
@@ -364,6 +396,7 @@ fn a_composed_character_on_a_key_press_of_its_own_is_typed_once() {
     assert_eq!(send(&mut frames, &mut show, next_frame()).0, "\\", "a carrier press in the next frame types nothing more");
     assert_eq!(send(&mut frames, &mut show, same_frame()).0, "A", "a carrier press in the release's frame types nothing more");
     assert_eq!(send(&mut frames, &mut show, then_pressed()).0, "éa", "a key the user presses after a code types as normal");
+    assert_eq!(send(&mut frames, &mut show, top_row()).0, "\\\\", "a key pressed after a top-row code types as normal");
 }
 
 /// Alt with the digit 3, which the host canvas of the next trial claims.
