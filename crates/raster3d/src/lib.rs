@@ -16,7 +16,8 @@
 //! - **Passes.** The first [`Scene::opaque_count`] indices are opaque triangles: visibility is
 //!   resolved first and each pixel is shaded once. The rest are transparent triangles, which the
 //!   caller sorts back to front; they are shaded per fragment, depth-tested against the opaque
-//!   surfaces and blended over them.
+//!   surfaces and blended over them. A visible transparent material in the opaque range returns
+//!   [`RenderError::BadMaterial`], or [`RenderError::ShadowsOnlyOpaque`] for a shadows-only material.
 //! - **Facing.** A triangle whose screen-space winding is counterclockwise with y down is front
 //!   facing. A single-sided material does not draw back faces.
 //! - **Textures.** [`Scene::texels`] holds linear straight RGBA, row-major from the top row;
@@ -25,7 +26,8 @@
 //! [`try_render`], [`try_render_cpu`] and [`try_shadow_maps`] check the scene against [`Limits`] and return a
 //! [`RenderError`] before they allocate a target: malformed indices, references and spans,
 //! values that are not finite, sizes, triangle counts, light counts and the coverage work of
-//! setup. A pass that runs over `max_work` while rendering also returns
+//! setup. A light kind or falloff mode outside 0 to 2 returns [`RenderError::BadLight`].
+//! A pass that runs over `max_work` while rendering also returns
 //! [`RenderError::TooMuchWork`]. [`try_resolve`], [`try_encode`] and [`try_env_shadow_map`] check
 //! their own inputs and sizes before they allocate. Rows run on several threads with rayon.
 #![forbid(unsafe_code)]
@@ -85,7 +87,8 @@ pub enum RenderError {
     BadTransform,
     /// A material value is not finite or out of range (an alpha mode other than 0 to 2, or a
     /// metallic, roughness or occlusion strength outside 0 to 1, for example), or names a texture
-    /// that does not exist.
+    /// that does not exist. [`try_render`] also returns it for a visible transparent material
+    /// in the opaque range, except a shadows-only material returns [`RenderError::ShadowsOnlyOpaque`].
     #[error("material {0} has a value that is not finite or out of range, or names a texture that does not exist")]
     BadMaterial(usize),
     /// A texture has a zero side, or its span runs past [`Scene::texels`].
@@ -94,12 +97,12 @@ pub enum RenderError {
     /// A texel is not finite, or its alpha is outside 0 to 1.
     #[error("texel {0} is not finite or has an alpha outside 0 to 1")]
     BadTexel(usize),
-    /// A light has a kind other than 0 to 2, a value that is not finite, a cone cosine outside −1
+    /// A light has a kind or falloff mode other than 0 to 2, a value that is not finite, a cone cosine outside −1
     /// to 1, (a spot light) an inner cone cosine below the outer one, a shadow darkness outside 0
     /// to 1, or (a parallel or spot light) a direction whose length differs from 1 by more than
     /// 0.001.
     #[error(
-        "light {0} has an unknown kind, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1 or a direction that is not unit length"
+        "light {0} has an unknown kind or falloff mode, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1 or a direction that is not unit length"
     )]
     BadLight(usize),
     /// The light count is over [`Limits::max_lights`].

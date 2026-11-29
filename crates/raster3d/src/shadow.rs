@@ -103,7 +103,14 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
             if (da >= 0.0) != (db >= 0.0) {
                 let (from_b, k) = f32_crossing(da, db);
                 let (p, q) = if from_b { (b, a) } else { (a, b) };
-                let lerp = |x: f32, y: f32| x + (y - x) * k;
+                let lerp = |x: f32, y: f32| {
+                    let d = y - x;
+                    if d.is_finite() || !x.is_finite() || !y.is_finite() {
+                        x + d * k
+                    } else {
+                        (f64::from(x) + (f64::from(y) - f64::from(x)) * f64::from(k)) as f32
+                    }
+                };
                 // The crossing lies on the near plane; its depth is set to it, since the lerp of
                 // far-apart depths can round to 0 or below.
                 out.push(([lerp(p.0[0], q.0[0]), lerp(p.0[1], q.0[1]), NEAR], [lerp(p.1[0], q.1[0]), lerp(p.1[1], q.1[1])]));
@@ -206,6 +213,7 @@ fn raster_triangle(s: &Scene, m: &ShadowMap, tri: [MapCorner; 3], alpha: Option<
     let n = m.size as usize;
     let (a, b, cc) = (tri[0].0, tri[1].0, tri[2].0);
     let Some((area, [x0, x1, y0, y1])) = texel_bounds(m, &tri) else { return };
+    let wide_depth = !m.ortho && tri.iter().any(|c| c.1.is_subnormal());
     for y in y0..y1 {
         for x in x0..x1 {
             let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
@@ -218,6 +226,8 @@ fn raster_triangle(s: &Scene, m: &ShadowMap, tri: [MapCorner; 3], alpha: Option<
             let l = [e0 as f32, e1 as f32, e2 as f32];
             let z = if m.ortho {
                 l[0] * tri[0].2 + l[1] * tri[1].2 + l[2] * tri[2].2
+            } else if wide_depth {
+                (1.0 / (e0 / f64::from(tri[0].2) + e1 / f64::from(tri[1].2) + e2 / f64::from(tri[2].2))) as f32
             } else {
                 1.0 / (l[0] * tri[0].1 + l[1] * tri[1].1 + l[2] * tri[2].1)
             };
@@ -589,4 +599,64 @@ fn shadow_maps_checked(s: &mut Scene, draft: bool, limits: &Limits) -> Result<()
     s.shadows = maps;
     s.shadow_texels = all;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NEAR, light_poly, shadow_raster};
+    use crate::{Material, Scene, ShadowMap, TexInfo, Vertex};
+
+    fn perspective_map() -> ShadowMap {
+        ShadowMap {
+            view: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            focal: 4.0,
+            ortho: false,
+            size: 8,
+            offset: 0,
+            bias: 0.0,
+            radius: 0.0,
+        }
+    }
+
+    #[test]
+    fn perspective_casters_with_subnormal_reciprocals_keep_finite_depth() {
+        for z in [1e38, f32::MAX] {
+            let s = Scene {
+                vertices: [[-0.25 * z, -0.25 * z, z], [0.25 * z, -0.25 * z, z], [0.0, 0.25 * z, z]]
+                    .map(|pos| Vertex { pos, ..Vertex::default() })
+                    .to_vec(),
+                indices: vec![0, 1, 2],
+                materials: vec![Material::default()],
+                ..Scene::default()
+            };
+            let depths = shadow_raster(&s, &perspective_map(), &[0]);
+            assert!(depths[3 * 8 + 3].is_finite(), "caster depth {z}");
+            assert!(depths.iter().filter(|d| d.is_finite()).all(|&d| d == z));
+        }
+    }
+
+    #[test]
+    fn clipped_caster_uvs_with_overflowing_differences_keep_the_alpha_test() {
+        let covered = |u: f32, alphas: [f32; 2], indices: Vec<u32>| {
+            let s = Scene {
+                vertices: [([-NEAR, 0.0, 0.0], u), ([NEAR, -NEAR, 2.0 * NEAR], -u), ([NEAR, NEAR, 2.0 * NEAR], -u)]
+                    .map(|(pos, u)| Vertex { pos, uv: [u, 0.5], ..Vertex::default() })
+                    .to_vec(),
+                indices,
+                materials: vec![Material { alpha_mode: 1, tex_base: 0, ..Material::default() }],
+                textures: vec![TexInfo { width: 2, height: 1, wrap_u: 1, wrap_v: 1, ..TexInfo::default() }],
+                texels: alphas.map(|a| [1.0, 1.0, 1.0, a]).to_vec(),
+                ..Scene::default()
+            };
+            let map = perspective_map();
+            let ids = [s.indices[0] as usize, s.indices[1] as usize, s.indices[2] as usize];
+            assert!(light_poly(&s, &map, ids).iter().all(|(_, uv)| uv.iter().all(|u| u.is_finite())));
+            shadow_raster(&s, &map, &[0]).iter().filter(|d| d.is_finite()).count()
+        };
+        for indices in [vec![0, 1, 2], vec![0, 2, 1]] {
+            assert!(covered(f32::MAX, [1.0; 2], indices.clone()) > 0);
+            assert_eq!(covered(1e20, [0.0, 1.0], indices.clone()), 0);
+            assert_eq!(covered(f32::MAX, [0.0, 1.0], indices), 0);
+        }
+    }
 }
