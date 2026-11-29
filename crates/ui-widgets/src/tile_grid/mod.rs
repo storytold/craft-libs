@@ -53,25 +53,33 @@ pub enum CardText {
     /// lines and the detail right under it, all centred, on a flat card: no fill of its own at rest, the hover fill
     /// under the pointer, and the hover fill with an accent edge while selected.
     Page,
+    /// `Page`'s name, detail, hover fill and selection edge on a resting tile: at rest the card lays a light veil of
+    /// `surface.scrim` over the surface under it.
+    PageTile,
 }
 
 impl CardText {
     /// The type role of the name.
     pub(super) fn name_role(self) -> craft_theme::TypeRole {
         match self {
-            CardText::File | CardText::PresetStrong | CardText::Page => craft_theme::TypeRole::BodyStrong,
+            CardText::File | CardText::PresetStrong | CardText::Page | CardText::PageTile => craft_theme::TypeRole::BodyStrong,
             CardText::Preset => craft_theme::TypeRole::Body,
         }
     }
 
     /// Whether the name and detail are centred in the card.
     pub(super) fn centred(self) -> bool {
-        matches!(self, CardText::Preset | CardText::PresetStrong | CardText::Page)
+        matches!(self, CardText::Preset | CardText::PresetStrong | CardText::Page | CardText::PageTile)
     }
 
     /// The lines the card keeps for the name.
     pub(super) fn name_lines(self) -> u8 {
-        if self == CardText::Page { 2 } else { 1 }
+        if self.page() { 2 } else { 1 }
+    }
+
+    /// Whether the card is a page card (`Page` or `PageTile`).
+    pub(super) fn page(self) -> bool {
+        matches!(self, CardText::Page | CardText::PageTile)
     }
 }
 
