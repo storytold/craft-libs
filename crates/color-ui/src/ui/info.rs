@@ -30,6 +30,8 @@ craft_ui::words! {
         r: "info.r" = "R";
         g: "info.g" = "G";
         b: "info.b" = "B";
+        /// An Indexed Color document's palette index, under R, G and B.
+        idx: "info.idx" = "Idx";
         c: "info.c" = "C";
         m: "info.m" = "M";
         y: "info.y" = "Y";
@@ -129,6 +131,9 @@ pub struct InfoReadings<'a> {
     pub document: Option<[u32; 2]>,
     /// The colour samplers' readouts with their position labels.
     pub samplers: &'a [(SamplerReadout, [Label; 2])],
+    /// The palette index under the pointer, for an Indexed Color document: `None` shows no Idx row, `Some(None)` an
+    /// Idx row with a dash (off the canvas), `Some(Some(i))` an Idx row with `i`.
+    pub index: Option<Option<u8>>,
 }
 
 impl<'a> InfoReadings<'a> {
@@ -178,12 +183,21 @@ impl<'a> InfoReadings<'a> {
         self.samplers = samplers;
         self
     }
+
+    /// Sets the palette index of an Indexed Color document: `Some` adds an Idx row under R, G and B, with a dash for
+    /// `Some(None)`; `None`, the default, leaves it out.
+    #[must_use]
+    pub fn index(mut self, index: Option<Option<u8>>) -> Self {
+        self.index = index;
+        self
+    }
 }
 
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
-/// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
-/// beside it), X/Y beside W/H, the document size, then a position block and a colour block per sampler; a dash for a
-/// missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// (in percent), with an Idx row under R/G/B when the readings carry a palette index, the Ruler tool's measure (the
+/// angle A beside the length L, or a protractor's arms L1 and L2 stacked beside it), X/Y beside W/H, the document size,
+/// then a position block and a colour block per sampler; a dash for a missing value; `document: None` shows "No
+/// document" as a centred notice in place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -248,7 +262,11 @@ impl<'a> InfoPanel<'a> {
             .label(label)
             .show(ui, |ui, _| {
                 let color = readings.color;
-                let rgb = rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
+                let mut rgb: Vec<Cell> =
+                    rgb_names.iter().enumerate().map(|(at, name)| (name.clone(), number(color.map(|color| color.rgb[at])))).collect();
+                if let Some(index) = readings.index {
+                    rgb.push((name(&words.idx), number(index)));
+                }
                 let cmyk = cmyk_names.iter().enumerate().map(|(at, name)| (name.clone(), percent(color.map(|color| color.cmyk[at])))).collect();
                 let mut blocks = vec![[rgb, cmyk]];
                 match &readings.measure {
