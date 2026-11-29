@@ -16,6 +16,9 @@ The `gpu-device` feature of `craft` exports this crate as `craft::gpu_device`.
 settings for flags and backend options when that instance is first created. `native_descriptor`
 reads those settings on every call.
 
+`native_instance` returns `Result<wgpu::Instance, OpenError>`. It returns `OpenError::NoAdapter`
+when no wgpu backend is compiled for the target.
+
 Licensed under MIT OR Apache-2.0.
 
 ## Contents
