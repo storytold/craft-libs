@@ -72,7 +72,9 @@ pub use color_range::{
     ColorRangeDialog, ColorRangeOutput, ColorRangeSelect, ColorRangeValue, ColorRangeWords, ColorSamples, HostedColorRange, RangeControls,
     SampleSign, SampleTool,
 };
-pub use curve::{Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, ToneRamp};
+pub use curve::{
+    Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, PointHandles, ToneRamp,
+};
 pub use fill::{
     ContentAwareFillWorkspace, FillBar, FillBarOutput, FillEvent, FillLimit, FillLimits, FillOp, FillOpen, FillOverlay, FillPanel, FillPanelOutput,
     FillSession, FillSettings, FillSource, FillTool, FillWords,
