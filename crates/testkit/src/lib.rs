@@ -4,9 +4,9 @@
 //! Test support shared by the Craft apps and the craft-libs crates. Apps and craft-libs crates
 //! take it under `[dev-dependencies]`.
 //!
-//! [`bin`] finds the executable of one of the package's binaries from an integration test, also
-//! when the test runs from a relocated nextest archive ([`bin_path!`]), and runs it with a limit on
-//! the bytes it may write to stdout and stderr ([`bin::run`]). It is native only.
+//! `bin` finds the executable of one of the package's binaries from an integration test, also
+//! when the test runs from a relocated nextest archive (`bin_path!`), and runs it with a limit on
+//! the bytes it may write to stdout and stderr (`bin::run`). It is native only.
 //!
 //! The source-level platform regression guards detect known platform hazards and lifecycle
 //! regressions across Craft applications:

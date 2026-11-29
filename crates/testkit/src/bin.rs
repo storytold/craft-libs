@@ -13,6 +13,7 @@
 //! On Windows, for a name that holds `_` and no `-`, steps 1 and 2 are read in the other order.
 //! Windows environment names ignore case, so in a package with `CLI_tool` and `cli-tool`, nextest's `NEXTEST_BIN_EXE_cli_tool` for
 //! `cli-tool` replaces `NEXTEST_BIN_EXE_CLI_tool`, and step 1 would return `cli-tool`'s file.
+//! For such a name, step 1 counts only when its file is the binary's own (`<name>.exe`).
 //!
 //! A value counts only when it names an absolute path to an existing regular file. An empty,
 //! relative or missing path, or one that names a folder, is passed over, and the next variable is
@@ -109,6 +110,9 @@ pub enum Rejection {
     NotAFile,
     /// The path could not be inspected.
     Inaccessible(io::ErrorKind),
+    /// A nextest variable names the file of another binary, as when the variable of another
+    /// binary's name has replaced it.
+    OtherBinary,
 }
 
 impl fmt::Display for Rejection {
@@ -120,6 +124,7 @@ impl fmt::Display for Rejection {
             Self::Missing => f.write_str("does not exist"),
             Self::NotAFile => f.write_str("not a regular file"),
             Self::Inaccessible(kind) => write!(f, "could not be inspected ({kind})"),
+            Self::OtherBinary => f.write_str("names another binary's file"),
         }
     }
 }
@@ -228,7 +233,13 @@ fn resolve_ordered(
             Source::CargoCompileTime => compile_time.map(OsString::from),
             _ => lookup(&variable),
         };
-        match check(value.as_deref()) {
+        // On Windows another binary's alias can replace the exact nextest variable, so its file must
+        // be this binary's.
+        let checked = check(value.as_deref()).and_then(|()| match source {
+            Source::NextestExact if cargo_first => names_binary(value.as_deref(), binary),
+            _ => Ok(()),
+        });
+        match checked {
             Ok(()) => {
                 if let Some(value) = value {
                     return Ok(PathBuf::from(value));
@@ -238,6 +249,14 @@ fn resolve_ordered(
         }
     }
     Err(BinPathError::NotFound { binary: binary.to_owned(), candidates })
+}
+
+/// Whether the file at `value` is `binary`'s own: `binary` on Unix and `binary.exe` on Windows,
+/// compared as written.
+fn names_binary(value: Option<&OsStr>, binary: &str) -> Result<(), Rejection> {
+    let path = Path::new(value.unwrap_or_default());
+    let expected = if cfg!(windows) { format!("{binary}.exe") } else { binary.to_owned() };
+    if path.file_name() == Some(OsStr::new(&expected)) { Ok(()) } else { Err(Rejection::OtherBinary) }
 }
 
 fn check(value: Option<&OsStr>) -> Result<(), Rejection> {
@@ -330,6 +349,20 @@ mod tests {
         ];
         let lookup = |name: &str| vars.iter().find(|(k, _)| *k == name.to_ascii_uppercase()).map(|(_, v)| v.clone().into_os_string());
         let got = resolve_ordered("CLI_tool", None, lookup, true);
+        assert_eq!(got, Ok(upper));
+    }
+
+    /// nextest 0.9.113 to 0.9.129 set the alias and no runtime Cargo variable. The replaced exact
+    /// variable names `cli-tool`'s file, so it is passed over and the compile-time path is used.
+    #[test]
+    fn case_folded_nextest_alias_without_the_cargo_variable_is_passed_over() {
+        let dir = tempfile::tempdir_in(std::path::absolute(std::env::temp_dir()).unwrap()).unwrap();
+        let upper = dir.path().join("CLI_tool.exe");
+        let hyphen = dir.path().join("cli-tool.exe");
+        std::fs::write(&upper, b"").unwrap();
+        std::fs::write(&hyphen, b"").unwrap();
+        let lookup = |name: &str| name.eq_ignore_ascii_case("NEXTEST_BIN_EXE_CLI_TOOL").then(|| hyphen.clone().into_os_string());
+        let got = resolve_ordered("CLI_tool", upper.to_str(), lookup, true);
         assert_eq!(got, Ok(upper));
     }
 }

@@ -262,10 +262,25 @@ fn take_pipes(child: &mut Child) -> (Option<ChildStdout>, Option<ChildStderr>) {
     }
 }
 
+/// Whether the child has exited. The child is not reaped, so its process group ID stays reserved
+/// and the group can still be signaled.
+#[cfg(not(windows))]
+fn child_exited(child: &mut Child) -> io::Result<bool> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+}
+
 /// The child's exit status, if it has exited, without reaping any other process.
 #[cfg(not(windows))]
 fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     child.try_wait()
+}
+
+/// Whether the child has exited.
+#[cfg(windows)]
+fn child_exited(child: &mut Child) -> io::Result<bool> {
+    Ok(child_exit(child)?.is_some())
 }
 
 /// The child's exit status, if it has exited. `JobObjectChild::try_wait` in process-wrap 11 reports
@@ -283,9 +298,9 @@ fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitSta
     wait_for_exit_with_clock(child, deadline, Instant::now)
 }
 
-/// The deadline is checked before each look at the child, so the child is never signaled after it
-/// was reaped. It is checked again when an exit is seen, so an exit first seen after the deadline
-/// is a timeout.
+/// The deadline is checked before each look at the child, and the child is reaped only after an
+/// exit is seen before the deadline. An exit first seen after the deadline is a timeout, and the
+/// child's group is killed before the child is reaped.
 fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut now: impl FnMut() -> Instant) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
@@ -294,10 +309,21 @@ fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut no
             kill_and_reap(child);
             return Err(None);
         }
-        match child_exit(child) {
-            // The child is reaped here, so a late exit is not signaled.
-            Ok(Some(_)) if deadline.is_some_and(|deadline| now() > deadline) => return Err(None),
-            Ok(Some(status)) => return Ok(status),
+        let exited = child_exited(child).and_then(|exited| {
+            if !exited {
+                Ok(None)
+            } else if deadline.is_some_and(|deadline| now() > deadline) {
+                Ok(Some(None))
+            } else {
+                child_exit(child).map(|status| status.map(Some))
+            }
+        });
+        match exited {
+            Ok(Some(Some(status))) => return Ok(status),
+            Ok(Some(None)) => {
+                kill_and_reap(child);
+                return Err(None);
+            }
             Ok(None) => {}
             Err(e) => {
                 kill_and_reap(child);
@@ -356,6 +382,31 @@ mod tests {
         let mut clock = [deadline - Duration::from_secs(1), deadline + Duration::from_secs(1)].into_iter();
         let result = wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || clock.next().unwrap_or(deadline + Duration::from_secs(1)));
         assert!(matches!(result, Err(None)), "{result:?}");
+    }
+
+    /// A child that exits after starting a process in its group, with the exit first seen after the
+    /// deadline. The group is killed, so the process it started ends. That process waits for its
+    /// input to close and then writes `natural`; the test closes the input after the wait, so the
+    /// word appears only when the process was left running.
+    #[cfg(unix)]
+    #[test]
+    fn a_late_exit_kills_the_rest_of_the_group() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+        let mut command = sh("exec 3<&0; (read x <&3; echo natural) & exit 0");
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = spawn(command).unwrap();
+        let input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        waitid(WaitId::Pid(Pid::from_child(&child)), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut clock = [deadline - Duration::from_secs(1), deadline + Duration::from_secs(1)].into_iter();
+        let result = wait_for_exit_with_clock(&mut child, Some(deadline), || clock.next().unwrap_or(deadline + Duration::from_secs(1)));
+        assert!(matches!(result, Err(None)), "{result:?}");
+        drop(input);
+        let mut written = String::new();
+        output.read_to_string(&mut written).unwrap();
+        assert_eq!(written, "", "the process the child started was left running");
     }
 
     #[test]
@@ -541,7 +592,8 @@ $output.Flush()
         command.env("CRAFT_TEST_ORACLE_READY", &ready);
         command.env("CRAFT_TEST_ORACLE_POWERSHELL", &powershell);
         let mut seen = Observed::default();
-        let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(5)) };
+        // No time limit: the handshake orders the run, so a slow start cannot end it as a timeout.
+        let limits = RunLimits { max_output_bytes: 1024, timeout: None };
         let got = run(command, limits, &mut seen);
         let _ = std::fs::remove_dir_all(&directory);
         let mut held = rx.try_recv().expect("the descendant connected before the output limit");
