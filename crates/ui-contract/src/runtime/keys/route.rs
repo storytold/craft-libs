@@ -51,6 +51,17 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             std::mem::take(&mut stage.hover_deletes),
         )
     });
+    if std::thread::current().name().and_then(|name| name.rsplit("::").next())
+        == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
+    {
+        eprintln!(
+            "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: route frame {} viewport {:?} after_discard {after_discard} escapes {} presses {}",
+            ctx.cumulative_frame_nr(),
+            crate::runtime::egui::pass::current_viewport(ctx),
+            batch.escapes.len(),
+            batch.presses.len()
+        );
+    }
     let alt_tapped = alt_claims.first().copied().filter(|_| batch.alt_tap);
     let modal = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let hover_delete = if !modal
