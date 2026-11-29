@@ -340,7 +340,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && cx.core.response.hovered()
             && hover.find(|hit| hit.part.is_some() && hit.sense.contains(Sense::CONTEXT_CLICK) && !hit.sense.contains(Sense::PICKS_ITEM)).is_none()
         {
-            released.pos.filter(|pos| rect.contains(xf.map_or(*pos, |map| map.to_layer(*pos))))
+            // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
+            released.pos.filter(|pos| rect.contains(*pos))
         } else {
             None
         };
