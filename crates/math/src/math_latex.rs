@@ -39,6 +39,22 @@ fn tokenize(s: &str) -> Vec<Tok> {
     let mut text_depth: Option<u32> = None;
     while let Some(&c) = cs.get(i) {
         i += 1;
+        // A percent reached here starts a comment; the backslash branch reads an escaped percent.
+        if c == '%' {
+            while cs.get(i).is_some_and(|c| !matches!(c, '\r' | '\n')) {
+                i += 1;
+            }
+            if cs.get(i) == Some(&'\r') {
+                i += 1;
+            }
+            if cs.get(i) == Some(&'\n') {
+                i += 1;
+            }
+            while matches!(cs.get(i), Some(' ' | '\t')) {
+                i += 1;
+            }
+            continue;
+        }
         if text_depth.is_some() && matches!(c, ' ' | '\t' | '\n' | '\r') {
             // A run of white space is one space, as in LaTeX.
             if out.last() != Some(&Tok::Ch(' ')) {
@@ -1572,6 +1588,21 @@ mod tests {
             r"\begin{equation*}x=1\end{equation*}",
         ] {
             assert_eq!(parse_latex_checked(supported), Ok(parse_latex(supported)), "{supported}");
+        }
+    }
+
+    #[test]
+    fn latex_comments_discard_the_line_end_and_keep_escaped_percent() {
+        for (src, expected) in [
+            ("x% note\ny", run("xy")),
+            ("x% note", run("x")),
+            ("\\text{a% discarded } \\large\r\n  b}", MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("ab") })),
+            ("\\text% before opening brace\n{a b}", MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("a b") })),
+            (r"x\%y", run("x%y")),
+            (r"\text{100\% sure}", MNode::Run(MRun { nor: true, sty: Some(MSty::Plain), ..MRun::new("100% sure") })),
+        ] {
+            assert_eq!(parse_latex_checked(src), Ok(vec![expected.clone()]), "{src}");
+            assert_eq!(parse_latex(src), vec![expected], "{src}");
         }
     }
 
