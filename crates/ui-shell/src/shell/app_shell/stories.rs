@@ -295,7 +295,7 @@ fn page_kind_story(ui: &mut Ui, data: &mut StoryData, kind: PageKind) -> StoryOu
     let mut open = *data.value("page-open", false);
     let shown = open;
     let out = AppShell::embedded(WindowKey::new(format!("{kind:?}")))
-        .title_bar(|ui, _, _| {
+        .title_bar(|_| None, |ui, _, _| {
             Text::new("Title").show(ui);
         })
         .body(|ui, _, open: &mut bool| {
@@ -303,7 +303,7 @@ fn page_kind_story(ui: &mut Ui, data: &mut StoryData, kind: PageKind) -> StoryOu
                 *open = true;
             }
         })
-        .page(shown, CommandScope::APP, |ui, _, open| {
+        .page(shown, CommandScope::APP, |_| None, |ui, _, open| {
             Text::new("Page").show(ui);
             if crate::contract::clicked(&Button::new("Back").show(ui).response) {
                 *open = false;

@@ -837,14 +837,14 @@ fn a_page_below_the_title_keeps_the_title_slot_above_it() {
             title.set(None);
             windows.frame(vec![], vec![], |ui| {
                 let out = AppShell::new(WindowKey::main())
-                    .title_bar(|ui, cx, _: &mut ()| {
+                    .title_bar(|_| None, |ui, cx, _: &mut ()| {
                         title.set(Some(cx.rect));
                         Text::new("Title").show(ui);
                     })
-                    .start(Slot::new("tools"), |ui, _, _| {
+                    .start(Slot::new("tools"), |_| None, |ui, _, _| {
                         Text::new("Tools").show(ui);
                     })
-                    .page(true, CommandScope::APP, |ui, cx, _| {
+                    .page(true, CommandScope::APP, |_| None, |ui, cx, _| {
                         title_ran_first = title.get().is_some();
                         page = Some(cx.rect);
                         band = cx.shell().and_then(|shell| shell.page_band());
