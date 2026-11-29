@@ -57,8 +57,8 @@ craft_ui::words! {
 }
 
 /// The shortcut number each row displays, in row order: the composite 2, then each colour, alpha and spot row the
-/// next number while it is at most 9; Quick Mask and layer-mask rows `None`. The panel only displays them; the app's
-/// keymap owns the keys.
+/// next number while it is at most 9; Quick Mask and layer-mask rows the host's [`ChannelRow::shortcut_number`] when
+/// it is 1 to 9, else `None`. The panel only displays them; the app's keymap owns the keys.
 pub(super) fn shortcut_numbers<K>(rows: &[ChannelRow<K>]) -> Vec<Option<u8>> {
     let mut next = 2u8;
     rows.iter()
@@ -68,7 +68,7 @@ pub(super) fn shortcut_numbers<K>(rows: &[ChannelRow<K>]) -> Vec<Option<u8>> {
                 next = next.saturating_add(1);
                 (number <= 9).then_some(number)
             }
-            ChannelKind::QuickMask(_) | ChannelKind::LayerMask(_) => None,
+            ChannelKind::QuickMask(_) | ChannelKind::LayerMask(_) => row.shortcut_number.filter(|number| (1..=9).contains(number)),
         })
         .collect()
 }

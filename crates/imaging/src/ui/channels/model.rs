@@ -117,12 +117,17 @@ pub struct ChannelRow<K> {
     pub targeted: bool,
     /// The host supports deleting this individual process colour row. Off by default.
     pub allow_color_deletion: bool,
+    /// The shortcut number a Quick Mask or layer-mask row shows as Cmd/Ctrl+n, set by the host (PhotoCraft gives
+    /// Quick Mask the next number in an RGB document without alpha channels). `None`, the default, shows none; a
+    /// number outside 1 to 9 shows none. The panel numbers the composite, colour, alpha and spot rows itself and
+    /// ignores this on them.
+    pub shortcut_number: Option<u8>,
 }
 
 impl<K> ChannelRow<K> {
     /// A visible, untargeted row.
     pub fn new(key: K, kind: ChannelKind, name: impl Into<String>) -> Self {
-        Self { key, kind, name: name.into(), visible: true, targeted: false, allow_color_deletion: false }
+        Self { key, kind, name: name.into(), visible: true, targeted: false, allow_color_deletion: false, shortcut_number: None }
     }
 
     pub(super) fn can_delete_color(&self) -> bool {
