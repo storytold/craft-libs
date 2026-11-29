@@ -60,10 +60,21 @@ pub(super) fn hidden_control(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flo
     match crate::layout::ambient_width(ctx, &crate::layout::LABELS, 0.0).filter(|column| *column > 0.0) {
         Some(column) if input.room >= column + gap + input.control_min => {
             crate::layout::note_beside(ctx, &crate::layout::LABELS, input.room - gap - input.control_min);
+            // The help line under the control wraps in the control column, so its measure holds only at the column read.
+            if input.help.is_some() {
+                crate::layout::note_beside(ctx, &crate::layout::LABELS, column);
+            }
             let (_, rest) = flow.take_start(column);
             rest.take_start(gap).1.rect()
         }
-        _ => input.row,
+        Some(_) => input.row,
+        None => {
+            // No row has reported the column yet: the control takes the row only until one does.
+            if input.help.is_some() {
+                crate::layout::note_beside(ctx, &crate::layout::LABELS, 0.0);
+            }
+            input.row
+        }
     }
 }
 
@@ -99,10 +110,12 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         let room = (input.row.width() - indent - input.control_min - gap).max(0.0);
         let wraps = natural.x > room;
         // A wider label column leaves the label less room: the row's measure holds while the group's column stays
-        // within the column it read, or for a label on one line, within the widest column that keeps it there.
+        // within the column it read, or for a label on one line, within the widest column that keeps it there. A help
+        // line under the control wraps in the control column, so with one the measure holds only at the column read.
         if let Some(column) = after_column {
             let one_line = input.row.width() - input.control_min - gap - natural.x - gap;
-            crate::layout::note_beside(ctx, &crate::layout::LABELS, if wraps { column } else { one_line });
+            let holds = if wraps || input.help.is_some() { column } else { one_line };
+            crate::layout::note_beside(ctx, &crate::layout::LABELS, holds);
         }
         if wraps {
             natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(room));
@@ -153,6 +166,10 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     // A label that sits beside the group's column measured so far stacks once the column passes this.
     if read && !stacks && !pinned {
         crate::layout::note_beside(ctx, &key, input.room - gap - input.control_min);
+        // The help line under the control wraps in the control column, so its measure holds only at the column read.
+        if input.help.is_some() {
+            crate::layout::note_beside(ctx, &key, column);
+        }
     }
     // A stacked label has the row's width at most, where its name elides; in an egui grid's cell it keeps its own.
     let column = if stacks && !input.egui_cell { column.min(input.row.width()) } else { column };

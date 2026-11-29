@@ -173,6 +173,34 @@ fn a_document_popup_list_aligns_its_rows_with_the_opener() {
     assert!((row.left() - opener.left()).abs() <= 1.0 && (row.right() - opener.right()).abs() <= 1.0, "row {row:?}, opener {opener:?}");
 }
 
+/// A popover's content stands `space.pad.regular` in from every edge of its surface, as a panel's does.
+#[trial]
+fn a_popover_pads_its_content_as_a_panel() {
+    let mut open = true;
+    let pad = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&pad);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.pad.regular);
+        let opener = Button::new("Open").show_at(ui, OPENER).response;
+        Popover::new("Options", Bind::bound(&mut open)).opened_by(&opener).show(ui, |ui, _| {
+            Button::new("Snap").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let popover = fixture.by_label("Options").expect("the popover").rect;
+    let snap = fixture.by_label("Snap").expect("the popover's button").rect;
+    let pad = pad.get();
+    assert!(pad > 0.0, "the tokens give a regular pad");
+    for (edge, inset) in [
+        ("left", snap.left() - popover.left()),
+        ("top", snap.top() - popover.top()),
+        ("right", popover.right() - snap.right()),
+        ("bottom", popover.bottom() - snap.bottom()),
+    ] {
+        assert!((inset - pad).abs() <= 0.5, "the {edge} inset is {inset}, not the regular pad {pad}: {snap:?} in {popover:?}");
+    }
+}
+
 /// A scrolling page taller than the window: an "Open" button that opens a popup list of `ROWS` rows while `open`, then
 /// `PAGE` buttons. The rows the list activates go to `activated`.
 fn page(open: Rc<Cell<bool>>, activated: Rc<RefCell<Vec<usize>>>) -> Fixture {
