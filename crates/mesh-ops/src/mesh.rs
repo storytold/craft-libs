@@ -306,12 +306,13 @@ impl Mesh {
     ///
     /// [`Mesh::wire_edges`] matches the two sides of a polygon diagonal by vertex index, so a
     /// hidden diagonal whose endpoints were split on one side is drawn afterwards.
-    /// Out-of-range indices or an index buffer length that is not a multiple of 3 leave
-    /// the topology unchanged, compute tangents with
-    /// [`Mesh::compute_tangents`], and return an empty list.
+    /// Out-of-range indices, an index buffer length that is not a multiple of 3, or a nonempty
+    /// colors array whose length differs from the vertex count leave the topology unchanged, compute
+    /// tangents with [`Mesh::compute_tangents`], and return an empty list.
     pub fn compute_tangents_split(&mut self) -> Vec<u32> {
         if !self.indices.len().is_multiple_of(3)
             || self.indices.iter().any(|&index| index as usize >= self.positions.len())
+            || (!self.colors.is_empty() && self.colors.len() != self.positions.len())
             || self.all_faces_collapsed()
         {
             self.compute_tangents();
@@ -320,37 +321,33 @@ impl Mesh {
         let corners = self.corner_tangents();
         let n = self.positions.len();
         let bits = |t: Vec4| t.to_array().map(|component| if component == 0.0 { 0 } else { component.to_bits() });
-        let mut tangents = vec![None::<Vec4>; n];
+        let mut out = vec![Vec4::ZERO; n];
         let mut copies: Vec<(u32, Vec4)> = Vec::new();
         let mut copy_of: std::collections::HashMap<(u32, [u32; 4]), u32> = std::collections::HashMap::new();
         for (index, &t) in self.indices.iter_mut().zip(&corners) {
             let v = *index;
-            let Some(slot) = tangents.get_mut(v as usize) else { continue };
-            match slot {
-                None => *slot = Some(t),
-                Some(first) if bits(*first) == bits(t) => {}
-                Some(_) => {
-                    if let Some(&copy) = copy_of.get(&(v, bits(t))) {
-                        *index = copy;
-                    } else if let Ok(copy) = u32::try_from(n + copies.len()) {
-                        copies.push((v, t));
-                        copy_of.insert((v, bits(t)), copy);
-                        *index = copy;
-                    }
+            let Some(slot) = out.get_mut(v as usize) else { continue };
+            if *slot == Vec4::ZERO {
+                *slot = t;
+            } else if bits(*slot) != bits(t) {
+                if let Some(&copy) = copy_of.get(&(v, bits(t))) {
+                    *index = copy;
+                } else if let Ok(copy) = u32::try_from(n + copies.len()) {
+                    copies.push((v, t));
+                    copy_of.insert((v, bits(t)), copy);
+                    *index = copy;
                 }
             }
         }
         drop(corners);
 
         // A vertex no triangle uses gets +X made perpendicular to its normal.
-        let mut out: Vec<Vec4> = (0..n)
-            .map(|v| {
-                tangents[v].unwrap_or_else(|| {
-                    let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).try_normalize().unwrap_or(Vec3::Y);
-                    orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0))
-                })
-            })
-            .collect();
+        for (v, tangent) in out.iter_mut().enumerate() {
+            if *tangent == Vec4::ZERO {
+                let normal = self.normals.get(v).copied().unwrap_or(Vec3::Y).try_normalize().unwrap_or(Vec3::Y);
+                *tangent = orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0));
+            }
+        }
         out.extend(copies.iter().map(|(_, t)| *t));
         let has_colors = self.colors.len() == n;
         for &(v, _) in &copies {
@@ -1448,6 +1445,37 @@ mod tests {
     }
 
     #[test]
+    fn split_tangents_preserve_first_frames_and_fill_unused_vertices() {
+        for mirrored in [false, true] {
+            let mut mesh = Mesh {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0), Vec3::Z],
+                normals: vec![Vec3::Z, Vec3::Z, Vec3::Z, Vec3::Z, Vec3::X],
+                uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, if mirrored { Vec2::new(1.0, -1.0) } else { Vec2::ONE }, Vec2::ZERO],
+                indices: vec![0, 1, 2, 1, 3, 2, 1, 3, 2],
+                ..Mesh::default()
+            };
+            let original_indices = mesh.indices.clone();
+            let corners = mesh.clone().corner_tangents();
+            let mut expected = mesh.clone();
+            expected.compute_tangents();
+            let copies = mesh.compute_tangents_split();
+            assert_eq!(&mesh.tangents[..expected.positions.len()], expected.tangents.as_slice());
+            assert_eq!(mesh.tangents.len(), mesh.positions.len());
+            assert!(mesh.tangents.iter().all(|tangent| tangent.w.abs() == 1.0));
+            for (corner, &index) in mesh.indices.iter().enumerate() {
+                assert_eq!(mesh.tangents[index as usize], corners[corner]);
+            }
+            if mirrored {
+                assert_eq!(copies, [1, 2]);
+                assert_eq!(&mesh.indices[3..6], &mesh.indices[6..9]);
+            } else {
+                assert!(copies.is_empty());
+                assert_eq!(mesh.indices, original_indices);
+            }
+        }
+    }
+
+    #[test]
     fn signed_zero_frames_share_vertices_and_copies() {
         for earlier_frame in [false, true] {
             let scale = 1e-30;
@@ -1493,6 +1521,31 @@ mod tests {
         assert_eq!(m.positions.len(), 6);
         assert_eq!(m.colors, [0, 1, 2, 3, 1, 2].map(|i| Vec4::splat(i as f32 / 4.0)));
         m.validate().unwrap();
+    }
+
+    #[test]
+    fn mismatched_colors_do_not_become_valid_after_splitting() {
+        for color_count in [1, 3, 5, 6] {
+            let mut mesh = Mesh {
+                positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)],
+                normals: vec![Vec3::Z; 4],
+                uvs: vec![Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0)],
+                colors: (0..color_count).map(|i| Vec4::splat(i as f32 / 4.0)).collect(),
+                indices: vec![0, 1, 2, 1, 3, 2],
+                materials: vec!["Default".into()],
+                submeshes: vec![SubMesh { name: "Default".into(), material: 0, start: 0, count: 6 }],
+                ..Mesh::default()
+            };
+            let mut valid = mesh.clone();
+            valid.colors.clear();
+            assert_eq!(valid.compute_tangents_split(), [1, 2]);
+            valid.validate().unwrap();
+            let mut expected = mesh.clone();
+            expected.compute_tangents();
+            assert!(mesh.compute_tangents_split().is_empty());
+            assert_eq!(mesh, expected);
+            assert!(mesh.validate().is_err());
+        }
     }
 
     #[test]
