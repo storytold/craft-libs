@@ -691,7 +691,18 @@ impl GpuContext for WgpuContext {
                 let fault = d.health.polling_fault().map(GpuFault::from).or_else(|| validity.err());
                 if let Some(fault) = fault {
                     let fault = d.prefer_device_loss(fault);
-                    outcomes.extend(d.pending.drain(..).map(|p| ReadOutcome { request: p.request, handle: p.handle, result: Err(fault.clone()) }));
+                    for pending in d.pending.drain(..) {
+                        let completed = check_validity
+                            && matches!(&fault, GpuFault::DeviceLost(_))
+                            && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
+                        if completed {
+                            let mut outcome = resolve_pending(pending);
+                            outcome.result = outcome.result.map_err(|_| fault.clone());
+                            outcomes.push(outcome);
+                        } else {
+                            outcomes.push(ReadOutcome { request: pending.request, handle: pending.handle, result: Err(fault.clone()) });
+                        }
+                    }
                     return outcomes;
                 }
                 let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
