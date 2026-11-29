@@ -3,13 +3,14 @@
 //! component's layout; the policy (what is exposed, what a password hides, how a request maps back to a position)
 //! is here, and `runtime::egui::access` writes the nodes.
 
+use crate::contract::text::{AccessEdits, Splice};
 use crate::runtime::egui::access::{self as adapter, NodeEnd, RunNode, TextNode};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::keys;
 use crate::runtime::memory::sub;
 use craft_behavior::{AccessRequest, PartKey, PartRef, TextPos};
 use egui::{Context, Id, Rect};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ pub(crate) struct TextFacts {
     pub edit_target: Option<egui::IdSalt>,
     /// Whether the text belongs to a multi-line editor rather than a field.
     pub editor: bool,
+    pub editor_edits: Option<Vec<(usize, usize, usize)>>,
     /// The egui widget that holds the text and key focus; its node folds into the owner's.
     pub widget: Id,
     /// The whole text, for the node's value (not exposed while masked).
@@ -69,6 +71,44 @@ struct Entry {
 struct Tables {
     reports: HashMap<u64, Arc<Report>>,
     owners: HashMap<u64, u64>,
+    editor_edits: HashMap<u64, AccessEdits>,
+}
+
+impl Tables {
+    fn record_editor(&mut self, owner: u64, previous: &Arc<Report>, facts: &TextFacts) {
+        if !facts.editor || facts.masked {
+            self.editor_edits.remove(&owner);
+            return;
+        }
+        let retained = self.editor_edits.get_mut(&owner).is_some_and(AccessEdits::prune);
+        let held = Arc::strong_count(previous) > 1;
+        if !held && !retained {
+            self.editor_edits.remove(&owner);
+            return;
+        }
+        let changes = facts.editor_edits.as_deref().filter(|edits| valid_editor_edits(edits, &previous.text, &facts.text)).map_or_else(
+            || Splice::diff(&previous.text, &facts.text),
+            |edits| edits.iter().map(|&(start, removed, inserted)| Splice::replacement(start, removed, inserted)).collect(),
+        );
+        let history = self.editor_edits.entry(owner).or_default();
+        if held {
+            history.record(previous, &previous.text, &facts.text, &changes);
+        } else {
+            history.advance(&previous.text, &facts.text, &changes);
+        }
+    }
+}
+
+fn valid_editor_edits(edits: &[(usize, usize, usize)], before: &str, after: &str) -> bool {
+    let mut count = before.chars().count();
+    for &(start, removed, inserted) in edits {
+        if start > count || removed > count - start {
+            return false;
+        }
+        let Some(next) = (count - removed).checked_add(inserted) else { return false };
+        count = next;
+    }
+    !edits.is_empty() && count == after.chars().count()
 }
 
 /// The text and run positions AccessKit read before an input event arrived.
@@ -106,6 +146,29 @@ pub(crate) fn reported(ctx: &Context, node: u64) -> Option<Arc<Report>> {
 
 pub(crate) fn owner_node(ctx: &Context, node: u64) -> u64 {
     Service::<Tables>::run(ctx, |tables| tables.owners.get(&node).copied().unwrap_or(node))
+}
+
+#[cfg(feature = "testing")]
+pub(crate) fn editor_access_cache_entries(ctx: &Context, owner: Id) -> usize {
+    Service::<Tables>::run(ctx, |tables| {
+        let owner = adapter::node_key(owner);
+        usize::from(tables.editor_edits.contains_key(&owner))
+    })
+}
+
+pub(crate) fn forget_owners(ctx: &Context, owners: impl IntoIterator<Item = Id>) {
+    let owners: HashSet<_> = owners.into_iter().map(adapter::node_key).collect();
+    Service::<Tables>::run(ctx, |tables| {
+        for owner in &owners {
+            tables.reports.remove(owner);
+            tables.editor_edits.remove(owner);
+        }
+        tables.owners.retain(|_, owner| !owners.contains(owner));
+    });
+}
+
+pub(crate) fn editor_selection(ctx: &Context, source: &Arc<Report>, current: &str, anchor: usize, focus: usize) -> (usize, usize) {
+    Service::<Tables>::run(ctx, |tables| tables.editor_edits.entry(source.owner).or_default().selection(source, current, anchor, focus))
 }
 
 pub(crate) fn run_id(owner: Id, line: usize, run: usize) -> Id {
@@ -201,6 +264,7 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
     Service::<Tables>::run(ctx, |tables| {
         let owner = adapter::node_key(owner);
         if let Some(previous) = tables.reports.remove(&owner) {
+            tables.record_editor(owner, &previous, facts);
             for entry in &previous.entries {
                 tables.owners.remove(&entry.node);
             }

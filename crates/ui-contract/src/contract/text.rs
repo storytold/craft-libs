@@ -31,6 +31,12 @@ fn state_id(id: egui::Id) -> egui::Id {
     sub(id, "text_state")
 }
 
+#[cfg(feature = "testing")]
+pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize {
+    let state = MemoryStage::open_peek(ctx, id).recall::<TextState>(state_id(id));
+    state.access_edits.as_ref().map_or(0, |saved| saved.sources.len())
+}
+
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
     memory.shown::<TextState>(state_id(id)).held_selection
@@ -420,6 +426,10 @@ fn insert_access(
 ) {
     end_composition(ctx, state, widget, &decl.shown, place, edits);
     let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
+    let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
+    if filtered != insert {
+        crate::runtime::frame::refuse(ctx);
+    }
     if let Some(limit) = decl.options.limit {
         // The resolver drops the characters the codec rejects, so they take no room under the limit. The
         // selection moves with the characters the cleanup keeps.
@@ -433,6 +443,8 @@ fn insert_access(
             if base.chars().enumerate().any(|(at, c)| !(decl.filter)(c) && !replaced.contains(&at)) {
                 crate::runtime::frame::refuse(ctx);
             }
+            let selected = base.chars().enumerate().filter(|(at, c)| replaced.contains(at) && (decl.filter)(*c)).count();
+            let limit = limit.saturating_add(selected.saturating_sub(filtered.chars().count()));
             let (limited, cleanup) = Splice::cleanup(base, |c| (decl.filter)(c), limit);
             if let Some((caret, anchor)) = adapter::selection(ctx, widget) {
                 let (anchor, caret) = Splice::selection(&cleanup, anchor, caret);
@@ -447,10 +459,6 @@ fn insert_access(
     let (caret, anchor) = adapter::selection(ctx, widget).unwrap_or((end, end));
     let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
     let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
-    let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
-    if filtered != insert {
-        crate::runtime::frame::refuse(ctx);
-    }
     let insert: String = filtered.chars().take(room).collect();
     edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
     state.draft = Some(adapter::replace_selected(ctx, widget, base, &insert));
@@ -516,25 +524,42 @@ impl AccessEdits {
         }
         let Some(report) = text_access::reported(ctx, owner.accesskit_id().0) else { return };
         let mut saved = state.access_edits.as_deref().cloned().unwrap_or_default();
-        if saved.find(Some(&report), Some(&report.text)).is_none() {
-            saved.sources.push(AccessSource {
-                report: Some(Arc::downgrade(&report)),
+        let changes: Vec<_> = changes.iter().map(|&(start, removed, inserted)| Splice { start, removed, inserted }).collect();
+        saved.record(&report, before, after, &changes);
+        state.access_edits = Some(Arc::new(saved));
+    }
+
+    pub(crate) fn record(&mut self, report: &Arc<text_access::Report>, before: &str, after: &str, changes: &[Splice]) {
+        if self.find(Some(report), Some(&report.text)).is_none() {
+            self.sources.push(AccessSource {
+                report: Some(Arc::downgrade(report)),
                 reported: Some(report.text.clone()),
                 current: report.text.clone(),
                 splices: Vec::new(),
             });
         }
-        let changes: Vec<_> = changes.iter().map(|&(start, removed, inserted)| Splice { start, removed, inserted }).collect();
-        saved.advance(before, after, &changes);
-        state.access_edits = Some(Arc::new(saved));
+        self.advance(before, after, changes);
+    }
+
+    pub(crate) fn selection(&self, report: &Arc<text_access::Report>, current: &str, anchor: usize, focus: usize) -> (usize, usize) {
+        let saved = self.find(Some(report), Some(&report.text));
+        let mut edits = saved.map_or_else(Vec::new, |saved| saved.splices.clone());
+        let before = saved.map_or(report.text.as_str(), |saved| saved.current.as_str());
+        edits.extend(Splice::diff(before, current));
+        Splice::selection(&edits, anchor, focus)
     }
 
     fn find(&self, report: Option<&Arc<text_access::Report>>, text: Option<&str>) -> Option<&AccessSource> {
         self.sources.iter().find(|saved| saved.matches(report, text))
     }
 
-    fn advance(&mut self, before: &str, after: &str, changes: &[Splice]) {
+    pub(crate) fn prune(&mut self) -> bool {
         self.sources.retain(|saved| saved.report.as_ref().is_some_and(|report| report.strong_count() > 0));
+        !self.sources.is_empty()
+    }
+
+    pub(crate) fn advance(&mut self, before: &str, after: &str, changes: &[Splice]) {
+        self.prune();
         for saved in &mut self.sources {
             saved.splices.extend(Splice::diff(&saved.current, before));
             saved.splices.extend_from_slice(changes);
@@ -554,6 +579,10 @@ impl AccessSource {
 }
 
 impl Splice {
+    pub(crate) fn replacement(start: usize, removed: usize, inserted: usize) -> Self {
+        Self { start, removed, inserted }
+    }
+
     /// The changes that turn `before` into `after`, in order: characters both keep stay where they are, found by a
     /// longest common subsequence of the changed middle. A middle too large for that is removed and inserted whole.
     pub(crate) fn diff(before: &str, after: &str) -> Vec<Splice> {
@@ -702,6 +731,10 @@ impl Splice {
     /// goes to the end of the inserted ones, and one where characters were only inserted goes before them when
     /// `keep_before`, else after them.
     fn shift(self, at: usize, keep_before: bool) -> usize {
+        if self.removed > 0 && self.inserted > 0 {
+            let at = Splice { inserted: 0, ..self }.shift(at, keep_before);
+            return Splice { start: self.start, removed: 0, inserted: self.inserted }.shift(at, keep_before);
+        }
         if at < self.start || (at == self.start && (self.removed > 0 || keep_before)) {
             at
         } else if at >= self.start + self.removed {
@@ -738,6 +771,9 @@ impl Splice {
                 Some(Splice { start, removed, inserted: text.chars().count() })
             }
             EditorInput::Text(typed) => {
+                if state.preedit.as_ref().is_some_and(|p| p.text == typed.as_ref()) {
+                    return None;
+                }
                 let (start, removed) = composing.unwrap_or_else(|| {
                     let (lo, hi) = (selection.0.min(selection.1), selection.0.max(selection.1));
                     (lo, hi - lo)
@@ -814,6 +850,7 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
     let text = out.layout.full().to_owned();
     let selection = adapter::selection(&core.ctx, widget).map(|(caret, anchor)| (rows.pos(&text, anchor), rows.pos(&text, caret)));
     *core.text_access.borrow_mut() = Some(text_access::TextFacts {
+        editor_edits: None,
         edit_target: state.edit_target,
         editor: false,
         widget,

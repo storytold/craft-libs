@@ -345,6 +345,10 @@ pub struct EditorState<'a> {
     pub caret_at: TextPos,
     /// The selection.
     pub selection: Option<(TextPos, TextPos)>,
+    /// The edits since the previous text report, in application order. Each tuple gives the character offset,
+    /// removed character count and inserted character count in the text produced by the preceding edit.
+    /// An omitted or empty list uses a text diff for accessibility selections.
+    pub text_edits: Option<&'a [(usize, usize, usize)]>,
     /// The editor shows marked text of an input method. An editor that ends the composition itself (a press in its
     /// text, a selection, an app edit over the marked text) reports `false` and the OS composition is interrupted;
     /// an editor that shows no marked text reports `false` throughout.
@@ -382,6 +386,7 @@ impl<'a> EditorState<'a> {
             lines,
             caret_at,
             selection: None,
+            text_edits: None,
             composing: false,
             shows_marked: false,
             can_undo: false,
@@ -396,6 +401,13 @@ impl<'a> EditorState<'a> {
     pub const fn marked(mut self, composing: bool) -> Self {
         self.shows_marked = true;
         self.composing = composing;
+        self
+    }
+
+    /// Reports the applied edits since the previous text report, using character offsets and counts.
+    #[must_use]
+    pub const fn text_edits(mut self, edits: &'a [(usize, usize, usize)]) -> Self {
+        self.text_edits = Some(edits);
         self
     }
 }

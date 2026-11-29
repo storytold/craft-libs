@@ -1067,6 +1067,14 @@ fn route_access(
     scalar_rows: &[scalar::ScalarRow],
     press_captured: bool,
 ) {
+    if (request.edits_text() || request.selects_text())
+        && request
+            .1
+            .as_ref()
+            .is_some_and(|report| crate::runtime::access::text::reported(ctx, report.owner).is_none_or(|live| live.edit_target != report.edit_target))
+    {
+        return;
+    }
     let node = nodes.get(&request.node()).or_else(|| {
         if request.edits_text() || request.selects_text() {
             request.1.as_ref().and_then(|report| {
