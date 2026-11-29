@@ -412,14 +412,6 @@ impl Look {
             .scrub_by_label()
             .pointer_modifiers(self.pointer_modifiers)
             .scalar_access_step(self.key_policy.and_then(ScalarKeyPolicy::amount).unwrap_or(0.0));
-        let field = match self.scrub_step {
-            Some(rate) => field.scrub_step(rate),
-            None => field,
-        };
-        let field = match &self.number_codec {
-            Some(codec) => field.codec(codec.clone()),
-            None => field,
-        };
         let field = match typed_decimals {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
@@ -441,8 +433,17 @@ impl Look {
         self.finish_field(field)
     }
 
-    /// `field` with the parts a length field and a plain one share: focus selection, sizing and the unit text.
+    /// `field` with the parts a length field and a plain one share: the scrub rate and reader, focus selection, sizing
+    /// and the unit text.
     fn finish_field<'c>(&self, field: NumberField<'c>) -> NumberField<'c> {
+        let field = match self.scrub_step {
+            Some(rate) => field.scrub_step(rate),
+            None => field,
+        };
+        let field = match &self.number_codec {
+            Some(codec) => field.codec(codec.clone()),
+            None => field,
+        };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
