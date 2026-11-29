@@ -338,7 +338,7 @@ pub(crate) struct PointerRead {
     pub sample: Option<PointerSample>,
     /// The window lost focus in this pass.
     pub focus_lost: bool,
-    /// Whether the real pointer moved or entered, or a held modifier or key changed, in this pass.
+    /// Whether a held modifier or key changed in this pass. The begin hook adds the pass's moves to a new position.
     pub stirred: bool,
     /// The pass's finger events, in arrival order.
     pub touches: Vec<Finger>,
@@ -432,7 +432,6 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     }
                 }
                 Event::PointerMoved(pos) => {
-                    stirred = true;
                     moves.push(events.len());
                     events.push(PointerEvent::moved(*pos, None));
                 }
