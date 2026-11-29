@@ -1417,7 +1417,8 @@ impl Param {
     }
 
     /// For a [`ParamKind::Radio`] row: the options stand side by side in one row, with no caption over them; the label
-    /// still names the group for assistive technology. Other kinds are unchanged.
+    /// still names the group for assistive technology, and stands beside the options where the form's captions share a
+    /// column (`ParamDialog::caption_column`). Other kinds are unchanged.
     #[must_use]
     pub fn options_in_row(mut self) -> Self {
         self.options.get_or_insert_default().options_in_row = true;
