@@ -630,6 +630,26 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_read_rechecks_out_of_memory_reported_during_the_validity_probe() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+        let health = opened.health.clone();
+        opened.queue.on_submitted_work_done(move || {
+            health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+        });
+        assert_eq!(opened.health.fault(), None);
+        let next_request = ctx.next_request;
+
+        assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+        assert!(opened.health.fault().is_some_and(|fault| fault.is_out_of_memory()));
+        assert_eq!(ctx.next_request, next_request);
+        assert!(ctx.ready.is_empty());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
     fn new_work_preserves_out_of_memory_precedence_over_validation_errors() {
         for oom_first in [true, false] {
             let opened = opened();
