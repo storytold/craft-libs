@@ -1087,24 +1087,24 @@ pub(crate) fn commit_pending(ctx: &Context) -> bool {
     with(ctx, |state| state.commit_requested)
 }
 
-/// Records that the text part of `id` holds typed text not yet committed, for `draft_focused` until the next pass.
+/// Records that the text part of `id`, focused or under its open edit menu, holds typed text not yet committed, for
+/// `draft_held` until the next pass.
 pub(crate) fn note_draft(ctx: &Context, id: Id) {
     with(ctx, |state| state.drafts.push(id));
 }
 
-/// Whether the focused stop is a text stop that held typed text not yet committed at the end of the last pass.
-pub(crate) fn draft_focused(ctx: &Context) -> bool {
-    with(ctx, |state| {
-        let drafts = if state.in_pass { &state.last_drafts } else { &state.drafts };
-        state.stop_of_focus().is_some_and(|rec| rec.stop.text && drafts.contains(&rec.stop.id))
-    })
+/// Whether a text part held typed text not yet committed at the end of the last pass, with the focus or under its
+/// open edit menu.
+pub(crate) fn draft_held(ctx: &Context) -> bool {
+    with(ctx, |state| !(if state.in_pass { &state.last_drafts } else { &state.drafts }).is_empty())
 }
 
 /// Sets `commit_now` to the focused stop when it is a text stop, as a press that leaves it does (`classify_press`),
-/// against the running pass's focus. A stop that is not text has no draft and nothing commits.
+/// against the running pass's focus; with the focus elsewhere (an edit menu), to a text part that holds a draft.
 fn commit_focused_stop(state: &mut State) {
-    if let Some(rec) = state.stop_of_focus().filter(|rec| rec.stop.text) {
-        state.press.commit_now = Some(rec.stop.id);
+    let focused = state.stop_of_focus().filter(|rec| rec.stop.text).map(|rec| rec.stop.id);
+    if let Some(id) = focused.or_else(|| state.drafts.first().or(state.last_drafts.first()).copied()) {
+        state.press.commit_now = Some(id);
     }
 }
 

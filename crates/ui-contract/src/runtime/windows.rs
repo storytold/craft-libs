@@ -646,7 +646,7 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             shared(ctx, |shared| shared.close_commit = CloseCommit::None);
             true
         }
-        _ if asked && crate::runtime::focus::draft_focused(ctx) => {
+        _ if asked && crate::runtime::focus::draft_held(ctx) => {
             crate::runtime::focus::commit_focused(ctx);
             viewports::cancel_close(ctx);
             shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
