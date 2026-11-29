@@ -251,13 +251,14 @@ impl Limits {
     }
 
     /// `rect` with the edges `dx` and `dy` (-1: low edge, 1: high edge, 0: none) moved by `delta`, within the size
-    /// limits and the bounds. The opposite edge stays.
+    /// limits and the bounds. The opposite edge stays. Where the bounds leave less than the least size from the edge
+    /// that stays, the bounds win.
     fn resized(&self, rect: Rect, dx: i8, dy: i8, delta: Vec2) -> Rect {
         let axis = |low: f32, high: f32, edge: i8, delta: f32, min: f32, max: f32, bounds: Option<(f32, f32)>| {
             let (bounds_low, bounds_high) = bounds.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
             match edge {
-                -1 => ((low + delta).max((high - max).max(bounds_low)).min(high - min), high),
-                1 => (low, (high + delta).min((low + max).min(bounds_high)).max(low + min)),
+                -1 => ((low + delta).max((high - max).max(bounds_low)).min(high - min.min(high - bounds_low).max(0.0)), high),
+                1 => (low, (high + delta).min((low + max).min(bounds_high)).max(low + min.min(bounds_high - low).max(0.0))),
                 _ => (low, high),
             }
         };

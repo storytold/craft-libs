@@ -1393,3 +1393,38 @@ fn a_default_dialog_grows_by_its_corner_and_stops_at_its_least_size() {
     let ok = fixture.by_label("OK").expect("OK at the least size").rect;
     assert!(least.contains_rect(ok), "OK {ok:?} stays inside the dialog {least:?}");
 }
+
+/// A dialog whose least size is larger than the room it is shown in still stops at the room's edges when a grip is
+/// dragged: the room wins over the least size, on both axes and from either side.
+#[trial]
+fn a_dialog_resize_stops_at_the_room_even_below_its_least_size() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Watermark")
+            .overlay(|overlay| overlay.min_size(Vec2::new(1000.0, 700.0)))
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                for line in 1..=40 {
+                    Text::new(format!("Option {line}")).show(ui);
+                }
+            });
+    });
+    fixture.room(room.size());
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    assert!(room.contains_rect(before), "the dialog opens inside the room: {before:?}");
+    let right = Pos2::new(before.right() - 2.0, before.center().y);
+    fixture.drag_at(right, Vec2::new(40.0, 0.0)).settle();
+    let (wider, _) = dialog_and_body(&fixture);
+    assert!(wider.right() <= room.right() + 0.5, "dragged right, the dialog {wider:?} stays inside the room");
+    let bottom = Pos2::new(wider.center().x, wider.bottom() - 2.0);
+    fixture.drag_at(bottom, Vec2::new(0.0, 40.0)).settle();
+    let (taller, _) = dialog_and_body(&fixture);
+    assert!(taller.bottom() <= room.bottom() + 0.5, "dragged down, the dialog {taller:?} stays inside the room");
+    let left = Pos2::new(taller.left() + 2.0, taller.center().y);
+    fixture.drag_at(left, Vec2::new(-40.0, 0.0)).settle();
+    let (left_wider, _) = dialog_and_body(&fixture);
+    assert!(left_wider.left() >= room.left() - 0.5, "dragged left, the dialog {left_wider:?} stays inside the room");
+}
