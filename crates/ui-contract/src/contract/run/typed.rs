@@ -981,7 +981,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.orientation = access.orientation;
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
-    sub.flags = node.flags;
+    sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);
     let decl = SubDecl {
         owner: node.owner,
         component: "",

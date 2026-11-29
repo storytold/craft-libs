@@ -347,7 +347,7 @@ impl Component for LevelMeter {
                 draw.data_fill(&PaintShape::Rect(part, CornerRadius::ZERO), DataColor::new(color));
             }
         }
-        for (db, stroke, middle) in [(self.rms_db, cx.style.rms, true), (self.hold_db, cx.style.hold, false)] {
+        for (db, stroke, middle) in [(self.hold_db, cx.style.hold, false), (self.rms_db, cx.style.rms, true)] {
             if let Some(db) = db
                 && let Some(mut line) = inset_mark(&scale, rect, self.orientation, db, stroke.width, cx.ctx.pixels_per_point())
                 && stroke.width.is_finite()

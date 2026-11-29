@@ -538,6 +538,57 @@ fn default_rms_and_held_peak_marks_have_distinct_cross_axis_extents() {
 }
 
 #[trial]
+fn coincident_rms_and_held_peak_marks_both_remain_visible() {
+    fn color_at(shape: &egui::Shape, point: Pos2, color: &mut Option<Color32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    color_at(shape, point, color);
+                }
+            }
+            egui::Shape::Path(path) if !path.closed && path.points.len() == 2 => {
+                if Rect::from_two_pos(path.points[0], path.points[1]).expand(path.stroke.width / 2.0).contains(point)
+                    && let egui::epaint::ColorMode::Solid(stroke_color) = &path.stroke.color
+                {
+                    *color = Some(*stroke_color);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for orientation in [MeterOrientation::Horizontal, MeterOrientation::Vertical] {
+        for (rms_db, hold_db) in [(-6.0, -6.0), (0.0, 6.0)] {
+            let size = match orientation {
+                MeterOrientation::Horizontal => vec2(120.0, 20.0),
+                MeterOrientation::Vertical => vec2(20.0, 120.0),
+                _ => unreachable!(),
+            };
+            let (response, output) = run_with_style(
+                |_, _| {
+                    let mut style = style().rms(Stroke::new(2.0, Color32::WHITE)).hold(Stroke::new(2.0, Color32::BLACK));
+                    style.marker_outline = Color32::RED;
+                    style
+                },
+                |ui| LevelMeter::new("Coincident marks", size).orientation(orientation).rms_db(rms_db).hold_db(hold_db).show(ui),
+            );
+            let line = craft_ui::meter::inset_mark(&MeterScale::default(), response.rect, orientation, rms_db, 2.0, output.pixels_per_point)
+                .unwrap();
+            for (fraction, expected) in [(0.1, Color32::BLACK), (0.5, Color32::WHITE), (0.9, Color32::BLACK)] {
+                let point = line[0].lerp(line[1], fraction);
+                let mut color = None;
+                for shape in &output.shapes {
+                    if shape.clip_rect.contains(point) {
+                        color_at(&shape.shape, point, &mut color);
+                    }
+                }
+                assert_eq!(color, Some(expected), "{orientation:?}, RMS {rms_db}, held peak {hold_db}, cross-axis {fraction}");
+            }
+        }
+    }
+}
+
+#[trial]
 fn short_meters_keep_centered_markers_and_paint_them() {
     use craft_ui::meter::inset_mark;
 

@@ -1581,8 +1581,9 @@ impl Begun {
 #[inline(never)]
 fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     let ctx = ui.ctx().clone();
-    let inert = t.inert();
     let facts = t.facts();
+    let item = place.item_facts.as_ref().is_some_and(|item| item.item == steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
+    let inert = !item && t.inert();
     crate::runtime::measure::count_run(&ctx, facts.name);
     // Slots the last end hook evicted drop here, outside every lock and hook.
     memory::dispose_evicted(&ctx);
@@ -1975,9 +1976,6 @@ pub(super) fn measure_shape(
 ) -> Vec2 {
     // The one walk of a measure: what follows reads the place from it.
     let place = Env::of(ui);
-    if t.inert() && !place.member {
-        return Vec2::ZERO;
-    }
     let facts = t.facts();
     let env = match under {
         Some(under) => super::cx::child_env(&place, under),
@@ -1985,6 +1983,9 @@ pub(super) fn measure_shape(
     };
     let env = scoped_env(ui.ctx(), env, t.theme_scope());
     let id = id.unwrap_or_else(|| steps::id(ui, &t.common().id, false, false, facts.style_key, facts.name));
+    if !env.member && !env.item_facts.as_ref().is_some_and(|item| item.item == id) && t.inert() {
+        return Vec2::ZERO;
+    }
     let common = t.common().clone();
     let step1 = steps::env(ui.ctx(), &env, &common, t.variants(common.variant, &env));
     let mixed = t.peek_value(ui.ctx(), id, step1.command.as_deref());

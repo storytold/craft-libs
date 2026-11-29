@@ -1,16 +1,19 @@
 use super::kit::{Count, Dismissed, ROW_H, RowOut};
 use craft_behavior::{Axis, ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
-    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, ShowCollection as _, Sizing,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, Props as _, Role, SelectMode,
+    ShowCollection as _, Sizing,
 };
-use craft_ui::runtime::access::Access;
+use craft_ui::runtime::access::{Access, Numeric};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 const MEMBER_W: f32 = 120.0;
+type NestedSizes = Rc<Cell<Option<[Vec2; 2]>>>;
 
 #[derive(Component)]
 struct Leaf {
@@ -18,6 +21,8 @@ struct Leaf {
     common: Common,
     axis: Axis,
     inert: bool,
+    nested: Option<NestedSizes>,
+    numeric: bool,
 }
 
 impl Component for Leaf {
@@ -30,15 +35,24 @@ impl Component for Leaf {
     }
 
     fn inert(&self) -> bool {
+        assert!(self.nested.is_none(), "direct collection members must not call inert");
         self.inert
     }
 
-    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        if let Some(nested) = &self.nested {
+            let mut child = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false };
+            let face = Leaf { common: Common::new(), axis: self.axis, inert: true, nested: None, numeric: false };
+            nested.set(Some([cx.face(face), cx.child("nested", &mut child, craft_behavior::Proposal::Ideal)]));
+        }
         Vec2::new(MEMBER_W, ROW_H)
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         access.orientation(self.axis);
+        if self.numeric {
+            access.numeric(Numeric::new(0.5, 0.0..=1.0));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {
@@ -91,7 +105,9 @@ fn show(ui: &mut Ui, axis: Axis) -> Id {
     Members { common: Common::new(), props: ContainerProps::new().sizing(Sizing::Fill), items: CollectionProps::new() }
         .label("Members")
         .id_salt("members")
-        .show_items(ui, &Count(1), &mut |_, _| Leaf { common: Common::new(), axis, inert: false }.label("Member"))
+        .show_items(ui, &Count(1), &mut |_, _| {
+            Leaf { common: Common::new(), axis, inert: false, nested: None, numeric: false }.label("Member")
+        })
         .response
         .id
 }
@@ -105,7 +121,9 @@ fn members_measure_the_same_whether_or_not_they_report_inert() {
             rect = Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
                 .label("Members")
                 .id_salt("measured members")
-                .show_items(ui, &Count(1), &mut |_, _| Leaf { common: Common::new(), axis: Axis::Y, inert }.label("Member"))
+                .show_items(ui, &Count(1), &mut |_, _| {
+                    Leaf { common: Common::new(), axis: Axis::Y, inert, nested: None, numeric: false }.label("Member")
+                })
                 .response
                 .rect;
         };
@@ -127,7 +145,7 @@ fn a_scrolled_members_collection_builds_only_the_rows_in_view() {
             .id_salt("long members")
             .show_items(ui, &Count(1000), &mut |key, _| {
                 built.borrow_mut().push(*key);
-                Leaf { common: Common::new(), axis: Axis::Y, inert: false }.label("Member")
+                Leaf { common: Common::new(), axis: Axis::Y, inert: false, nested: None, numeric: false }.label("Member")
             });
     };
     frames.idle(3, &mut scene);
@@ -145,5 +163,122 @@ fn collection_members_preserve_their_accessibility_orientation() {
         let tree = frames.tree();
         let node = &tree.update().nodes.iter().find(|(id, _)| *id == node_id).expect("the member reports its node").1;
         assert_eq!(node.orientation(), Some(expected));
+    }
+}
+
+#[trial]
+fn member_measurements_keep_nested_inert_faces_and_children_empty() {
+    let mut frames = Frames::new();
+    let nested = Rc::new(Cell::new(None));
+    frames.idle(3, |ui| {
+        Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
+            .id_salt("nested member")
+            .show_items(ui, &Count(1), &mut |_, _| Leaf {
+                common: Common::new(),
+                axis: Axis::Y,
+                inert: true,
+                nested: Some(nested.clone()),
+                numeric: false,
+            });
+    });
+    assert_eq!(nested.get(), Some([Vec2::ZERO, Vec2::ZERO]));
+}
+
+#[derive(Component)]
+#[component(collection)]
+struct Items<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+    selection: Bind<'a, Selection<usize>>,
+}
+
+impl Component for Items<'_> {
+    const ROLE: Role = Role::LIST;
+    type Style = PlainStyle;
+    type Output = CollectionResponse<usize, Dismissed>;
+
+    fn style(_: &StyleCx<'_>, _: ItemsStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for Items<'_> {
+    const MEMBERS: bool = false;
+    type Key = usize;
+    type ItemLayout = SpanLayout;
+    type Selection = Selection<usize>;
+    type Item<'r> = Leaf;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn selection(&mut self) -> Option<BindMut<'_, Selection<usize>>> {
+        Some(self.selection.reborrow())
+    }
+
+    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
+        SpanLayout::new(source, width, ROW_H)
+    }
+}
+
+#[trial]
+fn inert_collection_items_still_measure_report_and_take_row_presses() {
+    let mut frames = Frames::new();
+    let selection = RefCell::new(Selection::default());
+    let rect = Cell::new(Rect::NOTHING);
+    let mut scene = |ui: &mut Ui| {
+        let mut selected = selection.borrow_mut();
+        let out = Items {
+            common: Common::new(),
+            props: ContainerProps::new(),
+            items: CollectionProps::new().select(SelectMode::Single),
+            selection: Bind::bound(&mut *selected),
+        }
+        .id_salt("inert item")
+        .show_items(ui, &Count(1), &mut |_, _| {
+            Leaf { common: Common::new(), axis: Axis::Y, inert: true, nested: None, numeric: false }.label("Visible item")
+        });
+        rect.set(out.response.rect);
+    };
+    frames.idle(3, &mut scene);
+    assert!(rect.get().width() >= MEMBER_W);
+    pointer::click(&mut frames, rect.get().min + Vec2::new(5.0, ROW_H / 2.0), &mut scene);
+    assert_eq!(selection.borrow().items, vec![0]);
+    let tree = frames.tree();
+    assert!(tree.update().nodes.iter().any(|(_, node)| node.label() == Some("Visible item")));
+}
+
+#[trial]
+fn numeric_members_preserve_read_only_without_overriding_collection_selection() {
+    for read_only in [false, true] {
+        let mut frames = Frames::new();
+        let mut owner = Id::NULL;
+        frames.frame(vec![], |ui| {
+            owner = Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
+                .id_salt("numeric member")
+                .show_items(ui, &Count(1), &mut |_, _| {
+                    Leaf { common: Common::new(), axis: Axis::X, inert: false, nested: None, numeric: true }
+                        .read_only(read_only)
+                        .selected(true)
+                })
+                .response
+                .id;
+        });
+        let node_id = craft_ui::contract::item_node(owner, &0_usize).accesskit_id();
+        let tree = frames.tree();
+        let node = &tree.update().nodes.iter().find(|(id, _)| *id == node_id).expect("the numeric member reports its node").1;
+        assert_eq!(node.numeric_value(), Some(0.5));
+        assert_eq!(node.is_read_only(), read_only);
+        assert_eq!(node.supports_action(egui::accesskit::Action::SetValue), !read_only);
+        assert_ne!(node.is_selected(), Some(true));
     }
 }
