@@ -63,9 +63,6 @@ pub struct ImageDecodeParams {
     pub width: u32,
     /// The height of the image as indicated by the image dictionary.
     pub height: u32,
-    /// Craft patch: the image dictionary names a colour space other than `DeviceGray` and `DeviceRGB`, and the
-    /// samples are then taken as written in that space: a codec that would convert them to sRGB leaves them alone.
-    pub native_samples: bool,
 }
 
 impl<'a> Stream<'a> {
@@ -224,7 +221,19 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
-        self.decode_within(image_params, usize::MAX)
+        self.decode_within(image_params, usize::MAX, false)
+    }
+
+    /// Craft patch: [`Self::decoded_image`] for an image whose dictionary names a colour space other than
+    /// `DeviceGray` and `DeviceRGB`. That space says what the samples mean, so `native_samples` tells a codec that
+    /// would convert them to sRGB (JPEG XL) to leave them as the file wrote them. A separate method rather than a
+    /// field of `ImageDecodeParams`, which other crates build with every field written out.
+    pub fn decoded_image_native(
+        &self,
+        image_params: &ImageDecodeParams,
+        native_samples: bool,
+    ) -> Result<FilterResult<'a>, DecodeFailure> {
+        self.decode_within(image_params, usize::MAX, native_samples)
     }
 
     /// PdfCraft patch: the decoded data of the stream, for callers that budget what a page
@@ -233,7 +242,7 @@ impl<'a> Stream<'a> {
     /// is refused. A stream without filters is returned as it is; ASCIIHex and ASCII85 barely
     /// expand, and the other image codecs stop at their own pixel limits.
     pub fn decoded_within(&self, max: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_within(&ImageDecodeParams::default(), max)
+        self.decode_within(&ImageDecodeParams::default(), max, false)
             .map(|r| r.data)
     }
 
@@ -241,9 +250,10 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
         max: usize,
+        native_samples: bool,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         crate::cancel::check(self.dict.ctx().control()).ok_or(DecodeFailure::StreamDecode)?;
-        self.decode_raw_within(self.raw_data(), image_params, max)
+        self.decode_raw_within(self.raw_data(), image_params, max, native_samples)
     }
 
     /// PdfCraft patch: decode caller-supplied raw/decrypted bytes with the same filters and limits.
@@ -252,7 +262,7 @@ impl<'a> Stream<'a> {
         data: Cow<'a, [u8]>,
         max: usize,
     ) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_raw_within(data, &ImageDecodeParams::default(), max)
+        self.decode_raw_within(data, &ImageDecodeParams::default(), max, false)
             .map(|r| r.data)
     }
 
@@ -261,6 +271,7 @@ impl<'a> Stream<'a> {
         data: Cow<'a, [u8]>,
         image_params: &ImageDecodeParams,
         max: usize,
+        native_samples: bool,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         let control = self.dict.ctx().control();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
@@ -305,6 +316,7 @@ impl<'a> Stream<'a> {
                 limits.max_image_pixels(),
                 self.dict.ctx().control(),
                 rows,
+                native_samples,
             )?;
             current = Some(new);
         }

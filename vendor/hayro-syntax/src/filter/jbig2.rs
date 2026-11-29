@@ -311,7 +311,7 @@ mod tests {
     fn an_oversized_embedded_page_is_refused_before_allocating() {
         let data = page_information(65_535, 65_535);
         for is_indexed in [false, true] {
-            let params = ImageDecodeParams { native_samples: false, is_indexed, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 1, height: 1 };
+            let params = ImageDecodeParams { is_indexed, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 1, height: 1 };
             assert!(decode(&data, &Dict::empty(), &params, usize::MAX, DEFAULT_PIXELS).is_none());
         }
     }
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn the_pixel_limit_given_is_the_one_applied() {
         let data = page_information(64, 64);
-        let sized = ImageDecodeParams { native_samples: false, is_indexed: true, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 64, height: 64 };
+        let sized = ImageDecodeParams { is_indexed: true, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 64, height: 64 };
         let decoded = |max_pixels| decode(&data, &Dict::empty(), &sized, 1 << 20, max_pixels).map(|r| r.data.len());
         assert_eq!(decoded(4096), Some(64 / 8 * 64));
         assert_eq!(decoded(4095), None);
@@ -340,7 +340,7 @@ mod tests {
         let data = page_information(16_384, 16_384);
         let untyped = ImageDecodeParams::default();
         assert!(decode(&data, &Dict::empty(), &untyped, 16 << 20, DEFAULT_PIXELS).is_none());
-        let sized = ImageDecodeParams { native_samples: false, is_indexed: false, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 16_384, height: 16_384 };
+        let sized = ImageDecodeParams { is_indexed: false, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 16_384, height: 16_384 };
         assert!(decode(&data, &Dict::empty(), &sized, (16_384 / 8 * 16_384) - 1, DEFAULT_PIXELS).is_none());
     }
 
@@ -351,7 +351,7 @@ mod tests {
         let out = decode(&data, &Dict::empty(), &untyped, 64 * 64, DEFAULT_PIXELS).expect("64 x 64 page");
         assert_eq!(out.data.len(), 64 * 64);
         assert!(decode(&data, &Dict::empty(), &untyped, 64 * 64 - 1, DEFAULT_PIXELS).is_none());
-        let sized = ImageDecodeParams { native_samples: false, is_indexed: false, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 64, height: 64 };
+        let sized = ImageDecodeParams { is_indexed: false, bpc: Some(1), num_components: Some(1), target_dimension: None, width: 64, height: 64 };
         assert_eq!(decode(&data, &Dict::empty(), &sized, 2 * 64 / 8 * 64, DEFAULT_PIXELS).expect("sized page").data.len(), 64 * 64);
     }
 }

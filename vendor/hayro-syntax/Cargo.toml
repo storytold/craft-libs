@@ -79,6 +79,7 @@ optional = true
 
 [dependencies.jxl-oxide]
 version = "0.12.6"
+features = ["moxcms"]
 optional = true
 default-features = false
 

@@ -21,7 +21,7 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 use jxl_oxide::color::TransferFunction;
-use jxl_oxide::{EnumColourEncoding, ExtraChannelType, JxlImage, PixelFormat, RenderingIntent};
+use jxl_oxide::{EnumColourEncoding, ExtraChannelType, JxlImage, Moxcms, PixelFormat, RenderingIntent};
 
 /// The signature box every JPEG XL container starts with. A bare codestream does not.
 const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
@@ -29,9 +29,25 @@ const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
 /// Decode a JPEG XL image for an image XObject described by `image_params`, refusing images over
 /// `max_pixels` pixels or whose decoded raster would take more than `limit` bytes (1 to 4 bytes
 /// for each pixel, before the alpha channel is split off); `None` when it can't be decoded.
+#[cfg(test)]
 pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize, max_pixels: u64) -> Option<FilterResult<'static>> {
+    decode_with(data, image_params, limit, max_pixels, false)
+}
+
+/// `decode`, with `native_samples` set when the image dictionary names a colour space of its own (not
+/// `DeviceGray` or `DeviceRGB`): the samples are then given as the file wrote them, not converted to sRGB.
+pub(crate) fn decode_with(
+    data: &[u8],
+    image_params: &ImageDecodeParams,
+    limit: usize,
+    max_pixels: u64,
+    native_samples: bool,
+) -> Option<FilterResult<'static>> {
     let data = without_brob_boxes(data)?;
     let mut image = JxlImage::builder().read(std::io::Cursor::new(data.as_ref())).ok()?;
+    // The colour-management system for embedded ICC profiles, which jxl-oxide has none of by itself; without it
+    // an image whose profile needs a real conversion fails in `render_frame`.
+    image.set_cms(Moxcms);
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > max_pixels {
         return None;
@@ -66,7 +82,7 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
     // light with the sRGB primaries (a linear transform, so premultiplication survives it), divided by
     // alpha, and only then given the sRGB transfer curve here.
     let associated = has_alpha && image.image_header().metadata.ec_info.iter().any(|info| info.alpha_associated() == Some(true));
-    let convert = !image_params.is_indexed && !image_params.native_samples;
+    let convert = !image_params.is_indexed && !native_samples;
     if convert {
         let intent = RenderingIntent::Relative;
         let gray = matches!(color_space, ImageColorSpace::Gray);
@@ -308,12 +324,8 @@ mod tests {
     #[test]
     fn a_dictionary_colour_space_of_its_own_takes_the_samples_as_written() {
         // The fixture is tagged sRGB, so its samples are the same either way; the flag only skips the request.
-        let native = ImageDecodeParams { native_samples: true, ..params(0, 0) };
-        assert_eq!(decode(LOSSLESS, &native, usize::MAX, 1 << 28).unwrap().data.as_ref(), expected().as_slice());
-        assert_eq!(
-            decode(GREY, &ImageDecodeParams { native_samples: true, ..params(0, 0) }, usize::MAX, 1 << 28).unwrap().data.as_ref(),
-            grey_expected().as_slice()
-        );
+        assert_eq!(decode_with(LOSSLESS, &params(0, 0), usize::MAX, 1 << 28, true).unwrap().data.as_ref(), expected().as_slice());
+        assert_eq!(decode_with(GREY, &params(0, 0), usize::MAX, 1 << 28, true).unwrap().data.as_ref(), grey_expected().as_slice());
     }
 
     #[test]

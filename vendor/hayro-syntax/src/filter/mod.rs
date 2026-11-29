@@ -114,6 +114,7 @@ impl Filter {
         #[cfg_attr(not(feature = "images"), allow(unused))] max_pixels: u64,
         control: Option<&crate::cancel::Control>,
         rows: Option<usize>,
+        #[cfg_attr(not(feature = "jxl"), allow(unused))] native_samples: bool,
     ) -> Result<FilterResult<'static>, DecodeFailure> {
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let res = match self {
@@ -145,7 +146,7 @@ impl Filter {
             #[cfg(feature = "images")]
             Self::JpxDecode => jpx::decode(data, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "jxl")]
-            Self::JxlDecode => jxl::decode(data, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
+            Self::JxlDecode => jxl::decode_with(data, image_params, limit, max_pixels, native_samples).ok_or(DecodeFailure::ImageDecode),
             #[cfg(all(feature = "images", not(feature = "jxl")))]
             Self::JxlDecode => {
                 warn!("JPEG XL decoding needs the `jxl` feature");

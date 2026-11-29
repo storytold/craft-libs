@@ -14,7 +14,7 @@
       "path": "Cargo.toml",
       "source_sha256": "2520802133a82f9bfca9be7fe4a384af1bce05ada198fd9d637d99d877625333",
       "source_git_blob": "cc34e45f8745780a781c2bb2328fa79669998abf",
-      "sha256": "f3e142f00b9dea00988b81b976727abad6d5678cb30652634b8b40acc9335530"
+      "sha256": "936757ff1c4f5631e39b11cb17f6ec1744386c6ce1a454558ab28421d870f48c"
     },
     {
       "path": "Cargo.toml.orig",
@@ -176,7 +176,7 @@
       "path": "src/filter/jbig2.rs",
       "source_sha256": "0ac3c16e02cb13f2d5fe401edd35949320662906c3906cb39fe743acd5e32b09",
       "source_git_blob": "d87253f536e6b8ac18323f1f06164b516ad775df",
-      "sha256": "6f542baca91c0601781ad4ce4068312521897cf7b7a7666d0402c5a2351b9b1a"
+      "sha256": "2753f18e4820621cf26fc7c863a23ffcf244862d2a72e403b6c22aed261fb64f"
     },
     {
       "path": "src/filter/jpx.rs",
@@ -188,7 +188,7 @@
       "path": "src/filter/jxl.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "89231f341800e5b54910430a58305c122219843b0ddf75fd5297e9258051e863"
+      "sha256": "5c7e72237269d7e03366443d79dbb29999a4a632a8781a6b69ae8abbe5fece0f"
     },
     {
       "path": "src/filter/jxl_grey.jxl",
@@ -212,7 +212,7 @@
       "path": "src/filter/mod.rs",
       "source_sha256": "0af7145ab16b15b7a60c4b57efecb9bd5fd0cfdc9bb5f9388abb695386e63e49",
       "source_git_blob": "06bda29487d62c25dc39c1ee109091cb17e3867f",
-      "sha256": "61a4a7a7bb5e295b275a76bfe2e07669aa204916542d1de5ba1c5614b7e9de6f"
+      "sha256": "38961fff3e713fc7def81db9de474a3e77283121794df59804f99978a876a1ec"
     },
     {
       "path": "src/filter/run_length.rs",
@@ -314,7 +314,7 @@
       "path": "src/object/stream.rs",
       "source_sha256": "f5229eb2f52c9918830027c93112e042a9e97d34b5fec72f97dcc7de8c5410ac",
       "source_git_blob": "a80f0730cba317ed3771cee61d6a7ab18de296d7",
-      "sha256": "cbaf0e73ab377e07a97cac16db7e45e0a5d1387cf442bc36bd3cbca207b14689"
+      "sha256": "d25558becd4e61db05c40671aa67d0240cb44f27562e6af85b537e11ac7a2cda"
     },
     {
       "path": "src/object/string.rs",
