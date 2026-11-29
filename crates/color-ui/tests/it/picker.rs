@@ -778,6 +778,55 @@ fn a_color_picker_swatch_picked_before_startup_survives_it() {
     }
 }
 
+/// Replacing the swatch view before startup keeps the selected color and clears its swatch identity.
+#[trial]
+fn replacing_the_swatch_view_before_startup_preserves_the_selected_color() {
+    for render in [false, true] {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "swatch-replace-test", name: "Picker test", version: "0" }).build()));
+        fixture.idle(1);
+        let ctx = fixture.ctx().clone();
+        let id = dialog_id(("color-picker", "fill"));
+        dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", SWATCH_RED));
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "webColors", serde_json::json!(true)), Ok(()));
+        assert_eq!(swatch_answer(&dialogs, &fixture), Some((SWATCH_RED.to_hex(), None)));
+
+        let ink = Srgba::from_hex("#123456").expect("a color outside the web colors");
+        let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Ink"), ink)])];
+        let mut dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+        assert_eq!(dialog.pick_swatch(PickedSwatch::new(0, 0)), Some(()));
+        let dialog = dialog.swatch_view(PickerSwatches::new(Vec::new(), "No swatches"));
+        assert_eq!(dialog.picked_swatch(), None);
+        assert_eq!(dialog.current(), Some(PickedColor::rgb(ink)));
+        dialogs.borrow_mut().open(dialog);
+        if render {
+            fixture.idle(6);
+        }
+        assert_eq!(swatch_answer(&dialogs, &fixture), Some((ink.to_hex(), None)));
+    }
+}
+
+/// Sampling the selected swatch's color from the canvas clears its swatch identity.
+#[trial]
+fn an_equal_color_canvas_sample_clears_the_picked_swatch() {
+    let (dialogs, mut fixture) = swatch_picker();
+    let blue = fixture.by_label("Blue B").expect("the blue swatch");
+    fixture.click(&blue);
+    fixture.settle();
+    assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.picked_swatch()), Some(PickedSwatch::new(1, 1)));
+    let models = fixture.by_label("Color Models").expect("the model view button");
+    fixture.click(&models);
+    fixture.settle();
+    dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker").requests().answer_eyedropper("fill", SWATCH_BLUE);
+    fixture.settle();
+    assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.current()), Some(PickedColor::rgb(SWATCH_BLUE)));
+    assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.picked_swatch()), None);
+    assert_eq!(swatch_answer(&dialogs, &fixture), Some((SWATCH_BLUE.to_hex(), None)));
+}
+
 /// The Compact picker's width is set by the area and the strip, and its rows take that width; its popover is as wide
 /// wherever the well stands and whatever the room.
 #[trial]

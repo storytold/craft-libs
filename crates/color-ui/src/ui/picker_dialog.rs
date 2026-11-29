@@ -279,6 +279,9 @@ pub struct ColorPickerDialog {
     opening: Option<PickedColor>,
     /// The colour as it stands; `None` until the first pick when the dialog opened without one.
     current: Option<PickedColor>,
+    /// The colour was set by the caller ([`set_color`](Self::set_color), [`pick_swatch`](Self::pick_swatch)); the
+    /// Only Web Colors snap at the start then leaves it as it is.
+    color_set: bool,
     compare: bool,
     /// [`no_current`](Self::no_current).
     no_current: bool,
@@ -463,6 +466,7 @@ impl ColorPickerDialog {
             title_args: Vec::new(),
             opening,
             current: opening,
+            color_set: false,
             compare: true,
             no_current: false,
             remember: true,
@@ -669,6 +673,7 @@ impl ColorPickerDialog {
     /// model values when it has them, and the colour is what OK answers. The compare swatch keeps the opening colour.
     pub fn set_color(&mut self, picked: PickedColor) {
         self.current = Some(picked);
+        self.color_set = true;
         self.picked_swatch = None;
     }
 
@@ -686,6 +691,7 @@ impl ColorPickerDialog {
         }
         let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
         self.current = Some(PickedColor::rgb(*color));
+        self.color_set = true;
         self.memory.library = swatch.library;
         self.picked_swatch = Some(swatch);
         Some(())
@@ -770,7 +776,7 @@ impl ColorPickerDialog {
         {
             let [r, g, b] = web_safe([opening.color.r, opening.color.g, opening.color.b]);
             self.opening = Some(PickedColor { color: Srgba { r, g, b, a: opening.color.a }, model: None });
-            if self.picked_swatch.is_none() {
+            if !self.color_set {
                 self.current = self.opening;
             }
         }
@@ -834,12 +840,22 @@ impl StackDialog for ColorPickerDialog {
         if fields.is_empty() {
             return Ok(());
         }
-        let before =
-            (self.started, self.host.clone(), self.opening, self.current, self.picked_swatch, self.memory.clone(), self.tab, self.on_swatches);
+        let before = (
+            self.started,
+            self.host.clone(),
+            self.opening,
+            self.current,
+            self.color_set,
+            self.picked_swatch,
+            self.memory.clone(),
+            self.tab,
+            self.on_swatches,
+        );
         self.start_headless(ctx);
         for (field, value) in fields {
             if let Err(refusal) = self.set_field(field, value.clone()) {
-                (self.started, self.host, self.opening, self.current, self.picked_swatch, self.memory, self.tab, self.on_swatches) = before;
+                (self.started, self.host, self.opening, self.current, self.color_set, self.picked_swatch, self.memory, self.tab, self.on_swatches) =
+                    before;
                 return Err(refusal);
             }
         }
@@ -936,6 +952,7 @@ impl StackDialog for ColorPickerDialog {
         let web_only = memory.web_colors;
         let mut clicked = None;
         let mut restored = false;
+        let mut sample_processed = false;
         let shown = Dialog::new(title.clone())
             .opened(Bind::bound(open))
             .buttons(buttons)
@@ -993,6 +1010,7 @@ impl StackDialog for ColorPickerDialog {
                     .eyedropper_busy(busy);
                 if let Some(sampled) = sampled {
                     picker = picker.sampled(sampled);
+                    sample_processed = true;
                 }
                 if let Some(compare) = compare_with {
                     picker = picker.compare(compare);
@@ -1008,7 +1026,7 @@ impl StackDialog for ColorPickerDialog {
         // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
         if clicked.is_some() {
             self.picked_swatch = clicked;
-        } else if restored || after != self.current {
+        } else if restored || sample_processed || after != self.current {
             self.picked_swatch = None;
         }
         self.current = after;
