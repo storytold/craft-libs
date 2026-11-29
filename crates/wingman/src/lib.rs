@@ -1,7 +1,12 @@
 //! Native Wingman UI and agent runtime, shared by the ArtCraft document editors.
 pub mod commands;
 mod wingman;
-pub use wingman::{Host, Suggestions, Tool, Wingman, set_config_dir};
+pub use wingman::{Host, Suggestions, Tool, Wingman, assistant_parts, compact, mcp, mermaid, message_math, pixels, provider, set_config_dir, snap};
+
+/// Translation supplied by a host rendering Wingman controls in its own interface.
+pub trait Labels: Copy {
+    fn tr(self, key: &str) -> &str;
+}
 
 /// Idempotently enable decoding of embedded image assets in the host context.
 pub fn install(ctx: &egui::Context) {
@@ -16,8 +21,8 @@ pub fn icon() -> egui::ImageSource<'static> {
 mod i18n {
     #[derive(Clone, Copy)]
     pub(crate) struct Language;
-    impl Language {
-        pub(crate) fn tr(self, key: &str) -> &str {
+    impl crate::Labels for Language {
+        fn tr(self, key: &str) -> &str {
             key
         }
     }

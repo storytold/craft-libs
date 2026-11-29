@@ -67,14 +67,14 @@ struct Packed {
     tokens: usize,
 }
 
-pub(super) fn known_image_budget(model: &str, width: u32, height: u32) -> Option<usize> {
+pub fn known_image_budget(model: &str, width: u32, height: u32) -> Option<usize> {
     let price = Price::from_model(model);
     (price != Price::Unknown).then(|| price.frame(width, height))
 }
 
 /// One cache per active turn; equality checks the complete text, never just a short tool-call ID.
 #[derive(Default, Debug)]
-pub(super) struct Cache(VecDeque<(Price, String, Option<Arc<Packed>>)>);
+pub struct Cache(VecDeque<(Price, String, Option<Arc<Packed>>)>);
 
 impl Cache {
     fn render(&mut self, price: Price, text: &str, raster: &mut Option<TextRaster>) -> Option<Arc<Packed>> {
@@ -181,7 +181,7 @@ fn names<'a>(assistant: &'a Value, replies: &[Value], native: bool) -> Option<Ve
         .collect()
 }
 
-pub(super) fn candidate(wire: &[Value]) -> bool {
+pub fn candidate(wire: &[Value]) -> bool {
     let mut i = 1;
     while i < wire.len() {
         if wire[i]["role"] != "tool" {
@@ -266,7 +266,7 @@ fn split_catalog(tool: &str, text: &str) -> Option<(String, String, String)> {
 
 /// Project the request on its provider worker, never the original transcript. Returned savings
 /// are estimated context tokens, independent of the byte growth of a PNG request.
-pub(super) fn project(body: &mut Value, native: bool, request_limit: usize, model: &str, cache: Option<&mut Cache>) -> usize {
+pub fn project(body: &mut Value, native: bool, request_limit: usize, model: &str, cache: Option<&mut Cache>) -> usize {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

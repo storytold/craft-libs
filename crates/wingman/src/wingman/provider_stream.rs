@@ -34,13 +34,13 @@ pub(super) enum Delta<'a> {
     Thinking(&'a str),
 }
 
-pub(in super::super) struct Reply {
+pub struct Reply {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub message: Value,
 }
 #[derive(Clone, Default)]
-pub(in super::super) struct ToolCall {
+pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
@@ -49,7 +49,7 @@ pub(in super::super) struct ToolCall {
 }
 
 impl ToolCall {
-    pub(in super::super) fn plan_outline(&self) -> &str {
+    pub fn plan_outline(&self) -> &str {
         self.plan.get_or_init(|| {
             let Some(plan) = serde_json::from_str::<Value>(&self.arguments).ok() else {
                 return String::new();
@@ -74,7 +74,7 @@ impl ToolCall {
                 .join("\n")
         })
     }
-    pub(in super::super) fn preview(&self) -> &str {
+    pub fn preview(&self) -> &str {
         self.pretty.get_or_init(|| {
             serde_json::from_str::<Value>(&self.arguments)
                 .ok()

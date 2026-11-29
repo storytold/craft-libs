@@ -3,7 +3,7 @@
 mod connection;
 
 use super::provider;
-use crate::i18n::Language;
+use crate::Labels;
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -120,7 +120,7 @@ impl ServerConfig {
 }
 
 #[derive(Clone)]
-pub(super) struct Entry {
+pub struct Entry {
     server: String,
     tool: String,
     description: String,
@@ -139,8 +139,8 @@ impl Entry {
         format!("mcp_{}_{}_{:016x}", part(&self.server, 12), part(&self.tool, 29), h.finish())
     }
 }
-pub(super) type Offered = BTreeMap<String, Arc<Entry>>;
-pub(super) struct Pending {
+pub type Offered = BTreeMap<String, Arc<Entry>>;
+pub struct Pending {
     pub id: String,
     pub label: String,
     rx: oneshot::Receiver<Result<Value, String>>,
@@ -162,7 +162,7 @@ struct Live {
     tools: Option<Vec<Arc<Entry>>>,
 }
 #[derive(Default)]
-pub(super) struct Hub {
+pub struct Hub {
     settings: BTreeMap<String, ServerConfig>,
     live: BTreeMap<String, Live>,
     error: String,
@@ -206,7 +206,7 @@ impl Hub {
             true
         });
     }
-    pub fn ui(&mut self, ui: &mut egui::Ui, l: Language, can_connect: bool) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, l: impl Labels, can_connect: bool) {
         if self.settings.is_empty() {
             ui.weak(l.tr("Add context_servers to wingman.json to connect MCP tools."));
         }

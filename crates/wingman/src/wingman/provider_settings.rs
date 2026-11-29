@@ -38,7 +38,7 @@ fn path() -> Result<PathBuf, String> {
     SETTINGS_ROOT.get().map(|dir| dir.join("wingman.json")).ok_or_else(|| "No desktop settings directory is available.".into())
 }
 
-pub(in super::super) fn open_config() -> Result<(), String> {
+pub fn open_config() -> Result<(), String> {
     let path = path()?;
     let root = path.parent().ok_or("No settings directory is available.")?;
     fs::create_dir_all(root).map_err(|e| format!("Cannot create settings directory: {e}"))?;
@@ -163,7 +163,7 @@ struct Caps {
 }
 
 #[derive(Clone)]
-pub(in super::super) struct Agent {
+pub struct Agent {
     pub name: String,
     pub provider: String,
     pub model: String,
@@ -175,7 +175,7 @@ pub(in super::super) struct Agent {
     pub max_tokens: Option<u32>,
     pub snap_tool_results: bool,
     pub(super) reported_context: Option<u32>,
-    pub(in super::super) context_choice: Option<u32>,
+    pub context_choice: Option<u32>,
     pub default_profile: Option<String>,
     pub instructions: String,
     pub(super) protocol: Protocol,
@@ -200,25 +200,25 @@ impl Agent {
         self.thinking.supports_reasoning_history() && (self.reasoning_history || self.protocol == Protocol::Ollama)
     }
 
-    pub(in super::super) fn known_context(&self) -> Option<u32> {
+    pub fn known_context(&self) -> Option<u32> {
         // num_ctx on the native request is an actual window, even without discovery metadata.
         self.max_tokens.or((self.protocol == Protocol::Ollama).then_some(4096)).into_iter().chain(self.reported_context).min()
     }
 
-    pub(in super::super) fn default_context(&self) -> u32 {
+    pub fn default_context(&self) -> u32 {
         self.known_context().unwrap_or_else(|| 32768.max(self.max_output_tokens.unwrap_or(0).saturating_mul(2)))
     }
 
-    pub(in super::super) fn context_tokens(&self) -> u32 {
+    pub fn context_tokens(&self) -> u32 {
         self.context_choice.map_or_else(|| self.default_context(), |n| n.min(self.known_context().unwrap_or(u32::MAX)))
     }
 
-    pub(in super::super) fn input_token_budget(&self) -> usize {
+    pub fn input_token_budget(&self) -> usize {
         let context = self.context_tokens();
         context.saturating_sub(self.max_output_tokens.unwrap_or(context / 4)) as usize
     }
 
-    pub(in super::super) fn allows_context_choice(&self, n: u32) -> bool {
+    pub fn allows_context_choice(&self, n: u32) -> bool {
         n > self.max_output_tokens.unwrap_or(0) && self.known_context().is_none_or(|cap| n <= cap)
     }
 }
@@ -517,7 +517,7 @@ fn profile(name: Option<String>) -> Result<Option<String>, String> {
     Ok(name)
 }
 
-pub(in super::super) fn load() -> Result<Vec<Agent>, String> {
+pub fn load() -> Result<Vec<Agent>, String> {
     Ok(catalog()?.declared)
 }
 

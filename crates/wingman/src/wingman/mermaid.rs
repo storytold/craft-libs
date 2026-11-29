@@ -9,7 +9,7 @@ use egui::{Color32, Galley, Painter, Pos2, Shape, Stroke, Ui, Vec2, vec2};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, &'static str>;
-pub(super) const MAX_SOURCE_BYTES: usize = 12 * 1024;
+pub const MAX_SOURCE_BYTES: usize = 12 * 1024;
 const LIMIT: &str = "This diagram exceeds the inline preview limits.";
 const SYNTAX: &str = "This diagram uses syntax the inline preview does not support.";
 const NO_NODES: &str = "The diagram has no nodes to display.";
@@ -78,7 +78,7 @@ fn parse(source: &str) -> Result<Diagram> {
     flow::parse(direction, lines).map(Diagram::Flow)
 }
 
-pub(super) fn show(ui: &mut Ui, src: &str) -> Result<()> {
+pub fn show(ui: &mut Ui, src: &str) -> Result<()> {
     // Bound work before even hashing an untrusted fence.
     if src.len() > MAX_SOURCE_BYTES {
         return Err(LIMIT);

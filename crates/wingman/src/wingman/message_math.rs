@@ -1,7 +1,7 @@
 //! Locate matched math delimiters in prose. Ranges are byte offsets into the untouched message.
 use std::ops::Range;
 
-pub(super) struct Span {
+pub struct Span {
     pub outer: Range<usize>,
     pub body: Range<usize>,
     pub display: bool,
@@ -32,7 +32,7 @@ impl Delimiter {
     }
 }
 
-pub(super) fn spans(text: &str, limit: usize, offset: usize, refs: &[Range<usize>]) -> Vec<Span> {
+pub fn spans(text: &str, limit: usize, offset: usize, refs: &[Range<usize>]) -> Vec<Span> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut pending: Option<(Delimiter, usize, usize)> = None;

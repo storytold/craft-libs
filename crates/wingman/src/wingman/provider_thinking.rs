@@ -2,7 +2,7 @@
 //! and [agent settings](https://zed.dev/docs/ai/agent-settings), [Ollama thinking](https://docs.ollama.com/capabilities/thinking)
 //! and [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 use super::settings::Protocol;
-use crate::i18n::Language;
+use crate::Labels;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -52,7 +52,7 @@ impl Choice {
 /// The selected choice is copied with the agent at the start of a turn. Configuration
 /// reloads restore the declared settings; a panel edit does not rewrite the JSON.
 #[derive(Clone)]
-pub(in super::super) struct Thinking {
+pub struct Thinking {
     choices: Vec<Choice>,
     selected: Choice,
     listed: bool,
@@ -184,7 +184,7 @@ impl Thinking {
         Ok(())
     }
 
-    pub(in super::super) fn picker(&mut self, ui: &mut egui::Ui, lang: Language) {
+    pub fn picker(&mut self, ui: &mut egui::Ui, lang: impl Labels) {
         let why = lang.tr(if self.disabled {
             "Thinking is disabled for this model in wingman.json."
         } else if self.listed {

@@ -65,7 +65,7 @@ where
         .map_err(|_| "Cannot spawn the provider worker.".to_string())?;
     Ok(Task { abort, rx, finished: false })
 }
-pub(in super::super) enum Event {
+pub enum Event {
     FindingFinal { thinking: String, content: String },
     Text(String),
     Thinking(String),
@@ -77,12 +77,12 @@ struct Progress {
     text: String,
     thinking: String,
 }
-pub(in super::super) struct Job {
+pub struct Job {
     task: Task<Reply>,
     progress: Arc<Mutex<Progress>>,
 }
 impl Job {
-    pub(in super::super) fn poll(&mut self) -> Option<Event> {
+    pub fn poll(&mut self) -> Option<Event> {
         let mut progress = self.progress.lock().ok()?;
         if let Some((thinking, content)) = progress.finding_final.take() {
             return Some(Event::FindingFinal { thinking, content });
@@ -359,7 +359,7 @@ async fn receive(mut r: Response, native: bool, reasoning: bool, notify: impl Fn
     a.reply(done, reasoning)
 }
 
-pub(in super::super) fn start(a: &Agent, messages: Vec<Value>, tools: Vec<Value>, ctx: egui::Context, projection: Projection) -> Result<Job, String> {
+pub fn start(a: &Agent, messages: Vec<Value>, tools: Vec<Value>, ctx: egui::Context, projection: Projection) -> Result<Job, String> {
     if !a.completions {
         return Err(format!("{} requires the Responses API. Select a Chat Completions model.", a.name));
     }
@@ -396,14 +396,14 @@ pub(in super::super) fn start(a: &Agent, messages: Vec<Value>, tools: Vec<Value>
 
 type Listings = (Vec<Agent>, Vec<String>);
 
-pub(in super::super) fn summarize(a: &Agent, messages: Vec<Value>, limit: u32, ctx: egui::Context) -> Result<Job, String> {
+pub fn summarize(a: &Agent, messages: Vec<Value>, limit: u32, ctx: egui::Context) -> Result<Job, String> {
     let mut a = a.clone();
     a.max_output_tokens = Some(a.max_output_tokens.unwrap_or(limit).min(limit));
     start(&a, messages, Vec::new(), ctx, None)
 }
-pub(in super::super) struct Discovery(Task<Listings>);
+pub struct Discovery(Task<Listings>);
 impl Discovery {
-    pub(in super::super) fn poll(&mut self) -> Option<Result<Listings, String>> {
+    pub fn poll(&mut self) -> Option<Result<Listings, String>> {
         self.0.poll()
     }
 }
@@ -426,7 +426,7 @@ async fn list(h: &Host) -> Result<Vec<(String, Option<u32>)>, String> {
         .collect())
 }
 /// Discovery can cap a context budget; it never grants capabilities or changes credentials.
-pub(in super::super) fn discover(ctx: egui::Context) -> Result<Discovery, String> {
+pub fn discover(ctx: egui::Context) -> Result<Discovery, String> {
     let mut catalog = settings::catalog()?;
     Ok(Discovery(spawn(ctx, async move {
         let mut issues = Vec::new();

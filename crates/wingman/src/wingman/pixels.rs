@@ -4,10 +4,10 @@ use image::{Pixel, Rgba, RgbaImage};
 use std::sync::Arc;
 
 /// A local, one-pixel-per-point text surface; no access to the desktop or GPU framebuffer.
-pub(super) struct TextRaster(Fonts);
+pub struct TextRaster(Fonts);
 
 impl TextRaster {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self(Fonts::new(Default::default(), Default::default()))
     }
 
@@ -23,11 +23,11 @@ impl TextRaster {
         Some(fonts.layout(text.to_owned(), font, Color32::WHITE, width))
     }
 
-    pub(super) fn measure(&mut self, text: &str, font: FontId, width: f32) -> Option<Vec2> {
+    pub fn measure(&mut self, text: &str, font: FontId, width: f32) -> Option<Vec2> {
         Some(self.layout(text, font, width)?.size())
     }
 
-    pub(super) fn stamp(&mut self, out: &mut RgbaImage, text: &str, at: (Pos2, Align2), font: FontId, color: [u8; 4], width: f32) -> bool {
+    pub fn stamp(&mut self, out: &mut RgbaImage, text: &str, at: (Pos2, Align2), font: FontId, color: [u8; 4], width: f32) -> bool {
         let Some(galley) = self.layout(text, font, width) else { return false };
         let origin = at.1.anchor_size(at.0, galley.size()).min;
         let atlas = self.0.texture_atlas().image();

@@ -1,17 +1,17 @@
-mod compact;
+pub mod compact;
 mod equation;
 #[cfg(test)]
 mod host_tests;
 mod math;
 mod math_preview;
-mod mcp;
-mod mermaid;
-mod message_math;
+pub mod mcp;
+pub mod mermaid;
+pub mod message_math;
 mod panel;
-mod pixels;
-mod provider;
+pub mod pixels;
+pub mod provider;
 mod session;
-mod snap;
+pub mod snap;
 mod transcript;
 
 mod suggestions;
@@ -20,6 +20,7 @@ use provider::{Agent, ToolCall};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 pub use suggestions::Suggestions;
+pub use transcript::assistant_parts;
 
 /// The app owns its edit dispatcher, undo stack and current document. No filesystem or
 /// desktop control is implicitly granted by implementing this interface.
@@ -63,6 +64,14 @@ impl Tool {
     pub fn section(mut self, name: &str) -> Self {
         self.section = name.into();
         self
+    }
+    /// Provider-facing function identifier.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Whether this tool requires edit access to the document.
+    pub fn writes(&self) -> bool {
+        self.writes
     }
     fn schema(&self) -> Value {
         json!({"type":"function","function":{"name":self.name,"description":self.description,"parameters":self.parameters}})

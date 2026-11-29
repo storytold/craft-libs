@@ -13,7 +13,8 @@ mod thinking;
 #[path = "provider_transport.rs"]
 mod transport;
 
+pub(super) use settings::mcp_servers;
 pub use settings::set_config_dir;
-pub(super) use settings::{Agent, load, mcp_servers, open_config};
-pub(super) use stream::ToolCall;
-pub(super) use transport::{Discovery, Event, Job, discover, start, summarize};
+pub use settings::{Agent, load, open_config};
+pub use stream::{Reply, ToolCall};
+pub use transport::{Discovery, Event, Job, discover, start, summarize};
