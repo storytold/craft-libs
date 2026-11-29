@@ -11,6 +11,10 @@
 /// The longest varint the format allows: ten bytes carry 64 bits.
 const MAX_VARINT_BYTES: usize = 10;
 
+/// The highest field number the format allows: a tag keeps 29 bits for it. Field numbers start
+/// at 1.
+pub const MAX_FIELD_NUMBER: u32 = (1 << 29) - 1;
+
 /// Read a varint at `*pos`, moving `*pos` past it. `None` when the bytes end first or the value
 /// takes more than 64 bits.
 pub fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
@@ -159,7 +163,7 @@ pub struct Fields<'a> {
 impl<'a> Fields<'a> {
     fn read(&mut self) -> Option<Field<'a>> {
         let tag = read_varint(self.bytes, &mut self.pos)?;
-        let number = u32::try_from(tag >> 3).ok().filter(|n| *n != 0)?;
+        let number = u32::try_from(tag >> 3).ok().filter(|n| (1..=MAX_FIELD_NUMBER).contains(n))?;
         let value = match tag & 7 {
             0 => Value::Varint(read_varint(self.bytes, &mut self.pos)?),
             1 => Value::Fixed64(u64::from_le_bytes(self.take(8)?.try_into().ok()?)),

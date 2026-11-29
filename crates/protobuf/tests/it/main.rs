@@ -1,7 +1,7 @@
 //! Messages written by the tests, field by field, as the public encoding description lays them
 //! out, and arbitrary bytes, which never panic.
 
-use craft_protobuf::{Message, Value, read_varint};
+use craft_protobuf::{MAX_FIELD_NUMBER, Message, Value, read_varint};
 use proptest::prelude::*;
 
 fn varint(out: &mut Vec<u8>, mut v: u64) {
@@ -57,6 +57,20 @@ fn floats_are_read_from_either_fixed_width() {
     let message = Message::new(&m);
     assert_eq!((message.float(1), message.float(2)), (Some(1.5), Some(-2.25)));
     assert_eq!(message.text(1), None, "a number isn't text");
+}
+
+#[test]
+fn a_field_number_outside_the_format_ends_the_message() {
+    for bad in [0, u64::from(MAX_FIELD_NUMBER) + 1, u64::from(u32::MAX)] {
+        let mut m = Vec::new();
+        tag(&mut m, MAX_FIELD_NUMBER, 0);
+        varint(&mut m, 7);
+        varint(&mut m, bad << 3);
+        varint(&mut m, 9);
+        let message = Message::new(&m);
+        assert_eq!(message.varint(MAX_FIELD_NUMBER), Some(7), "the highest number reads");
+        assert_eq!(message.fields().count(), 1, "field {bad} isn't read");
+    }
 }
 
 /// Walk every field, and every length-delimited value as a message, a few levels down.
