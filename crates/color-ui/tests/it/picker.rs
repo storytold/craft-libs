@@ -644,6 +644,12 @@ fn a_tabbed_color_picker_refuses_swatch_picks() {
     assert_eq!(dialog.json_fields(), before);
     assert_eq!(dialog.current(), Some(PickedColor::rgb(red)));
     assert_eq!(dialog.picked_swatch(), None);
+
+    let mut dialog = dialog.layout(ColorPickerDialogLayout::Full);
+    assert_eq!(dialog.pick_swatch(PickedSwatch::new(0, 0)), Some(()));
+    let dialog = dialog.layout(ColorPickerDialogLayout::Tabbed);
+    assert_eq!(dialog.current(), Some(PickedColor::rgb(SWATCH_BLUE)));
+    assert_eq!(dialog.picked_swatch(), None);
 }
 
 /// A refused batch of fields set before the dialog first runs leaves it as it was, and its start runs later as usual.
