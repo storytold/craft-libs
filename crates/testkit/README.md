@@ -455,7 +455,7 @@ reads proptest's own variables:
 
 | Variable | Not set | Set |
 |---|---|---|
-| `PROPTEST_CASES` | `cases` | The value as a `u32`. Any other value makes `config` panic. |
+| `PROPTEST_CASES` | `cases`. A `cases` of 0 makes `config` panic. | The value as a `u32` greater than 0. Any other value, 0 included, makes `config` panic. |
 | `PROPTEST_RNG_SEED` | `prop::SEED` (`0x5eed_9a7f`) | The value as a `u64`. Any other value makes `config` panic. |
 
 A suite under `prop::config` repeats the same cases on every run. To run it with other cases, set
