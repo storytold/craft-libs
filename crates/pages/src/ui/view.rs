@@ -1212,6 +1212,9 @@ fn run_pass(
             Label::from(words.page_of.fill(&[("page", label.as_str()), ("count", total.as_str())]))
         };
         let bars = if count > 0 { bars.tip(&tip) } else { bars };
+        // Margins can make the document taller than the view while `y_range` still pins the offset:
+        // a vertical bar would drag but never scroll. Hide it just as the horizontal one is hidden.
+        let bars = if build.hide_bars_when_fit && top_lo >= top_hi { bars.horizontal_only() } else { bars };
         // Pages that fit the view's width can't scroll sideways, so there is no horizontal bar. The layout drawn
         // decides, as the bars measure it.
         let (x_lo, x_hi) = offset_range(drawn.doc.x0, drawn.doc.x1, vw);

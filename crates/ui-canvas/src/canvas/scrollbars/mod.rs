@@ -274,6 +274,7 @@ impl Bars {
         doc: DocRect,
         overscroll: bool,
         horizontal: bool,
+        vertical: bool,
         hide_when_fits: bool,
         rect: Rect,
         style: &ScrollbarsStyle,
@@ -295,7 +296,7 @@ impl Bars {
             KEPT_IN_VIEW / aspect(view),
         )
         .filter(|_| horizontal);
-        let y_raw = Span::of(doc.height(), view.center.y - doc.y0, f64::from(view.rect.height()), view.zoom, KEPT_IN_VIEW);
+        let y_raw = Span::of(doc.height(), view.center.y - doc.y0, f64::from(view.rect.height()), view.zoom, KEPT_IN_VIEW).filter(|_| vertical);
         // A fitting document has no room to scroll: drop its bar before the geometry below, so the surviving bar
         // fills the edge instead of reserving a gap for one that isn't drawn. A drag keeps its bar, and overscroll
         // lets a fitting document still move edge to edge.
@@ -422,6 +423,9 @@ pub struct CanvasScrollbars<'a> {
     /// horizontal bar or corner is shown.
     #[prop(flag)]
     vertical_only: bool,
+    /// Shows the horizontal bar only: the document's height is ignored and no vertical bar is shown.
+    #[prop(flag)]
+    horizontal_only: bool,
     /// Hide a bar when its document fits the view on that axis, so no scrolling is possible. The thumb pressed in
     /// this pass stays shown even if the document would otherwise fit, so a drag never loses its bar.
     #[prop]
@@ -447,6 +451,7 @@ impl<'a> CanvasScrollbars<'a> {
             document,
             overscroll: false,
             vertical_only: false,
+            horizontal_only: false,
             hide_when_fits: false,
             document_chrome: false,
             tip: None,
@@ -517,7 +522,8 @@ impl<'a> CanvasScrollbars<'a> {
     fn bars(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         // A horizontal thumb held keeps its bar until the press ends, so its release closes the drag.
         let horizontal = !self.vertical_only || held.is_some_and(|held| held.on(Axis::X));
-        Bars::of(view, self.document, self.overscroll, horizontal, self.hide_when_fits, rect, style, held)
+        let vertical = !self.horizontal_only || held.is_some_and(|held| held.on(Axis::Y));
+        Bars::of(view, self.document, self.overscroll, horizontal, vertical, self.hide_when_fits, rect, style, held)
     }
 }
 
@@ -628,7 +634,17 @@ impl Component for CanvasScrollbars<'_> {
             if let Some(start) = phase.start().filter(|_| !matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }))
                 && !held.as_ref().is_some_and(|held| held.of_press(axis, &start))
             {
-                let fresh = Bars::of(&view, self.document, self.overscroll, !self.vertical_only, self.hide_when_fits, cx.rect, cx.style, None);
+                let fresh = Bars::of(
+                    &view,
+                    self.document,
+                    self.overscroll,
+                    !self.vertical_only,
+                    !self.horizontal_only,
+                    self.hide_when_fits,
+                    cx.rect,
+                    cx.style,
+                    None,
+                );
                 let span = if axis == Axis::X { fresh.horizontal } else { fresh.vertical }.map_or_else(|| bar.span.clone(), |bar| bar.span);
                 let taken = HeldThumb::of(axis, start, &span);
                 *cx.press_slot::<HeldThumb>() = Some(taken.clone());
