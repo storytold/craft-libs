@@ -1040,7 +1040,10 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
     {
         let held = with_arena(ctx, arena, pass_nr, |state| state.machine.target().map(|target| (target.owner, target.part)));
-        eprintln!("DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: pass {pass_nr} arena {:?} cancel {cancel:?} held {held:?}", arena.0);
+        eprintln!(
+            "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: pass {pass_nr} arena {:?} cancel {cancel:?} held {held:?}",
+            arena.0
+        );
     }
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
     // What the viewport's one resolution of the pointer puts on this arena (`pointer::Under`): hover shows where a press

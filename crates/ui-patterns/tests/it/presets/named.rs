@@ -4,7 +4,8 @@
 use craft_ui::contract::{Bind, Role, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::patterns::presets::{
-    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState,
+    NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetPicker, PresetRow,
+    PresetSource, PresetState,
 };
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::testing::{Fixture, trial};

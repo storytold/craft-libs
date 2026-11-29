@@ -202,9 +202,7 @@ fn hovering_an_icon_tile_scrubs_its_item() {
     // At the tile's middle height, in its picture's lower half: the tile's own centre lies nearer than the picture's.
     let mut along = |fraction: f32| {
         seen.borrow_mut().clear();
-        fixture
-            .frame(vec![craft_ui::testing::pointer::moved(egui::pos2(tile.left() + tile.width() * fraction, tile.center().y))])
-            .settle();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(egui::pos2(tile.left() + tile.width() * fraction, tile.center().y))]).settle();
         seen.borrow().iter().rev().find_map(|event| match event {
             BinEvent::Scrub { key: 10, fraction } => Some(*fraction),
             _ => None,

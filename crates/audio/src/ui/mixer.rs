@@ -113,42 +113,39 @@ impl<'a> ChannelStrip<'a> {
                 let column = Stack::new().label(self.label.clone()).sizing(Sizing::FillHeight);
                 // A track's strip is a strip wide; a clip's narrows to share the row.
                 let column = if self.kind == StripKind::Track { column.least_width(LeastWidth::Strip) } else { column };
-                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(
-                    ui,
-                    |ui, cx| {
-                        if self.kind == StripKind::Track {
-                            if let Some(region) = self.slots.as_mut() {
-                                region(ui, cx);
-                            }
-                            if let Some(region) = self.routing.as_mut() {
-                                region(ui, cx);
-                            }
-                        }
-                        if let Some(region) = self.pan.as_mut() {
+                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, cx| {
+                    if self.kind == StripKind::Track {
+                        if let Some(region) = self.slots.as_mut() {
                             region(ui, cx);
                         }
-                        if let Some(region) = self.mode.as_mut() {
+                        if let Some(region) = self.routing.as_mut() {
                             region(ui, cx);
                         }
-                        if let Some(region) = self.switches.as_mut() {
-                            Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
-                        }
-                        if let Some(region) = self.fader_meter.as_mut() {
-                            Stack::new().fill().show(ui, |ui, cx| {
-                                // PLAN: Fader exposes no least-length measurement; use the control size until audio-w2 exposes it.
-                                eprintln!(
-                                    "DIAG surround_panner_puck_and_six_channel_meters: strip {:?} fader room {:?} measuring {}",
-                                    self.label,
-                                    ui.available_rect_before_wrap(),
-                                    craft_ui::runtime::measure::active(ui.ctx())
-                                );
-                                if ui.available_height() >= Env::of(ui).tokens.size.control.md {
-                                    region(ui, cx);
-                                }
-                            });
-                        }
-                    },
-                );
+                    }
+                    if let Some(region) = self.pan.as_mut() {
+                        region(ui, cx);
+                    }
+                    if let Some(region) = self.mode.as_mut() {
+                        region(ui, cx);
+                    }
+                    if let Some(region) = self.switches.as_mut() {
+                        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
+                    }
+                    if let Some(region) = self.fader_meter.as_mut() {
+                        Stack::new().fill().show(ui, |ui, cx| {
+                            // PLAN: Fader exposes no least-length measurement; use the control size until audio-w2 exposes it.
+                            eprintln!(
+                                "DIAG surround_panner_puck_and_six_channel_meters: strip {:?} fader room {:?} measuring {}",
+                                self.label,
+                                ui.available_rect_before_wrap(),
+                                craft_ui::runtime::measure::active(ui.ctx())
+                            );
+                            if ui.available_height() >= Env::of(ui).tokens.size.control.md {
+                                region(ui, cx);
+                            }
+                        });
+                    }
+                });
                 Divider::vertical().show(ui);
             })
             .output
