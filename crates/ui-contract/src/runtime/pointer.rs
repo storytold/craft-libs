@@ -102,7 +102,8 @@ pub struct PassPointer {
     pub primary_down: bool,
     pub press_targets: PressTargets,
     pub focus_lost: bool,
-    /// Whether the real pointer moved or entered, or a held modifier or key changed, in the pass.
+    /// Whether the real pointer moved to a new position or entered, a pen or touch reading arrived with a move, or a
+    /// held modifier or key changed, in the pass.
     pub stirred: bool,
     /// A finger landed in the pass while another was down: a press open now is a gesture's.
     pub gesture: bool,
@@ -127,6 +128,8 @@ pub(crate) struct Memory {
     withheld: IdMap<u64>,
     /// The touch under way, for the multi-finger tap.
     taps: Taps,
+    /// Where the pointer's last move went, until the pointer leaves the window.
+    last_move: Option<Pos2>,
 }
 
 /// What one pass's finger events made of the touch.
@@ -286,7 +289,20 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let hits = input::hit_targets(ctx);
     let other_pressed =
         read.events.iter().any(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Middle | PointerButton::Secondary, .. }));
-    let (events, targets, touched) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+    let (events, targets, touched, moved) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+        // A move stirs the pass when it goes somewhere other than the last move, or carries a pen or touch reading. A
+        // move that repeats the pointer's position does not.
+        let mut moved = false;
+        for event in &read.events {
+            match event {
+                PointerEvent::Moved { at, sample, .. } => {
+                    moved |= memory.last_move != Some(*at) || sample.is_some();
+                    memory.last_move = Some(*at);
+                }
+                PointerEvent::Gone => memory.last_move = None,
+                _ => {}
+            }
+        }
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
@@ -313,7 +329,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         if read.primary_pressed || other_pressed {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
-        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time))
+        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved)
     });
     // Where a modal holds the wheel off the canvas, a tap is not reported and a touch under way is dropped, by the
     // wheel's own rule.
@@ -355,7 +371,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         primary_down: read.primary_down,
         press_targets: targets,
         focus_lost: read.focus_lost,
-        stirred: read.stirred,
+        stirred: read.stirred || moved,
         gesture: touched.landed,
     };
     let hover_at = pass_pointer.hover;
@@ -1457,8 +1473,10 @@ pub fn shapes_at(ctx: &Context, at: Pos2) -> Vec<(Id, Option<PartRef>)> {
     })
 }
 
-/// The part of `owner` holding a press in this viewport that was open when the pass began: in the pass that ends the
-/// press too, and in none after it.
+/// The part of `owner` holding a press in this viewport, in the pass that ends the press and in none after it.
+///
+/// The press is one that was open when the pass began, so a child still declares its part after an enclosing arena
+/// processed the release.
 pub fn pressed_part(ctx: &Context, owner: Id) -> Option<PartRef> {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         record.pressed_parts.iter().find_map(|(id, part)| (*id == owner).then_some(*part))
