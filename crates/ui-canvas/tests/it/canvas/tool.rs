@@ -1663,6 +1663,30 @@ fn moves_inside_the_click_distance_reach_a_tool_that_takes_every_move() {
     }
 }
 
+/// During a drag past the click distance, a move to the position of the last move still reaches a tool that takes every
+/// move, one drag call per move. Any other tool gets no drag for it.
+#[trial]
+fn a_move_to_the_same_position_reaches_a_tool_that_takes_every_move() {
+    for every in [true, false] {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        main.every_move = every;
+        let mut rig = Rig::with(main, &log, None, Setup::default());
+        let at = rig.centre();
+        let to = at + Vec2::new(40.0, 0.0);
+        rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(to)]);
+        let before = rig.main.borrow().drags.len();
+        rig.fixture.frame(vec![pointer::moved(to), pointer::moved(to)]);
+        let seen: Vec<Pos2> = rig.main.borrow().drags[before..].iter().map(|(pos, _)| *pos).collect();
+        if every {
+            assert_eq!(seen, [to, to], "each move to the same position reaches the tool");
+        } else {
+            assert!(seen.is_empty(), "a tool that does not take every move gets no drag for a still pointer: {seen:?}");
+        }
+        rig.fixture.frame(vec![pointer::release(to)]);
+    }
+}
+
 /// A right-click during a drag asks for the menu where it came up and leaves the drag to the tool: no release and no
 /// cancel until the primary button comes up (a dragged comment keeps moving while its page menu opens).
 #[trial]
