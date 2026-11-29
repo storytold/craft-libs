@@ -505,7 +505,10 @@ mod tests {
     }
 
     /// A child of `sh -c 'exit 0'` that has exited and is not reaped yet.
-    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))))]
+    #[cfg(all(
+        unix,
+        not(any(target_os = "horizon", target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))
+    ))]
     fn child_for_exit_observation() -> Child {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
         let child = spawn(sh("exit 0")).unwrap();
@@ -514,7 +517,10 @@ mod tests {
     }
 
     /// A child whose exit the test observes through a blocking wait.
-    #[cfg(all(unix, any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin")))]
+    #[cfg(all(
+        unix,
+        any(target_os = "horizon", target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin")
+    ))]
     fn child_for_exit_observation() -> Child {
         spawn(sh("exit 0")).unwrap()
     }
@@ -524,9 +530,16 @@ mod tests {
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let observed = deadline + Duration::from_secs(1);
-        #[cfg(not(any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin")))]
+        #[cfg(not(any(
+            target_os = "horizon",
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "vita",
+            target_os = "wasi",
+            target_os = "cygwin"
+        )))]
         let exit = child_exit;
-        #[cfg(any(target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))]
+        #[cfg(any(target_os = "horizon", target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))]
         let exit = |child: &mut Child| child.wait().map(Some);
         let result = wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || observed, exit);
         assert!(matches!(result, Err(None)), "{result:?}");

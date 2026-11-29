@@ -576,10 +576,21 @@ fn candidate_names(program: &str, windows: bool, pathext: Option<&OsStr>) -> Vec
         return vec![program.to_owned(), format!("{program}.exe")];
     }
     let mut suffixes = vec![".exe".to_owned()];
+    let mut seen = HashSet::new();
     for ext in pathext.map(OsStr::to_string_lossy).unwrap_or_default().split(';') {
-        let ext = ext.trim().to_ascii_lowercase();
-        if WINDOWS_SUFFIXES.contains(&ext.as_str()) && !suffixes.contains(&ext) {
-            suffixes.push(ext);
+        let ext = ext.trim();
+        let lower = ext.to_ascii_lowercase();
+        if WINDOWS_SUFFIXES.contains(&lower.as_str()) && seen.insert(lower.clone()) {
+            if !suffixes.contains(&lower) {
+                suffixes.push(lower);
+            }
+            if !suffixes.iter().any(|suffix| suffix == ext) {
+                if ext.eq_ignore_ascii_case(".exe") {
+                    suffixes.insert(1, ext.to_owned());
+                } else {
+                    suffixes.push(ext.to_owned());
+                }
+            }
         }
     }
     suffixes.iter().map(|ext| format!("{program}{ext}")).collect()
@@ -598,7 +609,7 @@ fn startable(p: &Path, windows: bool) -> bool {
     executable(p)
 }
 
-#[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "vita"))))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
 }
@@ -614,13 +625,13 @@ fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::empty()))
 }
 
-/// On Redox and Vita, the launch probe checks whether a regular file can execute.
-#[cfg(any(target_os = "redox", target_os = "vita"))]
+/// On ESP-IDF, Horizon, Redox and Vita, the launch probe checks whether a regular file can execute.
+#[cfg(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))]
 fn executable(_: &Path) -> bool {
     true
 }
 
-#[cfg(all(unix, not(any(target_os = "redox", target_os = "vita"))))]
+#[cfg(all(unix, not(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
 fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
@@ -757,7 +768,7 @@ mod tests {
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
     }
 
-    #[cfg(all(unix, not(any(target_os = "redox", target_os = "vita"))))]
+    #[cfg(all(unix, not(any(target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
     #[test]
     fn an_unavailable_permission_query_does_not_report_a_missing_program() {
         use rustix::io::Errno;
@@ -1048,7 +1059,10 @@ mod tests {
     #[test]
     fn windows_exe_and_pathext_order_is_honored() {
         let pathext = OsStr::new(".COM;.EXE;.BAT;.CMD;.VBS;.cmd;;");
-        assert_eq!(candidate_names("ffmpeg", true, Some(pathext)), ["ffmpeg.exe", "ffmpeg.com", "ffmpeg.bat", "ffmpeg.cmd"]);
+        assert_eq!(
+            candidate_names("ffmpeg", true, Some(pathext)),
+            ["ffmpeg.exe", "ffmpeg.EXE", "ffmpeg.com", "ffmpeg.COM", "ffmpeg.bat", "ffmpeg.BAT", "ffmpeg.cmd", "ffmpeg.CMD"]
+        );
         assert_eq!(candidate_names("ffmpeg", true, None), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg.exe", true, Some(pathext)), ["ffmpeg.exe"]);
         assert_eq!(candidate_names("ffmpeg", false, Some(pathext)), ["ffmpeg", "ffmpeg.exe"]);
@@ -1058,6 +1072,9 @@ mod tests {
         s.windows = true;
         s.pathext = Some(pathext);
         assert_eq!(locate(&s).unwrap(), cmd);
+        std::fs::remove_file(&cmd).unwrap();
+        let upper = d.file("tool.CMD");
+        assert_eq!(locate(&s).unwrap().canonicalize().unwrap(), upper.canonicalize().unwrap());
         let exe = d.file("tool.exe");
         assert_eq!(locate(&s).unwrap(), exe);
     }
