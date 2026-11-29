@@ -1038,6 +1038,33 @@ fn a_range_row_with_fixed_decimals_shows_them_and_rounds_to_them() {
     assert_eq!(shown(&fixture), ["0.57", "1", "1"]);
 }
 
+// A range row with fixed decimals writes the ends of its range at them in the alert for a value typed outside it
+// ("between 0.10 and 4.00"); a row with `Param::decimals` alone trims them (storytold/craft-libs#2251).
+#[trial]
+fn a_range_rows_fixed_decimals_reach_its_range_alert() {
+    let fields = Rc::new(RefCell::new(DialogFields::new()));
+    let alert = Rc::new(RefCell::new(None));
+    let (held, seen) = (Rc::clone(&fields), Rc::clone(&alert));
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = toning(&mut held.borrow_mut()).show(ui);
+        if let Some(clamped) = shown.rows.and_then(|rows| rows.out_of_range) {
+            *seen.borrow_mut() = Some(clamped);
+        }
+    });
+    fixture.settle();
+    let mut enter = |index: usize| {
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("5");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        alert.borrow_mut().take().expect("5 is past the row's range")
+    };
+    let fixed = enter(0);
+    assert_eq!(fixed.decimals.start(), fixed.decimals.end(), "Strength's alert writes every one of its decimals: {fixed:?}");
+    let trimmed = enter(1);
+    assert!(trimmed.decimals.start() < trimmed.decimals.end(), "Gamma's alert trims trailing zeros: {trimmed:?}");
+}
+
 /// Runs a one-row dialog for `row`; the values of its answer are filed in the returned cell.
 fn single_row(row: Param) -> (Fixture, Rc<RefCell<Option<DialogFields>>>) {
     let answered = Rc::new(RefCell::new(None::<DialogFields>));

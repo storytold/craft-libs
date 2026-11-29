@@ -981,7 +981,8 @@ impl<'p> Pass<'p> {
                     field = field.unit_placement(UnitPlacement::After);
                 }
                 if let Some(places) = fixed {
-                    field = field.fixed_decimals(places as usize);
+                    // At most 12, as the slider row's `FieldDecimals::Fixed` shows.
+                    field = field.fixed_decimals((places as usize).min(12));
                 }
                 let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
