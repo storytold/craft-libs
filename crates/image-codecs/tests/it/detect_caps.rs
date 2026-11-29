@@ -471,6 +471,7 @@ fn each_component_scan_uses_the_restart_interval_in_effect_at_it() {
     assert!(matches!(decode(&with_dri(3, 2)), Err(CodecError::Unsupported { .. })));
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn a_restart_marker_after_a_scan_of_one_interval_is_an_error() {
     // With an interval of 3 lines the 5x3 scan is one interval, which no restart marker follows.
@@ -489,6 +490,7 @@ fn a_restart_marker_after_a_scan_of_one_interval_is_an_error() {
     assert!(decode(&bytes).is_err());
 }
 
+#[cfg(feature = "jpegls")]
 #[test]
 fn a_restart_marker_after_a_comment_is_an_error_while_an_interval_is_set() {
     let (img, plain) = jpeg_ls_file();

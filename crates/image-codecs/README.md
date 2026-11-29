@@ -58,7 +58,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
 | Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
-| JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` (off by default, so an SVG or raster reader carries no PDF decoder family) |
+| JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
 | SGI (`.sgi`, `.rgb`, `.bw`) | with feature `sgi` | with feature `sgi` (RLE) | U8, U16 | Gray, Gray+A, RGB, RGBA | yes | no | no | no | no | no | no | `sgi` (off by default) |
 | JPEG-LS (`.jls`) | yes (any NEAR; one scan per component) | yes (lossless) | U8, U16 | Gray, RGB | no | no | no | no | no | no | no | built in |
@@ -79,6 +79,7 @@ off and lists the ones it needs; the codecs left out, and their dependencies, ar
 | `exr` | OpenEXR, with deep data, Cryptomatte and `exr_stream` (the `exr` dependency) |
 | `fits` | FITS |
 | `iff` | Amiga IFF |
+| `jp2` | JPEG 2000 decode (`hayro-jpeg2000`) |
 | `jpegls` | JPEG-LS |
 | `jxl-encode` | JPEG XL export (the `zune-jpegxl` dependency); decode is the separate `jxl` feature |
 | `pnm` | Netpbm |
@@ -86,7 +87,7 @@ off and lists the ones it needs; the codecs left out, and their dependencies, ar
 | `webp` | WebP, with the VP8 encoder (the `image-webp` dependency) |
 | `xpm` | XPM |
 
-PNG, JPEG, TIFF, GIF, BMP, ICO, QOI, Radiance HDR, PCX and JPEG 2000 are always built. A format left
+PNG, JPEG, TIFF, GIF, BMP, ICO, QOI, Radiance HDR and PCX are always built. A format left
 out is still detected; reading or writing it returns `CodecError::Unsupported` naming the feature,
 and its `caps` say it can be neither read nor written. The functions specific to a left-out format
 (`exr_info`, `decode_webp_frames`, `webp_encoding`, `xpm_named_color_rgb`...) are not compiled in.
