@@ -221,6 +221,7 @@ impl<'a> SwatchPalette<'a> {
                     .spacing(spacing)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
+                    .primary_picks(false)
                     .selection(Bind::bound(&mut current));
                 if let Some(index) = preferred {
                     table = table.rows_stamp(index as u64).lead_on_open(LeadOnOpen::Selected);
@@ -247,6 +248,7 @@ impl<'a> SwatchPalette<'a> {
                     .wells(true)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
+                    .primary_picks(false)
                     .selection(Bind::bound(&mut current))
                     .show_all(ui);
                 if let Some((_, picked)) = picked_cell(&row, ui).and_then(|at| recent_cells.get(at)) {

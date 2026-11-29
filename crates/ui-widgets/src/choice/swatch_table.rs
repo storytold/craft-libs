@@ -412,7 +412,8 @@ pub struct SwatchTable<'a> {
         row_height,
         notch,
         command_click,
-        current
+        current,
+        primary_picks
     )]
     items: CollectionProps,
     swatches: &'a [(Label, Srgba)],
