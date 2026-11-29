@@ -70,6 +70,29 @@ fn split_at(direction: craft_ui::runtime::env::Direction, start: usize) -> Vec<R
 
 const WIDE: f32 = 400.0;
 
+/// A bar whose start group leaves an end group with an action that takes drops measures that group on one line and
+/// shows it inside the bar.
+#[trial]
+fn a_footer_bar_shows_a_drop_action_in_its_end_group() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let actions = [
+            FooterAction::new(IconId::new("more"), "More"),
+            FooterAction::new(IconId::new("trash"), "Delete").accepts_drops(|_: &ListDrag<SectionKey>| true),
+            FooterAction::new(IconId::new("plus"), "New"),
+        ];
+        let bar = FooterBar::actions(actions).at_start(1).show_footer(ui);
+        *out.borrow_mut() = bar.responses.iter().map(|response| response.rect).collect::<Vec<Rect>>();
+    });
+    fixture.room(Vec2::new(WIDE, 60.0)).settle();
+    let rects = seen.borrow().clone();
+    assert_eq!(rects.len(), 3, "the bar shows its three actions: {rects:?}");
+    for rect in &rects {
+        assert!(rect.is_finite() && rect.min.x >= -0.5 && rect.max.x <= WIDE + 0.5, "an action {rect:?} sits outside the bar: {rects:?}");
+    }
+}
+
 /// The start group sits at the start edge in the given order and the rest from the end edge, the first of them at the
 /// edge, the room left between them; right to left the groups trade sides.
 /// What a drop target reported in one pass: whether it took a drop, whether it was picked, whether Shift was among its
