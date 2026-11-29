@@ -353,6 +353,17 @@ fn no_compiled_backend_returns_no_instance() {
     assert!(crate::native::instance_with_backends(wgpu::Backends::empty()).is_none());
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+#[test]
+fn gles_is_selected_when_it_is_the_only_compiled_native_backend() {
+    let desc = crate::native::descriptor_with_backends(wgpu::Backends::GL | wgpu::Backends::NOOP);
+    assert!(desc.backends.contains(wgpu::Backends::GL));
+    if cfg!(windows) {
+        let desc = crate::native::descriptor_with_backends(wgpu::Backends::GL | wgpu::Backends::DX12);
+        assert!(!desc.backends.contains(wgpu::Backends::GL));
+    }
+}
+
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without
 /// mapping, since wgpu refuses an empty map range) and `read_buffer` re-queues completions that
 /// belong to another outstanding request.
@@ -403,6 +414,44 @@ mod device_from_craft_gpu_device {
 
     fn opened() -> craft_gpu_device::Opened {
         craft_gpu_device::open(&noop(), None, &Preference::Software, &Request::default()).expect("the noop adapter opens")
+    }
+
+    #[test]
+    fn a_read_copy_rejected_after_device_destruction_reports_loss() {
+        let opened = opened();
+        let ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        d.check_device_valid().expect("a valid device");
+        let scope = opened.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let commands = opened.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+
+        assert!(matches!(d.submit_read_copy(commands, scope), Err(GpuFault::DeviceLost(_))));
+        assert!(opened.health.device_lost());
+    }
+
+    #[test]
+    fn an_allocation_fault_returns_loss_discovered_by_caught() {
+        for destroyed in [false, true] {
+            let opened = opened();
+            let ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            if destroyed {
+                opened.device.destroy();
+            }
+            assert_eq!(opened.health.device_status(), Ok(()));
+            let error = wgpu::Error::OutOfMemory { source: Box::new(std::io::Error::other("allocation failed")) };
+            let fault = d.allocation_fault(error, "allocation");
+            if destroyed {
+                assert!(matches!(fault, GpuFault::DeviceLost(_)), "{fault:?}");
+                assert!(opened.health.device_lost());
+            } else {
+                assert!(matches!(fault, GpuFault::Operation(_)), "{fault:?}");
+                assert!(opened.health.fault().is_some_and(|fault| fault.is_out_of_memory()));
+            }
+        }
     }
 
     #[test]

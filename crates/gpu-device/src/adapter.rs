@@ -139,15 +139,23 @@ pub(crate) fn wgpu_choice(candidates: &[Candidate], power: PowerPreference) -> O
 ///
 /// On native targets, the first call creates one shared instance and reads wgpu's environment
 /// settings for flags and backend options. Later calls return clones of that instance.
-pub fn native_instance() -> wgpu::Instance {
+/// Returns [`crate::OpenError::NoAdapter`] when no wgpu backend is compiled for this target.
+pub fn native_instance() -> Result<wgpu::Instance, crate::OpenError> {
+    native_instance_with_backends(wgpu::Instance::enabled_backend_features())
+}
+
+fn native_instance_with_backends(backends: wgpu::Backends) -> Result<wgpu::Instance, crate::OpenError> {
+    if backends.is_empty() {
+        return Err(crate::OpenError::NoAdapter);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         static SHARED: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-        SHARED.get_or_init(|| wgpu::Instance::new(native_descriptor())).clone()
+        Ok(SHARED.get_or_init(|| wgpu::Instance::new(native_descriptor())).clone())
     }
     #[cfg(target_arch = "wasm32")]
     {
-        wgpu::Instance::new(native_descriptor())
+        Ok(wgpu::Instance::new(native_descriptor()))
     }
 }
 
@@ -587,17 +595,22 @@ pub(crate) mod tests {
         std::thread::scope(|scope| {
             let first = scope.spawn(|| {
                 gate.wait();
-                native_instance()
+                native_instance().unwrap()
             });
             let second = scope.spawn(|| {
                 gate.wait();
-                native_instance()
+                native_instance().unwrap()
             });
             gate.wait();
             let first = first.join().unwrap();
             assert_eq!(first, second.join().unwrap());
-            assert_eq!(first, native_instance());
+            assert_eq!(first, native_instance().unwrap());
         });
+    }
+
+    #[test]
+    fn no_compiled_backend_returns_an_error() {
+        assert_eq!(native_instance_with_backends(wgpu::Backends::empty()), Err(crate::OpenError::NoAdapter));
     }
 
     /// The instance reads wgpu's flag variables and keeps its own backends whatever `WGPU_BACKEND`

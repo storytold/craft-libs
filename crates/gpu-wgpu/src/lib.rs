@@ -78,7 +78,8 @@ mod native {
     const DESIRED_FEATURES: wgpu::Features = wgpu::Features::empty();
 
     /// An instance over `craft_gpu_device::native_descriptor`'s backends (Vulkan, Metal and
-    /// DirectX 12, plus OpenGL except on Windows), honoring `WGPU_BACKEND` when set, so the
+    /// DirectX 12, plus OpenGL except on Windows). OpenGL is also used on Windows when it is
+    /// the only compiled native backend. The instance honors `WGPU_BACKEND` when set, so the
     /// same build can be pointed at a software Vulkan adapter (lavapipe/llvmpipe) in a local container run or a CI lane.
     /// The descriptor has no display handle because this context never has a window (no surface
     /// is ever requested); FilmCraft's own off-screen export device uses the same constructor for
@@ -101,7 +102,7 @@ mod native {
         Some(
             SHARED
                 .get_or_init(|| {
-                    let mut desc = craft_gpu_device::native_descriptor();
+                    let mut desc = descriptor_with_backends(backends);
                     if let Some(backends) = wgpu::Backends::from_env() {
                         desc.backends = backends;
                     }
@@ -109,6 +110,14 @@ mod native {
                 })
                 .clone(),
         )
+    }
+
+    pub(crate) fn descriptor_with_backends(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
+        let mut desc = craft_gpu_device::native_descriptor();
+        if backends.contains(wgpu::Backends::GL) && !backends.intersects(wgpu::Backends::PRIMARY) {
+            desc.backends |= wgpu::Backends::GL;
+        }
+        desc
     }
 
     /// Open a real device on `instance` with `craft-gpu-device`'s choice for
@@ -184,6 +193,23 @@ struct DeviceBacking {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 impl DeviceBacking {
+    fn allocation_fault(&self, error: wgpu::Error, operation: &str) -> GpuFault {
+        self.health.caught(&self.device, &error);
+        if let Err(fault) = self.health.device_status() {
+            return fault;
+        }
+        GpuFault::Operation(format!("{operation}: {error}"))
+    }
+
+    fn submit_read_copy(&self, commands: wgpu::CommandBuffer, scope: wgpu::ErrorScopeGuard) -> Result<wgpu::SubmissionIndex, GpuFault> {
+        let submission = self.queue.submit(Some(commands));
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(self.allocation_fault(error, "request_read: device reported an allocation error copying the buffer"));
+        }
+        self.check_device_valid()?;
+        Ok(submission)
+    }
+
     fn check_device_valid(&self) -> Result<(), GpuFault> {
         // wgpu-core 30.0.1 checks device validity before rejecting empty buffer usage.
         // A valid device produces a scoped validation error; device loss bypasses the scope.
@@ -449,8 +475,7 @@ impl GpuContext for WgpuContext {
                 });
                 if let Some(err) = pollster::block_on(create_scope.pop()) {
                     // The scope kept it from the device's health; every user of the device sees it.
-                    d.health.caught(&d.device, &err);
-                    return Err(GpuFault::Operation(format!("upload_buffer: device reported an allocation error creating the buffer: {err}")));
+                    return Err(d.allocation_fault(err, "upload_buffer: device reported an allocation error creating the buffer"));
                 }
                 // write_buffer makes its own staging allocation to carry `bytes` to the device, a
                 // second allocation that can also run out of memory; it gets its own scope rather
@@ -472,8 +497,7 @@ impl GpuContext for WgpuContext {
                 // is still a submission as far as that flush is concerned, so it is enough.
                 d.queue.submit(std::iter::empty());
                 if let Some(err) = pollster::block_on(write_scope.pop()) {
-                    d.health.caught(&d.device, &err);
-                    return Err(GpuFault::Operation(format!("upload_buffer: device reported an allocation error writing the buffer: {err}")));
+                    return Err(d.allocation_fault(err, "upload_buffer: device reported an allocation error writing the buffer"));
                 }
                 // Loss bypasses error scopes and its callback can wait for pending queue work.
                 d.check_device_valid()?;
@@ -552,19 +576,14 @@ impl GpuContext for WgpuContext {
                     mapped_at_creation: false,
                 });
                 if let Some(err) = pollster::block_on(create_scope.pop()) {
-                    d.health.caught(&d.device, &err);
-                    return Err(GpuFault::Operation(format!("request_read: device reported an allocation error creating the staging buffer: {err}")));
+                    return Err(d.allocation_fault(err, "request_read: device reported an allocation error creating the staging buffer"));
                 }
                 // The copy and its submission get their own scope rather than reusing the one
                 // already closed above, same split as upload_buffer's create vs. write.
                 let copy_scope = d.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
                 let mut encoder = d.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("craft-gpu-wgpu.read-copy") });
                 encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, copy_len);
-                let submission = d.queue.submit(Some(encoder.finish()));
-                if let Some(err) = pollster::block_on(copy_scope.pop()) {
-                    d.health.caught(&d.device, &err);
-                    return Err(GpuFault::Operation(format!("request_read: device reported an allocation error copying the buffer: {err}")));
-                }
+                let submission = d.submit_read_copy(encoder.finish(), copy_scope)?;
                 let state = std::sync::Arc::new(std::sync::Mutex::new(None));
                 {
                     let state = std::sync::Arc::clone(&state);
