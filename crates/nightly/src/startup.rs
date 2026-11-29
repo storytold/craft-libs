@@ -45,6 +45,7 @@ pub struct Launch {
     /// Resolved profile (stable or nightly v1 with its root path).
     pub profile: Profile,
     /// Application arguments after stripping leading flags and nightly launch protocol flags.
+    /// A literal-file separator (`--`) is preserved for downstream argument parsing.
     pub passthrough_args: Vec<OsString>,
     /// Configured leading flags (for example `["--safe-gpu"]`) preserved before `--launch-profile`.
     pub leading_flags: Vec<OsString>,
@@ -52,7 +53,7 @@ pub struct Launch {
 
 impl Launch {
     /// Returns `true` when the passthrough arguments are a `--version` or `-V` query
-    /// (both for plain invocations and after `--` in launcher invocations).
+    /// An explicit profile header must be followed directly by the flag, without `--`.
     pub fn is_version_query(&self) -> bool {
         self.passthrough_args.len() == 1
             && self.passthrough_args.first().and_then(|arg| arg.to_str()).is_some_and(|arg| matches!(arg, "--version" | "-V"))
@@ -183,7 +184,6 @@ fn parse_nightly_flag_header(args: &[OsString]) -> Result<(PathBuf, Vec<OsString
 
     while let Some(arg) = args.get(idx) {
         if arg == "--" {
-            idx += 1;
             saw_separator = true;
             break;
         }
@@ -368,7 +368,7 @@ mod tests {
         .expect("explicit launch should succeed");
 
         assert_eq!(launch.profile, Profile::NightlyV1(custom_root));
-        assert_eq!(launch.passthrough_args, vec![OsString::from("file.pdf")]);
+        assert_eq!(launch.passthrough_args, vec![OsString::from("--"), OsString::from("file.pdf")]);
     }
 
     #[test]
@@ -396,7 +396,7 @@ mod tests {
 
         assert_eq!(launch.leading_flags, vec![OsString::from("--safe-gpu")]);
         assert_eq!(launch.profile.root(), Some(Path::new("/tmp/nightly-safe")));
-        assert_eq!(launch.passthrough_args, vec![OsString::from("image.png")]);
+        assert_eq!(launch.passthrough_args, vec![OsString::from("--"), OsString::from("image.png")]);
     }
 
     #[test]
@@ -447,7 +447,9 @@ mod tests {
             parse_startup_with_env(BuildFlavor::NightlyV1, &spec, encoded, &StartupOptions::default(), &env).expect("round-trip should succeed");
 
         assert_eq!(parsed.profile, Profile::NightlyV1(root));
-        assert_eq!(parsed.passthrough_args, user_args);
+        let mut expected = vec![OsString::from("--")];
+        expected.extend(user_args);
+        assert_eq!(parsed.passthrough_args, expected);
         assert!(parsed.leading_flags.is_empty());
     }
 
@@ -463,11 +465,25 @@ mod tests {
         let short = parse_startup_with_env(BuildFlavor::Stable, &spec, [OsString::from("-V")], &StartupOptions::default(), &env).expect("plain -V");
         assert!(short.is_version_query());
 
-        let via_launcher_args = launch_arguments(Path::new("/tmp/ver-prof"), &[OsString::from("--version")]);
+        let mut via_launcher_args = launch_arguments(Path::new("/tmp/ver-prof"), &[]);
+        assert_eq!(via_launcher_args.pop(), Some(OsString::from("--")));
+        via_launcher_args.push(OsString::from("--version"));
         let via_launcher =
             parse_startup_with_env(BuildFlavor::NightlyV1, &spec, via_launcher_args, &StartupOptions::default(), &env).expect("launcher --version");
         assert!(via_launcher.is_version_query());
         assert_eq!(via_launcher.passthrough_args, vec![OsString::from("--version")]);
+        for name in ["--version", "-V"] {
+            let literal = parse_startup_with_env(
+                BuildFlavor::NightlyV1,
+                &spec,
+                launch_arguments(Path::new("/tmp/ver-prof"), &[OsString::from(name)]),
+                &StartupOptions::default(),
+                &env,
+            )
+            .expect("literal filename");
+            assert!(!literal.is_version_query());
+            assert_eq!(literal.passthrough_args, vec![OsString::from("--"), OsString::from(name)]);
+        }
     }
 
     #[test]
@@ -510,6 +526,9 @@ mod tests {
         )
         .expect("args after `--` should be preserved");
         assert_eq!(preserved.profile, Profile::NightlyV1(PathBuf::from("/nightly")));
-        assert_eq!(preserved.passthrough_args, vec![OsString::from("file.pcraft"), OsString::from("--profile-root"), OsString::from("/other")]);
+        assert_eq!(
+            preserved.passthrough_args,
+            vec![OsString::from("--"), OsString::from("file.pcraft"), OsString::from("--profile-root"), OsString::from("/other")]
+        );
     }
 }

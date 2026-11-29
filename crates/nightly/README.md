@@ -7,6 +7,10 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
 - Call `prepare_launch` before opening any application-owned settings, cache, logs, databases,
   or other persistent state. Propagate the selected root to helpers that access those paths.
   Exit on version-only queries before opening data paths; they intentionally install no global profile.
+- `launch_arguments` is for literal file arguments. `prepare_launch` preserves the `--`
+  separator, including for a file named `--version` or `-V`. A version query uses the bare
+  flag or the profile header followed directly by the flag, without the separator.
+  Do not append a second delimiter when forwarding parsed arguments.
 - Stable builds retain their existing data paths; nightly builds use the selected profile root.
   Do not redirect stable data into a nightly profile or use a stable root as a fallback when
   validation fails.

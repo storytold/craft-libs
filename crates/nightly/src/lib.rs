@@ -101,7 +101,9 @@ mod tests {
             extra_forbidden_roots: Vec::new(),
         };
 
-        let version_args = launch_arguments(&root, &[OsString::from("--version")]);
+        let mut version_args = launch_arguments(&root, &[]);
+        assert_eq!(version_args.pop(), Some(OsString::from("--")));
+        version_args.push(OsString::from("--version"));
         let version = prepare_launch(BuildFlavor::NightlyV1, &spec, version_args, &StartupOptions::default()).expect("version query");
         assert!(version.is_version_query());
         assert!(current().is_none());
@@ -112,7 +114,7 @@ mod tests {
 
         let expected_canonical = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         assert_eq!(launch.profile, Profile::NightlyV1(expected_canonical.clone()));
-        assert_eq!(launch.passthrough_args, vec![OsString::from("sample.doc")]);
+        assert_eq!(launch.passthrough_args, vec![OsString::from("--"), OsString::from("sample.doc")]);
         assert_eq!(current(), Some(&Profile::NightlyV1(expected_canonical.clone())));
         assert_eq!(current_root(), Some(expected_canonical.as_path()));
 
