@@ -53,9 +53,10 @@ pub struct Surface {
 /// Where the triangles that wrote a texel hold its center.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Contact {
-    /// Some triangle holds the center inside it.
+    /// A triangle holds the center farther than the tolerance from every edge.
     Interior,
-    /// Every triangle holds the center on its boundary; their wedges are in the band's map.
+    /// Every triangle holds the center within the tolerance of an edge; their wedges are in the
+    /// band's map.
     Boundary,
     /// The texel already counts as an overlap.
     Counted,
@@ -67,20 +68,38 @@ enum Contact {
 /// share an edge or a corner give exactly opposite or equal vectors there.
 type Wedge = (DVec2, DVec2);
 
+#[derive(Clone, Copy)]
+struct BoundaryHit {
+    wedge: Wedge,
+    edge: Option<[DVec2; 3]>,
+}
+
+impl BoundaryHit {
+    fn overlaps(self, other: Self) -> bool {
+        if wedges_overlap(self.wedge, other.wedge) {
+            return true;
+        }
+        match (self.edge, other.edge) {
+            (Some(a), Some(b)) => triangles_intersect(&a, &b),
+            _ => false,
+        }
+    }
+}
+
 fn cross(a: DVec2, b: DVec2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
 /// The wedge around a texel center on edge `e0`–`e1` on the side of corner `c`.
-fn edge_wedge(e0: DVec2, e1: DVec2, c: DVec2) -> Wedge {
+fn edge_wedge(e0: DVec2, e1: DVec2, c: DVec2) -> BoundaryHit {
     let start = if edge(e0, e1, c) > 0.0 { e1 - e0 } else { e0 - e1 };
-    (start, -start)
+    BoundaryHit { wedge: (start, -start), edge: Some([e0, e1, c]) }
 }
 
 /// The wedge of the triangle's corner at `v` between its edges toward `q` and `r`.
-fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> Wedge {
+fn corner_wedge(v: DVec2, q: DVec2, r: DVec2) -> BoundaryHit {
     let (a, b) = (q - v, r - v);
-    if cross(a, b) >= 0.0 { (a, b) } else { (b, a) }
+    BoundaryHit { wedge: if cross(a, b) >= 0.0 { (a, b) } else { (b, a) }, edge: None }
 }
 
 /// Whether direction `x` lies strictly inside the open wedge.
@@ -122,6 +141,75 @@ fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>> {
 
 fn edge(a: DVec2, b: DVec2, p: DVec2) -> f64 {
     (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+}
+
+/// The exact sign of [`edge`]`(a, b, p)`: 1.0 when `p` is left of `a → b`, -1.0 when it is right,
+/// 0.0 when the three points are collinear, NaN for non-finite input. The products and sums are
+/// carried exactly, so the result does not depend on rounding. Correct while no product of two
+/// coordinates overflows `f64`.
+pub(crate) fn orientation(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    let fast = edge(a, b, p);
+    let magnitude = ((b.x - a.x) * (p.y - a.y)).abs() + ((b.y - a.y) * (p.x - a.x)).abs();
+    if fast.is_nan() || !magnitude.is_finite() {
+        return f64::NAN;
+    }
+    if fast.abs() > 1e-15 * magnitude {
+        return fast.signum();
+    }
+    // edge = bx·py − bx·ay − ax·py − by·px + by·ax + ay·px
+    exact_sign(&[(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)], 0.0)
+}
+
+/// Returns whether the triangles intersect with positive area, using exact orientation signs.
+pub(crate) fn triangles_intersect(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
+    let area = |t: &[DVec2; 3]| orientation(t[0], t[1], t[2]);
+    let (area_a, area_b) = (area(a), area(b));
+    if area_a == 0.0 || area_b == 0.0 {
+        return false;
+    }
+    for (triangle, other, sign) in [(a, b, area_a), (b, a, area_b)] {
+        for edge in 0..3 {
+            let (e0, e1) = (triangle[edge], triangle[(edge + 1) % 3]);
+            if other.iter().all(|p| orientation(e0, e1, *p) * sign <= 0.0) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The exact sign of `constant` plus the sum of the products of up to six pairs: 1.0, -1.0 or
+/// 0.0. Each product is split into its rounded value and its exact error, and the terms are summed
+/// as a nonoverlapping expansion. Correct while no product overflows or underflows `f64`.
+pub(crate) fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
+    // Thirteen terms never need more than thirteen components.
+    let mut expansion = [0.0f64; 13];
+    let mut len = 0;
+    let terms = products.iter().take(6).flat_map(|&(x, y)| {
+        let product = x * y;
+        [x.mul_add(y, -product), product]
+    });
+    for term in terms.chain([constant]) {
+        let mut q = term;
+        let mut kept = 0;
+        for k in 0..len {
+            let e = expansion[k];
+            let sum = q + e;
+            let virtual_e = sum - q;
+            let h = (q - (sum - virtual_e)) + (e - virtual_e);
+            if h != 0.0 {
+                expansion[kept] = h;
+                kept += 1;
+            }
+            q = sum;
+        }
+        if q != 0.0 && kept < expansion.len() {
+            expansion[kept] = q;
+            kept += 1;
+        }
+        len = kept;
+    }
+    expansion[..len].last().map_or(0.0, |top| top.signum())
 }
 
 impl UvGBuffer {
@@ -189,7 +277,8 @@ impl UvGBuffer {
                 // Where the triangles that wrote each texel hold its center, within the inside
                 // test's tolerance.
                 let mut contact: Vec<Contact> = vec![Contact::Interior; tri.len()];
-                let mut wedges: std::collections::HashMap<usize, Vec<Wedge>> = std::collections::HashMap::new();
+                // Per texel, the wedges and edge lines of its boundary hits.
+                let mut wedges: std::collections::HashMap<usize, Vec<BoundaryHit>> = std::collections::HashMap::new();
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
                 let band = match (start.get(bi), start.get(bi + 1)) {
@@ -227,7 +316,12 @@ impl UvGBuffer {
                             // overlap, including stacked copies that touch only boundary centers
                             // and edges that merely cross. A texel counts once however many
                             // triangles write it.
-                            let hit = match [w0, w1, w2].map(|v| v <= -eps) {
+                            // Every edge within the tolerance contributes its wedge. Exact sides
+                            // determine which triangle keeps the texel's surface attributes.
+                            let side = |w: f64, e0: DVec2, e1: DVec2| if w <= -eps { orientation(e0, e1, p) * area.signum() } else { 1.0 };
+                            let sides = [side(w0, pb, pc), side(w1, pc, pa), side(w2, pa, pb)];
+                            let outside = sides.iter().any(|s| *s < 0.0);
+                            let hit = match [w0, w1, w2].map(|w| w <= -eps) {
                                 [false, false, false] => None,
                                 [true, false, false] => Some(edge_wedge(pb, pc, pa)),
                                 [false, true, false] => Some(edge_wedge(pc, pa, pb)),
@@ -237,7 +331,8 @@ impl UvGBuffer {
                                 _ => Some(corner_wedge(pa, pb, pc)),
                             };
                             if let (Some(slot), Some(bw), Some(seen)) = (tri.get_mut(i), bary.get_mut(i), contact.get_mut(i)) {
-                                if *slot == NO_TRI {
+                                let first = *slot == NO_TRI;
+                                if first {
                                     *seen = match hit {
                                         Some(wedge) => {
                                             wedges.insert(i, vec![wedge]);
@@ -246,15 +341,22 @@ impl UvGBuffer {
                                         None => Contact::Interior,
                                     };
                                 } else if *seen != Contact::Counted {
-                                    let earlier = if *seen == Contact::Boundary { wedges.get_mut(&i) } else { None };
-                                    match (earlier, hit) {
-                                        (Some(earlier), Some(wedge)) if !earlier.iter().any(|e| wedges_overlap(*e, wedge)) => earlier.push(wedge),
-                                        _ => {
-                                            overlaps += 1;
-                                            *seen = Contact::Counted;
-                                            wedges.remove(&i);
-                                        }
+                                    let earlier = wedges.get(&i).map_or(&[][..], Vec::as_slice);
+                                    let conflict = match hit {
+                                        None => true,
+                                        Some(wedge) => *seen == Contact::Interior || earlier.iter().any(|e| e.overlaps(wedge)),
+                                    };
+                                    if conflict {
+                                        overlaps += 1;
+                                        *seen = Contact::Counted;
+                                        wedges.remove(&i);
+                                    } else if let Some(wedge) = hit {
+                                        wedges.entry(i).or_default().push(wedge);
                                     }
+                                }
+                                // A triangle that holds the center keeps the texel.
+                                if !first && outside {
+                                    continue;
                                 }
                                 *slot = t;
                                 let inv = 1.0 / area.abs();
@@ -380,6 +482,103 @@ mod tests {
         ];
         let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
         assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
+    }
+
+    #[test]
+    fn a_center_just_inside_one_triangle_and_on_anothers_edge_overlaps() {
+        // The center (0.5, 0.5) lies on the first triangle's lower edge and 2^-24 inside the
+        // second, under the inside test's tolerance.
+        let d = 2.0f32.powi(-24);
+        let uv = vec![
+            Vec2::new(-1.0, 0.5),
+            Vec2::new(2.0, 0.5),
+            Vec2::new(0.5, 1.0),
+            Vec2::new(-1.0, 0.5 + d),
+            Vec2::new(2.0, 0.5 + d),
+            Vec2::new(0.5, 0.0),
+        ];
+        let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
+        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
+        // A shared edge 2^-24 from the center: the triangle the center lies outside of covers it
+        // only within the tolerance, and the two do not overlap.
+        let e = 0.5 - d;
+        let uv = vec![Vec2::new(-1.0, e), Vec2::new(2.0, e), Vec2::new(0.5, 1.0), Vec2::new(0.5, 0.0)];
+        for indices in [vec![0, 1, 2, 1, 0, 3], vec![1, 0, 3, 0, 1, 2]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO; 4], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+        }
+        // Stacked copies that both hold the center only within the tolerance still overlap.
+        let uv = vec![Vec2::new(-1.0, 0.5 + d), Vec2::new(2.0, 0.5 + d), Vec2::new(0.5, 1.0)];
+        let m = Mesh::from_parts(vec![Vec3::ZERO; 3], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        // Collinear points are exact zeros; points on either side keep their sign.
+        let (a, b) = (DVec2::new(-1.0, 0.5), DVec2::new(2.0, 0.5));
+        assert_eq!(orientation(a, b, DVec2::new(0.5, 0.5)), 0.0);
+        assert_eq!(orientation(a, b, DVec2::new(0.5, 0.5 + 2.0f64.powi(-50))), 1.0);
+        assert_eq!(orientation(a, b, DVec2::new(0.5, 0.5 - 2.0f64.powi(-50))), -1.0);
+        // An edge whose rounded difference is collinear with the point.
+        let (a, b) = (DVec2::new(-1.0, 1.0 - 2.0f64.powi(-53)), DVec2::new(1.0, -1.0));
+        assert_eq!(orientation(a, b, DVec2::ZERO), 1.0);
+    }
+
+    #[test]
+    fn triangles_facing_away_across_a_narrow_gap_do_not_overlap() {
+        let d = 2.0f32.powi(-24);
+        let uv = vec![
+            Vec2::new(-1.0, 0.5 + d),
+            Vec2::new(2.0, 0.5 + d),
+            Vec2::new(0.5, 1.0),
+            Vec2::new(-1.0, 0.5 - d),
+            Vec2::new(2.0, 0.5 - d),
+            Vec2::new(0.5, 0.0),
+        ];
+        for indices in [vec![0, 1, 2, 3, 4, 5], vec![3, 4, 5, 0, 1, 2]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+        }
+    }
+
+    #[test]
+    fn triangles_with_disjoint_horizontal_bounds_do_not_overlap() {
+        let d = 2.0f32.powi(-24);
+        let uv = vec![
+            Vec2::new(0.0, 0.5 - 2.0 * d),
+            Vec2::new(0.55, 0.5 - 2.0 * d),
+            Vec2::new(0.5, 1.0),
+            Vec2::new(0.6, 0.5 - d),
+            Vec2::new(1.0, 0.5 - d),
+            Vec2::new(2.0f32.powi(21), 0.0),
+        ];
+        for indices in [vec![0, 1, 2], vec![3, 4, 5]] {
+            let single = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
+            assert_eq!(UvGBuffer::new(&single, 0, 1, 1).unwrap().covered_count(), 1);
+        }
+        for indices in [vec![0, 1, 2, 3, 4, 5], vec![3, 4, 5, 0, 1, 2]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 0));
+        }
+    }
+
+    #[test]
+    fn nearly_stacked_triangles_overlap_across_the_center() {
+        let d = 2.0f32.powi(-24);
+        let uv = vec![
+            Vec2::new(0.0, 0.5 - d),
+            Vec2::new(1.0, 0.5 - d),
+            Vec2::new(0.5, 1.0),
+            Vec2::new(0.0, 0.5 + d),
+            Vec2::new(1.0, 0.5 + d),
+            Vec2::new(0.5, 1.0),
+        ];
+        for indices in [vec![0, 1, 2, 3, 4, 5], vec![3, 4, 5, 0, 1, 2]] {
+            let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv.clone(), indices, "m").unwrap();
+            let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+            assert_eq!((g.covered_count(), g.overlaps), (1, 1));
+        }
     }
 
     #[test]

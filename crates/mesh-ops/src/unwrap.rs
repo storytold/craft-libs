@@ -733,6 +733,14 @@ mod tests {
         assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2);
     }
 
+    #[test]
+    fn stacked_copies_with_a_nearly_collinear_edge_get_their_own_charts() {
+        let t = [Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0f32.powi(-53), 0.0, 0.0), Vec3::new(2.0, 2.0, 0.0)];
+        let positions = [t, t].concat();
+        let mut mesh = Mesh::from_parts(positions, None, Vec::new(), vec![0, 1, 2, 3, 4, 5], "stacked").unwrap();
+        assert_eq!(auto_unwrap(&mut mesh, 4.0, 256).unwrap(), 2);
+    }
+
     use glam::Vec4;
 
     use super::*;
