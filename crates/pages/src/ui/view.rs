@@ -477,6 +477,8 @@ pub struct PageView<'a> {
     reach: f32,
     go_to_place: GoToPlace,
     fill_screen: bool,
+    /// Hide a scroll bar along an axis whose document fits the view, so no scrolling is possible there.
+    hide_bars_when_fit: bool,
 }
 
 /// How far from the view, in view heights above and below it (and one view width either side), the page view keeps a
@@ -507,6 +509,7 @@ impl<'a> PageView<'a> {
             reach: PICTURE_REACH,
             go_to_place: GoToPlace::AfterRowAbove,
             fill_screen: false,
+            hide_bars_when_fit: false,
         }
     }
 
@@ -524,6 +527,13 @@ impl<'a> PageView<'a> {
     #[must_use]
     pub fn fill_screen(mut self, on: bool) -> Self {
         self.fill_screen = on;
+        self
+    }
+
+    /// Hide a scroll bar when the document fits the view along its axis and cannot be scrolled there. Off by default.
+    #[must_use]
+    pub fn hide_bars_when_fit(mut self, on: bool) -> Self {
+        self.hide_bars_when_fit = on;
         self
     }
 
@@ -695,6 +705,7 @@ impl<'a> PageView<'a> {
             reach,
             go_to_place,
             fill_screen,
+            hide_bars_when_fit,
         } = self;
         let mut spacing = PageMetrics::new().show_at(ui, Rect::from_min_size(rect.min, Vec2::ZERO)).spacing;
         // Filling the screen, the pages keep no margin above or below and no gutter beside them, and draw no border.
@@ -724,7 +735,8 @@ impl<'a> PageView<'a> {
         // The canvas is given the view of the state as the pass will read it.
         let mut start = state.clone();
         start.normalise();
-        let build = Geometry { sizes: &sizes, viewport, options, spacing, bodies, go_to_place, fill_screen, cache: RefCell::new(None) };
+        let build =
+            Geometry { sizes: &sizes, viewport, options, spacing, bodies, go_to_place, fill_screen, hide_bars_when_fit, cache: RefCell::new(None) };
         let geo = build.of(&start);
         let frame = Frame::of(&geo);
         let given = frame.view(rect, start.offset, geo.scale / SCREEN_POINTS_PER_POINT);
@@ -1188,7 +1200,8 @@ fn run_pass(
         // The bars edit the view the state keeps, the canvas's settled one: the view on screen is pixel aligned, and a
         // drag handed it back would differ from the drag's own value and cancel it.
         let document = drawn_frame.document(&drawn);
-        let bars = CanvasScrollbars::new(words.scroll_bars.clone(), Bind::given(target), DocRect::from_origin_size(Point::ZERO, document));
+        let bars = CanvasScrollbars::new(words.scroll_bars.clone(), Bind::given(target), DocRect::from_origin_size(Point::ZERO, document))
+            .hide_when_fits(build.hide_bars_when_fit);
         // The tip names the page at the top of the view the thumb moved to: the bars ask for it once they know the move.
         let format = env.format();
         let (top_lo, top_hi) = geo.y_range(vh);
@@ -1709,6 +1722,8 @@ struct Geometry<'a> {
     go_to_place: GoToPlace,
     /// `PageView::fill_screen`: a spread that is not continuous fits by its own pages and stands centred.
     fill_screen: bool,
+    /// `PageView::hide_bars_when_fit`: hide a bar along an axis whose document fits the view.
+    hide_bars_when_fit: bool,
     /// The last layout and its inputs.
     cache: RefCell<Option<(LayoutKey, Arc<Placed>)>>,
 }

@@ -274,6 +274,7 @@ impl Bars {
         doc: DocRect,
         overscroll: bool,
         horizontal: bool,
+        hide_when_fits: bool,
         rect: Rect,
         style: &ScrollbarsStyle,
         held: Option<&HeldThumb>,
@@ -286,7 +287,7 @@ impl Bars {
         } else {
             width = width.min((rect.width() - 2.0 * margin).max(0.0)).min((rect.height() - 2.0 * margin).max(0.0));
         }
-        let x = Span::of(
+        let x_raw = Span::of(
             doc.width(),
             along_x(view, doc.width(), view.center.x - doc.x0),
             f64::from(view.rect.width()) / aspect(view),
@@ -294,7 +295,19 @@ impl Bars {
             KEPT_IN_VIEW / aspect(view),
         )
         .filter(|_| horizontal);
-        let y = Span::of(doc.height(), view.center.y - doc.y0, f64::from(view.rect.height()), view.zoom, KEPT_IN_VIEW);
+        let y_raw = Span::of(doc.height(), view.center.y - doc.y0, f64::from(view.rect.height()), view.zoom, KEPT_IN_VIEW);
+        // A fitting document has no room to scroll: drop its bar before the geometry below, so the surviving bar
+        // fills the edge instead of reserving a gap for one that isn't drawn. A drag keeps its bar, and overscroll
+        // lets a fitting document still move edge to edge.
+        let shown = |span: Option<Span>, axis| {
+            span.and_then(|span| {
+                let scroll = span.scroll(overscroll);
+                let room = scroll.content.end - scroll.content.start - (scroll.visible.end - scroll.visible.start);
+                (overscroll || room > 0.0 || held.is_some_and(|held| held.on(axis))).then_some(span)
+            })
+        };
+        let x = if hide_when_fits { shown(x_raw, Axis::X) } else { x_raw };
+        let y = if hide_when_fits { shown(y_raw, Axis::Y) } else { y_raw };
         let v_left = rect.right() - margin - width;
         let v_right = rect.right() - margin;
         let v_top = rect.top() + margin;
@@ -409,6 +422,10 @@ pub struct CanvasScrollbars<'a> {
     /// horizontal bar or corner is shown.
     #[prop(flag)]
     vertical_only: bool,
+    /// Hide a bar when its document fits the view on that axis, so no scrolling is possible. The thumb pressed in
+    /// this pass stays shown even if the document would otherwise fit, so a drag never loses its bar.
+    #[prop]
+    hide_when_fits: bool,
     /// Wider bars with inset thumbs, step arrows and a corner for a document window.
     #[prop(flag)]
     #[style_key]
@@ -430,6 +447,7 @@ impl<'a> CanvasScrollbars<'a> {
             document,
             overscroll: false,
             vertical_only: false,
+            hide_when_fits: false,
             document_chrome: false,
             tip: None,
             held: None,
@@ -499,7 +517,7 @@ impl<'a> CanvasScrollbars<'a> {
     fn bars(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
         // A horizontal thumb held keeps its bar until the press ends, so its release closes the drag.
         let horizontal = !self.vertical_only || held.is_some_and(|held| held.on(Axis::X));
-        Bars::of(view, self.document, self.overscroll, horizontal, rect, style, held)
+        Bars::of(view, self.document, self.overscroll, horizontal, self.hide_when_fits, rect, style, held)
     }
 }
 
@@ -604,7 +622,7 @@ impl Component for CanvasScrollbars<'_> {
             if let Some(start) = phase.start().filter(|_| !matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }))
                 && !held.as_ref().is_some_and(|held| held.of_press(axis, &start))
             {
-                let fresh = Bars::of(&view, self.document, self.overscroll, !self.vertical_only, cx.rect, cx.style, None);
+                let fresh = Bars::of(&view, self.document, self.overscroll, !self.vertical_only, self.hide_when_fits, cx.rect, cx.style, None);
                 let span = if axis == Axis::X { fresh.horizontal } else { fresh.vertical }.map_or_else(|| bar.span.clone(), |bar| bar.span);
                 let taken = HeldThumb::of(axis, start, &span);
                 *cx.press_slot::<HeldThumb>() = Some(taken.clone());
