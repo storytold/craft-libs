@@ -201,7 +201,15 @@ impl RibbonRow<'_> {
             RibbonFit::Scroll => 1,
             _ => LEVELS.len(),
         };
+        // A scrolling row shows whole groups only: a group that does not lie wholly inside the view, short of the edge
+        // chevrons' slots when the row overflows on that side, is not drawn and takes no pointer.
+        let (body, view, chevron) = (self.ui.max_rect(), self.ui.clip_rect(), self.chevron);
+        let slots = (if body.min.x < view.min.x - 0.5 { chevron } else { 0.0 }, if body.max.x > view.max.x + 0.5 { chevron } else { 0.0 });
         levelled_unit(self.ui, id, levels, |ui, at| {
+            let unit = ui.max_rect();
+            if unit.min.x < view.min.x + slots.0 - 0.5 || unit.max.x > view.max.x - slots.1 + 0.5 {
+                ui.set_clip_rect(Rect::NOTHING);
+            }
             let level = LEVELS.get(at).copied().unwrap_or(GroupLevel::Collapsed);
             // A ribbon's controls take the ribbon's look: flat buttons, fields as long as the ribbon's.
             let rect = with_env(
