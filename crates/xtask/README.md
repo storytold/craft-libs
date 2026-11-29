@@ -130,9 +130,11 @@ fn layers(root: &std::path::Path) -> Result<(), String> {
   `Class::Exempt` packages (apps, CLIs, web shells) are exempt from the layers and the UI rule only.
 - Same-layer dependencies: `SameLayer::Ordered` allows a later member of an `ordered_chains` chain to
   use an earlier one, and each `sideways` pair `(from, to)`. `SameLayer::Allowed` allows every
-  same-layer dependency. Either way, same-layer dependencies that form a cycle are reported.
+  same-layer dependency. Either way, a cycle among the same-layer dependencies that pass is reported.
 - Normal, build and dev dependencies are all checked. `dev_exceptions` pairs pass as
-  dev-dependencies only, and `ui_dev_allowed` UI crates pass as dev-dependencies at any layer. A
+  dev-dependencies only, and only from a layered or testkit crate to a layered or standalone crate.
+  A standalone crate's dependencies still follow `standalone_deps`, and a dependency on an exempt
+  package is still reported. `ui_dev_allowed` UI crates pass as dev-dependencies at any layer. A
   same-layer dev exception still counts toward cycles. A crate's workspace dependency on itself is
   skipped. `format_allowed` limits a crate's normal and build
   dependencies on workspace crates to a list, on top of the layer rule.
