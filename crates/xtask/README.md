@@ -130,7 +130,9 @@ fn layers(root: &std::path::Path) -> Result<(), String> {
   `Class::Exempt` packages (apps, CLIs, web shells) are exempt from the layers and the UI rule only.
 - Same-layer dependencies: `SameLayer::Ordered` allows a later member of an `ordered_chains` chain to
   use an earlier one, and each `sideways` pair `(from, to)`. `SameLayer::Allowed` allows every
-  same-layer dependency. Either way, a cycle among the same-layer dependencies that pass is reported.
+  same-layer dependency, including a testkit's dependency on a layered or standalone crate at
+  `testkit_layer`. The other dependency rules still apply. Either way, a cycle among the same-layer
+  dependencies that pass is reported.
 - Normal, build and dev dependencies are all checked. `dev_exceptions` pairs pass as
   dev-dependencies only, and only from a layered or testkit crate to a layered or standalone crate.
   A standalone crate's dependencies still follow `standalone_deps`, and a dependency on an exempt
@@ -141,11 +143,12 @@ fn layers(root: &std::path::Path) -> Result<(), String> {
 - `ui_crates` entries match a name exactly, or, ending in `*`, by prefix. UI crates are allowed from
   `ui_min_layer`.
 - `from_metadata` reads `cargo metadata --format-version 1 --no-deps`. A dependency is a workspace
-  member when its `path` is a member's manifest directory (in a path that starts with a drive letter or with two separators, `\` and `/`
-  compare equal; in any other path `\` is part of a name), so a registry
-  crate or an outside path crate with a member's name stays external, and a renamed member is matched
-  by its package `name`. A missing `packages`, `workspace_members`, `dependencies`, `name`, `id`,
-  `manifest_path` or `kind`, an unknown `kind`, a package missing from `workspace_members` and a
+  member when its `path` is a member's manifest directory. In a path that starts with a drive letter
+  or with two separators, `\` and `/` compare equal; in any other path `\` is part of a name. A
+  registry crate or an outside path crate with a member's name stays external, and a renamed member
+  is matched by its package `name`. A `[patch]` that redirects a registry dependency to a workspace
+  member is not detected, since `--no-deps` output does not resolve patches. A missing `packages`,
+  `workspace_members`, `dependencies`, `name`, `id`, `manifest_path` or `kind`, an unknown `kind`, a package missing from `workspace_members` and a
   repeated package are errors.
 - `cargo_metadata` and `read_json` read at most the given number of bytes (`DEFAULT_METADATA_LIMIT`
   is 64 MiB) from the child's stdout, end the child when it writes more, and return an error for a
