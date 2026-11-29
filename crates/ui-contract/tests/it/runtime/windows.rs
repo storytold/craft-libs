@@ -262,6 +262,34 @@ fn a_window_with_a_saved_key_comes_back_as_saved_at_any_interface_zoom() {
     assert_eq!((opened, kept), (expected, Some((saved.normal.size, saved.position_px))), "opened in points at zoom 1.5, recorded as saved");
 }
 
+/// A window with a saved key opens no smaller than its minimum and otherwise as saved, at any interface zoom: the
+/// minimum is in egui points and the store keeps points at zoom 1. With a 400 × 300 point minimum, a window saved at
+/// 300 × 250 opens as saved at zoom 0.5 (600 × 500 points), and one saved at 600 × 500 opens no smaller than the
+/// minimum at zoom 2, where it would be 300 × 250 points.
+#[trial]
+fn a_window_with_a_saved_key_opens_no_smaller_than_its_minimum_at_any_interface_zoom() {
+    use craft_ui::contract::SaveKey;
+    use craft_ui::contract::overlay::OverlayFit;
+    const KEY: &str = "craft_ui_tests.document";
+    let min = Vec2::new(400.0, 300.0);
+    let opened_at = |zoom: f32, saved: [f32; 2]| {
+        let store = Arc::new(Mutex::new(Store::in_memory()));
+        store.lock().unwrap().set(KEY, &Placement::new(saved, 1.0));
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store));
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        let first = windows.frame(vec![], vec![], |ui| {
+            let overlay = Overlay::floating().resizable(true).fit(OverlayFit::Resizable).min_size(min);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::document())).save(SaveKey::new(KEY));
+            Palette { common: Common::new(), props }.label("Document").id_salt("Document").show(ui, |_, _| {});
+        });
+        builder_titled(&first, "Document").1.inner_size.expect("the size the window opens at")
+    };
+    let saved = [300.0, 250.0];
+    assert_eq!(opened_at(0.5, saved), Vec2::from(saved) / 0.5, "above the minimum at zoom 0.5: as saved");
+    let size = opened_at(2.0, [600.0, 500.0]);
+    assert!(size.x >= min.x && size.y >= min.y, "under the minimum at zoom 2: no smaller than it, but {size:?}");
+}
+
 /// On native Wayland egui reports no window rect, as the platform tells no position: the window's size (its content
 /// rect, in points at zoom 1) and its state are still recorded, with no position, and a maximized window keeps the
 /// normal size. The first frame at the app's zoom records nothing: egui rescales its content rect from the one before,
