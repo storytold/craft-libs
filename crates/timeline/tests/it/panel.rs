@@ -884,6 +884,22 @@ fn context_at(panel: &mut Panel, at: Pos2) -> Option<ContextTarget> {
     panel.menus().into_iter().find_map(|(_, target)| target)
 }
 
+/// A secondary click in the time area's empty room above the top video row asks for the panel's menu with no track and
+/// the room as its target, where production opened the selection's clip menu; one in the header column's room beside
+/// it asks with no target, for the track menu.
+#[trial]
+fn a_secondary_click_above_the_top_row_asks_for_the_rooms_menu() {
+    let mut panel = panel();
+    let v2 = panel.row("V2");
+    let above = v2.top() - SLACK.max(2.0);
+    panel.clear();
+    panel.secondary_click(Pos2::new(v2.right() - v2.width() / 4.0, above));
+    assert_eq!(panel.menus(), vec![(None, Some(ContextTarget::Room))], "the time area above {v2:?} asks for the room's menu");
+    panel.clear();
+    panel.secondary_click(Pos2::new(v2.left() + SLACK.max(2.0), above));
+    assert_eq!(panel.menus(), vec![(None, None)], "the header column above {v2:?} asks for the track menu");
+}
+
 /// AccessKit's context-menu action on a clip's node asks for that clip's menu, as a secondary click on the clip does:
 /// the node offers the action, and the request reaches the lane with the part it was made on.
 #[trial]

@@ -112,6 +112,53 @@ fn a_strip_row_runs_only_the_strips_in_view() {
     assert!(runs120.get() <= runs60.get() + 1, "doubling the offscreen strips does not double work");
 }
 
+/// The strip's rect and the rects of the surround panner's keyed nodes, with the strips at their least width.
+fn least_strip(surround: bool) -> (Rect, Vec<Rect>) {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Bind;
+    let seen = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+            StripRow::new("Mixer").share(true).show(ui, &[0], |ui, _| {
+                let mut strip = ChannelStrip::new("A1", "Audio");
+                if surround {
+                    strip = strip.pan(|ui, _| {
+                        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0])))
+                            .center(Bind::given(100.0))
+                            .lfe(Bind::given(-96.0))
+                            .automation_key("surround")
+                            .show(ui);
+                    });
+                }
+                shown.set(strip.show(ui).rect);
+            });
+        });
+    });
+    fixture.room(Vec2::new(1.0, 400.0)).settle();
+    let parts = ["surround", "surround.center", "surround.lfe"]
+        .into_iter()
+        .filter_map(|key| fixture.tree().find_key(key).first().and_then(|node| fixture.target(*node)))
+        .map(|target| target.rect)
+        .collect();
+    (seen.get(), parts)
+}
+
+/// A 5.1 strip stays a strip wide, as production's: the puck square takes the width the strip leaves beside the Center
+/// and LFE fields, so the panner neither widens the strip nor runs out of it.
+#[trial]
+fn a_surround_strip_is_no_wider_than_a_stereo_strip() {
+    let (stereo, _) = least_strip(false);
+    let (surround, parts) = least_strip(true);
+    assert_eq!(parts.len(), 3, "the puck and both fields are shown: {parts:?}");
+    assert!(surround.width() <= stereo.width() + 0.5, "the panner widens the strip: {surround:?} against {stereo:?}");
+    for part in &parts {
+        assert!(surround.expand(0.5).contains_rect(*part), "{part:?} runs out of the strip {surround:?}");
+    }
+    assert!(parts[1..].iter().all(|field| !parts[0].intersect(*field).is_positive()), "the puck overlaps a field: {parts:?}");
+}
+
 fn fader_visibility(height: f32) -> (bool, bool) {
     let fader = Rc::new(Cell::new(false));
     let value = Rc::new(Cell::new(false));
