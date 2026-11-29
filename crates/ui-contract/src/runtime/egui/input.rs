@@ -269,6 +269,14 @@ impl Action {
         }
     }
 
+    /// Whether the request changes a text node's text: `SetValue` or `ReplaceSelectedText` with text.
+    pub(crate) fn edits_text(&self) -> bool {
+        matches!(
+            (self.0.action, &self.0.data),
+            (accesskit::Action::SetValue | accesskit::Action::ReplaceSelectedText, Some(accesskit::ActionData::Value(_)))
+        )
+    }
+
     /// Whether the request asks a node to scroll or to be scrolled into view: it moves no focus.
     pub(crate) fn scrolls(&self) -> bool {
         use accesskit::Action as A;

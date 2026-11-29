@@ -519,13 +519,18 @@ impl Strip<'_> {
     }
 
     /// Whether `event` ends the pass's key events: a press that moves focus in the begin hook (Tab, a pane key) after
-    /// key input of this pass, which the focused component reads in the pass. The begin hook moves focus before any
-    /// component runs, so the press and every event after it wait for the next frame (`HeldInput`): the component
-    /// reads what came before the move, and the move and what follows it apply in the order they arrived.
+    /// key input or an AccessKit request that changes text in this pass, which the focused component reads in the
+    /// pass. The begin hook moves focus before any component runs, so the press and every event after it wait for the
+    /// next frame (`HeldInput`): the component reads what came before the move, and the move and what follows it
+    /// apply in the order they arrived.
     fn ends_pass(&self, batch: &Batch, event: &KeyEvent) -> bool {
         let KeyEvent::Press { key, input, .. } = event else { return false };
-        let typed =
-            !batch.texts.is_empty() || !batch.presses.is_empty() || !batch.clips.is_empty() || !batch.claimed.is_empty() || !batch.escapes.is_empty();
+        let typed = !batch.texts.is_empty()
+            || !batch.presses.is_empty()
+            || !batch.clips.is_empty()
+            || !batch.claimed.is_empty()
+            || !batch.escapes.is_empty()
+            || batch.access.iter().any(|(request, _)| request.edits_text());
         typed && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))
     }
 }
@@ -643,7 +648,7 @@ pub(super) fn chrome_toggle_of(ctx: &Context, input: &KeyInput) -> Option<Chrome
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
-pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>) {
+pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>, Option<usize>) {
     let viewport = input.viewport_id;
     // Taken first, before any early return: the raw-input step set it in this hook call, and it must not reach a later
     // one.
@@ -664,7 +669,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             stage.fired_before.clone_from(&stage.fired_down);
             stage.hold_ends.clear();
         });
-        return (removed || trimmed, Vec::new());
+        return (removed || trimmed, Vec::new(), None);
     }
     let os = crate::runtime::windows::os_of(ctx);
     let record = focus::record(ctx, viewport);
@@ -685,7 +690,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
-    let (batch, visible, later) = with(ctx, viewport, |stage| {
+    let (batch, visible, later, split) = with(ctx, viewport, |stage| {
         let claims = stage_claims(&record, target_canvas.as_ref(), stage);
         let edits = |command| !record.host && keys.is_some_and(|keys| keys.edits.contains(command));
         stage.layout.set_latin(input.keyboard_layout_is_latin);
@@ -719,6 +724,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let mut batch = Batch::default();
         let mut visible = None;
         let mut later = Vec::new();
+        let mut split = None;
         let mut released = false;
         stage.keyed = false;
         stage.stirred = false;
@@ -740,6 +746,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             let escape_after_release =
                 released && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape));
             if !later.is_empty() || escape_after_release || strip.ends_pass(&batch, &read) {
+                split.get_or_insert(batch.place);
                 later.push(arrived.clone());
                 return false;
             }
@@ -789,7 +796,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         for (physical, mods, text) in std::mem::take(&mut batch.learned) {
             stage.layout.observe(physical, mods, &text);
         }
-        (batch, visible, later)
+        (batch, visible, later, split)
     });
     if let Some(content) = requested_content {
         commands::board::deliver_requested_paste(ctx, viewport, content);
@@ -803,7 +810,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     with(ctx, viewport, |stage| {
         stage.batch = batch;
     });
-    (trimmed || events.len() != before, later)
+    (trimmed || events.len() != before, later, split)
 }
 
 /// The chords the key stage takes as claimed (`PressUse::Claimed`).

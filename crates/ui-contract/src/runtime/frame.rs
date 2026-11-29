@@ -789,8 +789,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
     keys::note_ime_presses(ctx, viewport, &events);
-    ime::input_hook(ctx, &mut events, viewport);
-    let (stripped, later) = keys::input_hook(ctx, input, &mut events);
+    let taken = ime::input_hook(ctx, &mut events, viewport);
+    let (stripped, mut later, split) = keys::input_hook(ctx, input, &mut events);
+    if let Some(split) = split {
+        ime::defer_after(ctx, viewport, split, taken, &mut later);
+    }
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
