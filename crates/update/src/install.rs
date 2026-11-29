@@ -32,10 +32,15 @@ use crate::process;
 
 /// What an install needs from the backend.
 pub struct Job<'a> {
+    #[allow(missing_docs)]
     pub http: &'a Http,
+    #[allow(missing_docs)]
     pub paths: &'a Paths,
+    /// Checked during the install; set it to pause or cancel.
     pub stop: &'a Stop,
+    /// Called each time the job enters a new phase.
     pub phase: &'a mut dyn FnMut(JobPhase),
+    #[allow(missing_docs)]
     pub install_locations: &'a InstallLocations,
     /// Write over whatever [`occupied`] found.
     pub replace: bool,
@@ -58,6 +63,20 @@ pub fn install(
 
 type RecordCommit<'a> = Option<&'a mut dyn FnMut(&Record) -> Result<(), String>>;
 
+/// Refuses to change an app that is running, or one whose state couldn't be checked.
+fn not_running(app: &App, answer: Result<bool, String>) -> Result<(), String> {
+    match answer {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(format!("{} is running. Quit it, then try again.", app.name)),
+        Err(reason) => Err(format!("couldn't check whether {} is running ({reason}), so nothing was changed", app.name)),
+    }
+}
+
+/// [`install`], with `commit` called once a portable ZIP's new files are in place and its version
+/// checked, so the caller can save its record; an error from it rolls the previous copy back
+/// (Windows only; ignored elsewhere). Refuses before downloading when the app is running, the
+/// asset isn't the release's version (`bind_artifact_version`), a newer copy is installed, or the
+/// link isn't the release's own (`check_download_link`).
 #[allow(clippy::too_many_arguments)]
 pub fn install_at(
     app: &App,
@@ -77,9 +96,13 @@ pub fn install_at(
     let destination = destination(app, kind, existing, previous, job.install_locations)?;
     if let Some(inst) = existing
         && inst.source.launcher_can_update()
-        && process::is_running(Path::new(&inst.location))
     {
-        return Err(format!("{} is running. Quit it, then try again.", app.name));
+        not_running(app, process::running(Path::new(&inst.location)))?;
+    }
+    if kind == PackageKind::Flatpak
+        && let Some(installed) = existing.filter(|installed| installed.source == InstallSource::Flatpak && installed.externally_managed)
+    {
+        return Err(managed_elsewhere(app, installed, false).unwrap_or_else(|| "Update this app through its Flatpak repository".into()));
     }
     bind_artifact_version(app, release, asset)?;
     if !job.replace
@@ -89,7 +112,18 @@ pub fn install_at(
     {
         return Err(format!("Cannot update {} to {}: installed version {} is newer", app.name, release.version_label(), inst_v));
     }
+    check_download_link(app, release, asset)?;
     log::info!("{}: starting {} to {} ({})", app.name, if existing.is_some() { "update" } else { "install" }, release.version_label(), kind.label());
+    #[cfg(all(target_os = "linux", feature = "oci_migration"))]
+    if kind == PackageKind::Flatpak
+        && !job.replace
+        && !release.prerelease
+        && let Some(installed) = existing
+        && let Some(expected) = release.version.as_ref()
+        && linux::migrate_bundle_to_oci(app, installed, expected, job.stop)?
+    {
+        return Ok(None);
+    }
     let file = download(release, asset, job)?;
     log::info!("{}: download ready ({}), running installer...", app.name, file.display());
     // Past this point the install can't be interrupted halfway.
@@ -99,7 +133,8 @@ pub fn install_at(
     let result = match kind {
         #[cfg(target_os = "macos")]
         PackageKind::Dmg => {
-            macos::install_dmg(app, &file, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release))
+            let wait = macos::CheckTurn { stop: job.stop, phase: &mut *job.phase };
+            macos::install_dmg(app, &file, existing, destination.as_deref(), job.replace, job.paths, &macos::Expect::release(release), wait)
                 .map(|path| Some(record(&version, kind, path, Vec::new(), false)))
         }
         #[cfg(windows)]
@@ -171,13 +206,15 @@ pub(crate) fn bind_artifact_version(app: &App, release: &Release, asset: &Asset)
     }
 
     // The release tag and filename embedded in a release download URL (`.../releases/download/<tag>/<name>`).
-    if let Some(rest) = asset.url.split("/releases/download/").nth(1) {
+    // A `+` in either is `%2B` there, as GitHub and `expected_download_url` write it; no other
+    // escape is decoded, so anything else still has to match as written.
+    if let Some((_, rest)) = asset.url.split_once("/releases/download/") {
         let mut parts = rest.split('/');
-        let tag = parts.next().unwrap_or("");
-        let url_filename = parts.next().unwrap_or("");
+        let tag = parts.next().unwrap_or("").replace("%2B", "+");
+        let url_filename = parts.next().unwrap_or("").replace("%2B", "+");
         if tag.is_empty()
             || release_version
-                .map_or(tag != release.tag, |release_version| tag != release.tag && version::parse(tag).as_ref() != Some(release_version))
+                .map_or(tag != release.tag, |release_version| tag != release.tag && version::parse(&tag).as_ref() != Some(release_version))
         {
             return Err(mismatch());
         }
@@ -186,6 +223,29 @@ pub(crate) fn bind_artifact_version(app: &App, release: &Release, asset: &Asset)
         }
     }
     Ok(())
+}
+
+/// The last check before any bytes are fetched (storytold/craft-launcher#764): the link must be
+/// exactly the GitHub download for this release's tag and this asset's name in the release's
+/// repository ([`Release::repo`], else the app's own), whichever converter (API, feed or
+/// `SHA256SUMS.txt`) built the asset, and so must the link of the release's `SHA256SUMS.txt` that
+/// the download is checked against. A `+` may be written plainly or as `%2B`
+/// ([`release::same_download_url`]).
+///
+/// With this crate's `local-mirror` feature, the developer's loopback mirror is accepted too. The
+/// consumer confines those links (the launcher's feed parser does) and must turn the feature on
+/// itself (`craft-update/local-mirror`): its own feature of that name doesn't. This crate's tests
+/// accept loopback as well, as their downloads come from a server on 127.0.0.1.
+pub fn check_download_link(app: &App, release: &Release, asset: &Asset) -> Result<(), String> {
+    let repo = if release.repo.is_empty() { app.repo } else { release.repo.as_str() };
+    let own = |a: &Asset| {
+        (cfg!(any(test, feature = "local-mirror")) && crate::http::is_loopback(&a.url))
+            || release::expected_download_url(repo, &release.tag, &a.name).is_some_and(|expected| release::same_download_url(&a.url, &expected))
+    };
+    if own(asset) && release.sums_asset().is_none_or(own) {
+        return Ok(());
+    }
+    Err(format!("{}'s download link isn't the one its release publishes ({}), so it wasn't downloaded.", app.name, asset.name))
 }
 
 /// What a new install would write over: something already at its destination that the launcher
@@ -273,7 +333,7 @@ fn selected_folder(folder: &str, writable: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn msi_folder_argument(path: &Path) -> Result<String, String> {
     let value = path.to_str().ok_or("unusual characters in a path")?;
     if value.chars().any(|c| c == '"' || c.is_control()) {
@@ -323,6 +383,9 @@ pub(crate) fn choose_kinds_with(
             // opens and removes them but never replaces them.
             InstallSource::Pacman if is_release_arch_package(app, inst) => Some(PackageKind::ArchPkg),
             InstallSource::Pacman => return Vec::new(),
+            // Repository-managed Flatpaks are externally managed: the launcher will not
+            // replace them with a downloaded local .flatpak bundle.
+            InstallSource::Flatpak if inst.externally_managed => return Vec::new(),
             InstallSource::Flatpak => Some(PackageKind::Flatpak),
             InstallSource::AppImage => Some(PackageKind::AppImage),
             InstallSource::Binary => Some(PackageKind::TarGz),
@@ -423,6 +486,16 @@ fn managed_elsewhere_with(app: &App, installed: &Installed, uninstall: bool, rep
             let pkg = installed.package.clone().unwrap_or_else(|| app.id.to_string());
             Some(pacman_update_hint(app, &pkg, repo_fn(&pkg).as_deref()))
         }
+        InstallSource::Flatpak if !uninstall && installed.externally_managed => {
+            let default_pkg = app.bundle_id();
+            let pkg = installed.package.as_deref().unwrap_or(&default_pkg);
+            let scope = match installed.installation.as_deref() {
+                Some("user") => "--user".to_string(),
+                Some("system") | None => "--system".to_string(),
+                Some(name) => format!("--installation={name}"),
+            };
+            Some(format!("{} was installed from a Flatpak repository. Update it with flatpak update {scope} {pkg}", app.name))
+        }
         InstallSource::Binary => Some(format!("{} was installed outside the launcher. Update or remove it the way it was installed.", app.name)),
         _ => None,
     }
@@ -484,10 +557,8 @@ pub fn uninstall(
     if let Some(msg) = managed_elsewhere(app, installed, true) {
         return Err(msg);
     }
-    if matches!(installed.source, InstallSource::MacApp | InstallSource::Msi | InstallSource::AppImage | InstallSource::Launcher)
-        && process::is_running(&path)
-    {
-        return Err(format!("{} is running. Quit it, then try again.", app.name));
+    if matches!(installed.source, InstallSource::MacApp | InstallSource::Msi | InstallSource::AppImage | InstallSource::Launcher) {
+        not_running(app, process::running(&path))?;
     }
     match installed.source {
         #[cfg(windows)]
@@ -615,12 +686,18 @@ fn prepare_home(home: &Path) {
     }
 }
 
+/// The start of the name of the folder [`staging_dir`] makes. Six random letters and digits
+/// follow it.
+#[cfg(target_os = "linux")]
+const STAGING: &str = ".artcraft-launcher-";
+
 /// A new folder of our own inside `dir`, removed when dropped: a predictable name there may be
 /// the user's.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn staging_dir(dir: &Path) -> Result<tempfile::TempDir, String> {
     tempfile::Builder::new()
-        .prefix(".artcraft-launcher-")
+        .prefix(STAGING)
+        .rand_bytes(6)
         .tempdir_in(dir)
         .map_err(|e| format!("couldn't create a staging folder in {} ({e})", dir.display()))
 }
@@ -755,1029 +832,102 @@ pub fn failed_in_shared_call(error: &str) -> bool {
 #[cfg(any(target_os = "linux", windows))]
 static INSTALLER: crate::queue::Queue = crate::queue::Queue::new();
 
-/// For [`INSTALLER`]: reports [`JobPhase::Waiting`] while a job waits, then `working` again.
-#[cfg(any(target_os = "linux", windows))]
+/// For a [`crate::queue::Queue`]: reports [`JobPhase::Waiting`] while a job waits, then `working` again.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn turn<'a>(phase: &'a mut dyn FnMut(JobPhase), working: JobPhase) -> impl FnMut(bool) + 'a {
     move |waiting| phase(if waiting { JobPhase::Waiting } else { working })
 }
 
-/// For [`INSTALLER`]: whether the user cancelled the job while it waits.
-#[cfg(any(target_os = "linux", windows))]
+/// For a [`crate::queue::Queue`]: whether the user cancelled the job while it waits.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn cancelled(stop: &Stop) -> impl Fn() -> bool + '_ {
     || stop.check().is_err_and(|e| e == crate::protocol::CANCELLED)
 }
 
+/// For a running helper command: only CANCELLED ends it. PAUSED lets the current command finish
+/// (callers check `stop` before starting the next one).
 #[cfg(target_os = "linux")]
-pub(crate) mod linux {
-    use std::ffi::{OsStr, OsString};
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
+fn kill_on_cancel(stop: &Stop) -> impl Fn() -> Result<(), String> + '_ {
+    || if cancelled(stop)() { Err(crate::protocol::CANCELLED.into()) } else { Ok(()) }
+}
 
-    use crate::distro;
-    use crate::protocol::CANCELLED;
-    use crate::version::{self, Version};
+#[cfg(target_os = "linux")]
+pub mod linux;
 
-    use super::{
-        App, INSTALLER, InstallSource, Installed, JobPhase, PackageKind, Path, PathBuf, Paths, Record, SHARED_CALL, SYSTEM_BIN_DIRS, Stop, cancelled,
-        find_in, pkexec, process, run_as_root, swap_into_place, tree, turn,
-    };
+/// Retries only the disk-image helper's known busy replies. The injected wait keeps the policy's
+/// tests independent of macOS and wall-clock delays; the real caller uses `thread::sleep`.
+#[cfg(any(target_os = "macos", test))]
+fn retry_busy_detach(detach: impl FnMut() -> Result<(), String>, wait: impl FnMut(std::time::Duration)) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    retry_busy_detach_with_elapsed(detach, wait, || started.elapsed())
+}
 
-    /// apt waits this long for another package tool (a software centre, automatic updates) to
-    /// let go of its lock, instead of failing at once.
-    const APT_WAITS: &str = "DPkg::Lock::Timeout=60";
-
-    /// A package tool that root commands can run, from the same directories `run_as_root` uses.
-    fn system_tool(name: &str) -> Option<PathBuf> {
-        find_in(&SYSTEM_BIN_DIRS, OsStr::new(name))
-    }
-
-    /// Where commands that need root go: the installer's queue, then `pkexec`.
-    pub struct Root<'a> {
-        pub queue: &'a crate::queue::Queue,
-        pub run: &'a (dyn Fn(&[&OsStr]) -> Result<(), String> + Sync),
-        pub flatpak: &'a (dyn Fn() -> std::process::Command + Sync),
-    }
-
-    const SYSTEM: Root<'static> = Root { queue: &INSTALLER, run: &run_as_root, flatpak: &process::flatpak_command_c };
-
-    /// Runs `command target` as root. Jobs waiting for the same command go into one call
-    /// (`apt-get install a.deb b.deb`), so the password is asked for once.
-    fn as_root(
-        root: &Root<'_>,
-        command: &[&str],
-        target: &OsStr,
-        stop: &Stop,
-        phase: &mut dyn FnMut(JobPhase),
-        working: JobPhase,
-    ) -> Result<(), String> {
-        let command = command.iter().map(OsString::from).collect();
-        root.queue.batched(command, target.to_os_string(), &cancelled(stop), &mut turn(phase, working), &|command, targets| {
-            let args: Vec<&OsStr> = command.iter().chain(targets).map(OsString::as_os_str).collect();
-            shared_outcome((root.run)(&args), targets.len())
-        })
-    }
-
-    /// What one call's result means for each of the `count` apps it handled: a failure can't be
-    /// pinned on one of them, and trying each again by itself would ask for the password each time.
-    pub fn shared_outcome(result: Result<(), String>, count: usize) -> Result<(), String> {
-        match result {
-            Err(e) if count > 1 && e != CANCELLED => Err(format!("{e} while handling {count} {SHARED_CALL}")),
-            other => other,
+/// Counts time spent in the helper as well as backoff, so a slow failure cannot multiply the
+/// ordinary/force helper timeouts. An already started detach keeps its original limits.
+#[cfg(any(target_os = "macos", test))]
+fn retry_busy_detach_with_elapsed(
+    mut detach: impl FnMut() -> Result<(), String>,
+    mut wait: impl FnMut(std::time::Duration),
+    mut elapsed: impl FnMut() -> std::time::Duration,
+) -> Result<(), String> {
+    let window = std::time::Duration::from_secs(8);
+    let mut result = detach();
+    for millis in [500, 1000, 2000, 4000] {
+        let Err(reason) = &result else { return result };
+        if !reason.contains("Resource busy") && !reason.contains("Resource temporarily unavailable") {
+            return result;
         }
+        let delay = std::time::Duration::from_millis(millis);
+        if elapsed().saturating_add(delay) > window {
+            break;
+        }
+        wait(delay);
+        if elapsed() >= window {
+            break;
+        }
+        result = detach();
     }
-
-    /// The command that installs (or upgrades) a downloaded system package.
-    pub fn install_command(kind: PackageKind) -> Option<&'static [&'static str]> {
-        match kind {
-            // apt resolves dependencies and records the package like any other.
-            PackageKind::Deb => Some(&["apt-get", "-o", APT_WAITS, "install", "-y", "--allow-downgrades"]),
-            PackageKind::Rpm if system_tool("dnf").is_some() => Some(&["dnf", "install", "-y"]),
-            PackageKind::Rpm if system_tool("zypper").is_some() => Some(&["zypper", "--non-interactive", "install", "--allow-unsigned-rpm"]),
-            PackageKind::Rpm => Some(&["rpm", "-U", "--replacepkgs"]),
-            PackageKind::ArchPkg => Some(&["pacman", "-U", "--noconfirm"]),
-            _ => None,
-        }
-    }
-
-    /// Fedora Atomic (Silverblue, Kinoite, Bazzite…): rpm-ostree manages the root filesystem and
-    /// `dnf install` of a local package is refused (Bazzite wraps `/usr/bin/dnf` to say so).
-    fn immutable_ostree() -> bool {
-        Path::new("/run/ostree-booted").exists()
-    }
-
-    /// What this system can install, ordered with the best default first.
-    ///
-    /// The default package format aligns with how the user installed the launcher itself:
-    /// - Running as a Flatpak: prefers Flatpak (per-user, desktop integration). When the host
-    ///   has no usable Flatpak (none installed, or `flatpak-spawn` refused) it prefers the
-    ///   release tarball instead, which the launcher unpacks and runs inside the sandbox; an
-    ///   AppImage cannot mount there and a distro package needs root, so both are dead ends.
-    /// - Running as an AppImage: prefers AppImage.
-    /// - Otherwise (system install): prefers the distro's own package format (`.deb` on the
-    ///   Debian family, `.rpm` on the Fedora, Red Hat and SUSE families, `.pkg.tar.zst` on Arch,
-    ///   read from `os-release` rather than from whichever tools are on `PATH`), then Flatpak if
-    ///   available, then AppImage.
-    pub fn available_kinds() -> Vec<PackageKind> {
-        let flatpak = process::is_flatpak_available();
-        let is_flatpak = process::in_sandbox();
-        let is_appimage = std::env::var_os("APPIMAGE").is_some();
-        let root = pkexec().is_some();
-        let os = ["/etc/os-release", "/usr/lib/os-release"].iter().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let native = distro::native_package(&distro::parse_os_release(&os));
-        // An ostree system can't take .deb or .rpm installs, whatever os-release says.
-        let root = root && !immutable_ostree();
-        let can_deb = root && native == Some(PackageKind::Deb) && system_tool("apt-get").is_some() && system_tool("dpkg").is_some();
-        let can_rpm = root && native == Some(PackageKind::Rpm) && system_tool("rpm").is_some();
-        let can_arch = root && native == Some(PackageKind::ArchPkg) && system_tool("pacman").is_some() && crate::detect::linux::has_pacman_db();
-        order_available_kinds(is_flatpak, is_appimage, flatpak, can_deb, can_rpm, can_arch)
-    }
-
-    pub(crate) fn order_available_kinds(
-        is_flatpak: bool,
-        is_appimage: bool,
-        flatpak_available: bool,
-        can_deb: bool,
-        can_rpm: bool,
-        can_arch: bool,
-    ) -> Vec<PackageKind> {
-        let mut kinds = Vec::new();
-        if is_flatpak && flatpak_available {
-            kinds.push(PackageKind::Flatpak);
-        } else if is_flatpak {
-            kinds.push(PackageKind::TarGz);
-        } else if is_appimage {
-            kinds.push(PackageKind::AppImage);
-        }
-
-        if can_deb {
-            kinds.push(PackageKind::Deb);
-        }
-        if can_rpm {
-            kinds.push(PackageKind::Rpm);
-        }
-        if can_arch {
-            kinds.push(PackageKind::ArchPkg);
-        }
-
-        if flatpak_available && !kinds.contains(&PackageKind::Flatpak) {
-            kinds.push(PackageKind::Flatpak);
-        }
-        // The tarball runs inside the sandbox, so it is only ever offered there.
-        if is_flatpak && !kinds.contains(&PackageKind::TarGz) {
-            kinds.push(PackageKind::TarGz);
-        }
-        if !kinds.contains(&PackageKind::AppImage) {
-            kinds.push(PackageKind::AppImage);
-        }
-        kinds
-    }
-
-    /// Flags for `flatpak install` of one bundle. A per-user install stays noninteractive.
-    /// A system-wide install is also noninteractive: it runs under `pkexec`, which asks for the
-    /// password. Flatpak's own install-bundle action does not. Its polkit message needs `$(path)`,
-    /// and current polkit denies the action when that detail is missing, with no dialog.
-    pub(crate) fn flatpak_bundle_flags(system: bool) -> &'static [&'static str] {
-        if system {
-            &["install", "--system", "-y", "--noninteractive", "--reinstall", "--bundle"]
-        } else {
-            &["install", "--user", "-y", "--noninteractive", "--reinstall", "--bundle"]
-        }
-    }
-
-    /// Program prefix for a system-wide bundle reinstall. Inside the sandbox the host runs it,
-    /// because this process cannot see the host's `pkexec` or write `/var/lib/flatpak`.
-    pub(crate) fn system_bundle_prefix(in_sandbox: bool) -> &'static [&'static str] {
-        if in_sandbox { &["flatpak-spawn", "--host", "pkexec", "/usr/bin/flatpak"] } else { &["pkexec", "/usr/bin/flatpak"] }
-    }
-
-    fn system_bundle_command(file: &Path) -> Result<std::process::Command, String> {
-        if !process::in_sandbox() && pkexec().is_none() {
-            return Err("installing system-wide needs polkit (pkexec), which isn't installed".into());
-        }
-        let prefix = system_bundle_prefix(process::in_sandbox());
-        let Some((program, rest)) = prefix.split_first() else {
-            return Err("couldn't start Flatpak".into());
-        };
-        let mut cmd = process::command(*program);
-        cmd.args(rest);
-        cmd.args(flatpak_bundle_flags(true));
-        cmd.arg(file);
-        Ok(cmd)
-    }
-
-    pub(crate) fn flatpak_bundle_error(output: &std::process::Output) -> Result<(), String> {
-        if output.status.success() {
-            return Ok(());
-        }
-        // pkexec: 126 = the password prompt was dismissed, 127 = not authorized.
-        if matches!(output.status.code(), Some(126 | 127)) {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            log::warn!("flatpak bundle install ended with {:?}: {}", output.status.code(), detail.trim());
-            return Err(CANCELLED.into());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let err = stderr.trim();
-        let err = if err.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_string() } else { err.to_string() };
-        if err.is_empty() {
-            Err("Flatpak couldn't install the bundle (it needs the Flathub remote for its runtime)".into())
-        } else {
-            let clean_err = err.strip_prefix("error: ").or_else(|| err.strip_prefix("Error: ")).unwrap_or(&err);
-            Err(format!("Flatpak couldn't install the bundle: {clean_err}"))
-        }
-    }
-
-    /// Puts a self-update's `.flatpak` bundle in place. `system` replaces the system-wide copy
-    /// through `pkexec`. Per-user stays a normal `flatpak install --user`, which needs no password.
-    pub(crate) fn update_flatpak_bundle(file: &Path, id: &str, system: bool, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-        update_flatpak_bundle_via(&SYSTEM, file, id, system, stop, phase)
-    }
-
-    /// An app never uninstalls itself here: its download goes after this, so a failed install would
-    /// leave nothing. "Already installed" means an earlier update landed and never restarted.
-    pub(crate) fn update_flatpak_bundle_via(
-        root: &Root<'_>,
-        file: &Path,
-        id: &str,
-        system: bool,
-        stop: &Stop,
-        phase: &mut dyn FnMut(JobPhase),
-    ) -> Result<(), String> {
-        match install_flatpak_bundle_via(root, file, None, system, stop, phase) {
-            Err(e) if already_installed(&e, id) => {
-                log::info!("{id} is already installed: only the restart is left");
-                Ok(())
-            }
-            result => result,
-        }
-    }
-
-    /// Installs a downloaded `.flatpak` bundle. `bundle` is the app id it holds, for a per-user install
-    /// that may uninstall that app first.
-    fn install_flatpak_bundle_via(
-        root: &Root<'_>,
-        file: &Path,
-        bundle: Option<&str>,
-        system: bool,
-        stop: &Stop,
-        phase: &mut dyn FnMut(JobPhase),
-    ) -> Result<(), String> {
-        let install_one = || {
-            log::info!("executing flatpak install --reinstall --bundle for {}", file.display());
-            let mut cmd = if system {
-                system_bundle_command(file)?
-            } else {
-                // The C locale keeps the "already installed" error below readable.
-                let mut cmd = (root.flatpak)();
-                cmd.args(flatpak_bundle_flags(false));
-                cmd.arg(file);
-                cmd
-            };
-            let output = cmd.output().map_err(|e| format!("couldn't start Flatpak ({e})"))?;
-            if output.status.success() {
-                log::info!("flatpak install succeeded for {}", file.display());
-            }
-            flatpak_bundle_error(&output)
-        };
-        // Inside the queue: an uninstall racing another bundle install can drop its remote.
-        let install = || {
-            let result = install_one();
-            match bundle {
-                Some(id) if result.as_ref().is_err_and(|e| already_installed(e, id)) && reinstall_by_hand(root) => {
-                    log::info!("{id} is already installed and this Flatpak can't reinstall a bundle: uninstalling it first");
-                    // No `--delete-data`: the app's files stay for the next install.
-                    if !(root.flatpak)().args(["uninstall", "--user", "-y", "--noninteractive", id]).status().is_ok_and(|s| s.success()) {
-                        log::warn!("couldn't uninstall {id} to install its bundle again");
-                        return result;
-                    }
-                    install_one()
-                        .map_err(|e| format!("{e} (It was uninstalled first. Its data is kept, and Install tries again with the same download.)"))
-                }
-                _ => result,
-            }
-        };
-        root.queue.alone(&cancelled(stop), &mut turn(phase, JobPhase::Installing), install).unwrap_or(Err(CANCELLED.into()))
-    }
-
-    /// Whether a bundle install of `id` failed because the installation already has the bundle's
-    /// commit: Flatpak's "already installed", in the C locale. Any other failure leaves the app alone.
-    pub(crate) fn already_installed(err: &str, id: &str) -> bool {
-        err.contains(&format!("{id} already installed"))
-    }
-
-    /// Whether the user's copy has to be uninstalled before its bundle installs again: Flatpak
-    /// before 1.16.2 ignores `--reinstall` for a bundle.
-    fn reinstall_by_hand(root: &Root<'_>) -> bool {
-        let mut cmd = (root.flatpak)();
-        cmd.arg("--version");
-        process::run_command(cmd, "flatpak", Duration::from_secs(10)).is_ok_and(|v| ignores_bundle_reinstall(&v))
-    }
-
-    /// Whether `flatpak --version` names a Flatpak that ignores `--reinstall` for a bundle (flatpak
-    /// commit 4c5693b8 added it in 1.16.2).
-    pub(crate) fn ignores_bundle_reinstall(flatpak_version: &str) -> bool {
-        flatpak_version.split_whitespace().last().and_then(version::parse).is_some_and(|v| v < Version::new(1, 16, 2))
-    }
-
-    /// Installs (or upgrades) a downloaded package with the system's own tools. `bundle` is the app
-    /// id a Flatpak bundle holds.
-    pub fn install_package(kind: PackageKind, file: &Path, bundle: Option<&str>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-        if kind == PackageKind::Deb && system_tool("apt-get").is_none() {
-            return Err("this system has no apt-get to install a Debian package with".into());
-        }
-        if kind == PackageKind::ArchPkg && system_tool("pacman").is_none() {
-            return Err("this system has no pacman to install an Arch package with".into());
-        }
-        install_package_via(&SYSTEM, kind, file, bundle, stop, phase)
-    }
-
-    pub fn install_package_via(
-        root: &Root<'_>,
-        kind: PackageKind,
-        file: &Path,
-        bundle: Option<&str>,
-        stop: &Stop,
-        phase: &mut dyn FnMut(JobPhase),
-    ) -> Result<(), String> {
-        let f = file.as_os_str();
-        if let Some(command) = install_command(kind) {
-            return as_root(root, command, f, stop, phase, JobPhase::Installing);
-        }
-        match kind {
-            PackageKind::Flatpak => install_flatpak_bundle_via(root, file, bundle, false, stop, phase),
-            other => Err(format!("{} isn't a system package", other.label())),
-        }
-    }
-
-    pub fn remove_package(app: &App, installed: &Installed, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-        let mut remove = |command: &[&str], package: &str| as_root(&SYSTEM, command, OsStr::new(package), stop, phase, JobPhase::Removing);
-        match installed.source {
-            InstallSource::Deb if system_tool("apt-get").is_some() => remove(&["apt-get", "-o", APT_WAITS, "remove", "-y"], app.id),
-            InstallSource::Deb => remove(&["dpkg", "-r"], app.id),
-            InstallSource::Rpm => {
-                if system_tool("dnf").is_some() {
-                    remove(&["dnf", "remove", "-y"], app.id)
-                } else {
-                    remove(&["rpm", "-e"], app.id)
-                }
-            }
-            // The package detected (photocraft, photocraft-bin or photocraft-git).
-            InstallSource::Pacman => remove(&["pacman", "-R", "--noconfirm"], installed.package.as_deref().unwrap_or(app.id)),
-            InstallSource::Flatpak => {
-                let id = app.bundle_id();
-                let user = process::flatpak_command().args(["uninstall", "--user", "-y", "--noninteractive", &id]).status();
-                if user.is_ok_and(|s| s.success()) {
-                    return Ok(());
-                }
-                if process::in_sandbox() {
-                    let system = process::flatpak_command().args(["uninstall", "--system", "-y", "--noninteractive", &id]).status();
-                    if system.is_ok_and(|s| s.success()) {
-                        return Ok(());
-                    }
-                    return Err(format!("couldn't uninstall {id}"));
-                }
-                remove(&["flatpak", "uninstall", "--system", "-y", "--noninteractive"], &id)
-            }
-            other => Err(format!("{} isn't a system package", other.label())),
-        }
-    }
-
-    pub fn install_appimage(
-        file: &Path,
-        name: &str,
-        destination: Option<&Path>,
-        previous: Option<&Record>,
-        replace: bool,
-    ) -> Result<(PathBuf, Vec<PathBuf>), String> {
-        let dir = match destination {
-            Some(dir) => dir.to_path_buf(),
-            None => {
-                let dir = crate::detect::linux::appimage_dir().ok_or("no home folder")?;
-                std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't create {} ({e})", dir.display()))?;
-                dir
-            }
-        };
-        let dest = dir.join(name);
-        let ours = previous.is_some_and(|r| r.kind == PackageKind::AppImage && r.path == dest);
-        if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.is_dir() || !(replace || ours && m.is_file())) {
-            return Err(format!("{} already exists and wasn't installed by ArtCraft Launcher", dest.display()));
-        }
-        let staging = super::staging_dir(&dir)?;
-        let partial = staging.path().join(name);
-        std::fs::copy(file, &partial).map_err(|e| format!("couldn't copy the AppImage ({e})"))?;
-        // The AppImage is the program the user just installed and must be executable; 0o755 is
-        // not group/world-writable.
-        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; // NOSONAR
-        std::fs::rename(&partial, &dest).map_err(|e| format!("couldn't put the AppImage in place ({e})"))?;
-        let mut removed = Vec::new();
-        if let Some(old) = previous.filter(|r| r.kind == PackageKind::AppImage && r.path != dest)
-            && std::fs::remove_file(&old.path).is_ok()
-        {
-            removed.push(old.path.clone());
-        }
-        Ok((dest, removed))
-    }
-
-    /// Unpacks a release tarball (`bin/<app>`, `share/…`) into `<data>/apps/<app>`, a folder
-    /// only the launcher owns, and returns the app's binary. This is the fallback for the
-    /// Flatpak launcher when the host has no usable Flatpak: the app then runs inside the
-    /// sandbox instead of on the host. `bin` and `share` are swapped in one at a time, so an
-    /// update leaves the app's own `home/` beside them untouched.
-    pub fn install_tree(app: &App, file: &Path, paths: &Paths) -> Result<PathBuf, String> {
-        let staged = paths.cache.join(format!("{}.new", app.id));
-        let result = unpack_tree(app, file, &staged, paths);
-        let _ = std::fs::remove_dir_all(&staged);
-        result
-    }
-
-    fn unpack_tree(app: &App, file: &Path, staged: &Path, paths: &Paths) -> Result<PathBuf, String> {
-        let tree = tree::unpack(app, file, staged)?;
-        // Verify tree root is strictly within staged and is not a symlink (CWE-59).
-        let rel_tree = tree.strip_prefix(staged).map_err(|_| "staging layout escapes staging".to_string())?;
-        let mut check_root = staged.to_path_buf();
-        for part in rel_tree.components() {
-            check_root.push(part);
-            let meta = std::fs::symlink_metadata(&check_root).map_err(|e| format!("couldn't check {} ({e})", check_root.display()))?;
-            if meta.file_type().is_symlink() {
-                return Err("unpacked tree root is a symlink".into());
-            }
-        }
-        // Validate the staged binary and set its mode *before* either swap: a rejected update
-        // (e.g. a symlinked app binary) must never disturb the installed tree it replaces.
-        let staged_bin = tree.join("bin").join(app.id);
-        make_runnable_within(&tree, &staged_bin)?;
-        let root = paths.apps().join(app.id);
-        std::fs::create_dir_all(&root).map_err(|e| format!("couldn't create {} ({e})", root.display()))?;
-        for dir in ["bin", "share"] {
-            if tree.join(dir).is_dir() {
-                swap_into_place(&tree.join(dir), &root.join(dir))?;
-            }
-        }
-        Ok(root.join("bin").join(app.id))
-    }
-
-    /// Makes `bin` executable (0755) without ever following an archive-controlled symlink out of
-    /// the installation tree.
-    ///
-    /// `bin` comes from an untrusted tarball. If it, or one of its ancestors inside `root`, is a
-    /// symlink, a plain `std::fs::set_permissions(bin, …)` would follow the link and change the
-    /// mode of an existing file *outside* the tree (CWE-59). We reject any symlinked component
-    /// before changing permissions, so the chmod can only ever reach a regular file that lives at
-    /// the verified path inside the launcher's own apps folder.
-    fn make_runnable_within(root: &Path, bin: &Path) -> Result<(), String> {
-        let root_meta = std::fs::symlink_metadata(root).map_err(|e| format!("couldn't check {} ({e})", root.display()))?;
-        if root_meta.file_type().is_symlink() {
-            return Err("the install tree root is a symlink".into());
-        }
-        // No component between `root` and `bin` may be a symlink.
-        let rel = bin.strip_prefix(root).map_err(|_| "the app binary isn't inside the install tree".to_string())?;
-        let mut here = root.to_path_buf();
-        for part in rel.components() {
-            here.push(part);
-            let meta = std::fs::symlink_metadata(&here).map_err(|e| format!("couldn't check {} ({e})", here.display()))?;
-            if meta.file_type().is_symlink() {
-                return Err("the download's app binary escapes the install tree through a symlink".into());
-            }
-        }
-        // The final component is a verified non-symlink regular file inside the launcher's own
-        // apps folder, so changing its mode cannot reach anything outside the tree.
-        if !here.metadata().map_err(|e| e.to_string())?.file_type().is_file() {
-            return Err("the download's app binary isn't a regular file".into());
-        }
-        // Verified non-symlink regular file inside the launcher's apps folder; the app binary must
-        // be executable and 0o755 is not group/world-writable.
-        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("couldn't make {} runnable ({e})", bin.display())) // NOSONAR
-    }
-
-    /// Removes a tree the launcher unpacked in [`install_tree`], keeping the app's `home/`: the
-    /// settings and projects in it are the user's, not the installer's. Only the two folders the
-    /// launcher put there are removed, and only inside the launcher's own apps folder.
-    pub fn remove_tree(app: &App, paths: &Paths) -> Result<(), String> {
-        let root = paths.apps().join(app.id);
-        let mut removed = false;
-        for dir in ["bin", "share"] {
-            let path = root.join(dir);
-            if path.starts_with(paths.apps()) && path.is_dir() {
-                std::fs::remove_dir_all(&path).map_err(|e| format!("couldn't remove {} ({e})", path.display()))?;
-                removed = true;
-            }
-        }
-        if removed { Ok(()) } else { Err(format!("{} isn't installed in this folder", app.name)) }
-    }
-
-    /// Where menu entries and icons go: `$XDG_DATA_HOME`, else `~/.local/share`. Inside the
-    /// launcher's own Flatpak that variable points into the sandbox, so the host's is used.
-    pub fn host_data_dir() -> Option<PathBuf> {
-        crate::folders::host_data_local_dir()
-    }
-
-    /// The app's 128 px icon, as bundled in `assets/app-icons`.
-    fn icon_png(app: &App) -> Option<&'static [u8]> {
-        app.icon_png
-    }
-
-    fn desktop_path(data: &Path, app: &App) -> PathBuf {
-        data.join("applications").join(format!("{}.desktop", app.bundle_id()))
-    }
-
-    fn icon_path(data: &Path, app: &App) -> PathBuf {
-        data.join("icons/hicolor/128x128/apps").join(format!("{}.png", app.bundle_id()))
-    }
-
-    /// Adds `appimage` to the desktop's menu. Best effort: a failure here never fails the
-    /// install. Returns the files written, for the record.
-    pub fn integrate(app: &App, appimage: &Path, replaced: &[PathBuf], previous: Option<&Record>) -> Vec<PathBuf> {
-        match host_data_dir() {
-            Some(data) => integrate_into(&data, app, appimage, replaced, previous),
-            None => Vec::new(),
-        }
-    }
-
-    /// [`integrate`] into the data folder `data`. Only writes over files the launcher wrote
-    /// before: its own marked menu entry, an entry pointing at a copy this install replaced, and
-    /// an icon listed in `previous`.
-    pub(crate) fn integrate_into(data: &Path, app: &App, appimage: &Path, replaced: &[PathBuf], previous: Option<&Record>) -> Vec<PathBuf> {
-        let ours_before = |p: &Path| previous.is_some_and(|r| r.files.iter().any(|f| f == p));
-        let mut written = Vec::new();
-        let icon = icon_path(data, app);
-        let has_icon = match icon_png(app) {
-            Some(png) if !icon.exists() || ours_before(&icon) => match crate::paths::write_atomic(&icon, png) {
-                Ok(()) => {
-                    written.push(icon.clone());
-                    true
-                }
-                Err(e) => {
-                    log::warn!("{}: couldn't install the menu icon: {e}", app.name);
-                    false
-                }
-            },
-            // Someone else's icon under the app's id (the app's own AppImage puts one there).
-            _ => icon.is_file(),
-        };
-        let Some(text) = crate::desktop_entry::render(app, appimage, has_icon) else {
-            log::warn!("{}: {} can't be written into a menu entry; skipping it", app.name, appimage.display());
-            return written;
-        };
-        let desktop = desktop_path(data, app);
-        let replace = match std::fs::read_to_string(&desktop) {
-            Ok(old) => {
-                crate::desktop_entry::is_ours(&old)
-                    || crate::desktop_entry::exec_program(&old)
-                        .is_some_and(|p| Path::new(&p) == appimage || replaced.iter().any(|r| r == Path::new(&p)))
-            }
-            Err(_) => !desktop.exists(),
-        };
-        if !replace {
-            log::info!("{}: leaving the existing menu entry {} alone", app.name, desktop.display());
-            return written;
-        }
-        match crate::paths::write_atomic(&desktop, text.as_bytes()) {
-            Ok(()) => written.push(desktop),
-            Err(e) => log::warn!("{}: couldn't add the menu entry: {e}", app.name),
-        }
-        written
-    }
-
-    /// Takes away what [`integrate`] added for the removed AppImage `appimage`.
-    pub fn unintegrate(app: &App, appimage: &Path, record: Option<&Record>) {
-        if let Some(data) = host_data_dir() {
-            unintegrate_from(&data, app, appimage, record);
-        }
-    }
-
-    /// [`unintegrate`] from the data folder `data`: the menu entry when it runs the removed copy,
-    /// or when the launcher wrote it and what it runs is gone; the icon only when the
-    /// launcher's record lists it.
-    pub(crate) fn unintegrate_from(data: &Path, app: &App, appimage: &Path, record: Option<&Record>) {
-        let desktop = desktop_path(data, app);
-        if let Ok(text) = std::fs::read_to_string(&desktop) {
-            let program = crate::desktop_entry::exec_program(&text).map(PathBuf::from);
-            let runs_removed = program.as_deref() == Some(appimage);
-            let ours_and_dangling = crate::desktop_entry::is_ours(&text) && program.is_none_or(|p| !p.exists());
-            if runs_removed || ours_and_dangling {
-                let _ = std::fs::remove_file(&desktop);
-            }
-        }
-        let icon = icon_path(data, app);
-        if record.is_some_and(|r| r.files.contains(&icon)) {
-            let _ = std::fs::remove_file(&icon);
-        }
-    }
+    result
 }
 
 #[cfg(target_os = "macos")]
-pub mod macos {
-    use std::time::Duration;
-
-    use crate::version::Version;
-
-    use super::{App, InstallSource, Installed, Path, PathBuf, Paths, Release, process, swap_into_place};
-
-    /// `/Applications` when we can write there, else `~/Applications`.
-    fn applications_dir(existing: Option<&Installed>, destination: Option<&Path>) -> Result<PathBuf, String> {
-        if let Some(parent) =
-            existing.filter(|i| i.source == InstallSource::MacApp).and_then(|i| Path::new(&i.location).parent().map(Path::to_path_buf))
-        {
-            return Ok(parent);
-        }
-        if let Some(dir) = destination {
-            return Ok(dir.to_path_buf());
-        }
-        let system = PathBuf::from("/Applications");
-        let probe = system.join(".artcraft-launcher-write-test");
-        if std::fs::write(&probe, b"").is_ok() {
-            let _ = std::fs::remove_file(&probe);
-            return Ok(system);
-        }
-        let user = crate::folders::home_dir().ok_or("no home folder")?.join("Applications");
-        std::fs::create_dir_all(&user).map_err(|e| format!("couldn't create {} ({e})", user.display()))?;
-        Ok(user)
-    }
-
-    /// The Apple Developer team that signs every Craft App and ArtCraft Launcher (Learning
-    /// Machines LLC): the macOS side of the Windows publisher check.
-    pub const TEAM_ID: &str = "DJ6XS33FX8";
-
-    /// What a new copy must prove before it replaces anything. The checksum shows the download is
-    /// the file the release lists; these show the app inside is the one the release promises.
-    pub struct Expect<'a> {
-        /// The team whose Developer ID signature the bundle must carry. `None` only in tests,
-        /// which build unsigned bundles.
-        pub team: Option<&'a str>,
-        /// The release's version, which the bundle must report. `None` when the tag isn't one.
-        pub version: Option<&'a Version>,
-    }
-
-    impl<'a> Expect<'a> {
-        pub fn release(release: &'a Release) -> Self {
-            Self { team: Some(TEAM_ID), version: release.version.as_ref() }
-        }
-    }
-
-    /// Held while this process asks diskimages-helper for something (an attach here; the tests'
-    /// `hdiutil create` too), since it turns concurrent requests away.
-    pub(crate) static DISK_IMAGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Apple's tools, by full path: a launcher started from Finder or at login gets a minimal
-    /// `PATH`, and nothing earlier on it should stand in for these.
-    const HDIUTIL: &str = "/usr/bin/hdiutil";
-    const DITTO: &str = "/usr/bin/ditto";
-    const CODESIGN: &str = "/usr/bin/codesign";
-
-    pub fn install_dmg(
-        app: &App,
-        dmg: &Path,
-        existing: Option<&Installed>,
-        destination: Option<&Path>,
-        replace: bool,
-        paths: &Paths,
-        expect: &Expect<'_>,
-    ) -> Result<PathBuf, String> {
-        // A new, empty mount point for every install. A fixed one can still hold an image from an
-        // attach that was interrupted or timed out, and hdiutil won't mount another over it.
-        let attempt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-        let mount = paths.cache.join(format!("mount-{}-{}-{attempt}", app.id, std::process::id()));
-        std::fs::create_dir_all(&mount).map_err(|e| format!("couldn't create a folder to open the disk image in ({e})"))?;
-        let (Some(dmg_s), Some(mount_s)) = (dmg.to_str(), mount.to_str()) else {
-            let _ = std::fs::remove_dir(&mount);
-            return Err("unusual characters in the cache folder's path".into());
-        };
-        // diskimages-helper refuses an attach while it is busy with another image ("Resource
-        // temporarily unavailable"): attach one image at a time (several apps may be updating at
-        // once), and wait a little and try again when something outside the launcher holds it.
-        // The download's SHA-256 is already checked, so hdiutil's own checksum pass (-noverify)
-        // would only add minutes on a large image.
-        let attached = {
-            let _one_at_a_time = DISK_IMAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let attach = || {
-                process::run(
-                    HDIUTIL,
-                    &["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint", mount_s, dmg_s],
-                    Duration::from_secs(300),
-                )
-            };
-            // diskimages-helper can stay busy for a while on a shared runner; a minute of retries is still quick.
-            let mut attached = attach();
-            for wait in [1, 2, 4, 8, 16, 32] {
-                if attached.is_ok() {
-                    break;
-                }
-                let _ = detach(&mount);
-                std::thread::sleep(Duration::from_secs(wait));
-                attached = attach();
-            }
-            attached
-        };
-        if let Err(reason) = attached {
-            let _ = std::fs::remove_dir(&mount);
-            return Err(format!("couldn't open the disk image: {reason}"));
-        }
-        let result = copy_app(app, &mount, existing, destination, replace, expect);
-        let _ = detach(&mount);
-        let _ = std::fs::remove_dir(&mount);
-        result
-    }
-
-    fn copy_app(
-        app: &App,
-        mount: &Path,
-        existing: Option<&Installed>,
-        destination: Option<&Path>,
-        replace: bool,
-        expect: &Expect<'_>,
-    ) -> Result<PathBuf, String> {
-        let bundle = format!("{}.app", app.name);
-        let src = mount.join(&bundle);
-        crate::detect::macos::read_bundle(app, &src).ok_or("the disk image doesn't contain the app")?;
-        let dir = applications_dir(existing, destination)?;
-        let dest = existing.filter(|i| i.source == InstallSource::MacApp).map_or_else(|| dir.join(&bundle), |i| PathBuf::from(&i.location));
-        if !replace
-            && std::fs::symlink_metadata(&dest).is_ok()
-            && (std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) || crate::detect::macos::read_bundle(app, &dest).is_none())
-        {
-            return Err(format!("{} already exists and wasn't installed by ArtCraft Launcher", dest.display()));
-        }
-        let staging = super::staging_dir(&dir)?;
-        let staged = staging.path().join(&bundle);
-        let (Some(src_s), Some(staged_s)) = (src.to_str(), staged.to_str()) else { return Err("unusual characters in a path".into()) };
-        // ditto keeps the code signature and symlinks intact. The disk image's volume adds Finder
-        // metadata (com.apple.FinderInfo) to the files; leave it and the extended attributes
-        // behind, or `codesign --verify --strict` rejects the bundle as carrying "detritus". A
-        // bundle's signature lives in its files, not in extended attributes.
-        process::run(DITTO, &["--norsrc", "--noextattr", "--noacl", src_s, staged_s], Duration::from_secs(600))
-            .map_err(|reason| format!("couldn't copy the app: {reason}"))?;
-        let checked = crate::detect::macos::read_bundle(app, &staged)
-            .ok_or_else(|| "the copied app is incomplete".to_string())
-            .and_then(|found| check(&staged, &found, expect));
-        checked?;
-        swap_into_place(&staged, &dest)?;
-        Ok(dest)
-    }
-
-    /// Checks a copied bundle against what its release promises, before it replaces anything.
-    fn check(bundle: &Path, found: &Installed, expect: &Expect<'_>) -> Result<(), String> {
-        if let Some(team) = expect.team
-            && !signed_by(bundle, team)
-        {
-            return Err("the app isn't signed by its developer, so it wasn't installed".into());
-        }
-        if let Some(want) = expect.version
-            && !found.version.as_ref().is_some_and(|v| same_release(v, want))
-        {
-            return Err(format!("the app inside isn't version {want}, so it wasn't installed"));
-        }
-        Ok(())
-    }
-
-    /// Whether `bundle` has a valid Developer ID signature from `team`, nested code included. The
-    /// requirement pins the signer, so a valid ad-hoc or other developer's signature fails it.
-    /// Unlike a Gatekeeper assessment it needs no network.
-    pub fn signed_by(bundle: &Path, team: &str) -> bool {
-        let Some(path) = bundle.to_str() else { return false };
-        if team.is_empty() || !team.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return false;
-        }
-        let requirement = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
-        process::capture(CODESIGN, &["--verify", "--deep", "-R", &requirement, path], Duration::from_secs(120)).is_some()
-    }
-
-    /// Whether a bundle's version is the release's. A bundle that reports only the numbers
-    /// (`CFBundleShortVersionString`) matches a pre-release with the same numbers.
-    fn same_release(found: &Version, release: &Version) -> bool {
-        (found.major, found.minor, found.patch) == (release.major, release.minor, release.patch) && (found.pre.is_empty() || found.pre == release.pre)
-    }
-
-    fn detach(mount: &Path) -> Option<String> {
-        let m = mount.to_str()?;
-        if !mount.join(".").exists() {
-            return None;
-        }
-        process::capture(HDIUTIL, &["detach", m, "-quiet"], Duration::from_secs(60))
-            .or_else(|| process::capture(HDIUTIL, &["detach", m, "-force", "-quiet"], Duration::from_secs(60)))
-    }
-
-    /// Moves an app to the user's Trash (so it can be put back).
-    pub fn move_to_trash(path: &Path) -> Result<(), String> {
-        let trash = crate::folders::home_dir().ok_or("no home folder")?.join(".Trash");
-        let name = path.file_name().ok_or("not an app")?;
-        let mut dest = trash.join(name);
-        if dest.exists() {
-            dest = trash.join(format!("{} {}", name.to_string_lossy(), crate::now()));
-        }
-        std::fs::rename(path, &dest).map_err(|e| format!("couldn't move {} to Trash ({e}). Remove it in Finder instead.", path.display()))
-    }
-}
+pub mod macos;
 
 /// FreeBSD: the release tarball holds a `/usr/local`-style tree (`bin/<app>`,
 /// `share/applications`, icons). Older releases had the files flat in one folder; those are laid
 /// out the same way first.
 #[cfg(unix)]
 #[allow(dead_code)]
-pub(crate) mod tree {
-    use super::{App, Path, PathBuf, single_top_folder};
-
-    /// Unpacks `file` and returns a staging folder laid out like `/usr/local`.
-    pub fn unpack(app: &App, file: &Path, staging: &Path) -> Result<PathBuf, String> {
-        let _ = std::fs::remove_dir_all(staging);
-        std::fs::create_dir_all(staging).map_err(|e| format!("couldn't create {} ({e})", staging.display()))?;
-        let gz = std::fs::File::open(file).map_err(|e| e.to_string())?;
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(gz));
-        archive.set_preserve_permissions(true);
-        // Bound entry count and cumulative unpacked bytes to prevent decompression bombs (CWE-409).
-        const MAX_ENTRIES: usize = 50_000;
-        const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-        let mut entry_count = 0;
-        let mut total_unpacked = 0u64;
-        let mut directories = Vec::new();
-        let entries = archive.entries().map_err(|e| format!("couldn't read archive entries ({e})"))?;
-        for entry in entries {
-            let mut entry = entry.map_err(|e| format!("invalid tar entry ({e})"))?;
-            entry_count += 1;
-            if entry_count > MAX_ENTRIES {
-                return Err("archive has too many entries".into());
-            }
-            let size = entry.size();
-            total_unpacked = total_unpacked.saturating_add(size);
-            if total_unpacked > MAX_UNPACKED_BYTES {
-                return Err("archive exceeds maximum unpacked size".into());
-            }
-            if entry.header().entry_type().is_dir() {
-                directories.push(entry);
-            } else {
-                entry.unpack_in(staging).map_err(|e| format!("couldn't unpack archive entry ({e})"))?;
-            }
-        }
-        // Delay directory entries until child entries are written so restrictive modes do not break child extraction.
-        directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
-        for mut dir in directories {
-            dir.unpack_in(staging).map_err(|e| format!("couldn't unpack archive directory ({e})"))?;
-        }
-        let top = single_top_folder(staging)?;
-        if top.join("bin").join(app.id).is_file() {
-            return Ok(top);
-        }
-        // Flat layout: put each file where /usr/local keeps it.
-        // Ensure tree is a fresh directory and not an archive-created symlink or directory (CWE-59).
-        let tree = staging.join("tree");
-        if let Ok(m) = std::fs::symlink_metadata(&tree) {
-            if m.file_type().is_symlink() || !m.is_dir() {
-                let _ = std::fs::remove_file(&tree);
-            } else {
-                let _ = std::fs::remove_dir_all(&tree);
-            }
-        }
-        std::fs::create_dir_all(&tree).map_err(|e| e.to_string())?;
-        let id = app.bundle_id();
-        for (from, to) in [
-            (top.join(app.id), tree.join("bin").join(app.id)),
-            (top.join(format!("{}-cli", app.id)), tree.join("bin").join(format!("{}-cli", app.id))),
-            (top.join(format!("{id}.desktop")), tree.join("share/applications").join(format!("{id}.desktop"))),
-            (top.join(format!("{id}.png")), tree.join("share/pixmaps").join(format!("{id}.png"))),
-        ] {
-            if std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_file()) {
-                if let Some(dir) = to.parent() {
-                    let rel = dir.strip_prefix(&tree).map_err(|_| "destination escapes staging tree".to_string())?;
-                    let mut check = tree.clone();
-                    for part in rel.components() {
-                        check.push(part);
-                        if let Ok(m) = std::fs::symlink_metadata(&check)
-                            && m.file_type().is_symlink()
-                        {
-                            return Err("destination parent directory is a symlink".into());
-                        }
-                    }
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-            }
-        }
-        if !tree.join("bin").join(app.id).is_file() {
-            return Err("the download doesn't contain the app".into());
-        }
-        Ok(tree)
-    }
-
-    /// Every file under `root`, relative to it. Does not descend through symlinks (CWE-59, CWE-400).
-    pub fn files(root: &Path) -> Result<Vec<PathBuf>, String> {
-        let mut out = Vec::new();
-        let mut stack = vec![root.to_path_buf()];
-        let mut visited = 0;
-        const MAX_FILES: usize = 50_000;
-        while let Some(dir) = stack.pop() {
-            let entries = std::fs::read_dir(&dir).map_err(|e| format!("couldn't read directory {}: {e}", dir.display()))?;
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("couldn't read directory entry: {e}"))?;
-                visited += 1;
-                if visited > MAX_FILES {
-                    return Err("directory tree exceeds maximum file limit of 50,000".into());
-                }
-                let ft = entry.file_type().map_err(|e| format!("couldn't read file type: {e}"))?;
-                let p = entry.path();
-                if ft.is_dir() && !ft.is_symlink() {
-                    stack.push(p);
-                } else {
-                    let rel = p.strip_prefix(root).map_err(|e| e.to_string())?;
-                    out.push(rel.to_path_buf());
-                }
-            }
-        }
-        out.sort();
-        Ok(out)
-    }
-}
+pub(crate) mod tree;
 
 #[cfg(target_os = "freebsd")]
-mod freebsd {
-    use std::ffi::OsStr;
-
-    use super::{App, Path, PathBuf, Paths, pkexec, process, run_as_root, tree};
-
-    /// Copies the release's tree into `/usr/local` (asking for permission through polkit), or
-    /// into `~/.local` when polkit isn't installed. Returns the binary, every file installed,
-    /// and whether removing them needs root.
-    pub fn install_tree(app: &App, file: &Path, paths: &Paths) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
-        let staging = paths.cache.join(format!("{}.new", app.id));
-        let result = install_from(app, file, &staging);
-        let _ = std::fs::remove_dir_all(&staging);
-        result
-    }
-
-    fn install_from(app: &App, file: &Path, staging: &Path) -> Result<(PathBuf, Vec<PathBuf>, bool), String> {
-        let tree = tree::unpack(app, file, staging)?;
-        let rel = tree::files(&tree)?;
-        let mut source = tree.into_os_string();
-        source.push("/.");
-        if pkexec().is_some() {
-            let prefix = PathBuf::from("/usr/local");
-            run_as_root(&[OsStr::new("/bin/cp"), OsStr::new("-R"), &source, prefix.as_os_str()])?;
-            return Ok((prefix.join("bin").join(app.id), rel.iter().map(|r| prefix.join(r)).collect(), true));
-        }
-        let prefix = crate::folders::home_dir().ok_or("no home folder")?.join(".local");
-        std::fs::create_dir_all(&prefix).map_err(|e| e.to_string())?;
-        let status = process::command("/bin/cp").arg("-R").arg(&source).arg(&prefix).status().map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err("couldn't copy the app into ~/.local".into());
-        }
-        // ~/.local/bin is often not on PATH for the desktop: point the menu entry at the binary.
-        let bin = prefix.join("bin").join(app.id);
-        let desktop = prefix.join("share/applications").join(format!("{}.desktop", app.bundle_id()));
-        if let Ok(text) = std::fs::read_to_string(&desktop) {
-            let exec = format!("Exec=\"{}\"", bin.display());
-            let fixed: String = text
-                .lines()
-                .map(|l| {
-                    if let Some(rest) = l.strip_prefix("Exec=").and_then(|r| r.strip_prefix(app.id)) {
-                        format!("{exec}{rest}\n")
-                    } else {
-                        format!("{l}\n")
-                    }
-                })
-                .collect();
-            let _ = std::fs::write(&desktop, fixed);
-        }
-        Ok((bin, rel.iter().map(|r| prefix.join(r)).collect(), false))
-    }
-
-    /// Removes the files a tree install put down.
-    pub fn remove_files(files: &[PathBuf], needs_root: bool) -> Result<(), String> {
-        if files.is_empty() {
-            return Err("the launcher has no record of these files".into());
-        }
-        let prefix = if needs_root { PathBuf::from("/usr/local") } else { crate::folders::home_dir().ok_or("no home folder")?.join(".local") };
-        let mut safe_files = Vec::new();
-        for f in files {
-            // Refuse paths that climb or escape install prefix (CWE-59).
-            if !f.starts_with(&prefix) || f.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-                return Err(format!("refusing to remove file outside install prefix: {}", f.display()));
-            }
-            let mut has_symlink_ancestor = false;
-            if let Ok(rel) = f.strip_prefix(&prefix) {
-                let mut check = prefix.clone();
-                for part in rel.components() {
-                    if let Ok(meta) = std::fs::symlink_metadata(&check)
-                        && meta.file_type().is_symlink()
-                    {
-                        has_symlink_ancestor = true;
-                        break;
-                    }
-                    check.push(part);
-                }
-            }
-            if !has_symlink_ancestor {
-                safe_files.push(f);
-            }
-        }
-        if safe_files.is_empty() {
-            return Ok(());
-        }
-        if needs_root {
-            let mut args: Vec<&OsStr> = vec![OsStr::new("/bin/rm"), OsStr::new("-f"), OsStr::new("--")];
-            args.extend(safe_files.iter().map(|f| f.as_os_str()));
-            return run_as_root(&args);
-        }
-        for f in safe_files {
-            let _ = std::fs::remove_file(f);
-        }
-        Ok(())
-    }
-}
+mod freebsd;
 
 /// Builds the Windows Installer command separately so its package argument can be checked
 /// without starting an installer.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn msi_command(program: &Path, msi: &Path) -> Result<std::process::Command, String> {
+    msi_command_ui(program, msi, false)
+}
+
+/// [`msi_command`] with the installer's progress window hidden when `quiet`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn msi_command_ui(program: &Path, msi: &Path, quiet: bool) -> Result<std::process::Command, String> {
     let msi = msi_path(msi)?;
     let mut command = process::command(program);
     // A verbose log beside the package: Windows Installer's own errors (1603 above all) say
     // nothing without it.
-    command.arg("/i").arg(&msi).args(["/passive", "/norestart", "/l*v"]).arg(msi_log(&msi));
+    command.arg("/i").arg(&msi).args([if quiet { "/qn" } else { "/passive" }, "/norestart", "/l*v"]).arg(msi_log(&msi));
     Ok(command)
 }
 
-/// The self-update command: [`msi_command`] plus the properties that keep the installed copy's
-/// Windows Installer context (`msi_copy::update_arguments`).
+/// The self-update command: [`msi_command_ui`] plus the properties that keep the installed copy's
+/// Windows Installer context (`msi_copy::update_arguments`). `quiet` hides the installer's progress
+/// window of a per-user install.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn reinstall_command(program: &Path, msi: &Path, context: &[&str]) -> Result<std::process::Command, String> {
-    let mut command = msi_command(program, msi)?;
+fn reinstall_command_ui(program: &Path, msi: &Path, context: &[&str], quiet: bool) -> Result<std::process::Command, String> {
+    // A per-machine /qn install cannot request elevation. Keep its existing visible route.
+    let mut command = msi_command_ui(program, msi, quiet && !context.contains(&"ALLUSERS=1"))?;
     command.args(context);
     Ok(command)
 }
@@ -1801,1413 +951,7 @@ pub(crate) fn msi_path(msi: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-pub mod windows {
-    use crate::protocol::CANCELLED;
-
-    use super::{
-        App, INSTALLER, JobPhase, Path, PathBuf, Stop, cancelled, msi_command, msi_folder_argument, msi_log, process, reinstall_command, turn,
-    };
-
-    fn msiexec() -> PathBuf {
-        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join(r"System32\msiexec.exe")
-    }
-
-    fn explain(code: Option<i32>) -> Result<(), String> {
-        match code {
-            Some(0 | 3010 | 1641) => Ok(()),
-            Some(1602) => Err("cancelled".into()),
-            Some(1618) => Err("another installation is in progress. Wait for it to finish, then try again.".into()),
-            Some(1925 | 1303) => Err("Windows didn't allow the install (administrator permission is needed)".into()),
-            Some(c) => Err(format!("the Windows Installer stopped with error {c}")),
-            None => Err("the Windows Installer was interrupted".into()),
-        }
-    }
-
-    /// Runs an MSI with a progress window and no restart. Windows asks for permission itself.
-    pub fn run_msi(msi: &Path, destination: Option<&Path>, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-        in_turn(stop, phase, JobPhase::Installing, || {
-            use std::os::windows::process::CommandExt;
-            let mut command = msi_command(&msiexec(), msi)?;
-            if let Some(dir) = destination {
-                command.raw_arg(msi_folder_argument(dir)?);
-            }
-            let status = command.status().map_err(|e| format!("couldn't start the Windows Installer ({e})"))?;
-            explain(status.code()).map_err(|e| match status.code() {
-                Some(1602) | None => e,
-                _ => format!("{e}. Its log is at {}", msi_log(msi).display()),
-            })
-        })
-    }
-
-    /// Runs an app's own new MSI for a self-update, with the same progress window and no restart
-    /// as [`run_msi`], and waits for it. `context` keeps the installed copy's Windows Installer
-    /// context; `folder`, when given, is where it goes. A failure names the installer's log,
-    /// which is the only place 1603 is explained.
-    pub fn reinstall(msi: &Path, context: &[&str], folder: Option<&Path>) -> Result<(), String> {
-        use std::os::windows::process::CommandExt;
-        let mut command = reinstall_command(&msiexec(), msi, context)?;
-        if let Some(dir) = folder {
-            command.raw_arg(msi_folder_argument(dir)?);
-        }
-        let status = command.status().map_err(|e| format!("couldn't start the Windows Installer ({e})"))?;
-        explain(status.code()).map_err(|e| match status.code() {
-            Some(1602) | None => e,
-            _ => format!("{e}. Its log is at {}", msi_log(msi).display()),
-        })
-    }
-
-    /// Runs `work` once no other Windows Installer job of ours is running (a second one would
-    /// stop with error 1618). Cancelled while it waits, it never runs.
-    fn in_turn(stop: &Stop, phase: &mut dyn FnMut(JobPhase), working: JobPhase, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-        INSTALLER.alone(&cancelled(stop), &mut turn(phase, working), work).unwrap_or_else(|| Err(CANCELLED.into()))
-    }
-
-    /// Removes one installed product by its code, with a progress window and no restart, and waits.
-    /// A per-user product asks for no permission. `log` receives the installer's verbose log.
-    pub fn remove_product(product_code: &str, log: &Path) -> Result<(), String> {
-        if !crate::msi_context::valid_product_code(product_code) {
-            return Err(format!("{product_code} isn't a Windows Installer product code"));
-        }
-        let status = process::command(msiexec())
-            .args(["/x", product_code, "/passive", "/norestart", "/l*v"])
-            .arg(log)
-            .status()
-            .map_err(|e| format!("couldn't start the Windows Installer ({e})"))?;
-        explain(status.code()).map_err(|e| format!("{e}. Its log is at {}", log.display()))
-    }
-
-    pub fn uninstall_msi(app: &App, stop: &Stop, phase: &mut dyn FnMut(JobPhase)) -> Result<(), String> {
-        let installs = crate::detect::windows::msi_installs(app);
-        if installs.is_empty() {
-            return Err(format!("{} isn't registered with the Windows Installer", app.name));
-        }
-        in_turn(stop, phase, JobPhase::Removing, || {
-            for m in installs {
-                let status = process::command(msiexec())
-                    .args(["/x", &m.product_code, "/passive", "/norestart"])
-                    .status()
-                    .map_err(|e| format!("couldn't start the Windows Installer ({e})"))?;
-                explain(status.code())?;
-            }
-            Ok(())
-        })
-    }
-}
+pub mod windows;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_system_flatpak_bundle_is_reinstalled_with_pkexec_on_that_installation() {
-        assert_eq!(super::linux::flatpak_bundle_flags(false), ["install", "--user", "-y", "--noninteractive", "--reinstall", "--bundle"]);
-        let system = super::linux::flatpak_bundle_flags(true);
-        assert_eq!(system, ["install", "--system", "-y", "--noninteractive", "--reinstall", "--bundle"]);
-        assert!(!system.contains(&"--user"));
-        assert_eq!(super::linux::system_bundle_prefix(true), ["flatpak-spawn", "--host", "pkexec", "/usr/bin/flatpak"]);
-        assert_eq!(super::linux::system_bundle_prefix(false), ["pkexec", "/usr/bin/flatpak"]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_dismissed_system_bundle_password_cancels_and_a_flatpak_error_is_kept() {
-        use std::os::unix::process::ExitStatusExt;
-        use std::process::Output;
-        let dismissed = Output { status: std::process::ExitStatus::from_raw(126 << 8), stdout: Vec::new(), stderr: Vec::new() };
-        assert_eq!(super::linux::flatpak_bundle_error(&dismissed).unwrap_err(), "cancelled");
-        let failed =
-            Output { status: std::process::ExitStatus::from_raw(1 << 8), stdout: Vec::new(), stderr: b"error: something went wrong\n".to_vec() };
-        assert_eq!(super::linux::flatpak_bundle_error(&failed).unwrap_err(), "Flatpak couldn't install the bundle: something went wrong");
-        let ok = Output { status: std::process::ExitStatus::from_raw(0), stdout: Vec::new(), stderr: Vec::new() };
-        assert!(super::linux::flatpak_bundle_error(&ok).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn msi_install_uses_the_package_target_instead_of_a_symlinked_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("persistent cache");
-        std::fs::create_dir(&cache).unwrap();
-        let file = cache.join("PhotoCraft.msi");
-        std::fs::write(&file, b"test package").unwrap();
-        let link = dir.path().join("current cache");
-        std::os::unix::fs::symlink(&cache, &link).unwrap();
-        let command = msi_command(Path::new("msiexec.exe"), &link.join("PhotoCraft.msi")).unwrap();
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                std::ffi::OsStr::new("/i"),
-                file.canonicalize().unwrap().as_os_str(),
-                std::ffi::OsStr::new("/passive"),
-                std::ffi::OsStr::new("/norestart"),
-                std::ffi::OsStr::new("/l*v"),
-                file.canonicalize().unwrap().with_extension("log").as_os_str()
-            ]
-        );
-    }
-
-    #[test]
-    fn a_self_update_keeps_the_installed_copys_context_after_the_package_options() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("GridCraft.msi");
-        std::fs::write(&file, b"test package").unwrap();
-        let resolved = msi_path(&file).unwrap();
-        for context in [&["ALLUSERS=1"][..], &["ALLUSERS=2", "MSIINSTALLPERUSER=1"], &[]] {
-            let command = reinstall_command(Path::new("msiexec.exe"), &file, context).unwrap();
-            let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-            let mut expected: Vec<String> = ["/i", &resolved.to_string_lossy(), "/passive", "/norestart", "/l*v"].map(String::from).to_vec();
-            expected.push(resolved.with_extension("log").to_string_lossy().into_owned());
-            expected.extend(context.iter().map(|p| p.to_string()));
-            assert_eq!(args, expected);
-        }
-    }
-
-    #[test]
-    fn an_unavailable_msi_is_refused_before_starting_the_installer() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.msi");
-        let error = msi_command(Path::new("msiexec.exe"), &missing).unwrap_err();
-        assert!(error.contains("couldn't resolve the Windows Installer package"), "{error}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_short_local_msi_path_keeps_ordinary_windows_syntax() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("package.msi");
-        std::fs::write(&file, b"test package").unwrap();
-        let resolved = msi_path(&file).unwrap();
-        assert!(!resolved.as_os_str().to_string_lossy().starts_with(r"\\?\"), "{resolved:?}");
-        assert_eq!(std::fs::read(resolved).unwrap(), b"test package");
-    }
-
-    #[test]
-    fn selected_folders_must_exist_and_leave_no_probe_files() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(selected_folder(dir.path().to_str().unwrap(), true).unwrap(), dir.path());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        #[cfg(unix)]
-        {
-            let quoted = dir.path().join("Craft \"Apps\"");
-            std::fs::create_dir(&quoted).unwrap();
-            assert_eq!(selected_folder(quoted.to_str().unwrap(), true).unwrap(), quoted);
-        }
-        let missing = dir.path().join("unavailable/Apps");
-        assert!(selected_folder(missing.to_str().unwrap(), true).is_err());
-        assert!(!missing.exists());
-        assert!(selected_folder("relative/folder", true).is_err());
-        assert!(selected_folder("bad\nfolder", true).is_err());
-        let app = App::by_id("photocraft").unwrap();
-        let locations = InstallLocations { root: Some(dir.path().display().to_string()), ..Default::default() };
-        assert_eq!(destination(app, PackageKind::Msi, None, None, &locations).unwrap(), Some(dir.path().join("PhotoCraft")));
-        assert_eq!(destination(app, PackageKind::PortableZip, None, None, &locations).unwrap(), Some(dir.path().to_path_buf()));
-        let old = record("0.5.0", PackageKind::PortableZip, dir.path().join("PhotoCraft/photocraft.exe"), vec![], false);
-        let unavailable = InstallLocations { root: Some(dir.path().join("missing").display().to_string()), ..Default::default() };
-        assert_eq!(destination(app, PackageKind::PortableZip, None, Some(&old), &unavailable).unwrap(), None);
-        let msi = Installed {
-            version: None,
-            source: InstallSource::Msi,
-            location: dir.path().join("MSI/PhotoCraft/photocraft.exe").display().to_string(),
-            package: None,
-        };
-        assert_eq!(destination(app, PackageKind::Msi, Some(&msi), Some(&old), &unavailable).unwrap(), Some(dir.path().join("MSI/PhotoCraft")));
-        assert!(destination(app, PackageKind::TarGz, None, None, &locations).unwrap_err().contains("aren't supported"));
-    }
-
-    #[test]
-    fn updates_stay_beside_the_launchers_copy_and_new_installs_use_the_chosen_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::by_id("photocraft").unwrap();
-        let path = dir.path().join("old.AppImage");
-        let rec = record("0.5.0", PackageKind::AppImage, path.clone(), vec![], false);
-        let launcher = Installed { version: None, source: InstallSource::Launcher, location: path.display().to_string(), package: None };
-        let users = Installed { version: None, source: InstallSource::AppImage, location: "/home/me/AppImages/p.AppImage".into(), package: None };
-        let chosen = dir.path().join("New apps");
-        std::fs::create_dir(&chosen).unwrap();
-        let mut locations = InstallLocations { root: Some(chosen.display().to_string()), ..Default::default() };
-        assert_eq!(destination(app, PackageKind::AppImage, Some(&launcher), Some(&rec), &locations).unwrap(), Some(dir.path().into()));
-        assert_eq!(destination(app, PackageKind::AppImage, Some(&users), None, &locations).unwrap(), None);
-        if !process::in_sandbox() {
-            assert_eq!(destination(app, PackageKind::AppImage, None, None, &locations).unwrap(), Some(chosen.clone()));
-            locations.per_app.insert(app.id.into(), dir.path().display().to_string());
-            assert_eq!(destination(app, PackageKind::Dmg, None, None, &locations).unwrap(), Some(dir.path().into()));
-        }
-    }
-
-    #[test]
-    fn msi_folder_assignment_preserves_spaces_unicode_and_root_separators() {
-        for (value, argument) in [
-            (r"D:\", r#"INSTALLFOLDER="D:\""#),
-            (r"D:\Craft Apps\PhotoCraft", r#"INSTALLFOLDER="D:\Craft Apps\PhotoCraft""#),
-            (r"\\server\apps\绘画", r#"INSTALLFOLDER="\\server\apps\绘画""#),
-            (r"D:\Craft Apps\", r#"INSTALLFOLDER="D:\Craft Apps\""#),
-        ] {
-            assert_eq!(msi_folder_argument(Path::new(value)).unwrap(), argument);
-        }
-        assert!(msi_folder_argument(Path::new("D:\\bad\" TRANSFORMS=evil")).is_err());
-        assert!(msi_folder_argument(Path::new("D:\\bad\nfolder")).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn appimage_updates_replace_only_the_recorded_file_in_the_same_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("Craft Apps");
-        std::fs::create_dir(&folder).unwrap();
-        let download = dir.path().join("download");
-        std::fs::write(&download, "first").unwrap();
-        let unrelated = folder.join("photocraft-unrelated.AppImage");
-        std::fs::write(&unrelated, "user copy").unwrap();
-        let (old, removed) = linux::install_appimage(&download, "photocraft-0.5.0.AppImage", Some(&folder), None, false).unwrap();
-        assert!(removed.is_empty());
-        assert_eq!(std::fs::read(&old).unwrap(), b"first");
-        let rec = record("0.5.0", PackageKind::AppImage, old.clone(), vec![], false);
-        std::fs::write(&download, "updated").unwrap();
-        let (new, removed) = linux::install_appimage(&download, "photocraft-0.6.0.AppImage", Some(&folder), Some(&rec), false).unwrap();
-        assert_eq!(new, folder.join("photocraft-0.6.0.AppImage"));
-        assert_eq!(std::fs::read(&new).unwrap(), b"updated");
-        assert_eq!(removed.as_slice(), std::slice::from_ref(&old));
-        assert!(!old.exists());
-        assert_eq!(std::fs::read(&unrelated).unwrap(), b"user copy");
-        assert!(linux::install_appimage(&download, "photocraft-unrelated.AppImage", Some(&folder), Some(&rec), false).is_err());
-        assert_eq!(std::fs::read(&unrelated).unwrap(), b"user copy");
-        let new_rec = record("0.6.0", PackageKind::AppImage, new.clone(), vec![], false);
-        assert!(linux::install_appimage(&download, "photocraft-0.6.0.AppImage", Some(&folder), Some(&new_rec), false).is_ok());
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
-        let link = folder.join("linked.AppImage");
-        std::os::unix::fs::symlink(&unrelated, &link).unwrap();
-        let link_rec = record("0.6.0", PackageKind::AppImage, link, vec![], false);
-        assert!(linux::install_appimage(&download, "linked.AppImage", Some(&folder), Some(&link_rec), false).is_err());
-        assert_eq!(std::fs::read(&unrelated).unwrap(), b"user copy");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_appimage_writes_over_a_users_file_only_when_asked_to() {
-        let dir = tempfile::tempdir().unwrap();
-        let download = dir.path().join("download");
-        std::fs::write(&download, "new").unwrap();
-        let folder = dir.path().join("Apps");
-        std::fs::create_dir(&folder).unwrap();
-        let theirs = folder.join("photocraft.AppImage");
-        let personal = dir.path().join("personal.txt");
-        std::fs::write(&theirs, "user copy").unwrap();
-        std::fs::write(&personal, "user file").unwrap();
-        std::os::unix::fs::symlink(&personal, folder.join(".photocraft.AppImage.partial")).unwrap();
-        assert!(linux::install_appimage(&download, "photocraft.AppImage", Some(&folder), None, false).is_err());
-        assert_eq!(std::fs::read(&theirs).unwrap(), b"user copy");
-        linux::install_appimage(&download, "photocraft.AppImage", Some(&folder), None, true).unwrap();
-        assert_eq!(std::fs::read(&theirs).unwrap(), b"new");
-        assert_eq!(std::fs::read(&personal).unwrap(), b"user file");
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "staging was left behind");
-    }
-
-    #[test]
-    fn a_new_install_reports_what_it_would_write_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = App::by_id("photocraft").unwrap();
-        let paths = Paths::under(dir.path());
-        let locations = InstallLocations { root: Some(dir.path().display().to_string()), ..Default::default() };
-        let asset = Asset { name: "photocraft.zip".into(), ..Default::default() };
-        let occupied = |previous| occupied(app, &asset, PackageKind::PortableZip, None, previous, &locations, &paths).unwrap();
-        assert_eq!(occupied(None), None);
-        std::fs::create_dir(dir.path().join("photocraft")).unwrap();
-        assert_eq!(occupied(None), Some(dir.path().join("photocraft")));
-        let old = record("0.5.0", PackageKind::PortableZip, dir.path().join("photocraft/photocraft.exe"), vec![], false);
-        assert_eq!(occupied(Some(&old)), None);
-    }
-
-    #[test]
-    fn swap_keeps_the_old_copy_until_the_new_one_is_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("app");
-        let staged = dir.path().join("app.new");
-        std::fs::create_dir(&dest).unwrap();
-        std::fs::write(dest.join("v"), "old").unwrap();
-        std::fs::create_dir(&staged).unwrap();
-        std::fs::write(staged.join("v"), "new").unwrap();
-        swap_into_place(&staged, &dest).unwrap();
-        assert_eq!(std::fs::read_to_string(dest.join("v")).unwrap(), "new");
-        assert!(!staged.exists() && !dir.path().join("app.old").exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        // A missing staged copy leaves the installed one alone.
-        assert!(swap_into_place(&staged, &dest).is_err());
-        assert_eq!(std::fs::read_to_string(dest.join("v")).unwrap(), "new");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn swap_preserves_an_unrelated_backup_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("app");
-        let staged = dir.path().join("app.new");
-        let unrelated = dest.with_extension("old");
-        std::fs::write(&dest, b"installed app").unwrap();
-        std::fs::write(&staged, b"updated app").unwrap();
-        std::fs::write(&unrelated, b"user backup").unwrap();
-        swap_into_place(&staged, &dest).unwrap();
-        assert_eq!(std::fs::read(&unrelated).unwrap(), b"user backup");
-        assert_eq!(std::fs::read(&dest).unwrap(), b"updated app");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn swap_preserves_an_unrelated_backup_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("app");
-        let staged = dir.path().join("app.new");
-        let unrelated = dest.with_extension("old");
-        std::fs::create_dir(&dest).unwrap();
-        std::fs::write(dest.join("v"), b"installed app").unwrap();
-        std::fs::create_dir(&staged).unwrap();
-        std::fs::write(staged.join("v"), b"updated app").unwrap();
-        std::fs::create_dir(&unrelated).unwrap();
-        std::fs::write(unrelated.join("keep.txt"), b"user backup").unwrap();
-        swap_into_place(&staged, &dest).unwrap();
-        assert_eq!(std::fs::read(unrelated.join("keep.txt")).unwrap(), b"user backup");
-        assert_eq!(std::fs::read(dest.join("v")).unwrap(), b"updated app");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn swap_preserves_a_dangling_backup_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("app");
-        let staged = dir.path().join("app.new");
-        let unrelated = dest.with_extension("old");
-        let target = dir.path().join("missing");
-        std::fs::write(&dest, b"installed app").unwrap();
-        std::fs::write(&staged, b"updated app").unwrap();
-        std::os::unix::fs::symlink(&target, &unrelated).unwrap();
-        swap_into_place(&staged, &dest).unwrap();
-        assert_eq!(std::fs::read_link(&unrelated).unwrap(), target);
-        assert_eq!(std::fs::read(&dest).unwrap(), b"updated app");
-    }
-
-    #[test]
-    fn a_failed_rollback_keeps_the_old_app_and_reports_its_backup_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("app");
-        let staged = dir.path().join("app.new");
-        std::fs::write(&dest, b"installed app").unwrap();
-        std::fs::write(&staged, b"updated app").unwrap();
-        let calls = std::cell::Cell::new(0);
-        let err = swap_into_place_via(&staged, &dest, |from, to| {
-            calls.set(calls.get() + 1);
-            match calls.get() {
-                1 => std::fs::rename(from, to),
-                2 => Err(std::io::Error::other("staged move failed")),
-                _ => Err(std::io::Error::other("restore failed")),
-            }
-        })
-        .unwrap_err();
-        assert_eq!(calls.get(), 3);
-        assert!(err.contains("staged move failed") && err.contains("restore failed"));
-        let backup = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
-        let saved = backup.join("old");
-        assert_eq!(std::fs::read(&saved).unwrap(), b"installed app");
-        assert!(err.contains(&saved.display().to_string()));
-        assert_eq!(std::fs::read(&staged).unwrap(), b"updated app");
-    }
-
-    #[test]
-    fn a_failed_install_keeps_the_download_for_the_next_try() {
-        use crate::http::tests::{Reply, body, serve};
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let (body, sha) = body();
-        let (url, requests) = serve(body.clone(), vec![Reply::Full, Reply::Full]);
-        let asset = Asset { name: "wordcraft-0.3.0-test.pkg".into(), size: body.len() as u64, url, sha256: Some(sha) };
-        let release = Release { assets: vec![asset.clone()], ..Release::default() };
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::under(dir.path());
-        let http = Http::new(crate::TEST_AGENT).unwrap();
-        // A format no build of the launcher installs here stands in for any failing install step.
-        let kind = if cfg!(windows) { PackageKind::Dmg } else { PackageKind::Msi };
-        let mut phases = Vec::new();
-        for _ in 0..2 {
-            let mut phase = |p: JobPhase| phases.push(p);
-            let mut job = Job {
-                http: &http,
-                paths: &paths,
-                stop: &Stop::default(),
-                phase: &mut phase,
-                install_locations: &InstallLocations::default(),
-                replace: false,
-            };
-            let err = install(app, &release, &asset, kind, None, None, &mut job).unwrap_err();
-            assert!(err.contains("isn't supported"), "{err}");
-            assert_eq!(std::fs::read(download_path(&paths, &asset)).unwrap(), body);
-        }
-        assert_eq!(requests.lock().unwrap().len(), 1, "the second try reuses the kept file");
-        assert_eq!(phases.iter().filter(|p| **p == JobPhase::Installing).count(), 2);
-    }
-
-    #[test]
-    fn an_unavailable_custom_folder_is_rejected_before_downloading() {
-        use crate::http::tests::{Reply, body, serve};
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let (body, sha) = body();
-        let (url, requests) = serve(body.clone(), vec![Reply::Full]);
-        let asset = Asset { name: "wordcraft-0.3.0-linux-x86_64.AppImage".into(), size: body.len() as u64, url, sha256: Some(sha) };
-        let release = Release { assets: vec![asset.clone()], ..Release::default() };
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("unavailable/Apps");
-        let locations = InstallLocations { root: Some(missing.display().to_string()), ..Default::default() };
-        let paths = Paths::under(dir.path());
-        let http = Http::new(crate::TEST_AGENT).unwrap();
-        let mut phases = vec![];
-        let mut phase = |p| phases.push(p);
-        let mut job = Job { http: &http, paths: &paths, stop: &Stop::default(), phase: &mut phase, install_locations: &locations, replace: false };
-        let error = install(app, &release, &asset, PackageKind::AppImage, None, None, &mut job).unwrap_err();
-        assert!(error.contains("folder is unavailable") || (process::in_sandbox() && error.contains("aren't supported")), "{error}");
-        assert!(requests.lock().unwrap().is_empty());
-        assert!(phases.is_empty());
-        assert!(!missing.exists());
-    }
-
-    #[test]
-    fn a_release_without_a_checksum_is_refused_before_anything_is_fetched() {
-        use crate::http::tests::{Reply, body, serve};
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let (body, _) = body();
-        let (url, requests) = serve(body.clone(), vec![Reply::Full]);
-        // Neither a per-file digest nor a SHA256SUMS.txt in the release.
-        let asset = Asset { name: "wordcraft-0.3.1-test.pkg".into(), size: body.len() as u64, url, sha256: None };
-        let release = Release { assets: vec![asset.clone()], ..Release::default() };
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::under(dir.path());
-        let http = Http::new(crate::TEST_AGENT).unwrap();
-        let kind = if cfg!(windows) { PackageKind::Dmg } else { PackageKind::Msi };
-        let mut phases = Vec::new();
-        let mut phase = |p: JobPhase| phases.push(p);
-        let mut job = Job {
-            http: &http,
-            paths: &paths,
-            stop: &Stop::default(),
-            phase: &mut phase,
-            install_locations: &InstallLocations::default(),
-            replace: false,
-        };
-        let err = install(app, &release, &asset, kind, None, None, &mut job).unwrap_err();
-        assert!(err.contains("publishes no checksum"), "{err}");
-        assert!(!download_path(&paths, &asset).exists());
-        assert!(requests.lock().unwrap().is_empty(), "nothing was fetched");
-        assert!(!phases.contains(&JobPhase::Installing));
-    }
-
-    #[cfg(unix)]
-    fn tarball(path: &Path, entries: &[&str]) {
-        let f = std::fs::File::create(path).unwrap();
-        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
-        for name in entries {
-            let mut h = tar::Header::new_gnu();
-            h.set_size(2);
-            h.set_mode(0o755);
-            h.set_cksum();
-            b.append_data(&mut h, name, &b"hi"[..]).unwrap();
-        }
-        b.into_inner().unwrap().finish().unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn lays_out_both_freebsd_tarball_styles_like_usr_local() {
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let dir = tempfile::tempdir().unwrap();
-        let tree_style = dir.path().join("tree.tar.gz");
-        tarball(
-            &tree_style,
-            &["wordcraft-0.3.0-freebsd-x86_64/bin/wordcraft", "wordcraft-0.3.0-freebsd-x86_64/share/applications/ai.storyteller.wordcraft.desktop"],
-        );
-        let flat_style = dir.path().join("flat.tar.gz");
-        tarball(
-            &flat_style,
-            &[
-                "wordcraft-0.3.0-freebsd-x86_64/wordcraft",
-                "wordcraft-0.3.0-freebsd-x86_64/wordcraft-cli",
-                "wordcraft-0.3.0-freebsd-x86_64/README.md",
-                "wordcraft-0.3.0-freebsd-x86_64/ai.storyteller.wordcraft.desktop",
-                "wordcraft-0.3.0-freebsd-x86_64/ai.storyteller.wordcraft.png",
-            ],
-        );
-        for file in [tree_style, flat_style] {
-            let root = tree::unpack(app, &file, &dir.path().join("staging")).unwrap();
-            let files = tree::files(&root).unwrap();
-            assert!(files.contains(&PathBuf::from("bin/wordcraft")), "{files:?}");
-            assert!(files.contains(&PathBuf::from("share/applications/ai.storyteller.wordcraft.desktop")), "{files:?}");
-            assert!(!files.iter().any(|f| f.ends_with("README.md")), "{files:?}");
-        }
-        let bad = dir.path().join("bad.tar.gz");
-        tarball(&bad, &["x/README.md"]);
-        assert!(tree::unpack(app, &bad, &dir.path().join("staging")).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn tree_files_does_not_traverse_directory_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        let external = dir.path().join("external");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&external).unwrap();
-        std::fs::write(root.join("regular.txt"), b"hi").unwrap();
-        std::fs::write(external.join("secret.txt"), b"secret").unwrap();
-        std::os::unix::fs::symlink(&external, root.join("link_to_external")).unwrap();
-
-        let list = tree::files(&root).unwrap();
-        assert_eq!(list, vec![PathBuf::from("link_to_external"), PathBuf::from("regular.txt")]);
-    }
-
-    #[cfg(target_os = "freebsd")]
-    #[test]
-    fn remove_files_refuses_escaping_paths() {
-        assert!(freebsd::remove_files(&[PathBuf::from("/etc/shadow")], false).is_err());
-        if let Some(home) = crate::folders::home_dir() {
-            let prefix = home.join(".local");
-            assert!(freebsd::remove_files(&[prefix.join("../escaped")], false).is_err());
-        }
-    }
-
-    #[test]
-    fn single_top_folder_rejects_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let real_dir = dir.path().join("real");
-        std::fs::create_dir_all(&real_dir).unwrap();
-        let staging = dir.path().join("staging");
-        std::fs::create_dir_all(&staging).unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&real_dir, staging.join("symlink_dir")).unwrap();
-            let res = single_top_folder(&staging).unwrap();
-            assert_eq!(res, staging, "a directory symlink must not be chosen as top folder");
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_tarball_install_lives_in_the_launchers_folder_and_keeps_the_apps_home() {
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::under(dir.path());
-        let file = dir.path().join("wordcraft-0.3.0-linux-x86_64.tar.gz");
-        tarball(
-            &file,
-            &[
-                "wordcraft-0.3.0-linux-x86_64/bin/wordcraft",
-                "wordcraft-0.3.0-linux-x86_64/bin/wordcraft-cli",
-                "wordcraft-0.3.0-linux-x86_64/share/applications/ai.storyteller.wordcraft.desktop",
-            ],
-        );
-
-        let bin = linux::install_tree(app, &file, &paths).unwrap();
-        let root = paths.apps().join("wordcraft");
-        assert_eq!(bin, root.join("bin").join("wordcraft"));
-        assert!(bin.is_file(), "the app's binary wasn't unpacked");
-        assert!(root.join("share/applications/ai.storyteller.wordcraft.desktop").is_file(), "share/ wasn't unpacked");
-        assert!(!paths.cache.join("wordcraft.new").exists(), "the staging folder was left behind");
-
-        // The app's own home sits beside the tree, and an update keeps it.
-        let home = paths.app_home(app.id);
-        std::fs::create_dir_all(home.join(".config/wordcraft")).unwrap();
-        std::fs::write(home.join(".config/wordcraft/settings.toml"), "keep me").unwrap();
-        linux::install_tree(app, &file, &paths).unwrap();
-        assert_eq!(std::fs::read_to_string(home.join(".config/wordcraft/settings.toml")).unwrap(), "keep me");
-
-        // Removing the install takes the tree and nothing else.
-        linux::remove_tree(app, &paths).unwrap();
-        assert!(!bin.exists() && !root.join("share").exists());
-        assert!(home.join(".config/wordcraft/settings.toml").is_file(), "the app's settings were removed with it");
-        assert!(linux::remove_tree(app, &paths).is_err(), "a second removal says there is nothing there");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_tarball_binary_that_is_a_symlink_out_of_the_tree_is_refused() {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::under(dir.path());
-
-        // A working install the rejected update must leave untouched.
-        let good = dir.path().join("wordcraft-0.3.0-linux-x86_64.tar.gz");
-        tarball(&good, &["wordcraft-0.3.0-linux-x86_64/bin/wordcraft"]);
-        let bin = linux::install_tree(app, &good, &paths).unwrap();
-        assert_eq!(std::fs::read_to_string(&bin).unwrap(), "hi");
-
-        // A file outside the install tree that the archive tries to chmod through a symlink.
-        let outside = dir.path().join("victim");
-        std::fs::write(&outside, b"secret").unwrap();
-        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-        // A tarball whose bin/wordcraft is a symlink to that external file.
-        let file = dir.path().join("evil.tar.gz");
-        let f = std::fs::File::create(&file).unwrap();
-        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(f, flate2::Compression::fast()));
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Symlink);
-        link.set_size(0);
-        link.set_mode(0o777);
-        link.set_cksum();
-        b.append_link(&mut link, "wordcraft-0.3.0-linux-x86_64/bin/wordcraft", &outside).unwrap();
-        // A second real file so the top folder is detected.
-        let mut reg = tar::Header::new_gnu();
-        reg.set_size(2);
-        reg.set_mode(0o644);
-        reg.set_cksum();
-        b.append_data(&mut reg, "wordcraft-0.3.0-linux-x86_64/share/applications/ai.storyteller.wordcraft.desktop", &b"hi"[..]).unwrap();
-        b.into_inner().unwrap().finish().unwrap();
-        drop(std::io::stdout().flush());
-
-        let result = linux::install_tree(app, &file, &paths);
-        assert!(result.is_err(), "a symlink binary must be rejected: {result:?}");
-        assert!(result.unwrap_err().contains("symlink"));
-        // The external file keeps its original mode: the chmod never reached it.
-        let mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "the external file's permissions must be untouched");
-        // The rejected update left the previously installed, working binary fully intact.
-        assert!(bin.is_file(), "the rejected update must not remove the working binary");
-        assert_eq!(std::fs::read_to_string(&bin).unwrap(), "hi");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_app_sees_its_own_home_and_the_xdg_folders_inside_it() {
-        let home = PathBuf::from("/data/apps/photocraft/home");
-        let env = home_env(&home);
-        assert_eq!(env[0], ("HOME", home.clone()));
-        for (name, dir) in &env[1..] {
-            assert!(dir.starts_with(&home), "{name}: {}", dir.display());
-        }
-        for wanted in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
-            assert!(env.iter().any(|(name, _)| *name == wanted), "{wanted} isn't set");
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    #[test]
-    fn root_commands_run_programs_by_absolute_path_from_the_given_dirs() {
-        use std::ffi::OsStr;
-        let root = tempfile::tempdir().unwrap();
-        let (usr_bin, sbin) = (root.path().join("usr/bin"), root.path().join("sbin"));
-        std::fs::create_dir_all(&usr_bin).unwrap();
-        std::fs::create_dir_all(&sbin).unwrap();
-        std::fs::write(usr_bin.join("rpm"), b"").unwrap();
-        std::fs::write(sbin.join("rpm"), b"").unwrap();
-        std::fs::write(sbin.join("zypper"), b"").unwrap();
-        let dirs = [&usr_bin, &sbin];
-        let run = |args: &[&str]| {
-            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-            with_absolute_program(&dirs, &args).map(|a| a.into_iter().map(PathBuf::from).collect::<Vec<_>>())
-        };
-
-        // The first directory that has the program wins, and the arguments follow unchanged.
-        assert_eq!(run(&["rpm", "-e", "wordcraft"]), Ok(vec![usr_bin.join("rpm"), "-e".into(), "wordcraft".into()]));
-        assert_eq!(run(&["zypper"]), Ok(vec![sbin.join("zypper")]));
-        // A program that isn't in those directories isn't looked for anywhere else.
-        assert_eq!(run(&["dnf", "remove"]), Err("dnf isn't installed".into()));
-        // An absolute path is kept; a relative path with folders in it is refused.
-        assert_eq!(run(&["/bin/cp", "-R"]), Ok(vec!["/bin/cp".into(), "-R".into()]));
-        assert!(run(&["../usr/bin/rpm"]).is_err());
-        assert!(run(&["bin/rpm"]).is_err());
-        assert!(run(&[]).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn several_debs_fit_one_apt_call_and_share_its_result() {
-        // The files are appended to this, so it must end where apt expects packages.
-        assert_eq!(
-            linux::install_command(PackageKind::Deb),
-            Some(&["apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "-y", "--allow-downgrades"][..])
-        );
-        assert_eq!(linux::install_command(PackageKind::Flatpak), None);
-        let failed = || Err("the system installer stopped with error 100".to_string());
-        assert_eq!(linux::shared_outcome(Ok(()), 3), Ok(()));
-        assert_eq!(linux::shared_outcome(failed(), 1), failed());
-        assert_eq!(
-            linux::shared_outcome(failed(), 3),
-            Err("the system installer stopped with error 100 while handling 3 apps together. Try them one at a time.".into())
-        );
-        // A dismissed password prompt stays a cancellation for every app, not an error.
-        assert_eq!(linux::shared_outcome(Err("cancelled".into()), 3), Err("cancelled".into()));
-    }
-
-    /// Installs two `.deb` files that reach the installer together (both wait behind a running
-    /// install), with a stand-in for `pkexec` that exits with `code`. Returns every argument
-    /// list that reached it, and each job's result.
-    #[cfg(target_os = "linux")]
-    fn two_debs_through_pkexec(code: i32) -> (Vec<Vec<String>>, Vec<Result<(), String>>) {
-        use std::sync::{Mutex, mpsc};
-        let queue = crate::queue::Queue::new();
-        let ran = Mutex::new(Vec::new());
-        let run = |args: &[&std::ffi::OsStr]| {
-            ran.lock().unwrap().push(args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
-            root_outcome(Some(code))
-        };
-        let root = linux::Root { queue: &queue, run: &run, flatpak: &process::flatpak_command_c };
-        let (started, has_started) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        let (waiting, waits) = mpsc::channel();
-        let results = std::thread::scope(|scope| {
-            let (queue, root) = (&queue, &root);
-            scope.spawn(move || {
-                queue.alone(&|| false, &mut |_| {}, || {
-                    started.send(()).unwrap();
-                    released.recv().unwrap();
-                });
-            });
-            has_started.recv().unwrap();
-            let jobs = ["/downloads/a.deb", "/downloads/b.deb"].map(|file| {
-                let waiting = waiting.clone();
-                scope.spawn(move || {
-                    let mut phase = |p: JobPhase| {
-                        if p == JobPhase::Waiting {
-                            waiting.send(()).unwrap();
-                        }
-                    };
-                    linux::install_package_via(root, PackageKind::Deb, Path::new(file), None, &Stop::default(), &mut phase)
-                })
-            });
-            waits.recv().unwrap();
-            waits.recv().unwrap();
-            release.send(()).unwrap();
-            jobs.map(|j| j.join().unwrap()).to_vec()
-        });
-        (ran.into_inner().unwrap(), results)
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn two_debs_reach_root_as_one_apt_call() {
-        let (ran, results) = two_debs_through_pkexec(0);
-        assert_eq!(ran.len(), 1, "{ran:?}");
-        let (command, files) = ran[0].split_at(6);
-        assert_eq!(command, ["apt-get", "-o", "DPkg::Lock::Timeout=60", "install", "-y", "--allow-downgrades"]);
-        let mut files = files.to_vec();
-        files.sort();
-        assert_eq!(files, ["/downloads/a.deb", "/downloads/b.deb"]);
-        assert_eq!(results, [Ok(()), Ok(())]);
-
-        // The password prompt was dismissed: one call, and both apps are cancelled, not failed.
-        let (ran, results) = two_debs_through_pkexec(126);
-        assert_eq!(ran.len(), 1, "{ran:?}");
-        assert_eq!(results, vec![Err("cancelled".to_string()); 2]);
-
-        // apt failed: both apps say so, and how to find the one at fault.
-        let (ran, results) = two_debs_through_pkexec(100);
-        assert_eq!(ran.len(), 1, "{ran:?}");
-        let error = "the system installer stopped with error 100 while handling 2 apps together. Try them one at a time.";
-        assert_eq!(results, vec![Err(error.to_string()); 2]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn flatpak_bundle_install_failure_reports_clean_error() {
-        if !crate::process::is_flatpak_available() {
-            return;
-        }
-        let queue = crate::queue::Queue::new();
-        let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &process::flatpak_command_c };
-        let result =
-            linux::install_package_via(&root, PackageKind::Flatpak, Path::new("/nonexistent/file.flatpak"), None, &Stop::default(), &mut |_| ());
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.starts_with("Flatpak couldn't install the bundle: "), "unexpected error: {err}");
-    }
-
-    #[cfg(target_os = "linux")]
-    const FLATPAK_ID: &str = "ai.storyteller.soundcraft";
-    #[cfg(target_os = "linux")]
-    const ALREADY_THERE: &str = "ai.storyteller.soundcraft already installed";
-    #[cfg(target_os = "linux")]
-    const INSTALL_CALL: &str = "install --user -y --noninteractive --reinstall --bundle /x.flatpak";
-
-    /// Runs `install` against a stand-in `flatpak` that logs its calls and fails its first `failures`
-    /// installs with `why`. Returns the result and the calls.
-    #[cfg(target_os = "linux")]
-    fn with_fake_flatpak(
-        flatpak_version: &str,
-        failures: u32,
-        why: &str,
-        uninstall_exit: u32,
-        install: impl FnOnce(&linux::Root<'_>) -> Result<(), String>,
-    ) -> (Result<(), String>, Vec<String>) {
-        let dir = tempfile::tempdir().unwrap();
-        let (script, calls) = (dir.path().join("flatpak"), dir.path().join("calls"));
-        let log = calls.display();
-        std::fs::write(
-            &script,
-            format!(
-                r#"echo "$*" >> "{log}"
-case "$1" in
---version) echo "Flatpak {flatpak_version}" ;;
-uninstall) exit {uninstall_exit} ;;
-install)
-    [ "$(grep -c '^install' "{log}")" -gt {failures} ] && exit 0
-    echo "error: Failed to install bundle: {why}" >&2
-    exit 1 ;;
-esac
-"#
-            ),
-        )
-        .unwrap();
-        let flatpak = || {
-            let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.arg(&script);
-            cmd
-        };
-        let queue = crate::queue::Queue::new();
-        let root = linux::Root { queue: &queue, run: &|_| Ok(()), flatpak: &flatpak };
-        let result = install(&root);
-        (result, std::fs::read_to_string(calls).unwrap().lines().map(str::to_string).collect())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn install_bundle(root: &linux::Root<'_>, bundle: Option<&str>) -> Result<(), String> {
-        linux::install_package_via(root, PackageKind::Flatpak, Path::new("/x.flatpak"), bundle, &Stop::default(), &mut |_| {})
-    }
-
-    #[cfg(target_os = "linux")]
-    fn update_bundle(root: &linux::Root<'_>, system: bool) -> Result<(), String> {
-        linux::update_flatpak_bundle_via(root, Path::new("/x.flatpak"), FLATPAK_ID, system, &Stop::default(), &mut |_| {})
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_bundle_goes_in_again_by_hand_only_when_flatpak_needs_it() {
-        let uninstall = format!("uninstall --user -y --noninteractive {FLATPAK_ID}");
-        let refused = format!("Flatpak couldn't install the bundle: Failed to install bundle: {ALREADY_THERE}");
-        let id = Some(FLATPAK_ID);
-
-        // An old Flatpak: the data stays, because nothing else goes on the uninstall's command line.
-        let (result, calls) = with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, |root| install_bundle(root, id));
-        assert_eq!(result, Ok(()));
-        assert_eq!(calls, [INSTALL_CALL, "--version", &uninstall, INSTALL_CALL]);
-
-        // A first install that works, or a call with no bundle id, asks nothing more.
-        assert_eq!(with_fake_flatpak("1.14.6", 0, ALREADY_THERE, 0, |root| install_bundle(root, id)), (Ok(()), vec![INSTALL_CALL.to_string()]));
-        let (result, calls) = with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, |root| install_bundle(root, None));
-        assert_eq!((result, calls), (Err(refused.clone()), vec![INSTALL_CALL.to_string()]));
-
-        // A Flatpak that can reinstall a bundle meant the refusal, so the installed copy stays.
-        let (result, calls) = with_fake_flatpak("1.16.2", 1, ALREADY_THERE, 0, |root| install_bundle(root, id));
-        assert_eq!(result, Err(refused.clone()));
-        assert_eq!(calls, [INSTALL_CALL, "--version"]);
-
-        // Any other failure leaves it alone too.
-        let (result, calls) = with_fake_flatpak("1.14.6", 1, "Invalid checksum", 0, |root| install_bundle(root, id));
-        assert_eq!(result, Err("Flatpak couldn't install the bundle: Failed to install bundle: Invalid checksum".to_string()));
-        assert_eq!(calls, [INSTALL_CALL]);
-
-        // A failed uninstall reports the first error, and the app is still there.
-        let (result, calls) = with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 1, |root| install_bundle(root, id));
-        assert_eq!(result, Err(refused.clone()));
-        assert_eq!(calls, [INSTALL_CALL, "--version", &uninstall]);
-
-        // A failure after the uninstall says what happened and what to do next.
-        let (result, calls) = with_fake_flatpak("1.14.6", 2, ALREADY_THERE, 0, |root| install_bundle(root, id));
-        let error = result.unwrap_err();
-        assert!(error.starts_with(&refused) && error.contains("uninstalled first") && error.contains("Install tries again"), "{error}");
-        assert_eq!(calls, [INSTALL_CALL, "--version", &uninstall, INSTALL_CALL]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_self_update_never_uninstalls_the_app_it_runs_from() {
-        // The update landed earlier and never restarted, so only the restart is left.
-        let (result, calls) = with_fake_flatpak("1.14.6", 1, ALREADY_THERE, 0, |root| update_bundle(root, false));
-        assert_eq!((result, calls), (Ok(()), vec![INSTALL_CALL.to_string()]));
-
-        let (result, calls) = with_fake_flatpak("1.14.6", 0, ALREADY_THERE, 0, |root| update_bundle(root, false));
-        assert_eq!((result, calls), (Ok(()), vec![INSTALL_CALL.to_string()]));
-
-        // Anything else is still a failure: a broken bundle, or one holding another app.
-        for why in ["Invalid checksum", "ai.storyteller.photocraft already installed"] {
-            let (result, calls) = with_fake_flatpak("1.14.6", 1, why, 0, |root| update_bundle(root, false));
-            assert_eq!(result, Err(format!("Flatpak couldn't install the bundle: Failed to install bundle: {why}")));
-            assert_eq!(calls, [INSTALL_CALL]);
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn only_flatpaks_already_installed_error_counts_as_installed() {
-        let id = FLATPAK_ID;
-        let failed = |why: &str| format!("Flatpak couldn't install the bundle: Failed to install bundle {id}: {why}");
-        assert!(linux::already_installed(&failed(ALREADY_THERE), id));
-        // A bundle Flatpak can't use, or one for another app, keeps the installed copy.
-        assert!(!linux::already_installed(&failed("Can't change remote during bundle install"), id));
-        assert!(!linux::already_installed(&failed("Invalid checksum of length 0 expected 32"), id));
-        assert!(!linux::already_installed(&failed("ai.storyteller.photocraft already installed"), id));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn only_a_flatpak_before_1_16_2_needs_a_bundle_reinstalled_by_hand() {
-        assert!(linux::ignores_bundle_reinstall("Flatpak 1.14.6\n"));
-        assert!(linux::ignores_bundle_reinstall("Flatpak 1.16.1"));
-        assert!(!linux::ignores_bundle_reinstall("Flatpak 1.16.2"));
-        assert!(!linux::ignores_bundle_reinstall("Flatpak 1.18.4"));
-        // An unreadable version leaves the failed install as it is.
-        assert!(!linux::ignores_bundle_reinstall(""));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn adds_and_removes_only_its_own_menu_entry_and_icon() {
-        let base = App::by_id("wordcraft").unwrap();
-        let wordcraft = App { icon_png: Some(b"\x89PNG\r\n\x1a\nfake-png-bytes"), ..*base };
-        let app = &wordcraft;
-        let root = tempfile::tempdir().unwrap();
-        let data = root.path().join("share");
-        let desktop = data.join("applications/ai.storyteller.wordcraft.desktop");
-        let icon = data.join("icons/hicolor/128x128/apps/ai.storyteller.wordcraft.png");
-        let old = root.path().join("My Apps/wordcraft-0.2.0-linux-x86_64.AppImage");
-        let new = root.path().join("My Apps/wordcraft-0.3.0-linux-x86_64.AppImage");
-        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
-        std::fs::write(&new, b"").unwrap();
-
-        // Fresh install: entry and icon written and recorded.
-        let files = linux::integrate_into(&data, app, &new, &[], None);
-        assert_eq!(files, [icon.clone(), desktop.clone()]);
-        let text = std::fs::read_to_string(&desktop).unwrap();
-        assert!(text.contains("Exec=\"") && text.contains("My Apps/wordcraft-0.3.0-linux-x86_64.AppImage\" %F\n"), "{text}");
-        assert!(text.contains("Icon=ai.storyteller.wordcraft\n"));
-        assert!(std::fs::read(&icon).unwrap().starts_with(b"\x89PNG"));
-        let rec = record("0.3.0", PackageKind::AppImage, new.clone(), files, false);
-
-        // An update rewrites both.
-        assert_eq!(linux::integrate_into(&data, app, &new, &[], Some(&rec)).len(), 2);
-
-        // Someone else's entry and icon are left alone (and not recorded).
-        std::fs::write(&desktop, "[Desktop Entry]\nExec=/usr/bin/wordcraft\n").unwrap();
-        std::fs::write(&icon, b"theirs").unwrap();
-        assert!(linux::integrate_into(&data, app, &new, &[], None).is_empty());
-        assert_eq!(std::fs::read(&icon).unwrap(), b"theirs");
-        // ...unless the entry runs a copy this install just replaced (the app wrote it itself).
-        std::fs::write(&desktop, format!("[Desktop Entry]\nExec=\"{}\" %F\n", old.display())).unwrap();
-        assert_eq!(linux::integrate_into(&data, app, &new, std::slice::from_ref(&old), None), std::slice::from_ref(&desktop));
-        assert!(desktop_entry_is_ours(&desktop));
-
-        // Uninstall: an icon the record doesn't list stays; the entry for the removed copy goes.
-        std::fs::remove_file(&new).unwrap();
-        linux::unintegrate_from(&data, app, &new, None);
-        assert!(!desktop.exists());
-        assert_eq!(std::fs::read(&icon).unwrap(), b"theirs");
-        // With the record, the launcher's icon goes too.
-        std::fs::remove_file(&icon).unwrap();
-        std::fs::write(&new, b"").unwrap();
-        let files = linux::integrate_into(&data, app, &new, &[], None);
-        let rec = record("0.3.0", PackageKind::AppImage, new.clone(), files, false);
-        std::fs::remove_file(&new).unwrap();
-        linux::unintegrate_from(&data, app, &new, Some(&rec));
-        assert!(!desktop.exists() && !icon.exists());
-        // Someone else's entry survives an uninstall.
-        std::fs::write(&desktop, "[Desktop Entry]\nExec=/usr/bin/wordcraft\n").unwrap();
-        linux::unintegrate_from(&data, app, &new, Some(&rec));
-        assert!(desktop.exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    fn desktop_entry_is_ours(path: &Path) -> bool {
-        crate::desktop_entry::is_ours(&std::fs::read_to_string(path).unwrap())
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn immutable_ostree_offers_no_deb_or_rpm() {
-        if !Path::new("/run/ostree-booted").exists() {
-            return;
-        }
-        let kinds = available_kinds();
-        assert!(!kinds.contains(&PackageKind::Rpm), "{kinds:?}");
-        assert!(!kinds.contains(&PackageKind::Deb), "{kinds:?}");
-        assert!(kinds.contains(&PackageKind::AppImage), "{kinds:?}");
-    }
-
-    #[test]
-    fn updates_keep_the_installed_format() {
-        let inst = |source| Installed { version: None, source, location: String::new(), package: None };
-        let app = crate::App::by_id("photocraft").unwrap();
-        let available = available_kinds();
-        if let Some(first) = available.first() {
-            assert_eq!(choose_kinds(app, None, None, &[]).first(), Some(first));
-        }
-        #[cfg(target_os = "macos")]
-        assert_eq!(choose_kinds(app, Some(&inst(InstallSource::MacApp)), None, &[]), [PackageKind::Dmg]);
-        #[cfg(windows)]
-        assert_eq!(choose_kinds(app, Some(&inst(InstallSource::Msi)), None, &[]), [PackageKind::Msi]);
-        #[cfg(target_os = "linux")]
-        assert_eq!(choose_kinds(app, Some(&inst(InstallSource::AppImage)), None, &[]), [PackageKind::AppImage]);
-        let _ = inst;
-    }
-
-    #[test]
-    fn only_the_release_arch_package_is_updated_by_the_launcher() {
-        let pacman = |name: &str| Installed { version: None, source: InstallSource::Pacman, location: String::new(), package: Some(name.into()) };
-        let app = crate::App::by_id("wordcraft").unwrap();
-        assert!(is_release_arch_package(app, &pacman("ai.storyteller.wordcraft")));
-        for aur in ["wordcraft", "wordcraft-bin", "wordcraft-git"] {
-            assert!(!is_release_arch_package(app, &pacman(aur)), "{aur}");
-        }
-        assert_eq!(managed_elsewhere_with(app, &pacman("ai.storyteller.wordcraft"), false, |_| None), None);
-        assert_eq!(managed_elsewhere_with(app, &pacman("wordcraft-bin"), true, |_| None), None);
-    }
-
-    #[test]
-    fn arch_packages_from_a_repository_are_updated_with_the_system() {
-        let app = crate::App::by_id("wordcraft").unwrap();
-        let hint = pacman_update_hint(app, "wordcraft-bin", Some("omarchy"));
-        assert!(hint.starts_with("WordCraft was installed from the omarchy repository or the AUR (wordcraft-bin)."));
-        assert!(hint.ends_with("or sudo pacman -Syu"));
-
-        let aur_hint = pacman_update_hint(app, "wordcraft-bin", None);
-        assert!(aur_hint.starts_with("WordCraft was installed from the AUR (wordcraft-bin)."));
-
-        let si = "Repository      : omarchy\nName            : wordcraft-bin\nVersion         : 0.6.1-1\n";
-        assert_eq!(parse_pacman_repo(si).as_deref(), Some("omarchy"));
-        assert_eq!(parse_pacman_repo("Name : wordcraft-bin\n"), None);
-        assert_eq!(parse_pacman_repo("Repository :\n"), None);
-    }
-
-    #[test]
-    fn aur_packages_are_not_updated_as_arch_pkg() {
-        let pacman = |name: &str| Installed { version: None, source: InstallSource::Pacman, location: String::new(), package: Some(name.into()) };
-        let app = crate::App::by_id("filmcraft").unwrap();
-        let installed = pacman("filmcraft-bin");
-        assert!(managed_elsewhere_with(app, &installed, false, |_| None).is_some());
-        assert_eq!(choose_kinds_with(app, Some(&installed), None, &[], &[], false), Vec::<PackageKind>::new());
-        assert_eq!(choose_kinds_with(app, Some(&installed), None, &[PackageKind::ArchPkg], &[PackageKind::ArchPkg], true), Vec::<PackageKind>::new());
-    }
-
-    #[test]
-    fn release_arch_packages_are_updated_as_arch_pkg() {
-        let pacman = |name: &str| Installed { version: None, source: InstallSource::Pacman, location: String::new(), package: Some(name.into()) };
-        let app = crate::App::by_id("filmcraft").unwrap();
-        let installed = pacman("ai.storyteller.filmcraft");
-        assert_eq!(managed_elsewhere_with(app, &installed, false, |_| None), None);
-        assert_eq!(choose_kinds_with(app, Some(&installed), None, &[], &[], true), vec![PackageKind::ArchPkg]);
-        assert_eq!(choose_kinds_with(app, Some(&installed), None, &[], &[PackageKind::ArchPkg], false), vec![PackageKind::ArchPkg]);
-    }
-
-    #[test]
-    fn unavailable_arch_package_not_selected_for_new_install() {
-        let app = crate::App::by_id("filmcraft").unwrap();
-        assert_eq!(choose_kinds_with(app, None, None, &[PackageKind::ArchPkg], &[], true), Vec::<PackageKind>::new());
-        assert_eq!(choose_kinds_with(app, None, None, &[PackageKind::ArchPkg], &[], false), Vec::<PackageKind>::new());
-        assert_eq!(choose_kinds_with(app, None, None, &[PackageKind::ArchPkg], &[PackageKind::ArchPkg], false), vec![PackageKind::ArchPkg]);
-    }
-
-    #[test]
-    fn install_refuses_to_downgrade_when_target_release_is_older() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::under(dir.path());
-        let http = Http::new(crate::TEST_AGENT).unwrap();
-        let phase = &mut |_| ();
-        let locations = InstallLocations::default();
-        let app = App::by_id("photocraft").unwrap();
-        let release = Release { version: version::parse("0.4.0"), tag: "v0.4.0".into(), ..Release::default() };
-        let asset = Asset { name: "photocraft-0.4.0-linux-x86_64.AppImage".into(), ..Asset::default() };
-        let installed = Installed {
-            version: version::parse("0.5.0"),
-            source: InstallSource::Launcher,
-            location: dir.path().join("PhotoCraft.AppImage").display().to_string(),
-            package: None,
-        };
-        let stop = Stop::default();
-        let mut job = Job { http: &http, paths: &paths, stop: &stop, phase, install_locations: &locations, replace: false };
-        let result = install_at(app, &release, &asset, PackageKind::AppImage, Some(&installed), None, &mut job, None);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("installed version 0.5.0 is newer"));
-    }
-
-    #[test]
-    fn install_rejects_an_artifact_whose_version_is_not_the_advertised_one() {
-        // The release advertises 99.0.0, but the selected artifact is an older official build
-        // (filename and URL tag say 0.4.0). The guard must refuse before any download.
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::under(dir.path());
-        let http = Http::new(crate::TEST_AGENT).unwrap();
-        let phase = &mut |_| ();
-        let locations = InstallLocations::default();
-        let app = App::by_id("photocraft").unwrap();
-        let release = Release { version: version::parse("99.0.0"), tag: "v99.0.0".into(), ..Release::default() };
-        let asset = Asset {
-            name: "photocraft-0.4.0-linux-x86_64.AppImage".into(),
-            url: "https://github.com/storytold/photocraft/releases/download/v0.4.0/photocraft-0.4.0-linux-x86_64.AppImage".into(),
-            ..Asset::default()
-        };
-        let stop = Stop::default();
-        let mut job = Job { http: &http, paths: &paths, stop: &stop, phase, install_locations: &locations, replace: false };
-        let result = install_at(app, &release, &asset, PackageKind::AppImage, None, None, &mut job, None);
-        assert!(result.is_err(), "mismatched artifact version must be rejected");
-        assert!(result.unwrap_err().contains("does not match the advertised version"));
-
-        // A matching artifact passes the guard (it fails later for unrelated reasons, not the bind).
-        let good = Asset {
-            name: "photocraft-99.0.0-linux-x86_64.AppImage".into(),
-            url: "https://github.com/storytold/photocraft/releases/download/v99.0.0/photocraft-99.0.0-linux-x86_64.AppImage".into(),
-            ..Asset::default()
-        };
-        assert!(bind_artifact_version(app, &release, &good).is_ok());
-
-        // URL filename mismatch is rejected (CWE-494).
-        let bad_url_name = Asset {
-            name: "photocraft-99.0.0-linux-x86_64.AppImage".into(),
-            url: "https://github.com/storytold/photocraft/releases/download/v99.0.0/other.AppImage".into(),
-            ..Asset::default()
-        };
-        assert!(bind_artifact_version(app, &release, &bad_url_name).is_err());
-
-        // URL tag mismatch is rejected.
-        let bad_tag = Asset {
-            name: "photocraft-99.0.0-linux-x86_64.AppImage".into(),
-            url: "https://github.com/storytold/photocraft/releases/download/unparsed_tag/photocraft-99.0.0-linux-x86_64.AppImage".into(),
-            ..Asset::default()
-        };
-        assert!(bind_artifact_version(app, &release, &bad_tag).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn package_kinds_order_matches_launcher_format() {
-        use super::linux::order_available_kinds;
-
-        // Flatpak launcher defaults to Flatpak if available
-        let kinds = order_available_kinds(true, false, true, true, false, false);
-        assert_eq!(kinds.first(), Some(&PackageKind::Flatpak));
-        assert!(kinds.contains(&PackageKind::Deb));
-        assert!(kinds.contains(&PackageKind::AppImage));
-
-        // AppImage launcher defaults to AppImage
-        let kinds = order_available_kinds(false, true, true, true, false, false);
-        assert_eq!(kinds.first(), Some(&PackageKind::AppImage));
-        assert!(kinds.contains(&PackageKind::Deb));
-        assert!(kinds.contains(&PackageKind::Flatpak));
-
-        // Base Linux launcher defaults to native package format (deb, rpm, or arch) if available
-        let kinds = order_available_kinds(false, false, true, true, false, false);
-        assert_eq!(kinds.first(), Some(&PackageKind::Deb));
-
-        let kinds = order_available_kinds(false, false, true, false, true, false);
-        assert_eq!(kinds.first(), Some(&PackageKind::Rpm));
-
-        let kinds = order_available_kinds(false, false, true, false, false, true);
-        assert_eq!(kinds.first(), Some(&PackageKind::ArchPkg));
-
-        // Base Linux launcher without root/distro packaging falls back to Flatpak then AppImage
-        let kinds = order_available_kinds(false, false, true, false, false, false);
-        assert_eq!(kinds.first(), Some(&PackageKind::Flatpak));
-        assert_eq!(kinds.get(1), Some(&PackageKind::AppImage));
-
-        // The tarball runs inside the sandbox, so it is only offered there: with a usable host
-        // Flatpak it stays an alternative, without one it is the default (an AppImage cannot
-        // mount in a sandbox, and a distro package needs root).
-        let kinds = order_available_kinds(true, false, true, false, false, false);
-        assert_eq!(kinds.first(), Some(&PackageKind::Flatpak));
-        assert_eq!(kinds.get(1), Some(&PackageKind::TarGz));
-        let kinds = order_available_kinds(true, false, false, false, false, false);
-        assert_eq!(kinds, [PackageKind::TarGz, PackageKind::AppImage]);
-        for (appimage, flatpak) in [(true, true), (false, false), (false, true)] {
-            assert!(!order_available_kinds(false, appimage, flatpak, true, true, false).contains(&PackageKind::TarGz));
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    mod macos_checks {
-        use crate::{SUITE, version};
-
-        use super::macos::{Expect, TEAM_ID, install_dmg, signed_by};
-        use super::*;
-
-        fn photocraft() -> &'static App {
-            SUITE.iter().find(|a| a.id == "photocraft").unwrap()
-        }
-
-        /// A minimal `PhotoCraft.app` at `dir`, reporting `version`.
-        fn bundle(dir: &Path, version: &str) -> PathBuf {
-            let app = dir.join("PhotoCraft.app");
-            let contents = app.join("Contents");
-            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
-            std::fs::write(
-                contents.join("Info.plist"),
-                format!(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
-                     <key>CFBundleIdentifier</key><string>ai.storyteller.photocraft</string>\
-                     <key>CFBundleExecutable</key><string>PhotoCraft</string>\
-                     <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
-                ),
-            )
-            .unwrap();
-            std::fs::write(contents.join("MacOS/PhotoCraft"), version).unwrap();
-            app
-        }
-
-        /// A release-style disk image holding a `PhotoCraft.app` that reports `version`. The
-        /// disk-image helper turns requests away while it is busy (`attach` retries for the same
-        /// reason), so `hdiutil create` is tried a few times, and what it said is kept for the
-        /// failure message.
-        fn dmg(dir: &Path, version: &str) -> PathBuf {
-            let src = dir.join(format!("src-{version}"));
-            bundle(&src, version);
-            let dmg = dir.join(format!("photocraft-{version}-macos-universal.dmg"));
-            let _one_at_a_time = super::macos::DISK_IMAGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut said = String::new();
-            for attempt in 0..5u64 {
-                if attempt > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(400 * attempt));
-                    let _ = std::fs::remove_file(&dmg);
-                }
-                let output = std::process::Command::new("hdiutil")
-                    .args(["create", "-quiet", "-format", "UDZO", "-volname", "PhotoCraft", "-srcfolder"])
-                    .arg(&src)
-                    .arg(&dmg)
-                    .output()
-                    .unwrap();
-                if output.status.success() {
-                    return dmg;
-                }
-                said = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            }
-            panic!("hdiutil create failed after 5 tries: {said}");
-        }
-
-        #[test]
-        fn custom_bundles_are_detected_and_updates_stay_in_their_actual_location() {
-            let dir = tempfile::tempdir().unwrap();
-            let apps = dir.path().join("Craft Apps");
-            std::fs::create_dir(&apps).unwrap();
-            let paths = Paths::under(dir.path());
-            let image = dmg(dir.path(), "0.6.0");
-            let expect = Expect { team: None, version: None };
-            let placed = install_dmg(photocraft(), &image, None, Some(&apps), false, &paths, &expect).unwrap();
-            assert_eq!(placed, apps.join("PhotoCraft.app"));
-            let mut manifest = crate::manifest::Manifest::default();
-            manifest.apps.insert("photocraft".into(), record("0.6.0", PackageKind::Dmg, placed.clone(), vec![], false));
-            let existing = crate::detect::detect(photocraft(), &manifest, &crate::detect::Snapshot::default()).unwrap();
-            assert_eq!(existing.source, InstallSource::MacApp);
-            assert_eq!(existing.location, placed.display().to_string());
-            assert_eq!(existing.version.unwrap().to_string(), "0.6.0");
-            let existing = crate::detect::detect(photocraft(), &manifest, &crate::detect::Snapshot::default()).unwrap();
-            let new_default = dir.path().join("Other Apps");
-            std::fs::create_dir(&new_default).unwrap();
-            let update = dmg(dir.path(), "0.7.0");
-            assert_eq!(install_dmg(photocraft(), &update, Some(&existing), Some(&new_default), false, &paths, &expect).unwrap(), placed);
-            assert!(!new_default.join("PhotoCraft.app").exists());
-            let detected = crate::detect::detect(photocraft(), &manifest, &crate::detect::Snapshot::default()).unwrap();
-            assert_eq!(detected.version.unwrap().to_string(), "0.7.0");
-            std::fs::write(placed.join("Contents/Info.plist"), "invalid").unwrap();
-            assert_ne!(
-                crate::detect::detect(photocraft(), &manifest, &crate::detect::Snapshot::default()).map(|i| i.source),
-                Some(InstallSource::Launcher)
-            );
-        }
-
-        #[test]
-        fn an_unrelated_bundle_at_the_selected_destination_is_preserved() {
-            let dir = tempfile::tempdir().unwrap();
-            let placed = bundle(dir.path(), "0.5.0");
-            let plist = placed.join("Contents/Info.plist");
-            let unrelated = std::fs::read_to_string(&plist).unwrap().replace("ai.storyteller.photocraft", "com.example.other");
-            std::fs::write(&plist, &unrelated).unwrap();
-            let image = dmg(dir.path(), "0.6.0");
-            let result =
-                install_dmg(photocraft(), &image, None, Some(dir.path()), false, &Paths::under(dir.path()), &Expect { team: None, version: None });
-            assert!(result.unwrap_err().contains("already exists"));
-            assert_eq!(std::fs::read_to_string(plist).unwrap(), unrelated);
-            assert_eq!(std::fs::read(placed.join("Contents/MacOS/PhotoCraft")).unwrap(), b"0.5.0");
-        }
-
-        #[test]
-        fn only_the_teams_signature_passes() {
-            let dir = tempfile::tempdir().unwrap();
-            let app = bundle(dir.path(), "0.6.0");
-            assert!(!signed_by(&app, TEAM_ID), "an unsigned bundle passed");
-
-            // A valid signature, but not from the team.
-            let ok = std::process::Command::new("codesign").args(["--force", "--sign", "-"]).arg(&app).status().unwrap().success();
-            assert!(ok, "codesign failed");
-            assert!(!signed_by(&app, TEAM_ID), "an ad-hoc signature passed");
-
-            // A team id can't smuggle anything into the requirement.
-            assert!(!signed_by(&app, "X\" or anchor apple generic or \"Y"));
-            assert!(!signed_by(&app, ""));
-        }
-
-        #[test]
-        fn the_bundle_must_be_the_releases_version() {
-            let dir = tempfile::tempdir().unwrap();
-            let apps = dir.path().join("Applications");
-            let current = bundle(&apps, "0.5.0");
-            let existing = Installed { version: None, source: InstallSource::MacApp, location: current.display().to_string(), package: None };
-            let paths = Paths::under(dir.path());
-            let image = dmg(dir.path(), "0.6.0");
-
-            for (release, ok) in [("0.6.0", true), ("0.7.0", false), ("0.6.0-rc.1", true), ("0.5.0", false)] {
-                std::fs::write(current.join("Contents/MacOS/PhotoCraft"), "0.5.0").unwrap();
-                let want = version::parse(release).unwrap();
-                let expect = Expect { team: None, version: Some(&want) };
-                let result = install_dmg(photocraft(), &image, Some(&existing), None, false, &paths, &expect);
-                assert_eq!(result.is_ok(), ok, "release {release}: {result:?}");
-                let now = std::fs::read_to_string(current.join("Contents/MacOS/PhotoCraft")).unwrap();
-                assert_eq!(now, if ok { "0.6.0" } else { "0.5.0" }, "release {release}");
-                if !ok {
-                    assert_eq!(result, Err(format!("the app inside isn't version {release}, so it wasn't installed")));
-                }
-                assert_eq!(
-                    std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(),
-                    [std::ffi::OsString::from("PhotoCraft.app")]
-                );
-            }
-
-            // A bundle that names a pre-release must name the release's.
-            let rc = dmg(dir.path(), "0.8.0-rc.2");
-            let want = version::parse("0.8.0-rc.1").unwrap();
-            let expect = Expect { team: None, version: Some(&want) };
-            assert!(install_dmg(photocraft(), &rc, Some(&existing), None, false, &paths, &expect).is_err());
-        }
-
-        #[test]
-        fn an_unsigned_update_leaves_the_installed_copy_alone() {
-            let dir = tempfile::tempdir().unwrap();
-            let apps = dir.path().join("Applications");
-            let current = bundle(&apps, "0.5.0");
-            let existing = Installed { version: None, source: InstallSource::MacApp, location: current.display().to_string(), package: None };
-            let image = dmg(dir.path(), "0.6.0");
-            let release = Release { tag: "v0.6.0".into(), version: version::parse("0.6.0"), ..Release::default() };
-
-            let result = install_dmg(photocraft(), &image, Some(&existing), None, false, &Paths::under(dir.path()), &Expect::release(&release));
-            assert_eq!(result, Err("the app isn't signed by its developer, so it wasn't installed".into()));
-            assert_eq!(std::fs::read_to_string(current.join("Contents/MacOS/PhotoCraft")).unwrap(), "0.5.0");
-            assert_eq!(
-                std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(),
-                [std::ffi::OsString::from("PhotoCraft.app")]
-            );
-        }
-
-        /// A real release passes. Run with `CRAFT_APP=/path/to/PhotoCraft.app cargo test -p
-        /// artcraft-launcher-native -- --ignored a_real_craft_app`.
-        #[test]
-        #[ignore = "needs a Craft App from a real release"]
-        fn a_real_craft_app_carries_the_teams_signature() {
-            let app = std::env::var("CRAFT_APP").expect("set CRAFT_APP to a Craft App bundle");
-            assert!(signed_by(Path::new(&app), TEAM_ID), "{app} isn't signed by {TEAM_ID}");
-        }
-    }
-}
+pub(crate) mod tests;
