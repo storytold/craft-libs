@@ -170,7 +170,7 @@ pub struct OpenEntry {
     pub(crate) cover: Option<Layer>,
     /// The layer has a focus scope.
     pub(crate) scoped: bool,
-    /// A press outside its family closes it and goes no further.
+    /// A press outside its family closes it, and a primary one goes no further.
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
     pub(crate) closes_on_commands: bool,
@@ -265,6 +265,10 @@ impl OpenEntry {
 pub(crate) struct Pass {
     current: Vec<OpenEntry>,
     last: Vec<OpenEntry>,
+    /// Each transformed body's layer and the layer it is a sublayer of, this pass and the last: egui forgets its own
+    /// record of sublayers at the end of each pass, before the next pass's begin hooks read it.
+    sublayers: Vec<(Layer, Layer)>,
+    last_sublayers: Vec<(Layer, Layer)>,
     /// The layers whose bodies are running and the tier each shows in, innermost last.
     drawing: Vec<(Id, Tier)>,
     /// Whether each body of `drawing` is that of a layer fading out, in the same order.
@@ -313,7 +317,7 @@ pub(crate) struct Persist {
     /// The screen rects a press may land in without closing the top menu family: the family and its anchors. `None`
     /// when the top layer does not absorb outside presses.
     absorb_zone: Option<Vec<Rect>>,
-    /// An outside press the input hook removed for the running pass.
+    /// An outside press the input hook recorded for the running pass (and removed, for a primary one).
     outside_press: Option<Pos2>,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
@@ -343,8 +347,10 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
         pass::pass_nr(ctx, viewport),
         |pass, step| {
             pass.last = std::mem::take(&mut pass.current);
+            pass.last_sublayers = std::mem::take(&mut pass.sublayers);
             if matches!(step, PassStep::Skipped) {
                 pass.last.clear();
+                pass.last_sublayers.clear();
             }
             pass.drawing.clear();
             pass.exiting.clear();
@@ -747,18 +753,20 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
     with_pass(ctx, |pass| pass.activated.iter().any(|(component, closes)| closes.contains(&id) && !pass.claimed.contains(component)))
 }
 
-/// The input hook: removes the primary presses that land outside the top menu family, its anchors and its parents,
-/// so nothing below the menu sees them (`Outside::Absorb`), and keeps the first one for the layers' dismissal.
-/// Returns whether it removed one.
+/// The input hook: keeps the first press of any button that lands outside the top menu family, its anchors and its
+/// parents for the layers' dismissal, and removes the primary ones, so nothing below the menu sees them
+/// (`Outside::Absorb`). A secondary or middle press goes on to what it lands on: a right-click on another part closes
+/// the menu and opens that part's menu. The record is for the layers open when the press was made: a layer that appears
+/// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
 pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::input::RawInput) -> bool {
     let zone = with_persist(ctx, input.viewport_id, |persist| persist.absorb_zone.clone());
     let Some(zone) = zone else { return false };
     let before = input.events.len();
     let mut first = None;
     input.events.retain(|event| match event {
-        egui::Event::PointerButton { pos, pressed: true, .. } if !zone.iter().any(|rect| rect.contains(*pos)) => {
+        egui::Event::PointerButton { pos, button, pressed: true, .. } if !zone.iter().any(|rect| rect.contains(*pos)) => {
             first.get_or_insert(*pos);
-            false
+            *button != egui::PointerButton::Primary
         }
         _ => true,
     });
@@ -768,7 +776,9 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
     input.events.len() != before
 }
 
-/// The outside press the input hook removed for the running pass. A tracked input (`Input::Press`).
+/// The outside press the input hook recorded for the running pass: the lone point it landed on, for the layers the pass
+/// showed before it. `opening` is how a layer that appears in the pass tells it is none of those. A tracked input
+/// (`Input::Press`).
 pub(crate) fn absorbed_press(ctx: &Context) -> Option<Pos2> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     absorbed_press_raw(ctx)
@@ -1144,6 +1154,54 @@ pub(crate) fn class_open_away_from(ctx: &Context, class: OwnerClass, at: Pos2) -
     with_pass(ctx, |pass| {
         let mut open = pass.last.iter().filter(|entry| !entry.exiting && entry.keys == class).peekable();
         open.peek().is_some() && open.all(|entry| !entry.rect.contains(at))
+    })
+}
+
+/// Records that the transformed body's layer `child` is shown in this pass as a sublayer of `parent`.
+pub(crate) fn note_sublayer(ctx: &Context, child: Layer, parent: Layer) {
+    crate::runtime::replay::journal(ctx, || (child, parent), |ctx, &(child, parent)| note_sublayer(ctx, child, parent));
+    with_pass(ctx, |pass| pass.sublayers.push((child, parent)));
+}
+
+/// The layer of last pass's stack that lies topmost under a screen point, among the layers the running viewport shows
+/// as egui layers of its own.
+pub(crate) struct Under {
+    /// The layer under the point, `None` over the window's base.
+    layer: Option<Id>,
+    /// The layers the running viewport showed last pass, not fading out.
+    shown: SmallVec<[Id; 8]>,
+}
+
+impl Under {
+    /// Whether something drawn inside the layer `drawn_in` (`drawing_parent` when it was drawn) lies in the layer under
+    /// the point. A layer the viewport does not show as its own egui layer, such as the OS window a body is mounted
+    /// in, counts as the window's base.
+    pub(crate) fn holds(&self, drawn_in: Option<Id>) -> bool {
+        drawn_in.filter(|layer| self.shown.contains(layer)) == self.layer
+    }
+}
+
+/// The layer of last pass's stack that lies topmost under the screen point `at`, or `None` over a layer that is fading
+/// out, which registers no wheel takers of its own.
+pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
+    let top = areas::layer_at(ctx, at);
+    with_pass(ctx, |pass| {
+        // A transformed body is a sublayer of its layer, and the entry names the layer.
+        let top = top.map(|mut layer| {
+            for _ in 0..pass.last_sublayers.len() {
+                match pass.last_sublayers.iter().find(|(child, _)| *child == layer) {
+                    Some((_, parent)) => layer = *parent,
+                    None => break,
+                }
+            }
+            layer
+        });
+        let own = || pass.last.iter().filter(|entry| !entry.window && !entry.popup);
+        let shown = own().filter(|entry| !entry.exiting).map(|entry| entry.id).collect();
+        match top.and_then(|top| own().rev().find(|entry| entry.layer == top)) {
+            Some(entry) if entry.exiting => None,
+            entry => Some(Under { layer: entry.map(|entry| entry.id), shown }),
+        }
     })
 }
 

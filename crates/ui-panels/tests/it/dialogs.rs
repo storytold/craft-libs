@@ -1339,3 +1339,22 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
 }
+
+/// An alert moves by its title row, as every dialog does: a prompt was fixed in place, so a message over the part of
+/// the window the user had to see could not be moved aside.
+#[trial]
+fn an_alert_moves_by_its_title_row() {
+    let dialog = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&dialog);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        seen.set(Alert::new("Could not open", "The file is damaged.").opened(Bind::bound(&mut open)).show(ui).response.rect);
+    });
+    fixture.idle(6);
+    let before = dialog.get();
+    // In the title row, past the title text and short of the row's end.
+    let at = Pos2::new(before.center().x + 40.0, before.top() + 20.0);
+    assert!(before.is_positive(), "the alert shows");
+    fixture.drag_at(at, vec2(40.0, 30.0)).idle(4);
+    assert_eq!(dialog.get().min - before.min, vec2(40.0, 30.0), "the alert moved with the drag");
+}

@@ -15,6 +15,7 @@ pub(crate) mod new_document_orientation;
 pub(crate) mod param_tabs;
 pub(crate) mod params;
 pub(crate) mod password;
+pub(crate) mod path_row;
 pub(crate) mod pdf_export;
 pub(crate) mod picker;
 pub(crate) mod preview;
