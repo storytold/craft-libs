@@ -72,15 +72,17 @@ impl Rule {
 
     /// The value `notches` steps of `scale` times the step from `from` as it is, without going to a multiple first (an
     /// options bar's field: 53 up by ten steps of 1 goes to 63), kept in the range. The sum is rounded to
-    /// [`ADDED_DECIMALS`] places, so a step of 0.1 adds no float noise, unless that rounding would change the step
-    /// itself (a step of 1e-13 or 1.5e-12): that sum stays as it is, so the step still moves the value by its size. A
-    /// sum too large to round (1e300) stays as it is too.
+    /// [`ADDED_DECIMALS`] places, so a step of 0.1 adds no float noise, unless that rounding would move the sum by more
+    /// than noise: a step with digits past those places (1e-13 or 1.5e-12), or a value with them (1.4e-12 up by 1e-12
+    /// stays 2.4e-12, so the step back returns to where it started). That sum stays as it is, so the step still moves
+    /// the value by its size. A sum too large to round (1e300) stays as it is too.
     pub(super) fn added(&self, from: f64, notches: i32, scale: f64) -> f64 {
         let size = self.step * scale;
         let sum = from + f64::from(notches) * size;
-        let held = (round_to(size, ADDED_DECIMALS) - size).abs() <= size * ADDED_TOLERANCE;
         let rounded = round_to(sum, ADDED_DECIMALS);
-        self.settle(if held && rounded.is_finite() { rounded } else { sum })
+        // Noise is a share of the step, or a few units in the last place of a large sum (1234567.1 + 0.1).
+        let noise = (size * ADDED_TOLERANCE).max(sum.abs() * 4.0 * f64::EPSILON);
+        self.settle(if rounded.is_finite() && (rounded - sum).abs() <= noise { rounded } else { sum })
     }
 
     /// `value` on the nearest multiple of the step.
@@ -93,9 +95,9 @@ impl Rule {
 /// noise.
 const ADDED_DECIMALS: usize = 12;
 
-/// How far, relative to the step, rounding to [`ADDED_DECIMALS`] places may move a step for [`Rule::added`] to round
-/// its sum: float noise (0.001 × 10 is 0.010000000000000002) or a step with no finite decimal form (1/3) passes, a step
-/// with digits past those places (1.5e-12) does not.
+/// How far, relative to the step, rounding to [`ADDED_DECIMALS`] places may move a sum for [`Rule::added`] to round
+/// it: float noise (0.001 × 10 is 0.010000000000000002) or a step with no finite decimal form (1/3) passes, a step or
+/// a value with digits past those places (1.5e-12) does not.
 const ADDED_TOLERANCE: f64 = 1e-9;
 
 /// `value` rounded to `decimals` decimal places.

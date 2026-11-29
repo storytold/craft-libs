@@ -81,6 +81,22 @@ fn bar_steps_add_to_the_value_as_it_is() {
     assert_eq!(after_key(vast, 1e300, Key::ArrowUp, Modifiers::NONE), Some(1e300), "a value too large to round stays finite");
 }
 
+/// A value with digits past twelve places keeps them through a step: rounding the sum would move it by more than
+/// float noise (1.4e-12 up by 1e-12 would read 2e-12, and back down 1e-12, not where it started).
+#[trial]
+fn bar_steps_keep_a_values_digits_past_twelve_places() {
+    let tiny = Setup { step: 1e-12, range: (0.0, 1.0), ..OPACITY };
+    let (mut fixture, value) = field(tiny, 1.4e-12);
+    let target = fixture.by_label("Amount").expect("the Amount field");
+    fixture.click(&target).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let up = value.get().unwrap_or_default();
+    assert!((up - 2.4e-12).abs() < 1e-24, "1.4e-12, Up: {up:e}");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let back = value.get().unwrap_or_default();
+    assert!((back - 1.4e-12).abs() < 1e-24, "and Down goes back to the start: {back:e}");
+}
+
 /// Ctrl+Up, Ctrl+Down, Page Up and Page Down leave a bar's field as it is.
 #[trial]
 fn bar_steps_take_no_ctrl_or_page_key_steps() {
