@@ -317,6 +317,25 @@ fn a_refused_command_leaves_its_chord_to_the_next_binding() {
     assert_eq!(all, Some(cmd("view.zoomIn")), "a plain press accepts every command");
 }
 
+/// A press whose twin chords (`Cmd++` beside `Cmd+=` for Cmd+Shift+=) are bound in different scopes runs the binding
+/// nearest the focus: the focused panel's own `Cmd+=`, not the app's `Cmd++`; with the panel unfocused, the app's.
+#[test]
+fn twin_chords_run_the_binding_nearest_the_focus() {
+    let km = Keymap::new(
+        vec![in_scope("view.zoomIn", "Canvas", &["Cmd+="]), app("app.zoomIn", &["Cmd++"])],
+        Scopes::new().with_panel("Canvas"),
+        Platform::Linux,
+    );
+    let c = chord("Cmd+Shift++");
+    let input = KeyInput::new(c.mods).with_typed(c.key).with_physical(Key::Equals);
+    let ran = |active: &Active| {
+        let press = Press { input: &input, repeat: false, now: 0.0, active, outer: &[] };
+        Matcher::new().press(&Layout::new(), &km, &press).map(|hit| hit.command)
+    };
+    assert_eq!(ran(&Active::panel("Canvas")), Some(cmd("view.zoomIn")), "the focused panel's twin wins");
+    assert_eq!(ran(&Active::NONE), Some(cmd("app.zoomIn")), "elsewhere the app's chord runs");
+}
+
 /// Rule 3's exception (lead ruling): on a layout where `=` is ⇧0 (German), Ctrl+Shift+0 types `=` with Shift held.
 /// Rule 3 reads it as Ctrl+=, but when the keymap binds Ctrl+Shift+= that binding runs (Word's Superscript, not
 /// Subscript), as the old app did; with Ctrl+Shift+= unbound the press is Ctrl+= as before. The layout's own reading,
