@@ -1009,18 +1009,6 @@ fn press_view(outcome: &Outcome, holds: impl Fn(&Hit) -> bool, clicks: impl Fn(&
 fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enabled: bool) -> Outcome {
     let pass_nr = read.pass_nr;
     let done = with_arena_in(ctx, read.viewport, arena, pass_nr, |state| state.outcome.filter(|outcome| outcome.pass == pass_nr));
-    if std::thread::current().name().and_then(|name| name.rsplit("::").next())
-        == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
-        && let Some(held) = with_arena(ctx, arena, pass_nr, |state| state.machine.target().map(|target| (target.owner, target.part)))
-    {
-        eprintln!(
-            "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: outcome_in pass {pass_nr} held part {:?} stepped already {} cancel of pass {:?} phase {:?}",
-            held.1,
-            done.is_some(),
-            pointer::cancel_of_pass(ctx),
-            done.and_then(|outcome| outcome.phase)
-        );
-    }
     if let Some(outcome) = done {
         return outcome;
     }
@@ -1035,16 +1023,6 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
     } else {
         Some(craft_behavior::PressCancel::Disabled)
     };
-    if cancel.is_some()
-        && std::thread::current().name().and_then(|name| name.rsplit("::").next())
-            == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
-    {
-        let held = with_arena(ctx, arena, pass_nr, |state| state.machine.target().map(|target| (target.owner, target.part)));
-        eprintln!(
-            "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: pass {pass_nr} arena {:?} cancel {cancel:?} held {held:?}",
-            arena.0
-        );
-    }
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
     // What the viewport's one resolution of the pointer puts on this arena (`pointer::Under`): hover shows where a press
     // would go.

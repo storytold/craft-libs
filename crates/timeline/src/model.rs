@@ -359,6 +359,13 @@ pub trait TimelineModel {
         Vec::new()
     }
 
+    /// The clips of `track` in `visible` whose start is a through edit, a cut between continuous pieces of one clip: the
+    /// lane marks each at that clip's start. Hosts that do not show through edits keep the default, none.
+    fn through_edits(&self, track: TrackId, visible: TimeRange) -> Vec<ClipId> {
+        let _ = (track, visible);
+        Vec::new()
+    }
+
     /// Whether the edit is allowed: with `false` the panel shows not-allowed and reports no `Update`.
     fn allows(&self, edit: &ClipEdit) -> bool {
         let _ = edit;

@@ -124,7 +124,9 @@ pub struct Slider<'a> {
     #[style_key]
     #[prop]
     short: bool,
-    /// The whole key of the thumb's node ([`Slider::thumb_key`]).
+    /// Keys the thumb's node with this key as a whole: the part a press grabs and drags, for a host whose key names the
+    /// thumb rather than the whole slider (a mixer's fader key names its cap).
+    #[prop(into)]
     thumb_key: Option<std::sync::Arc<str>>,
 }
 
@@ -182,13 +184,6 @@ impl<'a> Slider<'a> {
             short: false,
             thumb_key: None,
         }
-    }
-
-    /// Keys the thumb's node with `key` as a whole: the part a press grabs and drags, for a host whose key names the
-    /// thumb rather than the whole slider (a mixer's fader key names its cap).
-    pub fn thumb_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
-        self.thumb_key = Some(key.into());
-        self
     }
 
     /// Values the thumb snaps to when a drag or a press brings it near, drawn as marks under the track. A mark outside
