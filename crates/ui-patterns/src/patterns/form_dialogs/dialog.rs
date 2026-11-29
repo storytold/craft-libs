@@ -695,8 +695,7 @@ impl<'a> ParamDialog<'a> {
         let reset_ctx = ui.ctx().clone();
         form = form.on_reset(move |_| {
             if let Some(scope) = crate::runtime::focus::open_scope(&reset_ctx) {
-                // PLAN: assumed runtime::focus::retire_drafts(ctx: &Context, scope: Id, owners: Option<&[Id]>) (shell-w2)
-                crate::runtime::focus::retire_drafts(&reset_ctx, scope, None);
+                crate::contract::retire_drafts(&reset_ctx, scope, None);
             }
         });
         if let Some(held) = held {
@@ -793,7 +792,7 @@ impl<'a> ParamDialog<'a> {
                 let owners: Vec<egui::Id> =
                     every.iter().filter(|param| changed.contains(&param.key)).filter_map(|param| param.owned_drafts()).collect();
                 if !owners.is_empty() {
-                    crate::runtime::focus::retire_drafts(ui.ctx(), scope, Some(&owners));
+                    crate::contract::retire_drafts(ui.ctx(), scope, Some(&owners));
                 }
             }
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
@@ -885,7 +884,7 @@ impl<'a> ParamDialog<'a> {
                     .collect(),
             };
             // OK and Enter wait while a row's text does not parse.
-            rows.as_ref().is_none_or(|rows| !rows.unparsed) && scope.is_none_or(|scope| crate::runtime::focus::drafts_parse(ui.ctx(), scope))
+            rows.as_ref().is_none_or(|rows| !rows.unparsed) && scope.is_none_or(|scope| crate::contract::drafts_parse(ui.ctx(), scope))
         });
 
         // dialog/frame.rs forwards FooterBar's per-pass pick; a second pass has no pick to report again.
@@ -1873,7 +1872,7 @@ impl HostedParamDialog {
             .map(|param| Param::draft_owner(self.id, &param.key))
             .collect();
         if !owners.is_empty() {
-            crate::runtime::focus::retire_drafts(ctx, scope, Some(&owners));
+            crate::contract::retire_drafts(ctx, scope, Some(&owners));
         }
     }
 
@@ -1881,7 +1880,7 @@ impl HostedParamDialog {
     fn retire_drafts(&mut self, ctx: &Context) {
         self.retire_rows.clear();
         if let Some(scope) = self.scope {
-            crate::runtime::focus::retire_drafts(ctx, scope, None);
+            crate::contract::retire_drafts(ctx, scope, None);
         }
     }
 
@@ -2286,7 +2285,7 @@ impl StackDialog for HostedParamDialog {
         }
         // OK is off while the dialog says so, a refusal the host keeps holds it, or the host is not ready.
         let ok_enabled = (self.build)(&mut self.fields).ok_enabled && !self.held.refusal_blocks();
-        if !ok_enabled || self.ready.is_err() || self.scope.is_some_and(|scope| !crate::runtime::focus::drafts_parse(ctx, scope)) {
+        if !ok_enabled || self.ready.is_err() || self.scope.is_some_and(|scope| !crate::contract::drafts_parse(ctx, scope)) {
             return None;
         }
         if self.hold {

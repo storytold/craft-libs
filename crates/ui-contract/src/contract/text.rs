@@ -55,8 +55,9 @@ impl Drop for DraftOwnerGuard {
     }
 }
 
-/// Attributes text registered inside `f` to `owner`; nested owners take precedence within their bodies.
-pub(crate) fn with_draft_owner<R>(ctx: &egui::Context, owner: egui::Id, f: impl FnOnce() -> R) -> R {
+/// Attributes text registered inside `f` to `owner`; nested owners take precedence within their bodies. The pass-local
+/// owner stack is restored when `f` returns, including an early return.
+pub fn with_draft_owner<R>(ctx: &egui::Context, owner: egui::Id, f: impl FnOnce() -> R) -> R {
     if crate::runtime::measure::active(ctx) {
         return f();
     }
@@ -811,8 +812,8 @@ fn scope_texts(ctx: &egui::Context, scope: egui::Id, retiring: bool) -> Vec<egui
     })
 }
 
-/// Whether every currently registered text draft in `scope` parses, including replayed components.
-pub(crate) fn drafts_parse(ctx: &egui::Context, scope: egui::Id) -> bool {
+/// Whether every currently registered text draft in `scope` (a dialog's) parses, including replayed components.
+pub fn drafts_parse(ctx: &egui::Context, scope: egui::Id) -> bool {
     scope_texts(ctx, scope, false).into_iter().all(|field| {
         let memory = MemoryStage::peek::<TextMemory>(ctx, state_id(field));
         memory.text.draft.is_none() || !memory.text.invalid
@@ -820,7 +821,7 @@ pub(crate) fn drafts_parse(ctx: &egui::Context, scope: egui::Id) -> bool {
 }
 
 /// Retires the scope's drafts, or only drafts attributed to `owners`, without disturbing sibling scopes.
-pub(crate) fn retire_drafts(ctx: &egui::Context, scope: egui::Id, owners: Option<&[egui::Id]>) {
+pub fn retire_drafts(ctx: &egui::Context, scope: egui::Id, owners: Option<&[egui::Id]>) {
     if !crate::runtime::measure::effect(ctx, "text::retire_drafts") {
         return;
     }
