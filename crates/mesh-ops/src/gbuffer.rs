@@ -5,12 +5,25 @@
 use glam::{DVec2, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
-use crate::Mesh;
+use crate::{GeomError, Mesh, Result};
 
 /// Texel not covered by any triangle.
 pub const NO_TRI: u32 = u32::MAX;
 
 const BAND: u32 = 32;
+
+/// Largest width or height of a G-buffer, in texels.
+pub const MAX_SIDE: u32 = 16_384;
+
+/// Largest texel count of a G-buffer (8,192 × 8,192). Each texel takes 12 bytes, so a full
+/// buffer takes 768 MiB and its largest vector (`bary`) 512 MiB, which fits a 32-bit address
+/// space.
+pub const MAX_TEXELS: usize = 1 << 26;
+
+/// Largest number of (triangle, band of 32 rows) pairs a G-buffer bins before rasterizing: a
+/// triangle counts once for every band it touches. The bins take 4 bytes per entry, 512 MiB at
+/// most.
+pub const MAX_BAND_ENTRIES: usize = 1 << 27;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct UvGBuffer {
@@ -83,39 +96,90 @@ fn wedges_overlap(w1: Wedge, w2: Wedge) -> bool {
     same_start || strictly_inside(w1, w2.0) || strictly_inside(w2, w1.0)
 }
 
+/// Checks a requested G-buffer size against [`MAX_SIDE`] and [`MAX_TEXELS`] and returns its
+/// texel count.
+fn checked_texels(width: u32, height: u32) -> Result<usize> {
+    for (name, side) in [("width", width), ("height", height)] {
+        if side == 0 || side > MAX_SIDE {
+            return Err(GeomError::Invalid(format!("G-buffer {name} {side} is outside 1..={MAX_SIDE}")));
+        }
+    }
+    // Both sides are at most MAX_SIDE, so the product fits in usize on 32-bit targets too.
+    let n = width as usize * height as usize;
+    if n > MAX_TEXELS {
+        return Err(GeomError::Invalid(format!("G-buffer {width}×{height} has more than {MAX_TEXELS} texels")));
+    }
+    Ok(n)
+}
+
+/// A vector of `n` copies of `value`, or an error when the memory cannot be reserved.
+fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer of {n} texels: {e}")))?;
+    v.resize(n, value);
+    Ok(v)
+}
+
 fn edge(a: DVec2, b: DVec2, p: DVec2) -> f64 {
     (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
 }
 
 impl UvGBuffer {
     /// Rasterize the triangles of material `material` at `width × height`.
-    pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> UvGBuffer {
-        let (w, h) = (width.max(1), height.max(1));
+    ///
+    /// Returns an error when `width` or `height` is 0 or above [`MAX_SIDE`], when
+    /// `width × height` is above [`MAX_TEXELS`], when the triangles touch more than
+    /// [`MAX_BAND_ENTRIES`] bands of 32 rows in all, or when the memory cannot be reserved.
+    pub fn new(mesh: &Mesh, material: usize, width: u32, height: u32) -> Result<UvGBuffer> {
+        let n = checked_texels(width, height)?;
+        let (w, h) = (width, height);
         let size = Vec2::new(w as f32, h as f32);
         let bands = h.div_ceil(BAND) as usize;
-        let mut bins: Vec<Vec<u32>> = vec![Vec::new(); bands];
         // Each triangle once, even when two of the material's submeshes list it; distinct
         // triangles with the same UVs still overlap.
         let mut triangles: Vec<usize> = mesh.triangles_of(material).collect();
         triangles.sort_unstable();
         triangles.dedup();
-        for t in triangles {
-            let Some([a, b, c]) = mesh.tri(t) else { continue };
-            let (Some(ua), Some(ub), Some(uc)) = (mesh.uvs.get(a), mesh.uvs.get(b), mesh.uvs.get(c)) else { continue };
+        let span = |t: usize| -> Option<(usize, usize)> {
+            let [a, b, c] = mesh.tri(t)?;
+            let (ua, ub, uc) = (mesh.uvs.get(a)?, mesh.uvs.get(b)?, mesh.uvs.get(c)?);
             let y0 = (ua.y.min(ub.y).min(uc.y) * size.y).floor().max(0.0) as i64;
             let y1 = (ua.y.max(ub.y).max(uc.y) * size.y).ceil().min(size.y) as i64;
             if y1 <= y0 || !ua.is_finite() || !ub.is_finite() || !uc.is_finite() {
-                continue;
+                return None;
             }
-            let (b0, b1) = ((y0 / BAND as i64) as usize, ((y1 - 1).max(0) / BAND as i64) as usize);
-            for bin in bins.iter_mut().take(b1 + 1).skip(b0) {
-                bin.push(t as u32);
+            Some(((y0 / BAND as i64) as usize, ((y1 - 1).max(0) / BAND as i64) as usize))
+        };
+        // The triangles of each band, in mesh order, as one list: band `i` holds
+        // `bins[start[i]..start[i + 1]]`. A counting pass sizes the list before it is reserved.
+        let mut start = vec![0usize; bands + 1];
+        for &t in &triangles {
+            let Some((b0, b1)) = span(t) else { continue };
+            for s in start.iter_mut().skip(b0 + 1).take(b1 + 1 - b0) {
+                *s += 1;
             }
         }
-        let n = w as usize * h as usize;
-        let mut tri = vec![NO_TRI; n];
-        let mut bary = vec![[0.0f32; 2]; n];
-        let band_len = (BAND * w) as usize;
+        for i in 1..start.len() {
+            start[i] = start[i].saturating_add(start[i - 1]);
+        }
+        let entries = start.last().copied().unwrap_or(0);
+        if entries > MAX_BAND_ENTRIES {
+            return Err(GeomError::Invalid(format!("G-buffer triangles touch {entries} bands in all, more than {MAX_BAND_ENTRIES}")));
+        }
+        let mut bins = filled(entries, 0u32)?;
+        let mut next = start.clone();
+        for &t in &triangles {
+            let Some((b0, b1)) = span(t) else { continue };
+            for k in next.iter_mut().take(b1 + 1).skip(b0) {
+                if let Some(slot) = bins.get_mut(*k) {
+                    *slot = t as u32;
+                }
+                *k += 1;
+            }
+        }
+        let mut tri = filled(n, NO_TRI)?;
+        let mut bary = filled(n, [0.0f32; 2])?;
+        let band_len = BAND as usize * w as usize;
         let overlaps: u32 = tri
             .par_chunks_mut(band_len)
             .zip(bary.par_chunks_mut(band_len))
@@ -128,7 +192,11 @@ impl UvGBuffer {
                 let mut wedges: std::collections::HashMap<usize, Vec<Wedge>> = std::collections::HashMap::new();
                 let row0 = bi as u32 * BAND;
                 let rows = (tri.len() as u32) / w;
-                for &t in bins.get(bi).map(Vec::as_slice).unwrap_or(&[]) {
+                let band = match (start.get(bi), start.get(bi + 1)) {
+                    (Some(&s), Some(&e)) => bins.get(s..e).unwrap_or(&[]),
+                    _ => &[],
+                };
+                for &t in band {
                     let Some([a, b, c]) = mesh.tri(t as usize) else { continue };
                     let (Some(&ua), Some(&ub), Some(&uc)) = (mesh.uvs.get(a), mesh.uvs.get(b), mesh.uvs.get(c)) else { continue };
                     // In f64, where the edge products of any finite f32 UVs neither overflow nor
@@ -151,7 +219,7 @@ impl UvGBuffer {
                             if w0 < eps || w1 < eps || w2 < eps {
                                 continue;
                             }
-                            let i = ((y - row0) * w + x) as usize;
+                            let i = (y - row0) as usize * w as usize + x as usize;
                             // A center on a triangle's boundary gets the wedge of directions the
                             // triangle covers around it. Triangles whose wedges at a center do not
                             // overlap (two sides of a shared edge, a fan around a shared corner)
@@ -198,7 +266,7 @@ impl UvGBuffer {
                 overlaps
             })
             .sum();
-        UvGBuffer { width: w, height: h, tri, bary, overlaps }
+        Ok(UvGBuffer { width: w, height: h, tri, bary, overlaps })
     }
 
     pub fn covered(&self, i: usize) -> bool {
@@ -259,7 +327,7 @@ mod tests {
             "m",
         )
         .unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         for y in 0..8u32 {
             for x in 0..8u32 {
                 let inside = (x as f32 + 0.5) <= (y as f32 + 0.5);
@@ -273,7 +341,7 @@ mod tests {
     fn overlapping_and_degenerate_triangles() {
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(0.5, 0.5)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 1, 2, 0, 3, 3], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 16, 16);
+        let g = UvGBuffer::new(&m, 0, 16, 16).unwrap();
         assert!(g.overlaps > 0);
         assert!(g.covered_count() > 0);
     }
@@ -284,22 +352,22 @@ mod tests {
         // texel centers on it, and neither interior overlaps the other.
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv.clone(), vec![0, 1, 2, 0, 3, 1], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert_eq!(g.covered_count(), 64);
         assert_eq!(g.overlaps, 0);
         // A third triangle whose interior holds part of the diagonal overlaps both.
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z], None, uv, vec![0, 1, 2, 0, 3, 1, 2, 3, 0], "m").unwrap();
-        assert!(UvGBuffer::new(&m, 0, 8, 8).overlaps > 0);
+        assert!(UvGBuffer::new(&m, 0, 8, 8).unwrap().overlaps > 0);
         // Two stacked copies whose only covered center lies on their shared hypotenuse still overlap.
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 1, 1);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
         assert_eq!(g.covered_count(), 1);
         assert_eq!(g.overlaps, 1);
         // Edges that cross at a shallow angle through the only center are not a shared edge.
         let uv = vec![Vec2::new(0.0, 0.5), Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0), Vec2::new(0.0, 0.49), Vec2::new(1.0, 0.51), Vec2::new(0.5, 0.0)];
         let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).overlaps, 1);
+        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
         // The same at a crossing angle of about 4e-8 radians.
         let d = 2.0f32.powi(-24);
         let uv = vec![
@@ -311,24 +379,24 @@ mod tests {
             Vec2::new(0.5, 0.0),
         ];
         let m = Mesh::from_parts(vec![Vec3::ZERO; 6], None, uv, vec![0, 1, 2, 3, 4, 5], "m").unwrap();
-        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).overlaps, 1);
+        assert_eq!(UvGBuffer::new(&m, 0, 1, 1).unwrap().overlaps, 1);
     }
 
     #[test]
     fn corners_meet_without_overlap_and_a_texel_counts_once() {
         // A 2×2 grid of quads at 3×3 puts the middle texel center on the shared grid vertex.
-        let g = UvGBuffer::new(&crate::primitives::plane(2.0, 2), 0, 3, 3);
+        let g = UvGBuffer::new(&crate::primitives::plane(2.0, 2), 0, 3, 3).unwrap();
         assert_eq!(g.covered_count(), 9);
         assert_eq!(g.overlaps, 0);
         // Three stacked copies overlap on every covered texel, each counted once.
         let uv = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2, 0, 1, 2], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert_eq!(g.overlaps as usize, g.covered_count());
         // Stacked copies whose only covered center is a shared corner overlap there.
         let uv = vec![Vec2::new(0.5, 0.5), Vec2::new(1.0, 0.5), Vec2::new(0.5, 1.0)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2, 0, 1, 2], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 1, 1);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
         assert_eq!((g.covered_count(), g.overlaps), (1, 1));
     }
 
@@ -338,7 +406,7 @@ mod tests {
         let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2], "m").unwrap();
         let once = m.submeshes[0].clone();
         m.submeshes.push(once);
-        let g = UvGBuffer::new(&m, 0, 8, 8);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert!(g.covered_count() > 0);
         assert_eq!(g.overlaps, 0);
     }
@@ -348,7 +416,7 @@ mod tests {
         // Edge products of these UVs at 8 texels overflow f32.
         let uv = vec![Vec2::new(-1e37, -1e37), Vec2::new(3e37, -1e37), Vec2::new(-1e37, 3e37)];
         let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, uv, vec![0, 1, 2], "m").unwrap();
-        let g = UvGBuffer::new(&m, 0, 8, 8);
+        let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert_eq!(g.covered_count(), 64);
         for (i, [b1, b2]) in g.bary.iter().enumerate() {
             assert!(b1.is_finite() && b2.is_finite() && *b1 >= 0.0 && *b2 >= 0.0 && b1 + b2 <= 1.0, "texel {i}: {b1} {b2}");
@@ -369,7 +437,7 @@ mod tests {
     #[test]
     fn torus_surface_tangents_are_orthogonal_to_normals() {
         let m = primitives::torus(2.0, 0.5, 12, 8);
-        let g = UvGBuffer::new(&m, 0, 64, 64);
+        let g = UvGBuffer::new(&m, 0, 64, 64).unwrap();
         assert!(g.covered_count() > 0);
         for i in 0..g.tri.len() {
             if let Some(s) = g.surface(&m, i) {
@@ -379,9 +447,50 @@ mod tests {
     }
 
     #[test]
+    fn sizes_outside_the_limits_are_rejected() {
+        // 2^27 + 1 texels wide: 32 rows of it overflow u32.
+        assert!(checked_texels((1 << 27) + 1, 1).is_err());
+        assert!(checked_texels(u32::MAX, u32::MAX).is_err());
+        assert!(checked_texels(0, 8).is_err());
+        assert!(checked_texels(8, 0).is_err());
+        assert!(checked_texels(MAX_SIDE + 1, 1).is_err());
+        assert!(checked_texels(1, MAX_SIDE + 1).is_err());
+        // Both sides in range, but more than MAX_TEXELS texels.
+        assert!(checked_texels(MAX_SIDE, MAX_SIDE).is_err());
+        assert!(checked_texels(MAX_SIDE, 4_097).is_err());
+        assert_eq!(checked_texels(MAX_SIDE, 4_096), Ok(MAX_TEXELS));
+        assert_eq!(checked_texels(MAX_SIDE, 1), Ok(MAX_SIDE as usize));
+
+        let m = primitives::sphere(1.0, 8, 4);
+        assert!(UvGBuffer::new(&m, 0, MAX_SIDE + 1, 1).is_err());
+        assert!(UvGBuffer::new(&m, 0, 0, 1).is_err());
+        let g = UvGBuffer::new(&m, 0, 64, 32).unwrap();
+        assert_eq!((g.width, g.height, g.tri.len(), g.bary.len()), (64, 32, 2_048, 2_048));
+    }
+
+    #[test]
+    fn too_many_band_entries_are_rejected() {
+        // 2^27 / 512 + 1 triangles, each spanning all 512 bands of a 1 × 16,384 buffer.
+        let tall = (MAX_BAND_ENTRIES / 512 + 1) as u32;
+        let mut m = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            uvs: vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+            ..Mesh::default()
+        };
+        m.indices = (0..tall).flat_map(|_| [0, 1, 2]).collect();
+        m.submeshes = vec![crate::SubMesh { name: "m".into(), material: 0, start: 0, count: tall * 3 }];
+        assert!(UvGBuffer::new(&m, 0, 1, MAX_SIDE).is_err());
+        m.indices.truncate(3);
+        m.submeshes[0].count = 3;
+        let g = UvGBuffer::new(&m, 0, 1, MAX_SIDE).unwrap();
+        // The texel centers at u = 0.5 lie inside the triangle down to v = 0.5.
+        assert_eq!(g.covered_count(), MAX_SIDE as usize / 2);
+    }
+
+    #[test]
     fn sphere_surface_lies_on_the_sphere() {
         let m = primitives::sphere(2.0, 64, 32);
-        let g = UvGBuffer::new(&m, 0, 128, 128);
+        let g = UvGBuffer::new(&m, 0, 128, 128).unwrap();
         assert!(g.covered_count() > 128 * 128 * 9 / 10, "{}", g.covered_count());
         for i in (0..g.tri.len()).step_by(97) {
             if let Some(s) = g.surface(&m, i) {
