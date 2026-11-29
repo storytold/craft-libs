@@ -19,8 +19,10 @@
 //! drive's current directory otherwise. Returned executable paths are absolute.
 //!
 //! A file the OS can start is, on Windows, one whose extension is `.com`, `.exe`, `.bat` or `.cmd`
-//! in any case, and on Unix one the current process has permission to execute. The search skips
-//! any other file and goes on.
+//! in any case, and on Unix one the current process has permission to execute. On Windows a file
+//! whose extension is not `.exe` does not count when a file, folder or link with `.exe` appended to
+//! its whole name exists beside it, such as `tool.com.exe` beside `tool.com`, because `Command::new` would start
+//! that file instead. The search skips any other file and goes on.
 //! If a Unix permission query is unavailable, the lookup attempts to start the candidate. An
 //! execution permission denial continues the search, or rejects an explicit path. Other failures
 //! to start return [`OracleError::Start`].
@@ -593,9 +595,17 @@ fn startable(p: &Path, windows: bool) -> bool {
     }
     if windows {
         let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()));
-        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str()));
+        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str()) && (e == ".exe" || std::fs::symlink_metadata(exe_sibling(p)).is_err()));
     }
     executable(p)
+}
+
+/// `p` with `.exe` appended. On Windows `Command::new` tries to start that path in place of `p` when
+/// any entry exists there (a file, a folder or a link) and `p` does not end in `.exe`.
+fn exe_sibling(p: &Path) -> PathBuf {
+    let mut name = p.as_os_str().to_owned();
+    name.push(".exe");
+    PathBuf::from(name)
 }
 
 #[cfg(unix)]
@@ -1104,6 +1114,30 @@ mod tests {
         assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })));
         s.explicit = Some(upper.as_os_str());
         assert_eq!(locate(&s).unwrap(), upper);
+    }
+
+    /// On Windows `tool.com` is not found or accepted while `tool.com.exe` is beside it, since
+    /// `Command::new` would start `tool.com.exe`.
+    #[test]
+    fn windows_skips_a_file_shadowed_by_its_exe_sibling() {
+        let a = Scratch::new("winshadow-a");
+        let b = Scratch::new("winshadow-b");
+        let com = a.file("tool.com");
+        a.file("tool.com.exe");
+        let exe = b.file("tool.exe");
+        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
+        let pathext = OsStr::new(".COM;.EXE");
+        let mut s = search("tool", None, Some(&path), &[]);
+        s.windows = true;
+        s.pathext = Some(pathext);
+        assert_eq!(locate(&s).unwrap(), exe, "tool.com beside tool.com.exe was found");
+        s.path_list = None;
+        s.explicit = Some(com.as_os_str());
+        assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })), "tool.com beside tool.com.exe was accepted");
+        let cmd = a.file("tool.cmd");
+        std::fs::create_dir(a.path().join("tool.cmd.exe")).unwrap();
+        s.explicit = Some(cmd.as_os_str());
+        assert!(matches!(locate(&s), Err(OracleError::InvalidExplicitPath { .. })), "tool.cmd beside a tool.cmd.exe folder was accepted");
     }
 
     #[test]

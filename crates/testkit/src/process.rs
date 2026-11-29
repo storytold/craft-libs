@@ -9,9 +9,11 @@
 //! with [`RunError::Read`] without reading.
 //!
 //! On Unix the child leads its own process group, and the whole group is killed, so a process it
-//! started that still holds the output pipes ends too. A successful run waits for the child alone
-//! and leaves the other members of its group running. On Windows the child and its descendants run
-//! in a Job Object: a failed run terminates the job, and every run closes it when `run` returns,
+//! started that still holds the output pipes ends too. Where the runner can see the child's exit
+//! without reaping it (with `waitid`; not on OpenBSD, Redox, Cygwin or Fuchsia), this also holds
+//! when that exit is first seen after the deadline. A successful run waits for the child alone and
+//! leaves the other members of its group running. On Windows the child and its descendants run in
+//! a Job Object: a failed run terminates the job, and every run closes it when `run` returns,
 //! which ends any process still in it. A successful run waits for the child alone, not for every
 //! process in the job.
 
@@ -145,25 +147,16 @@ type ReaderRefused = (io::Error, Option<Box<dyn Send>>);
 /// crate sets them. A timeout too long to set a deadline
 /// returns [`RunError::InvalidTimeout`] without starting the program.
 pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> Result<Output, RunError> {
-    if let Some(timeout) = limits.timeout
-        && Instant::now().checked_add(timeout).is_none()
-    {
-        return Err(RunError::InvalidTimeout(timeout));
-    }
+    let checked = match limits.timeout {
+        Some(timeout) => Some((timeout, Instant::now().checked_add(timeout).ok_or(RunError::InvalidTimeout(timeout))?)),
+        None => None,
+    };
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = spawn(cmd).map_err(RunError::Start)?;
     seen.pid = Some(child.id());
-    // The timeout counts from the start of the child, not from the start of `spawn`'s retries.
-    let deadline = match limits.timeout.map(|timeout| Instant::now().checked_add(timeout).ok_or(timeout)) {
-        Some(Err(timeout)) => {
-            kill_and_reap(&mut child);
-            return Err(RunError::InvalidTimeout(timeout));
-        }
-        Some(Ok(deadline)) => Some(deadline),
-        None => None,
-    };
+    let deadline = checked.map(|(timeout, checked)| start_deadline(checked, Instant::now(), timeout));
     let (tx, rx) = mpsc::channel();
     let (stdout_pipe, stderr_pipe) = take_pipes(&mut child);
     if let Err((source, pipe)) = spawn_reader(stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone()) {
@@ -206,6 +199,13 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     Ok(Output { status, stdout, stderr })
 }
 
+/// The deadline of a child started at `started`. The timeout counts from the start of the child, not
+/// from the start of `spawn`'s retries. When `started + timeout` is too late for an `Instant`, the
+/// deadline is `checked`, the one computed from the same timeout before the start.
+fn start_deadline(checked: Instant, started: Instant, timeout: Duration) -> Instant {
+    started.checked_add(timeout).unwrap_or(checked)
+}
+
 /// The next reader result, waiting until `deadline` or, without one, until a reader sends.
 fn receive(rx: &Receiver<StreamResult>, deadline: Option<Instant>) -> Result<StreamResult, RecvTimeoutError> {
     match deadline {
@@ -237,17 +237,24 @@ fn read_capped(mut r: impl Read + Send + 'static, cap: usize) -> Result<Vec<u8>,
 /// blocked on pipes that a surviving process holds open. A refused reader returns the pipe with the
 /// error, so the caller keeps it open until the child has been killed.
 fn spawn_reader(pipe: Option<impl Read + Send + 'static>, stream: Stream, cap: usize, tx: Sender<StreamResult>) -> Result<(), ReaderRefused> {
-    spawn_reader_in(&LIVE_READERS, MAX_LIVE_READERS, pipe, stream, cap, tx)
+    spawn_reader_in(&LIVE_READERS, MAX_LIVE_READERS, pipe, stream, cap, tx, |body| {
+        std::thread::Builder::new().name(format!("craft-testkit-process-{stream}")).spawn(body).map(drop)
+    })
 }
 
-/// [`spawn_reader`] with the reader count and its limit given.
-fn spawn_reader_in(
+/// A thread body for one pipe reader.
+type ReaderBody = Box<dyn FnOnce() + Send>;
+
+/// [`spawn_reader`] with the reader count, its limit and the thread starter given. When `start`
+/// fails, the pipe comes back with the error, still open, as it does for a refused reader.
+fn spawn_reader_in<P: Read + Send + 'static>(
     live: &'static AtomicUsize,
     max: usize,
-    pipe: Option<impl Read + Send + 'static>,
+    pipe: Option<P>,
     stream: Stream,
     cap: usize,
     tx: Sender<StreamResult>,
+    start: impl FnOnce(ReaderBody) -> io::Result<()>,
 ) -> Result<(), ReaderRefused> {
     let Some(pipe) = pipe else {
         let _ = tx.send((stream, Ok(Vec::new())));
@@ -257,14 +264,20 @@ fn spawn_reader_in(
         let e = io::Error::other("too many pipe readers are still blocked on earlier runs");
         return Err((e, Some(Box::new(pipe))));
     };
-    std::thread::Builder::new()
-        .name(format!("craft-testkit-process-{stream}"))
-        .spawn(move || {
-            let _slot = slot;
-            let _ = tx.send((stream, read_capped(pipe, cap)));
-        })
-        .map_err(|e| (e, None))?;
-    Ok(())
+    // The caller keeps one handle on the pipe, so a body dropped by a failed `start` leaves it open.
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some(pipe)));
+    let reader = std::sync::Arc::clone(&held);
+    let body: ReaderBody = Box::new(move || {
+        let _slot = slot;
+        let pipe = reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        drop(reader);
+        let result = match pipe {
+            Some(pipe) => read_capped(pipe, cap),
+            None => Err(ReadFail::Io(io::Error::other("the pipe was taken before its reader started"))),
+        };
+        let _ = tx.send((stream, result));
+    });
+    start(body).map_err(|e| (e, Some(Box::new(held) as Box<dyn Send>)))
 }
 
 /// Kill the child and reap it. On Unix the child leads its own process group, and the whole group
@@ -328,19 +341,54 @@ fn take_pipes(child: &mut Child) -> (Option<ChildStdout>, Option<ChildStderr>) {
     }
 }
 
-/// The child's exit status, if it has exited, without reaping any other process.
-#[cfg(not(windows))]
-fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
-    child.try_wait()
+/// How the child was seen to exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Exited {
+    /// The child has exited and is not reaped, so its process group or job can still be ended.
+    Unreaped,
+    /// The look reaped the child. Its process id, and with it the group id, can be reused.
+    #[cfg(not(windows))]
+    Reaped,
 }
 
-/// The child's exit status, if it has exited. `JobObjectChild::try_wait` in process-wrap 11 reports
-/// an exit only once every process in the job has ended, so this asks the wrapper below it, which
-/// passes the call to the child's own `try_wait`. `spawn` applies `KillOnDrop` first and `JobObject`
-/// over it, so the outer wrapper is the job.
+/// Whether the child has exited, without reaping it where `waitid` works. When `waitid` fails, as
+/// in a sandbox that refuses it, this falls back to `try_wait`, which reaps the child.
+#[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+fn child_exited(child: &mut Child) -> io::Result<Option<Exited>> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    match waitid(WaitId::Pid(Pid::from_child(child)), options) {
+        Ok(seen) => Ok(seen.map(|_| Exited::Unreaped)),
+        Err(_) => Ok(child.try_wait()?.map(|_| Exited::Reaped)),
+    }
+}
+
+/// Whether the child has exited. Without `waitid` this reaps it.
+#[cfg(not(any(windows, all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))))]
+fn child_exited(child: &mut Child) -> io::Result<Option<Exited>> {
+    Ok(child.try_wait()?.map(|_| Exited::Reaped))
+}
+
+/// Whether the child has exited. `JobObjectChild::try_wait` in process-wrap 11 reports an exit only
+/// once every process in the job has ended, so this asks the wrapper below it, which passes the
+/// call to the child's own `try_wait`. `spawn` applies `KillOnDrop` first and `JobObject` over it,
+/// so the outer wrapper is the job. The process handle stays open, so the job can still be ended.
 #[cfg(windows)]
-fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
-    child.inner_mut().try_wait()
+fn child_exited(child: &mut Child) -> io::Result<Option<Exited>> {
+    Ok(child.inner_mut().try_wait()?.map(|_| Exited::Unreaped))
+}
+
+/// The exit status of a child that has exited, reaping it.
+#[cfg(not(windows))]
+fn reap(child: &mut Child) -> io::Result<ExitStatus> {
+    child.wait()
+}
+
+/// The exit status of a child that has exited, from the wrapper below the job, as in
+/// [`child_exited`].
+#[cfg(windows)]
+fn reap(child: &mut Child) -> io::Result<ExitStatus> {
+    child.inner_mut().wait()
 }
 
 /// Wait for a child whose pipes have closed. Past `deadline` it is killed and reaped, and the
@@ -349,8 +397,9 @@ fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitSta
     wait_for_exit_with_clock(child, deadline, Instant::now)
 }
 
-/// The deadline is checked before each look at the child, so the child is never signaled after it
-/// was reaped, and an exit first seen after the deadline is a timeout.
+/// The deadline is checked before each look at the child, and an exit first seen after the
+/// deadline is a timeout. The look does not reap the child, so on a timeout its process group or
+/// job is killed before the child is reaped, and a descendant still in it ends too.
 fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut now: impl FnMut() -> Instant) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
@@ -359,10 +408,19 @@ fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut no
             kill_and_reap(child);
             return Err(None);
         }
-        match child_exit(child) {
-            // The child is reaped now, so a late exit is reported without signaling it.
-            Ok(Some(_)) if deadline.is_some_and(|deadline| now() > deadline) => return Err(None),
-            Ok(Some(status)) => return Ok(status),
+        match child_exited(child) {
+            Ok(Some(exited)) if deadline.is_some_and(|deadline| now() > deadline) => {
+                if exited == Exited::Unreaped {
+                    kill_and_reap(child);
+                }
+                return Err(None);
+            }
+            Ok(Some(_)) => {
+                return reap(child).map_err(|e| {
+                    kill_and_reap(child);
+                    Some(e)
+                });
+            }
             Ok(None) => {}
             Err(e) => {
                 kill_and_reap(child);
@@ -395,15 +453,83 @@ mod tests {
     }
 
     /// A child of `sh -c 'exit 0'` that has exited and is not reaped yet.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
     fn exited_child() -> Child {
+        wait_until_exited(spawn(sh("exit 0")).unwrap())
+    }
+
+    /// `child`, once it has exited, not reaped.
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    fn wait_until_exited(child: Child) -> Child {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-        let child = spawn(sh("exit 0")).unwrap();
         waitid(WaitId::Pid(Pid::from_child(&child)), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT).unwrap();
         child
     }
 
-    #[cfg(unix)]
+    /// A child that leads its own process group exits after starting a descendant in the group, and
+    /// its exit is first seen after the deadline. The group is killed, so the descendant ends. The
+    /// descendant is the only process left holding standard error. Once the test closes standard
+    /// input, a descendant that survived writes to standard error and exits, and one that was
+    /// killed has closed the stream without writing.
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
+    #[test]
+    fn an_exit_seen_after_the_deadline_ends_the_childs_group() {
+        // The descendant waits for the test to close standard input, then writes to standard error.
+        let mut cmd = sh("exec 3<&0; { read -r line <&3; echo survived >&2; } </dev/null >/dev/null & echo $!");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = spawn(cmd).unwrap();
+        let mut line = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut line).unwrap();
+        let descendant: u32 = line.trim().parse().unwrap();
+        // A surviving descendant exits once `stdin` is dropped, on a failed assertion too.
+        let (stdin, mut stderr) = (child.stdin.take().unwrap(), child.stderr.take().unwrap());
+        let mut child = wait_until_exited(child);
+        let deadline = Instant::now();
+        let mut reads = [deadline, deadline + Duration::from_secs(1)].into_iter();
+        let result = wait_for_exit_with_clock(&mut child, Some(deadline), || reads.next().unwrap_or(deadline + Duration::from_secs(1)));
+        assert!(matches!(result, Err(None)), "{result:?}");
+        drop(stdin);
+        let mut rest = Vec::new();
+        stderr.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "descendant {descendant} survived the timeout: {:?}", String::from_utf8_lossy(&rest));
+    }
+
+    #[test]
+    fn a_deadline_too_late_after_the_start_is_the_checked_one() {
+        let checked = Instant::now();
+        // The largest whole-second timeout that still fits after `checked`.
+        let (mut low, mut high) = (0u64, u64::MAX);
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            if checked.checked_add(Duration::from_secs(mid)).is_some() { low = mid } else { high = mid - 1 }
+        }
+        let timeout = Duration::from_secs(low);
+        let started = checked + Duration::from_secs(2);
+        assert!(started.checked_add(timeout).is_none());
+        assert_eq!(start_deadline(checked + timeout, started, timeout), checked + timeout);
+        assert_eq!(start_deadline(checked, started, Duration::from_secs(5)), started + Duration::from_secs(5));
+    }
+
+    /// A reader thread that cannot start returns its pipe with the error, still open.
+    #[test]
+    fn a_reader_thread_that_cannot_start_returns_its_pipe_still_open() {
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, _rx) = mpsc::channel();
+        let got = spawn_reader_in(&LIVE, 1, Some(Closes(&[], closed.clone())), Stream::Stdout, 10, tx, |body| {
+            drop(body);
+            Err(io::Error::other("no thread"))
+        });
+        let Err((_, pipe)) = got else { panic!("a failed thread start must be an error") };
+        assert!(!closed.load(Ordering::SeqCst), "the pipe closed when the thread could not start");
+        assert!(pipe.is_some(), "the pipe must come back with the error");
+        drop(pipe);
+        assert!(closed.load(Ordering::SeqCst));
+        assert_eq!(LIVE.load(Ordering::Acquire), 0, "the reader slot must be given back");
+    }
+
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
     #[test]
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
@@ -415,7 +541,7 @@ mod tests {
 
     /// The clock passes the deadline between the check before the look at the child and the exit
     /// it sees, so the exit is a timeout.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "cygwin", target_os = "fuchsia"))))]
     #[test]
     fn an_exit_seen_after_the_clock_passes_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
@@ -487,7 +613,7 @@ mod tests {
         static FULL: AtomicUsize = AtomicUsize::new(1);
         let closed = Arc::new(AtomicUsize::new(0));
         let (tx, _rx) = mpsc::channel();
-        let Err((_, pipe)) = spawn_reader_in(&FULL, 1, Some(Pipe(closed.clone())), Stream::Stdout, 10, tx) else {
+        let Err((_, pipe)) = spawn_reader_in(&FULL, 1, Some(Pipe(closed.clone())), Stream::Stdout, 10, tx, |_| Ok(())) else {
             panic!("a full reader count must refuse the pipe");
         };
         assert_eq!(closed.load(Ordering::Acquire), 0, "the refused pipe must stay open");
