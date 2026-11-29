@@ -12,11 +12,7 @@ use crate::contract::{
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
-<<<<<<< HEAD
-use craft_behavior::{Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
-=======
 use craft_behavior::{Flow, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
->>>>>>> 07a8c471ed
 use craft_theme::{Rgba, Stateful, States};
 use egui::{Rect, Vec2, pos2, vec2};
 
@@ -96,7 +92,8 @@ struct Placement {
     widths: Vec<f32>,
     cells: Vec<(usize, f32)>,
     lines: usize,
-    /// The extent of the longest line.
+    /// The extent of the longest line, or the whole room when the segments take more than one line, so a wrapped
+    /// strip's width does not follow where its lines broke.
     extent: f32,
 }
 
@@ -109,7 +106,8 @@ fn place(wants: &[f32], room: f32, gap: f32) -> Placement {
     let (mut line, mut at, mut extent) = (0, 0.0_f32, 0.0_f32);
     for &want in wants {
         let width = want.min(room);
-        if at > 0.0 && at + width > room {
+        // Half a pixel of slack: the rect a strip is shown at can round below its measured width.
+        if at > 0.0 && at + width > room + 0.5 {
             line += 1;
             at = 0.0;
         }
@@ -119,6 +117,9 @@ fn place(wants: &[f32], room: f32, gap: f32) -> Placement {
         at += width + gap;
     }
     let lines = if wants.is_empty() { 0 } else { line + 1 };
+    if lines > 1 && room.is_finite() {
+        extent = extent.max(room);
+    }
     Placement { wants: wants.to_vec(), widths, cells, lines, extent }
 }
 
@@ -143,46 +144,6 @@ impl Placement {
     }
 }
 
-/// Where a segment lies in the row's band: its line, and its start from the band's reading start.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Slot {
-    line: usize,
-    start: f32,
-}
-
-/// The slots of segments `widths` wide in a band `band` wide, in reading order: a segment that does not fit after the
-/// ones before it on their line starts the next line, so a row narrower than its segments wraps instead of cutting
-/// them. A segment wider than the band has a line of its own.
-fn slots(widths: &[f32], band: f32, gap: f32) -> Vec<Slot> {
-    // Half a pixel of slack: the rect a row is shown at can round below its measured width.
-    let band = band + 0.5;
-    let mut slots = Vec::with_capacity(widths.len());
-    let (mut line, mut end) = (0, None::<f32>);
-    for &width in widths {
-        let start = match end {
-            Some(end) if end + gap + width > band => {
-                line += 1;
-                0.0
-            }
-            Some(end) => end + gap,
-            None => 0.0,
-        };
-        slots.push(Slot { line, start });
-        end = Some(start + width);
-    }
-    slots
-}
-
-/// The size of the lines `slots` lays segments `widths` wide on in a band `band` wide, each line `height` high and
-/// `gap` from the next. A row that wraps takes the whole band, so its width does not follow where its lines broke.
-fn extent(slots: &[Slot], widths: &[f32], band: f32, gap: f32, height: f32) -> Vec2 {
-    let lines = slots.last().map_or(1, |slot| slot.line + 1);
-    let wide = slots.iter().zip(widths).map(|(slot, width)| slot.start + width).fold(0.0, f32::max);
-    let wide = if lines > 1 && band.is_finite() { wide.max(band) } else { wide };
-    let lines = lines as f32;
-    Vec2::new(wide, lines * height + (lines - 1.0) * gap)
-}
-
 impl<T: Value + 'static> Component for Segmented<'_, T> {
     const ROLE: Role = Role::RADIO_GROUP;
     const OVERLAYS: bool = false;
@@ -201,19 +162,12 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 
     /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-<<<<<<< HEAD
-        let widths = self.widths(cx);
-        // As a wrapping text: at its least as wide as its widest segment, otherwise one line unless the column is
-        // narrower.
-        let band = match cx.proposal {
-            Proposal::Min => widths.iter().copied().fold(0.0, f32::max),
+        // As a wrapping text: at a proposed width the lines that width holds, otherwise the column's room.
+        let room = match cx.proposal {
             Proposal::Width(width) => width,
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
-        extent(&slots(&widths, band, cx.style.gap), &widths, band, cx.style.gap, cx.style.height)
-=======
-        self.arrange(cx, cx.column_room().unwrap_or(f32::INFINITY)).size(cx.style.height, cx.style.gap)
->>>>>>> 07a8c471ed
+        self.arrange(cx, room).size(cx.style.height, cx.style.gap)
     }
 
     fn sense(&self) -> Sense {
@@ -223,23 +177,12 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
     /// that line. A segment with an icon, or one cut to its line, shows its label as its tooltip.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-<<<<<<< HEAD
-        let widths = self.widths(cx);
-        let (gap, height, rtl) = (cx.style.gap, cx.style.height, cx.flow.is_rtl());
-        let current = self.position_of(cx.value());
-        let slots = slots(&widths, rect.width(), gap);
-        for (at, ((entry, width), slot)) in self.entries.iter().zip(widths).zip(slots).enumerate() {
-            let left = if rtl { rect.right() - slot.start - width } else { rect.left() + slot.start };
-            let top = rect.top() + slot.line as f32 * (height + gap);
-            let cell = Rect::from_min_size(egui::pos2(left, top), Vec2::new(width, height));
-=======
         let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
         let one_line = rect.height() < 2.0 * cx.style.height + gap - 0.5;
         let placement = if one_line { place(&self.widths(cx), f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
         let current = self.position_of(cx.value());
         for (at, entry) in self.entries.iter().enumerate() {
             let cell = placement.rect(at, rect, gap, rtl);
->>>>>>> 07a8c471ed
             let mut part = cx.part(Self::part(at), cell);
             if entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5 {
                 part = part.tooltip(entry.label().clone());

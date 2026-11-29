@@ -563,7 +563,6 @@ fn a_slider_drag_on_a_given_value_runs_one_pass_a_frame() {
     assert!(passes.iter().all(|&n| n == 1), "slider drag frames ran {passes:?} passes");
 }
 
-<<<<<<< HEAD
 /// An end's and the bar's access Increment and Decrement each step their own end once, across repeated passes.
 fn assert_access_steps(fixture: &mut Fixture, end_name: &str, step: f64, ends: &dyn Fn() -> (f64, f64)) {
     use craft_ui::testing::focus::AccessActionKind;
@@ -720,7 +719,8 @@ fn a_span_bar_moves_whole_snaps_and_keeps_its_least_span() {
     fixture.access(AccessActionKind::Decrement, upper).settle();
     assert_eq!(ends().0, lower_stepped.0, "the upper request leaves the lower thumb");
     assert_eq!(lower_stepped.1 - ends().1, step, "the upper thumb decrements once");
-=======
+}
+
 /// A slow frame can merge the pointer's move out of an armed slider and back (or out of the window and back) into one
 /// pass: the slider still left, so the vertical wheel is disarmed though the pass ends with the pointer over it.
 #[trial]
@@ -828,5 +828,4 @@ fn directional_slider_wheel_disarms_on_leave_without_losing_keyboard_focus() {
     );
     frames.idle(2, &mut show);
     assert!(*value.borrow() > before_leave, "keyboard focus survives leaving the slider");
->>>>>>> 07a8c471ed
 }

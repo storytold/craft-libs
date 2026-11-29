@@ -625,18 +625,14 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
         let style = GridSizes::of(cx, self.card, self.card_text, self.items.row_height, self.regular_card_padding, self.action_place);
-<<<<<<< HEAD
-        let mut spacing = style.spacing(self.caption);
-=======
-        let spacing = style.spacing(self.caption).ruled(self.group_heads == GroupHeads::Rule);
->>>>>>> 07a8c471ed
+        let ruled = self.group_heads == GroupHeads::Rule;
+        let mut spacing = style.spacing(self.caption).ruled(ruled);
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
         let aspect = self.picture_aspect(item, around);
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
-<<<<<<< HEAD
         let rule = if self.justified { ColumnRule::Zoom } else { self.column_rule };
         let arranged = self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
         let aspects = if arranged { aspects_of(source) } else { Vec::new() };
@@ -676,29 +672,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                     fitted = true;
                 } else {
                     // Fixed headers and tails can exceed the room; ordinary scrolling keeps them reachable.
-                    spacing = style.spacing(self.caption);
+                    spacing = style.spacing(self.caption).ruled(ruled);
                 }
             }
-=======
-        let recipe = self.items.rows_stamp.map(|stamp| Recipe {
-            stamp,
-            width,
-            tiles: source.len(),
-            side,
-            aspect,
-            justified: self.justified,
-            around,
-            group_header: spacing.group_header,
-            ruled: spacing.ruled,
-            groups: groups.iter().map(|group| (group.start, group.count, group.open)).collect(),
-            tail: (self.tail.len(), tail_height),
-        });
-        if let (Some(previous), Some(recipe)) = (previous, &recipe)
-            && previous.is_made_from(recipe)
-        {
-            *self.laid.borrow_mut() = Some(previous.clone());
-            return previous;
->>>>>>> 07a8c471ed
         }
         if self.justified || !self.groups.is_empty() || !self.tail.is_empty() || columns.is_some() {
             let tiling = if self.justified {

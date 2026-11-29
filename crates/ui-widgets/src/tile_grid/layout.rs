@@ -567,31 +567,6 @@ pub(super) fn fit_candidates(count: usize, most: usize, mut picture: impl FnMut(
 #[derive(Clone, Debug)]
 pub struct GridLayout {
     kind: Kind,
-<<<<<<< HEAD
-=======
-    recipe: Option<Recipe>,
-}
-
-/// What an arrangement was made from. A pass whose recipe equals the last one's reuses the layout.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Recipe {
-    /// The rows stamp: the set of tiles, as the app names it.
-    pub(super) stamp: u64,
-    pub(super) width: f32,
-    pub(super) tiles: usize,
-    pub(super) side: f32,
-    pub(super) aspect: f32,
-    pub(super) justified: bool,
-    pub(super) around: Around,
-    /// A group header's height.
-    pub(super) group_header: f32,
-    /// The group headers are dividers.
-    pub(super) ruled: bool,
-    /// Each group's first tile, count and open state.
-    pub(super) groups: Vec<(usize, usize, bool)>,
-    /// How many tail rows follow, and their height.
-    pub(super) tail: (usize, f32),
->>>>>>> 07a8c471ed
 }
 
 #[derive(Clone, Debug)]
