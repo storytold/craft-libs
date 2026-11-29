@@ -1077,6 +1077,11 @@ pub(crate) fn commit_focused(ctx: &Context) {
     });
 }
 
+/// Whether a commit asked for outside a pass still waits for the next pass to apply it.
+pub(crate) fn commit_pending(ctx: &Context) -> bool {
+    with(ctx, |state| state.commit_requested)
+}
+
 /// Whether the focused stop is a text stop, whose typed text may be a draft not yet committed.
 pub(crate) fn text_focused(ctx: &Context) -> bool {
     with(ctx, |state| state.stop_of_focus().is_some_and(|rec| rec.stop.text))

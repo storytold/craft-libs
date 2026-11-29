@@ -636,6 +636,8 @@ pub fn root_close_requested(ctx: &Context) -> bool {
     }
     let asked = root_close_asked(ctx);
     match shared(ctx, |shared| shared.close_commit) {
+        // No pass has applied the commit yet (a hidden window runs only `logic`): the document lacks the draft.
+        CloseCommit::Deferred if crate::runtime::focus::commit_pending(ctx) => false,
         CloseCommit::Deferred => {
             shared(ctx, |shared| shared.close_commit = CloseCommit::Asked);
             true
