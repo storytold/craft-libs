@@ -319,6 +319,9 @@ fn the_drawer_title_and_hint_line_up_with_the_headings() {
 fn a_rule_parts_the_drawers_list_from_its_footer_at_the_drawers_foot() {
     use craft_ui::contract::Role;
     let mut fixture = drawer_fixture(40);
+    // The width check measures against the Cut row, whose shortcut text follows the OS (Ctrl+X, or the shorter ⌘X on
+    // a Mac host). Pin one OS so the yardstick is the same on every runner.
+    fixture.os(craft_host::target::Os::Linux);
     fixture.room(Vec2::new(480.0, 240.0)).idle(30);
     let drawer = fixture.by_role(Role::DIALOG).first().expect("the drawer is open").rect;
     let restore = fixture.by_label("Restore Defaults").expect("the Restore Defaults button").rect;
