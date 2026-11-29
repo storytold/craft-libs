@@ -326,6 +326,8 @@ impl Component for Bar<'_> {
         values.set(InBar(true));
         if self.look == BarLook::OverPicture {
             values.set(crate::buttons::ControlPlace::OverPicture);
+            // A track over a picture fills in the accent, as a player's progress does, so it reads on the scrim.
+            values.set(crate::style::TrackFill::Accent);
         }
     }
 

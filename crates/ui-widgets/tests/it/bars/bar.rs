@@ -62,6 +62,45 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
     }
 }
 
+/// A seek track over a picture fills in the accent, as a player's progress does; the same track on a chrome bar keeps
+/// the muted fill.
+#[trial]
+fn an_over_picture_bars_track_fills_in_the_accent() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+    use craft_ui::value_drag::Slider;
+
+    fn fills(shapes: impl IntoIterator<Item = egui::Shape>, out: &mut Vec<egui::Color32>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(nested) => fills(nested, out),
+                egui::Shape::Rect(rect) => out.push(rect.fill),
+                egui::Shape::Path(path) => out.push(path.fill),
+                egui::Shape::Circle(circle) => out.push(circle.fill),
+                egui::Shape::Mesh(mesh) => out.extend(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => {}
+            }
+        }
+    }
+    let [r, g, b, a] = tokens(Mode::Light, Contrast::Standard).color.accent.solid.0;
+    let accent = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    for over_picture in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = Bar::new("Media", BarKind::Tool);
+            let bar = if over_picture { bar.over_picture() } else { bar };
+            bar.show(ui, |ui, _| {
+                Slider::new(Bind::given(5.0), 0.0..=10.0).sizing(Sizing::FillWidth).label("Seek").show(ui);
+            });
+        });
+        fixture.theme(Mode::Light, Contrast::Standard).settle();
+        fixture.record_paint().settle();
+        let output = fixture.take_paint().expect("the pass was recorded");
+        let mut painted = Vec::new();
+        fills(output.shapes.into_iter().map(|clipped| clipped.shape), &mut painted);
+        assert_eq!(painted.contains(&accent), over_picture, "the track's fill is the accent only over a picture");
+    }
+}
+
 /// The members of an over-picture bar read on its scrim: their labels and glyphs take the scrim's ink, not the
 /// panel's, which is dark on a light theme and vanished into the dark pill.
 #[trial]
