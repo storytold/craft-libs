@@ -140,6 +140,92 @@ fn accessibility_click_respects_current_toggle_availability() {
     assert_eq!(seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Toggle(_))).count(), 1);
 }
 
+#[trial]
+fn accessibility_actions_respect_a_section_headings_availability() {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use craft_ui::testing::access::Declared;
+    use craft_ui::testing::focus::AccessActionKind;
+    use std::borrow::Cow;
+    use std::cell::Cell;
+
+    const ROWS: [&str; 2] = ["Inks", "Cyan"];
+    struct Source {
+        heading_enabled: bool,
+    }
+    impl DisplayOrder<usize> for Source {
+        fn len(&self) -> usize {
+            ROWS.len()
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn has_children(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn is_section(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stop(&self, at: usize) -> bool {
+            at == 0
+        }
+        fn section_stops_before(&self, at: usize) -> usize {
+            usize::from(at > 0)
+        }
+        fn enabled(&self, at: usize) -> bool {
+            at != 0 || self.heading_enabled
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(ROWS[at]))
+        }
+    }
+    impl ItemSource<usize> for Source {}
+
+    let enabled = Rc::new(Cell::new((true, true)));
+    let gates = enabled.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let (list_enabled, heading_enabled) = gates.get();
+        let source = Source { heading_enabled };
+        let out = List::new("Plates").enabled(list_enabled).show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    let acted = |event: &CollectionEvent<usize, RowEvent>| {
+        matches!(
+            event,
+            CollectionEvent::Activate(_) | CollectionEvent::Open(_) | CollectionEvent::Selection { .. } | CollectionEvent::LeadMoved { .. }
+        )
+    };
+    for (list_enabled, heading_enabled, denied) in [(false, true, "disabled list"), (true, false, "disabled section")] {
+        enabled.set((true, true));
+        fixture.settle();
+        let heading = fixture.by_label("Inks").expect("the heading");
+        assert!(fixture.tree().declares_key(heading.node, Declared::Click));
+        seen.borrow_mut().clear();
+        enabled.set((list_enabled, heading_enabled));
+        fixture.access(AccessActionKind::Click, &heading).settle();
+        fixture.access(AccessActionKind::Expand, &heading).settle();
+        assert!(!seen.borrow().iter().any(acted), "accessibility acted on the heading of a {denied}: {:?}", seen.borrow());
+        let heading = fixture.by_label("Inks").expect("disabled heading remains visible to accessibility");
+        assert!(!fixture.tree().declares_key(heading.node, Declared::Click), "the heading of a {denied} still offers accessibility Click");
+    }
+    enabled.set((true, true));
+    fixture.settle();
+    let row = fixture.by_label("Cyan").expect("the row");
+    seen.borrow_mut().clear();
+    enabled.set((false, true));
+    fixture.access(AccessActionKind::Click, &row).settle();
+    assert!(!seen.borrow().iter().any(acted), "accessibility acted on a row of a disabled list: {:?}", seen.borrow());
+    enabled.set((true, true));
+    fixture.settle();
+    let heading = fixture.by_label("Inks").expect("the enabled heading");
+    seen.borrow_mut().clear();
+    fixture.access(AccessActionKind::Click, &heading).settle();
+    fixture.access(AccessActionKind::Expand, &heading).settle();
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(0))), "Click activates the enabled heading");
+    assert!(seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Open(_))), "Expand opens the enabled heading");
+}
+
 /// The rects of the three rows of a list shown with `rows`.
 fn row_rects(rows: RowHeight) -> Vec<egui::Rect> {
     let mut fixture = Fixture::new(move |ui| {
