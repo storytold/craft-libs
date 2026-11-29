@@ -312,7 +312,7 @@ fn a_size_drag_runs_the_head_and_replays_the_preset_list() {
 
 /// The current preset goes to the front of the recent row once, a preset picked again moves there, the row keeps at
 /// most eight, and a preset that no longer exists leaves it.
-#[test]
+#[trial]
 fn note_recent_keeps_the_newest_eight_that_still_exist() {
     let mut state = BrushPickerState::<u32>::new();
     let all = |_: &u32| true;
@@ -333,7 +333,7 @@ fn note_recent_keeps_the_newest_eight_that_still_exist() {
 
 /// Show Recent Brushes is part of the remembered view: it comes back through `restore`, and settings saved before it
 /// existed keep the row shown.
-#[test]
+#[trial]
 fn show_recent_brushes_round_trips_through_the_settings() {
     let mut state = BrushPickerState::<u32>::new();
     assert!(state.recent_row && state.settings().recent_row, "the row shows by default");
