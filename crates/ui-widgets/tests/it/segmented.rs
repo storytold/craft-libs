@@ -14,7 +14,7 @@ const ROOM: f32 = 200.0;
 /// The rects of the `Segmented` and of its segments in entry order, laid out by `layout` in a room `ROOM` wide, and
 /// the item gap of the theme.
 fn shown(layout: SegmentedLayout) -> (Rect, Vec<Rect>, f32) {
-    let id = Id::new("segmented layout");
+    let id = Id::unique("segmented layout");
     let mut fixture = Fixture::new(move |ui| {
         let entries: Vec<Entry<u8>> = (0..).zip(NAMES).map(|(at, name)| Entry::new(at, name)).collect();
         let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(layout).id(id).show(ui);

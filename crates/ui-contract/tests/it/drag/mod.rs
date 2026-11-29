@@ -196,7 +196,7 @@ fn a_drop_lands_where_the_button_went_up_though_the_pointer_moves_on_in_its_fram
 fn a_plain_egui_widget_starts_a_drag_that_a_contract_target_takes() {
     let seen = RefCell::new(Seen::default());
     let mut show = |ui: &mut Ui| {
-        let tile = ui.interact(CHIP, ui.id().with("tile"), egui::Sense::drag());
+        let tile = ui.interact(CHIP, ui.scope_id().with("tile"), egui::Sense::drag());
         if tile.drag_started() {
             let env = craft_ui::runtime::env::Env::of(ui);
             drag::start(ui.ctx(), tile.id, &env.view(), Arc::new(Payload(7)), Vec::new(), DragPreview::None);
