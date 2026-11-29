@@ -405,8 +405,10 @@ fn mirrored_text_has_ordered_layout_bounds_and_preserves_glyph_positions() {
         assert_eq!(mirrored.galley.rect.translate(mirrored.pos.to_vec2()), reported.rect);
         for (row, source) in mirrored.galley.rows.iter().zip(&original.galley.rows) {
             for (glyph, original_glyph) in row.row.glyphs.iter().zip(&source.row.glyphs) {
-                let expected = (source.pos + original_glyph.pos.to_vec2()) * transform.scaling;
-                assert!((row.pos + glyph.pos.to_vec2()).distance(expected) < 0.001);
+                let expected = transform.scaling * original_glyph.logical_rect().translate(source.pos.to_vec2());
+                let actual = glyph.logical_rect().translate(row.pos.to_vec2());
+                assert!(actual.min.distance(expected.max) < 0.001);
+                assert!(actual.max.distance(expected.min) < 0.001);
             }
             for (vertex, original_vertex) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
                 let expected = (source.pos + original_vertex.pos.to_vec2()) * transform.scaling;
@@ -876,8 +878,10 @@ fn mirrored_text_rows_have_ordered_rects_and_unchanged_tessellation() {
             assert_eq!(row.glyphs.len(), source.glyphs.len());
             assert_eq!(row.visuals.mesh.vertices.len(), source.visuals.mesh.vertices.len());
             for (glyph, source_glyph) in row.glyphs.iter().zip(&source.glyphs) {
-                let expected = (source.pos + source_glyph.pos.to_vec2()) * transform.scaling;
-                assert!((row.pos + glyph.pos.to_vec2()).distance(expected) < 0.001);
+                let expected = transform.scaling * source_glyph.logical_rect().translate(source.pos.to_vec2());
+                let actual = glyph.logical_rect().translate(row.pos.to_vec2());
+                assert!(actual.min.distance(expected.max) < 0.001);
+                assert!(actual.max.distance(expected.min) < 0.001);
             }
             for (vertex, source_vertex) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
                 let expected = (source.pos + source_vertex.pos.to_vec2()) * transform.scaling;
@@ -891,6 +895,93 @@ fn mirrored_text_rows_have_ordered_rects_and_unchanged_tessellation() {
         );
         assert!(!expected.is_empty());
         assert_eq!(tessellated_with_options(ClippedShape::new(clip, Shape::Text(mirrored.clone())), options), expected);
+    }
+}
+
+#[trial]
+fn transformed_text_shapes_and_bounds_snap_the_source_origin() {
+    let origin = pos2(10.4, 30.4);
+    let transform = TSTransform::new(vec2(0.3, 0.3), 1.5);
+    let pixels_per_point = 1.0;
+    let snapped = egui::emath::GuiRounding::round_to_pixels(origin, pixels_per_point);
+    let expected_bounds = Rc::new(Cell::new(Rect::NOTHING));
+    let recorded = expected_bounds.clone();
+    let paint = move |ui: &mut Ui| {
+        ui.ctx().tessellation_options_mut(|options| options.round_text_to_pixels = true);
+        let galley = ui.painter().layout_no_wrap("source snapping".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+        let text = egui::epaint::TextShape::new(snapped, galley.clone(), Color32::WHITE);
+        recorded.set(transform * text.visual_bounding_rect());
+        let members = [TSTransform::IDENTITY, transform].map(|transform| ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::galley(origin, galley.clone(), Color32::WHITE),
+            transform_after_tessellation: transform,
+        });
+        ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+    };
+    let mut fixture = Fixture::new(paint.clone());
+    fixture.pixels_per_point(pixels_per_point);
+    fixture.settle();
+    assert!(fixture.shape_bounds().contains(&expected_bounds.get()), "{:?}", fixture.shape_bounds());
+
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+        assert_eq!(texts.len(), 2);
+        assert_eq!(texts[0].pos, origin);
+        assert_eq!(texts[1].pos, transform * snapped);
+    }
+}
+
+#[trial]
+fn mirrored_glyph_logical_rects_are_ordered_and_cover_the_transformed_source() {
+    for scale in [-1.0, -1.5, -2.0] {
+        let transform = TSTransform::new(vec2(300.0, 250.0), scale);
+        let paint = move |ui: &mut Ui| {
+            ui.ctx().tessellation_options_mut(|options| {
+                options.coarse_tessellation_culling = false;
+                options.round_text_to_pixels = false;
+            });
+            let galley = ui.painter().layout_no_wrap("first\nsecond".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+            let members = [TSTransform::IDENTITY, transform].map(|transform| ClippedShape {
+                clip_rect: Rect::EVERYTHING,
+                shape: Shape::galley(TEXT_AT, galley.clone(), Color32::WHITE),
+                transform_after_tessellation: transform,
+            });
+            ui.painter().add(Shape::PaintChunk(Arc::from(members)));
+        };
+        let mut fixture = Fixture::new(paint);
+        fixture.settle();
+        for shapes in
+            [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+        {
+            let texts: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+            assert_eq!(texts.len(), 2);
+            let (original, mirrored) = (texts[0], texts[1]);
+            assert_eq!(mirrored.galley.rows.len(), original.galley.rows.len());
+            for (row, source) in mirrored.galley.rows.iter().zip(&original.galley.rows) {
+                assert!(!row.glyphs.is_empty());
+                assert_eq!(row.glyphs.len(), source.glyphs.len());
+                for (glyph, source_glyph) in row.glyphs.iter().zip(&source.glyphs) {
+                    assert!(glyph.advance_width >= 0.0 && glyph.line_height >= 0.0 && glyph.font_ascent >= 0.0);
+                    assert!(glyph.font_height >= 0.0 && glyph.font_face_ascent >= 0.0 && glyph.font_face_height >= 0.0);
+                    let rect = glyph.logical_rect();
+                    assert!(rect.min.x <= rect.max.x && rect.min.y <= rect.max.y);
+                    let actual = rect.translate(mirrored.pos.to_vec2() + row.pos.to_vec2());
+                    let expected = transform * source_glyph.logical_rect().translate(original.pos.to_vec2() + source.pos.to_vec2());
+                    assert!(actual.min.distance(expected.max) < 0.001, "{actual:?} versus {expected:?}");
+                    assert!(actual.max.distance(expected.min) < 0.001, "{actual:?} versus {expected:?}");
+                }
+                assert!(!row.visuals.mesh.vertices.is_empty());
+                assert_eq!(row.visuals.mesh.vertices.len(), source.visuals.mesh.vertices.len());
+                for (vertex, source_vertex) in row.visuals.mesh.vertices.iter().zip(&source.visuals.mesh.vertices) {
+                    let actual = mirrored.pos + row.pos.to_vec2() + vertex.pos.to_vec2();
+                    let expected = transform * (original.pos + source.pos.to_vec2() + source_vertex.pos.to_vec2());
+                    assert!(actual.distance(expected) < 0.001);
+                    assert_eq!(vertex.uv, source_vertex.uv);
+                }
+            }
+        }
     }
 }
 
