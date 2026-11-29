@@ -369,44 +369,6 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
 }
 
-thread_local! {
-    /// DIAG: the node registrations since the last begin: all, under a measuring run inside an open record, under a
-    /// measuring run outside any record, and while a replay adds its journal.
-    static DIAG_REGISTERS: std::cell::Cell<(u32, u32, u32, u32)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
-}
-
-/// DIAG: the test this thread runs, when it is one whose access routing is being traced.
-pub(crate) fn diag_test() -> Option<&'static str> {
-    let name = std::thread::current().name()?.to_owned();
-    ["keyboard_shortcuts_dialog_assigns_live_and_cancel_restores", "close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor"]
-        .into_iter()
-        .find(|test| name.ends_with(test))
-}
-
-/// DIAG: counts a node registration by the journal state it is made in.
-pub(crate) fn diag_note_register(ctx: &Context) {
-    if diag_test().is_none() {
-        return;
-    }
-    let measuring = crate::runtime::measure::active(ctx);
-    let recording = crate::runtime::replay::recording(ctx);
-    let replaying = crate::runtime::replay::diag_replaying(ctx);
-    DIAG_REGISTERS.with(|cell| {
-        let (all, in_record, bare, replayed) = cell.get();
-        cell.set((
-            all + 1,
-            in_record + u32::from(measuring && recording),
-            bare + u32::from(measuring && !recording),
-            replayed + u32::from(replaying),
-        ));
-    });
-}
-
-/// DIAG: the counts since the last call, which starts them again.
-pub(crate) fn diag_take_registers() -> (u32, u32, u32, u32) {
-    DIAG_REGISTERS.with(|cell| cell.replace((0, 0, 0, 0)))
-}
-
 pub(crate) fn register_hover_delete(ctx: &Context, id: Id) {
     crate::runtime::replay::journal(ctx, || id, |ctx, &id| register_hover_delete(ctx, id));
     current(ctx, |stage| {

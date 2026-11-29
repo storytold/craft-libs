@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let os = crate::runtime::windows::os_of(ctx);
     let target = focus::focused_rec(ctx);
+    let after_discard = !crate::runtime::egui::pass::first_of_frame(ctx);
     let (batch, nodes, captures, held_claims, alt_claims, fired_claims, hover_deletes) = current(ctx, |stage| {
         stage.routed.clear();
         stage.intents_read = false;
@@ -31,7 +32,13 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let held_claims = std::mem::take(&mut stage.claims);
         stage.last_claims.clone_from(&held_claims);
         stage.last_open_edits = std::mem::take(&mut stage.open_edits);
-        stage.last_nodes = std::mem::take(&mut stage.nodes);
+        // A request names a node of the access tree a shown pass left, and a pass egui discarded shows nothing: what it
+        // registered need not be what it would have shown, so the nodes requests reach stay the last shown pass's (as a
+        // memoized view's kept record does, `lazy::ran`).
+        let registered = std::mem::take(&mut stage.nodes);
+        if !after_discard {
+            stage.last_nodes = registered;
+        }
         let alt_claims = std::mem::take(&mut stage.alt_claims);
         let fired = std::mem::take(&mut stage.fired_claims);
         (
@@ -44,17 +51,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             std::mem::take(&mut stage.hover_deletes),
         )
     });
-    if let Some(test) = super::diag_test() {
-        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-        let (all, in_record, bare, replayed) = super::diag_take_registers();
-        let requests: Vec<(u64, bool)> = batch.access.iter().map(|request| (request.node(), nodes.contains_key(&request.node()))).collect();
-        eprintln!(
-            "DIAG {test}: begin {viewport:?} pass {} frame {} nodes {} registered {all} measured_in_record {in_record} measured_bare {bare} by_replay {replayed} requests {requests:?}",
-            crate::runtime::egui::pass::pass_nr(ctx, viewport),
-            ctx.cumulative_frame_nr_for(viewport),
-            nodes.len(),
-        );
-    }
     let alt_tapped = alt_claims.first().copied().filter(|_| batch.alt_tap);
     let modal = overlay::any_open(ctx, overlay::OpenFilter::Modal);
     let hover_delete = if !modal
