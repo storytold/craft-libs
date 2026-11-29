@@ -790,41 +790,54 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_successful_run_ends_the_descendants_left_in_the_job() {
+        use std::io::Write;
+        use std::net::TcpListener;
         use std::path::PathBuf;
 
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let directory = std::env::temp_dir().join(format!("craft-testkit-process-windows-job-close-{}-{nanos:x}", std::process::id()));
-        std::fs::create_dir(&directory).unwrap();
-        let ready = directory.join("ready");
+        let directory = Scratch::new("windows-job-close");
+        let ready = directory.0.join("ready");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut started = [0];
+            stream.read_exact(&mut started).unwrap();
+            tx.send(stream.try_clone().unwrap()).unwrap();
+            stream.write_all(&[1]).unwrap();
+        });
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        // The child starts the descendant, waits until it has written the ready file, prints its
-        // process id and exits while the descendant sleeps.
         let script = r#"
 $descendant = @'
+$client = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CRAFT_TEST_PROCESS_PORT)
+$stream = $client.GetStream()
+$stream.WriteByte(1)
+$null = $stream.ReadByte()
 [IO.File]::WriteAllText($env:CRAFT_TEST_PROCESS_READY, 'ready')
-Start-Sleep -Seconds 1000
+$null = $stream.ReadByte()
+$stream.WriteByte(1)
+$client.Dispose()
 '@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($descendant))
-$started = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded -WindowStyle Hidden -PassThru
+$null = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded -WindowStyle Hidden -PassThru
 while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) { [Threading.Thread]::Yield() | Out-Null }
-$started.Id
 "#;
         let mut command = Command::new(&powershell);
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+        command.env("CRAFT_TEST_PROCESS_PORT", port.to_string());
         command.env("CRAFT_TEST_PROCESS_READY", &ready);
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
         let got = run(command, LIMITS, &mut Observed::default());
-        let _ = std::fs::remove_dir_all(&directory);
         let out = got.unwrap();
         assert!(out.status.success(), "{out:?}");
-        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        // The process's exit, or its absence, ends the wait. A descendant still running after 60
-        // seconds is stopped here and fails the test.
-        let check = format!(
-            "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -eq $p -or $p.WaitForExit(60000)) {{ exit 0 }}; Stop-Process -Id {pid} -Force; exit 1"
-        );
-        let gone = Command::new(&powershell).args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &check]).status().unwrap();
-        assert!(gone.success(), "descendant {pid} was still running after the successful run returned");
+        let mut held = rx.try_recv().expect("the descendant connected before the child exited");
+        let _ = held.write_all(&[1]);
+        let mut byte = [0];
+        let read = held.read(&mut byte).or_else(|e| match e.kind() {
+            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => Ok(0),
+            _ => Err(e),
+        });
+        assert_eq!(read.unwrap(), 0, "the descendant survived the successful run");
     }
 
     #[cfg(windows)]
