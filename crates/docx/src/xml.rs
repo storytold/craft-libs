@@ -407,6 +407,12 @@ pub(crate) fn parse_as_written_counted(bytes: &[u8], max: usize) -> Result<(craf
     Ok((root, count))
 }
 
+/// [`parse_as_written_counted`], strict, for kept markup about to go into a saved part: what a
+/// lenient read lets through (a duplicate attribute) would leave that part unreadable.
+pub(crate) fn parse_as_written_strict(bytes: &[u8]) -> Result<craft_xml::El, DocxError> {
+    craft_xml::Options::default().strict().with_limits(limits(MAX_ELEMENTS)).parse(bytes).map_err(|e| parse_error(&e, MAX_ELEMENTS))
+}
+
 /// The parser's limits, stopping at `max` elements.
 fn limits(max: usize) -> craft_xml::Limits {
     craft_xml::Limits {

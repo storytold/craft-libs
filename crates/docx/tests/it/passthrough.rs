@@ -310,6 +310,22 @@ fn reactions_follow_the_privacy_settings() {
     assert!(written_cex(&files).find("cr:reaction").is_none(), "{}", text(&files, "word/commentsExtensible.xml"));
 }
 
+/// An extension list with a duplicate attribute, which the lenient read takes, is left out of a
+/// save, so the saved part stays well-formed; its comment keeps its id and date, and the other
+/// comment its reaction.
+#[test]
+fn a_kept_extension_with_a_duplicate_attribute_is_left_out_of_a_save() {
+    let cex = format!(
+        r#"<x:commentsExtensible xmlns:x="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:r="{CR}"><x:commentExtensible x:durableId="5A1B2C3D" x:dateUtc="2026-01-02T09:00:00Z"><x:extLst><r:reactions><r:reaction reactionType="1" reactionType="2"/></r:reactions></x:extLst></x:commentExtensible><x:commentExtensible x:durableId="0F00BA12"><x:extLst><r:reactions><r:reaction reactionType="3"/></r:reactions></x:extLst></x:commentExtensible></x:commentsExtensible>"#
+    );
+    let files = save(&comments_with_cex(&cex));
+    let cex = written_cex(&files);
+    let comments: Vec<_> = cex.children("cex:commentExtensible").collect();
+    assert!(comments[0].elements().next().is_none(), "{}", text(&files, "word/commentsExtensible.xml"));
+    assert!(comments[0].attr("cex:durableId").is_some() && comments[0].attr("cex:dateUtc").is_some());
+    assert_eq!(comments[1].find("cr:reaction").and_then(|r| r.attr("reactionType")), Some("3"));
+}
+
 /// Kept markup takes its namespaces along, wherever the file declared them; markup using a prefix
 /// nothing declares isn't kept, as a save could only write it as markup no reader accepts.
 #[test]
