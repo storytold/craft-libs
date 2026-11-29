@@ -730,7 +730,16 @@ fn exported_math(tex: &str) -> &str {
 /// read as their characters and are written back as the same commands, not `\backslash star`.
 #[test]
 fn standard_math_symbols_survive_an_open_and_save() {
-    for src in [r"a \star b", r"f: A \longrightarrow B", r"\Gamma \vdash t", r"x \longmapsto y", r"G \rtimes H", r"\varkappa \flat \complement"] {
+    for src in [
+        r"a \star b",
+        r"f: A \longrightarrow B",
+        r"\Gamma \vdash t",
+        r"x \longmapsto y",
+        r"G \rtimes H",
+        r"\varkappa \flat \complement",
+        r"a \nparallel b",
+        r"\backprime x",
+    ] {
         let tex = format!("\\begin{{document}}${src}$\\end{{document}}");
         let back = import(tex.as_bytes());
         let craft_wordmodel::Block::Para(bp) = &*back.body[0] else { panic!("{src}") };
@@ -780,6 +789,9 @@ fn math_accents_export_as_commands_over_their_whole_argument() {
         r"\hat{/}",
         r"\hat{a)}",
         r"\tilde{(b}",
+        // The same inside a script, whose own group is the parentheses around it.
+        r"x^{\hat{a)}}",
+        r"x_{\tilde{(b}}",
     ] {
         let linear = craft_math::latex_text::latex_to_linear(src);
         let (first, second) = equation_saves(&linear);

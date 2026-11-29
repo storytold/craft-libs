@@ -220,10 +220,16 @@ fn symbol_name(c: char) -> Option<&'static str> {
 }
 
 /// The symbols of craft-math's table ([`crate::math_symbols::SYMBOLS`]) that are characters in
-/// their own right: the entries before its spaces, linear-format operators and accents.
+/// their own right: the entries before its spaces, linear-format operators and accents, and of
+/// the other spellings after them, those amssymb defines as symbols ([`FROM_TABLE_TAIL`]).
 fn table_symbols() -> impl Iterator<Item = &'static (&'static str, char)> {
-    crate::math_symbols::SYMBOLS.iter().take_while(|(n, _)| *n != "quad")
+    let symbols = &crate::math_symbols::SYMBOLS;
+    symbols.iter().take_while(|(n, _)| *n != "quad").chain(symbols.iter().filter(|(n, _)| FROM_TABLE_TAIL.contains(n)))
 }
+
+/// The names after the table's accents that are LaTeX symbols. The rest there are delimiters
+/// (`lvert`), which the text path reads itself, or not LaTeX (`infinity`, `cross`).
+const FROM_TABLE_TAIL: &[&str] = &["nparallel", "backprime"];
 
 /// Names in that part of the table the text path doesn't use. The export's preamble (amsmath,
 /// amssymb) doesn't define the first group, so a document using them defines them itself, and
@@ -347,6 +353,35 @@ pub fn closers(chars: &[char], l: char, r: char) -> Vec<Option<usize>> {
     out
 }
 
+/// [`closers`] for `(` and `)` that keeps them inside the `〖…〗` groups `brackets` pairs: a `)`
+/// in `〖a)〗` (an accent's argument whose parenthesis doesn't pair) can't close a `(` before
+/// the group, as a script's `x^(〖a)〗̂)` does. Still one pass.
+fn parens_within(chars: &[char], brackets: &[Option<usize>]) -> Vec<Option<usize>> {
+    let mut out = vec![None; chars.len()];
+    // The open parentheses at each depth of `〖…〗`, and where each group open here ends.
+    let mut open: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut ends: Vec<usize> = Vec::new();
+    for (i, c) in chars.iter().enumerate() {
+        if ends.last() == Some(&i) {
+            ends.pop();
+            open.pop();
+        } else if let Some(Some(close)) = brackets.get(i) {
+            ends.push(*close);
+            open.push(Vec::new());
+        } else if *c == '(' {
+            if let Some(level) = open.last_mut() {
+                level.push(i);
+            }
+        } else if *c == ')'
+            && let Some(o) = open.last_mut().and_then(Vec::pop)
+            && let Some(slot) = out.get_mut(o)
+        {
+            *slot = Some(i);
+        }
+    }
+    out
+}
+
 /// The balanced group opening at `open` (see [`closers`]): its content and the index after it.
 pub fn balanced(chars: &[char], closers: &[Option<usize>], open: usize) -> Option<(String, usize)> {
     let close = (*closers.get(open)?)?;
@@ -360,8 +395,8 @@ pub fn linear_to_latex(linear: &str) -> String {
 
 fn linear_to_latex_at(linear: &str, depth: usize) -> String {
     let chars: Vec<char> = linear.chars().collect();
-    let parens = closers(&chars, '(', ')');
     let brackets = closers(&chars, '〖', '〗');
+    let parens = parens_within(&chars, &brackets);
     let mut o = String::new();
     // Where the output ended after the last plain letter written below: while it still ends
     // there, its trailing letters are plain text, not a control word, and needn't be scanned.
