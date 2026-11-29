@@ -607,12 +607,8 @@ pub struct AppShell<'a, S> {
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>, &mut S)")]
     body: Option<SlotBody<'a, S>>,
     /// The full-window page and its command scope, set while it shows.
-<<<<<<< HEAD
-    page: Option<(CommandScope, SlotBody<'a, S>)>,
-    page_kind: PageKind,
-=======
     page: Option<(CommandScope, VersionFn<'a, S>, SlotBody<'a, S>)>,
->>>>>>> 07a8c471ed
+    page_kind: PageKind,
 }
 
 impl<'a, S> AppShell<'a, S> {
@@ -989,32 +985,6 @@ impl<'a, S> AppShell<'a, S> {
                 if unseen && !ui.is_sizing_pass() {
                     return;
                 }
-<<<<<<< HEAD
-=======
-                if let Some((scope, version, SlotBody(page))) = page.as_mut() {
-                    let (room, content_extent, label) = (regions.body, content_room.is_some(), body_label.clone());
-                    let root = ui
-                        .scope_builder(UiBuilder::new().max_rect(room), |ui| match version(&*app) {
-                            Some(version) => {
-                                let view = PageView { version, room, content_extent, scope: *scope, label, add: page, app: &mut *app };
-                                MemoView::new("page", view, page_view::<S>).show(ui)
-                            }
-                            None => Some(show_page(ui, room, content_extent, *scope, label, page, app)),
-                        })
-                        .inner;
-                    // With nothing focused the page takes keys beside the window's, as a modal's root does; the window's
-                    // shell record stays.
-                    // PLAN: assumed `commands::note_page_root(ctx: &Context, viewport: ViewportId, id: Id)` (chrome-w6)
-                    if let Some(root) = root {
-                        crate::runtime::commands::note_page_root(&ctx, viewport, root);
-                    }
-                    PageBand::new().show_over_page(ui);
-                    if let Some(dialogs) = WindowDialogs::existing(ui.ctx(), &window) {
-                        dialogs.run(ui);
-                    }
-                    return;
-                }
->>>>>>> 07a8c471ed
                 let mut show_slots = |ui: &mut Ui, covering: bool, app: &mut S| {
                     for (placed, shown) in slots.iter_mut().zip(&visible) {
                         let floats = floating && placed.options;
@@ -1058,14 +1028,21 @@ impl<'a, S> AppShell<'a, S> {
                     }
                 };
                 show_slots(ui, false, app);
-                if let Some((scope, SlotBody(page))) = page.as_mut() {
-                    let pane = ShellPane::new("page");
-                    let pane = if content_room.is_some() { pane.at_content_extent(regions.body) } else { pane.at(regions.body) };
-                    let mut region = ShellRegion::pane(pane).label(body_label.clone());
-                    region.props = region.props.command_scope(*scope);
-                    let shown = region.show(ui, |ui, bcx| page(ui, bcx, app));
+                if let Some((scope, version, SlotBody(page))) = page.as_mut() {
+                    let (room, content_extent, label) = (regions.body, content_room.is_some(), body_label.clone());
+                    let root = ui
+                        .scope_builder(UiBuilder::new().max_rect(room), |ui| match version(&*app) {
+                            Some(version) => {
+                                let view = PageView { version, room, content_extent, scope: *scope, label, add: page, app: &mut *app };
+                                MemoView::new("page", view, page_view::<S>).show(ui)
+                            }
+                            None => Some(show_page(ui, room, content_extent, *scope, label, page, app)),
+                        })
+                        .inner;
                     // With nothing focused the page takes keys beside the window's.
-                    crate::runtime::commands::note_page_root(&ctx, viewport, shown.output.response.id);
+                    if let Some(root) = root {
+                        crate::runtime::commands::note_page_root(&ctx, viewport, root);
+                    }
                     if covers_title {
                         PageBand::new().show_over_page(ui);
                     }

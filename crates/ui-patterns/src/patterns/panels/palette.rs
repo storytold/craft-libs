@@ -234,14 +234,10 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_dialog(self, ui: &mut Ui) -> PaletteOutput {
-<<<<<<< HEAD
-        let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, .. } = self;
+        let CommandPalette { label, entries, index, open, state, uses, mut recents, placeholder, suggested, fallback, least_width, .. } = self;
         let bound = RefCell::new(state);
         let shared = RefCell::new(None::<PaletteState>);
         let initial = RefCell::new(None::<PaletteState>);
-=======
-        let CommandPalette { label, entries, index, open, uses, mut recents, placeholder, suggested, fallback, least_width, .. } = self;
->>>>>>> 07a8c471ed
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -348,11 +344,7 @@ impl<'a> CommandPalette<'a> {
     }
 
     fn show_in_place(self, ui: &mut Ui) -> PaletteOutput {
-<<<<<<< HEAD
-        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, placeholder, suggested, fallback, .. } = self;
-=======
-        let CommandPalette { label, entries, index, mut open, uses, mut recents, look, placeholder, suggested, fallback, .. } = self;
->>>>>>> 07a8c471ed
+        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } = self;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<PanelWords>();
@@ -405,21 +397,16 @@ impl<'a> CommandPalette<'a> {
                     focus::request(&ctx, FocusTarget::Id(field_id));
                 }
                 let session = inner.memory::<Session>();
-<<<<<<< HEAD
                 let query_before = shared.query.clone();
-                let field =
-                    TextField::search(label.clone(), Bind::bound(&mut shared.query)).placeholder(face_hint.clone()).id(field_id).show(ui).response;
-                if shared.query != query_before {
-                    shared.selected = None;
-                }
-=======
-                let field = TextField::search(label.clone(), Bind::bound(&mut session.query))
+                let field = TextField::search(label.clone(), Bind::bound(&mut shared.query))
                     .look(look)
                     .placeholder(face_hint.clone())
                     .id(field_id)
                     .show(ui)
                     .response;
->>>>>>> 07a8c471ed
+                if shared.query != query_before {
+                    shared.selected = None;
+                }
                 let popup = PopupList::new(label.clone(), open.reborrowed()).opened_by(&field).list(list_id).show(ui, |ui, popup| {
                     let recent = recent_of(&mut recents, popup);
                     let input = RowsInput {

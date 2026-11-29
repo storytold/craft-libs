@@ -36,11 +36,7 @@ use crate::runtime::env::{Env, Label};
 use crate::text::RangeAlert;
 use craft_behavior::{CanvasTransform, DisplayOrder, EditEvent, ItemSource, Mixed, SelectionChange};
 
-<<<<<<< HEAD
-use crate::runtime::memory::{Lifetime, with_session};
-=======
-use crate::runtime::memory::{Lifetime, MemoryStage};
->>>>>>> 07a8c471ed
+use crate::runtime::memory::Lifetime;
 
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
@@ -898,17 +894,8 @@ impl<'a> ParamDialog<'a> {
             Some(ResetPick::Extra(at)) => extra_buttons.get(at),
             _ => None,
         };
-<<<<<<< HEAD
         let accepting_button = extra.filter(|(_, button)| accepts_button(button)).map(|(id, _)| id.clone());
         let pressed = extra.filter(|(_, button)| !button.closes()).map(|(id, _)| id.clone());
-        if let Some(ResetPick::Extra(at)) = pick
-            && let Some(param) = at.checked_sub(extra_buttons.len()).and_then(|at| footer_rows.get(at))
-        {
-            with_session(ui.ctx(), footer_id, |footer: &mut FooterRows| footer.flip = Some(param.key.clone()));
-            crate::runtime::frame::request_repaint(ui.ctx());
-        }
-=======
->>>>>>> 07a8c471ed
         // Footer and row buttons share one channel. The rows' own slot is emptied, so a host that absorbs the rows
         // files the press once.
         let action = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.action.take()).or(pressed);
@@ -1202,18 +1189,17 @@ impl ResetFooter {
                 if let (Some(ok), Some(accept)) = (footing.ok, buttons.first_mut()) {
                     accept.set_enabled(ok);
                 }
-<<<<<<< HEAD
                 for (button, original) in buttons.iter_mut().skip(2).zip(&settle.extra) {
                     if accepts_button(original) {
                         button.set_enabled(original.is_enabled() && footing.ok.unwrap_or(true));
-=======
+                    }
+                }
                 let toggles = &cx.memory::<FooterToggles>().buttons;
                 for button in buttons {
                     if let Some(tag) = button.tag()
                         && let Some((_, toggle)) = toggles.iter().find(|(_, toggle)| toggle.tag() == Some(tag))
                     {
                         *button = toggle.clone();
->>>>>>> 07a8c471ed
                     }
                 }
             })

@@ -1,9 +1,5 @@
-<<<<<<< HEAD
-//! Stories of `AboutDialog`: the About tab (centred, listed and column), the Contributors tab with a PR-only contributor, and an app tab.
-=======
-//! Stories of `AboutDialog`: the About tab (centred and listed), the Contributors tab with a PR-only contributor, the
-//! Licenses tab, and an app tab.
->>>>>>> 07a8c471ed
+//! Stories of `AboutDialog`: the About tab (centred, listed and column), the Contributors tab with a PR-only
+//! contributor, the Licenses tab, and an app tab.
 
 use super::{
     AboutAppTab, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout, ModelCredit,
