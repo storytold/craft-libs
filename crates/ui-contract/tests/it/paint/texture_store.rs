@@ -334,3 +334,24 @@ fn a_finished_render_asks_for_a_repaint() {
     let state = state.into_inner();
     assert!(ready(&state), "the pass it asked for shows the picture: {state:?}");
 }
+
+#[trial]
+fn packed_small_and_icon_stores_use_compact_pages() {
+    let frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let small = TextureStore::<u32>::in_context(&ctx, "compact-small", TextureStoreOptions::thumbnails().packed_small());
+    let tex_small = small.put(&ctx, 1, Revision::new(1), square(64, shade(90)));
+    assert_eq!(tex_small.page, PixelSize::new(1024, 1024), "packed_small should allocate a 1024x1024 page instead of 2048x2048");
+
+    let icons = TextureStore::<u32>::in_context(&ctx, "compact-icons", TextureStoreOptions::thumbnails().packed(256));
+    let tex_icon = icons.put(&ctx, 1, Revision::new(1), square(32, shade(120)));
+    assert_eq!(tex_icon.page, PixelSize::new(512, 512), "small packed icon stores should allocate 512x512 pages");
+
+    let a = craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-a", || Some(square(32, shade(50)))).unwrap();
+    let b = craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-b", || Some(square(32, shade(60)))).unwrap();
+    assert_eq!(a.id, b.id, "packed_if should pack icons onto a single shared atlas texture");
+    assert_ne!(a.uv(), b.uv());
+    assert!(craft_ui::primitives::TextureCache::packed_if(&ctx, "icon-empty", || None).is_none());
+    craft_ui::primitives::TextureCache::clear(&ctx);
+    assert!(craft_ui::primitives::TextureCache::is_empty(&ctx));
+}

@@ -101,9 +101,9 @@ impl TextureStoreOptions {
         Self::with_budget(32 * MIB, 512)
     }
 
-    /// Document pages: 128 MiB and 64 entries.
+    /// Document pages: 64 MiB and 32 entries.
     pub const fn pages() -> Self {
-        Self::with_budget(128 * MIB, 64)
+        Self::with_budget(64 * MIB, 32)
     }
 
     /// Video frames and other named images: 64 MiB and 512 entries.
@@ -290,6 +290,17 @@ const PAGE_SIDE: u32 = 2048;
 const PAGE_COUNT: usize = 4;
 /// Transparent texels between pictures, so linear filtering never bleeds one into the next.
 const PAGE_GAP: u32 = 2;
+
+/// Packed page side chosen from `max_side` so small UI/icon stores allocate compact 512–1024 px
+/// pages (1–4 MiB) instead of 2048 px (16 MiB) upfront.
+fn packed_page_side(max_side: u32, device_side: u32) -> u32 {
+    let target = match max_side {
+        0..=256 => 512,
+        257..=512 => 1024,
+        _ => PAGE_SIDE,
+    };
+    target.min(device_side).max(1)
+}
 
 /// A shared texture of a packed store, filled row by row.
 struct Page {
@@ -581,10 +592,10 @@ impl<K: TextureKey> TextureStore<K> {
     /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
     fn put_packed(&self, ctx: &Context, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
         let size = texels(image.size);
-        let page_side = PAGE_SIDE.min(side);
         let Some(max_side) = self.options.packed else {
             return Err(image);
         };
+        let page_side = packed_page_side(max_side, side);
         if size.width == 0 || size.height == 0 || size.width.max(size.height) > max_side.min(page_side) {
             return Err(image);
         }

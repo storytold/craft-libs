@@ -144,7 +144,7 @@ impl TextureCache {
 
     /// The number of textures the context holds.
     pub fn len(ctx: &Context) -> usize {
-        memory::with(ctx, |loaded: &mut Loaded| loaded.handles.len())
+        memory::with(ctx, |loaded: &mut Loaded| loaded.handles.len()) + Self::packed_store(ctx).statistics(ctx).entries
     }
 
     /// Whether the context holds no texture.
@@ -155,5 +155,38 @@ impl TextureCache {
     /// Drops every texture of the context; the next request loads again.
     pub fn clear(ctx: &Context) {
         memory::with(ctx, |loaded: &mut Loaded| loaded.handles.clear());
+        Self::packed_store(ctx).clear(ctx);
+    }
+
+    /// Packed icon atlas store: small icons share 512×512 (1 MiB) pages instead of allocating
+    /// hundreds of standalone GPU textures.
+    fn packed_store(ctx: &Context) -> TextureStore<u64> {
+        TextureStore::in_context(
+            ctx,
+            "craft_ui/atlas",
+            TextureStoreOptions::thumbnails().budget(TextureBudget::new(8 * 1024 * 1024, 512)).packed(256),
+        )
+    }
+
+    /// Like [`Self::texture_if`], but packs small `TextureOptions::LINEAR` images (such as UI
+    /// icons) onto shared atlas pages and returns a [`CachedTexture`] carrying its `uv()`.
+    pub fn packed_if<K: Hash + 'static>(ctx: &Context, key: K, image: impl FnOnce() -> Option<ColorImage>) -> Option<CachedTexture> {
+        let mut hasher = DefaultHasher::new();
+        TypeId::of::<K>().hash(&mut hasher);
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        let store = Self::packed_store(ctx);
+        let rev = Revision::new(1);
+        match store.state(ctx, &hash, rev) {
+            TextureState::Ready(tex) => Some(tex),
+            TextureState::Empty => None,
+            _ => match image() {
+                Some(img) => Some(store.put(ctx, hash, rev, img)),
+                None => {
+                    store.put_empty(ctx, hash, rev);
+                    None
+                }
+            },
+        }
     }
 }

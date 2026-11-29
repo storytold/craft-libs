@@ -125,13 +125,20 @@ const LAYERED_SET: AppIcons = AppIcons { name: "t19-layers", stroke_width: None,
 const PLAIN_NAME: &str = concat!("zz_t19_", "plain");
 const PLAIN_SET: AppIcons = AppIcons { name: "t19-plain", stroke_width: None, icons: &[(PLAIN_NAME, DISC)], fills: &[] };
 
-/// The texture and tint of every textured shape `shapes` holds, in paint order.
-fn textured(shapes: &[Shape]) -> Vec<(TextureId, Color32)> {
+/// The texture, UV sub-rectangle, and tint of every textured shape `shapes` holds, in paint order.
+fn textured(shapes: &[Shape]) -> Vec<(TextureId, Rect, Color32)> {
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Rect(rect) if shape.texture_id() != TextureId::default() => Some((shape.texture_id(), rect.fill)),
-            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => mesh.vertices.first().map(|vertex| (mesh.texture_id, vertex.color)),
+            Shape::Rect(rect) => {
+                let brush = rect.brush.as_ref().filter(|b| b.fill_texture_id != TextureId::default())?;
+                Some((brush.fill_texture_id, brush.uv, rect.fill))
+            }
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let first = mesh.vertices.first()?;
+                let uv = mesh.vertices.iter().fold(Rect::from_min_max(first.uv, first.uv), |acc, v| acc.union(Rect::from_min_max(v.uv, v.uv)));
+                Some((mesh.texture_id, uv, first.color))
+            }
             _ => None,
         })
         .collect()
@@ -162,7 +169,7 @@ fn an_accent_part_on_a_dark_surface_paints_in_the_icons_ink() {
             let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: surface, mark: FlagMark::default() };
             Draw::new(ui.painter(), &record, env).icon(rect, &spec);
         });
-        textured(&shapes).into_iter().map(|(_, tint)| tint).collect::<Vec<_>>()
+        textured(&shapes).into_iter().map(|(_, _, tint)| tint).collect::<Vec<_>>()
     };
     let on = ink_color(&tokens, Ink::OnDark);
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
@@ -195,20 +202,26 @@ fn an_accent_part_paints_in_the_accent_ink_a_fixed_part_as_drawn_and_both_take_t
     let enabled_in_the_disabled_colour = paint(LAYERED_NAME, DataMode::Full, off);
 
     assert_eq!(enabled.len(), 3, "an app icon paints its ink, accent and fixed layers, got {enabled:?}");
-    let [(ink_layer, ink_tint), (accent_layer, accent_tint), (fixed_layer, fixed_tint)] = enabled[..] else { return };
+    let [(ink_tex, ink_uv, ink_tint), (accent_tex, accent_uv, accent_tint), (fixed_tex, fixed_uv, fixed_tint)] = enabled[..] else {
+        return;
+    };
+    let ink_layer = (ink_tex, ink_uv);
+    let accent_layer = (accent_tex, accent_uv);
+    let fixed_layer = (fixed_tex, fixed_uv);
     assert_eq!(ink_tint, ink, "the plain parts read in the icon's colour");
     assert_eq!(accent_tint, rgba_color(tokens.color.accent.solid), "the accent parts read in the accent ink");
     assert_ne!(accent_tint, ink_tint);
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
     assert_eq!(fixed_tint, Color32::WHITE, "the fixed parts keep the colours they are drawn in");
-    assert!(ink_layer != accent_layer && accent_layer != fixed_layer && ink_layer != fixed_layer, "each layer is its own texture");
+    assert!(ink_layer != accent_layer && accent_layer != fixed_layer && ink_layer != fixed_layer, "each layer has its own texture region");
 
     assert_eq!(disabled.len(), 1, "a disabled app icon paints one silhouette, got {disabled:?}");
-    let [(silhouette, tint)] = disabled[..] else { return };
+    let [(silhouette_tex, silhouette_uv, tint)] = disabled[..] else { return };
+    let silhouette = (silhouette_tex, silhouette_uv);
     assert_eq!(tint, ink, "the silhouette takes the component's one ink");
-    assert!(enabled.iter().all(|(texture, _)| *texture != silhouette), "the silhouette has its own texture");
+    assert!(enabled.iter().all(|(tex, uv, _)| (*tex, *uv) != silhouette), "the silhouette has its own texture");
 
-    let tints: Vec<Color32> = enabled_in_the_disabled_colour.iter().map(|(_, tint)| *tint).collect();
+    let tints: Vec<Color32> = enabled_in_the_disabled_colour.iter().map(|(_, _, tint)| *tint).collect();
     // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
     assert_eq!(tints, [off, rgba_color(tokens.color.accent.solid), Color32::WHITE], "an enabled icon in the disabled colour keeps its layers");
 
@@ -416,7 +429,7 @@ fn icon_quads(
 fn painted(name: &'static str, color: Color32) -> Vec<Color32> {
     let Some(svg) = icon(name) else { return Vec::new() };
     let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
-    textured(&Frames::new().frame_shapes(|ui| svg.paint(ui.painter(), square, color))).into_iter().map(|(_, tint)| tint).collect()
+    textured(&Frames::new().frame_shapes(|ui| svg.paint(ui.painter(), square, color))).into_iter().map(|(_, _, tint)| tint).collect()
 }
 
 #[trial]
