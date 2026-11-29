@@ -442,6 +442,10 @@ impl Reader<'_> {
             if !super::story::matched_choice_exists(ac) && ac.child("mc:Fallback").is_none() {
                 continue;
             }
+            // children_of_choice picks the first matching Choice, or mc:Fallback when none matched
+            // (the guard above skips blocks with neither). So when the selected branch carries no
+            // w:numFmt (None), either a matched Choice is empty/non-numFmt (Fallback stays inactive)
+            // or the active Fallback itself has no w:numFmt; in both cases the level is unchanged.
             let choice = super::story::children_of_choice(ac).and_then(|b| b.child("w:numFmt"));
             match choice.and_then(|f| f.attr("w:val")) {
                 Some("custom") => {
@@ -452,16 +456,7 @@ impl Reader<'_> {
                     lv.format = NumFormat::from_ooxml(val);
                     lv.custom_format = None;
                 }
-                None => {
-                    // No w:numFmt in the selected branch: read the Fallback only when no Choice
-                    // matched; a matched-but-empty Choice keeps the Fallback inactive.
-                    if !super::story::matched_choice_exists(ac)
-                        && let Some(fb) = ac.child("mc:Fallback").and_then(|x| x.child_val("w:numFmt"))
-                    {
-                        lv.format = NumFormat::from_ooxml(fb);
-                        lv.custom_format = None;
-                    }
-                }
+                None => {}
             }
         }
         lv.text = l.child_val("w:lvlText").map(|t| t.chars().take(64).collect()).unwrap_or_default();
