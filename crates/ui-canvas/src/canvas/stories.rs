@@ -238,6 +238,20 @@ fn a_surface_without_a_view(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.output.into()
 }
 
+/// An image view: the document opens fitted with no margin, edge to edge on its fitted side (`ViewTarget::fit_margin`).
+#[story(Canvas, covers = [Default])]
+fn fitted_edge_to_edge(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let room = stage(ui);
+    let (view, view_at) = data.value_at("view", CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0));
+    let document = StoryDocument::STANDARD.rect().size();
+    Canvas::new("Image")
+        .document(ViewTarget::new(document).fit_margin(0.0))
+        .view(view_at.bind(&mut *view))
+        .show_at(ui, room, |ui, body| show_document(ui, body.rect, &StoryDocument::STANDARD))
+        .output
+        .into()
+}
+
 #[story(Canvas, covers = [Default])]
 fn freehand(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let room = stage(ui);
