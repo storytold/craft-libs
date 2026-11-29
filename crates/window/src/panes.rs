@@ -191,6 +191,9 @@ pub struct Pane {
     index: usize,
 }
 
+/// A place in no context's layers, where a click is one elsewhere.
+const ELSEWHERE: Pos2 = Pos2::new(-1.0e5, -1.0e5);
+
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -432,6 +435,23 @@ impl egui::plugin::Plugin for Plugin {
                             surrender(&shared.ctx(ctx, shared.keyboard));
                             shared.keyboard = to;
                         }
+                        if shared.capture.is_none()
+                            && let Event::PointerButton { button, modifiers, .. } = &event
+                        {
+                            // egui closes a popup only on a click in its own context, so the others see one elsewhere.
+                            let elsewhere = [
+                                Event::PointerButton { pos: ELSEWHERE, button: *button, pressed: true, modifiers: *modifiers },
+                                Event::PointerButton { pos: ELSEWHERE, button: *button, pressed: false, modifiers: *modifiers },
+                                Event::PointerGone,
+                            ];
+                            let others =
+                                [Owner::Window].into_iter().chain((0..shared.slots.len()).filter(|&i| shared.slots[i].alive).map(Owner::Pane));
+                            for owner in others.filter(|&o| o != to).collect::<Vec<_>>() {
+                                for e in &elsewhere {
+                                    shared.send(owner, e.clone(), &mut window_events);
+                                }
+                            }
+                        }
                         shared.capture = Some(to);
                     } else {
                         // shortcut: one button at a time; a chord released in another order ends the capture early.
@@ -479,7 +499,11 @@ impl egui::plugin::Plugin for Plugin {
                 }
                 // The window's shortcuts work wherever the focus is.
                 Event::Key { modifiers, .. } if modifiers.command => Owner::Window,
-                Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::Ime(_) => shared.keyboard,
+                // A pane with nothing focused (pressed on to drag the window) leaves the keys to the window.
+                Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_) | Event::Ime(_) => match shared.keyboard {
+                    Owner::Pane(i) if shared.slots[i].ctx.memory(|m| m.focused()).is_none() => Owner::Window,
+                    owner => owner,
+                },
                 Event::AccessKitActionRequest(request) => {
                     let found = shared
                         .slots
@@ -949,5 +973,33 @@ mod tests {
         w.frame(Vec::new());
         assert!(!w.title.context().input(|i| i.pointer.any_down()), "the title pane's button is up after the drag");
         assert!(w.clicked.is_empty(), "and the drag isn't a click: {:?}", w.clicked);
+    }
+
+    #[test]
+    fn a_press_in_one_context_is_a_click_elsewhere_in_the_others() {
+        let mut w = Window::new(1.0);
+        let at = w.find("Page").center();
+        w.frame(vec![Event::PointerMoved(at)]);
+        w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        for pane in [&w.title, &w.status] {
+            assert!(pane.context().input(|i| i.pointer.any_click()), "a press on the page closes a pane's click-outside popup");
+        }
+        w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        let at = w.find("Title").center();
+        w.frame(vec![Event::PointerMoved(at)]);
+        w.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        assert!(w.ctx.input(|i| i.pointer.any_click()), "a press on the title closes the page's click-outside popup");
+        assert!(!w.title.context().input(|i| i.pointer.any_click()), "the title gets only its own press");
+    }
+
+    #[test]
+    fn keys_go_to_the_window_after_a_press_on_a_pane_with_nothing_focused() {
+        let mut w = Window::new(1.0);
+        w.click("Title");
+        assert_eq!(lock(&w.title.shared).keyboard, Owner::Pane(0));
+        let key = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        w.frame(vec![key(true)]);
+        assert!(w.ctx.input(|i| i.key_pressed(Key::Escape)), "Escape reaches the window");
+        w.frame(vec![key(false)]);
     }
 }
