@@ -238,8 +238,6 @@ craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
 
 [features]
-protobuf = ["dep:craft-protobuf"]
-
 ui = [
     "dep:craft-ui",
     "dep:egui",
@@ -774,6 +772,8 @@ print = ["dep:craft-print"]
 proof = ["dep:craft-proof"]
 
 proto = ["dep:craft-proto"]
+
+protobuf = ["dep:craft-protobuf"]
 
 ps = ["dep:craft-ps"]
 ps-read = ["ps", "craft-ps/read"]
