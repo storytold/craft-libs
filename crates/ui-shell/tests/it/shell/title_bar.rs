@@ -637,7 +637,9 @@ fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
         };
         let _ = TitleBar::new().frame(frame).show_fitted(ui, leading, trailing);
     });
-    fixture.room(vec2(1000.0, 80.0)).settle();
+    // The bar is a Windows one (integrated frame, Windows captions). On a Mac host the fixture would place the menu
+    // bar at the top of the screen and the File title would never show in the window.
+    fixture.os(craft_host::target::Os::Windows).room(vec2(1000.0, 80.0)).settle();
     let item = item.get();
     assert!(item > 0.0, "the theme has an item gap");
     let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
