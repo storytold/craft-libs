@@ -604,6 +604,51 @@ fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn
     move |label: &str| fixture.by_label(label).map(|node| node.rect)
 }
 
+/// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`
+/// between Home and the first menu title and between the two trailing buttons.
+#[trial]
+fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{BodyCx, Show as _};
+    use craft_ui::menu::MenuItem;
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    use craft_ui::runtime::env::Env;
+    let item = Rc::new(Cell::new(0.0f32));
+    let seen = Rc::clone(&item);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.tokens().space.gap.item);
+        let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+        let leading = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new("Home").show(ui);
+            let titles = ["&File", "&Edit"]
+                .into_iter()
+                .map(|name| {
+                    MenuTitle::new(name, |ui| {
+                        MenuItem::new("Row").show(ui);
+                    })
+                })
+                .collect();
+            MenuBar::new("Main menu", titles).show(ui);
+        };
+        let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new("Community").show(ui);
+            Button::new("Search").show(ui);
+        };
+        let _ = TitleBar::new().frame(frame).show_fitted(ui, leading, trailing);
+    });
+    // The app draws the window's frame, so the menu bar lives in the window on every OS. Without this a Mac host puts
+    // it at the top of the screen and the File title never shows in the window.
+    fixture.chrome(craft_host::target::WindowChrome::Integrated).room(vec2(1000.0, 80.0)).settle();
+    let item = item.get();
+    assert!(item > 0.0, "the theme has an item gap");
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let leading = rect("File").left() - rect("Home").right();
+    assert!(leading >= item - 0.5, "Home and File stand {leading} apart, less than the item gap {item}");
+    let trailing = rect("Search").left() - rect("Community").right();
+    assert!(trailing >= item - 0.5, "Community and Search stand {trailing} apart, less than the item gap {item}");
+}
+
 /// The leading button of the fitted bar trial: menus wider than the trailing content.
 const MENUS: &str = "File Edit Object Type Select Effect View Window Help";
 
