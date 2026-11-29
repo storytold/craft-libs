@@ -705,7 +705,7 @@ Each adoption says which values change and keeps the variable name.
 | Consumer | Code it replaces | State |
 |---|---|---|
 | VectorCraft `pathops` | the `Config` of `tests/props.rs` and `tests/prop_pathops.rs` | Pending |
-| craft-libs | the 34 `Config` values that set `cases` directly, and the seven committed `proptest-regressions` files outside `vendor/` | Pending |
+| craft-libs | the 34 `Config` values that set `cases` directly, and the eight committed `proptest-regressions` files outside `vendor/` | Pending |
 | LightCraft, FilmCraft | the property suites that set their case count | Pending |
 
 Each adoption names every suite whose seed changes from random to pinned, and turns committed
