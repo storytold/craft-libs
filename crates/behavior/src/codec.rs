@@ -412,8 +412,7 @@ impl Codec for NumberCodec {
                 return Ok((None, ParseNote::default()));
             }
             if let Some(parse) = &self.primary {
-                return parse(trimmed).filter(|number| number.is_finite())
-                    .map(|number| (Some(number), ParseNote::default())).ok_or(NotAValue);
+                return parse(trimmed).filter(|number| number.is_finite()).map(|number| (Some(number), ParseNote::default())).ok_or(NotAValue);
             }
             if self.zoom {
                 return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));

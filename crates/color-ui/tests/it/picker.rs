@@ -852,10 +852,8 @@ fn raw_float_channel_keeps_untouched_hdr_numbers_but_edits_an_sdr_track() {
         let color = Srgba::rgb(0.1234567, 0.5, 0.75);
         let mut compact = Fixture::new(move |ui| {
             let mut picked = PickedColor::in_model(color, model.from_srgb(color));
-            let _ = ColorPicker::new("Color", Bind::bound(&mut picked))
-                .layout(ColorPickerLayout::Compact)
-                .models([&model as &dyn ColorModel])
-                .show(ui);
+            let _ =
+                ColorPicker::new("Color", Bind::bound(&mut picked)).layout(ColorPickerLayout::Compact).models([&model as &dyn ColorModel]).show(ui);
         });
         compact.room(vec2(600.0, 700.0)).settle();
         assert_exact_rgb_controls_fit(&compact, "Compact exact RGB", true);
