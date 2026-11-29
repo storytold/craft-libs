@@ -324,6 +324,7 @@ impl Lp {
                     s.push('}');
                 }
                 Tok::Ch(c) => s.push(c),
+                Tok::Cmd(c) if report_lost && c == "nobreakspace" => s.push('\u{A0}'),
                 Tok::Cmd(c) => {
                     if c.chars().all(|c| c.is_ascii_alphabetic()) {
                         match symbol(&c) {
@@ -523,6 +524,15 @@ impl Lp {
                 styled(a, Some(MSty::Bold), MScr::Roman, false)
             }
             "mathnormal" => self.arg(),
+            // The tree infers math classes from the contents of these wrappers.
+            "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => {
+                let a = self.arg();
+                if a.len() > 1 && matches!(self.peek(), Some(Tok::Sup | Tok::Sub)) {
+                    one(group(a))
+                } else {
+                    a
+                }
+            }
             "mathit" => {
                 let a = self.arg();
                 styled(a, Some(MSty::Italic), MScr::Roman, false)
@@ -624,6 +634,7 @@ impl Lp {
             ";" | "thickspace" => vec![run("\u{2005}")],
             "!" | "negthinspace" => Vec::new(),
             " " => vec![run(" ")],
+            "nobreakspace" => vec![run("\u{A0}")],
             "qquad" => vec![run("\u{2003}\u{2003}")],
             "{" | "}" | "%" | "$" | "#" | "&" | "_" => {
                 // Escaped characters (a literal `#` must not number the equation).
@@ -1604,6 +1615,18 @@ mod tests {
             assert_eq!(parse_latex_checked(src), Ok(vec![expected.clone()]), "{src}");
             assert_eq!(parse_latex(src), vec![expected], "{src}");
         }
+    }
+
+    #[test]
+    fn checked_reader_accepts_math_class_wrappers_and_nbsp() {
+        assert_eq!(parse_latex_checked(r"a\mathrel{=}b"), Ok(parse_latex("a=b")));
+        let scripted = MNode::Script { kind: ScriptKind::Sup, base: vec![group(vec![run("ab")])], sub: Vec::new(), sup: vec![run("2")] };
+        assert_eq!(parse_latex_checked(r"\mathord{ab}^2"), Ok(vec![scripted]));
+        for class in ["mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner"] {
+            assert_eq!(parse_latex_checked(&format!("\\{class}{{x}}")), Ok(vec![run("x")]));
+        }
+        assert_eq!(parse_latex_checked(r"a\nobreakspace b"), Ok(vec![run("a\u{A0}b")]));
+        assert_eq!(parse_latex_checked(r"\text{a\nobreakspace{}b}"), Ok(parse_latex(r"\text{a~b}")));
     }
 
     /// An operator name with a script still applies to its argument when the LaTeX is read back.
