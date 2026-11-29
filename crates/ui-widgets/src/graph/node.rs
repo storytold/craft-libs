@@ -194,8 +194,9 @@ impl DropTarget<WireDrag> for PortsTarget {
             return None;
         }
         let here = PortRef::new(self.node, port);
-        // A reverse wire started on an input, so the port it lands on is the output end.
-        let (from, to) = if wire.from_direction == PortDirection::Input { (here, wire.from) } else { (wire.from, here) };
+        // A reverse wire started on an input, or landed on an output, so the port it lands on is the output end.
+        let reverse = wire.from_direction == PortDirection::Input || direction == PortDirection::Output;
+        let (from, to) = if reverse { (here, wire.from) } else { (wire.from, here) };
         Some(WireDrop { from, to, port, op, detached: wire.detached })
     }
 

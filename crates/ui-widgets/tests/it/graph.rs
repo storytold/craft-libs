@@ -28,11 +28,13 @@ struct Kind {
     shape: NodeShape,
     tooltip: Option<&'static str>,
     footer: Option<&'static str>,
+    /// Whether its left port pairs with either direction (`PortDirection::Any`) instead of being an input.
+    any: bool,
 }
 
 impl Kind {
     fn new(title: &'static str, ports: [&'static str; 2]) -> Self {
-        Kind { title, ports, takes_many: false, detaches: true, shape: NodeShape::Card, tooltip: None, footer: None }
+        Kind { title, ports, takes_many: false, detaches: true, shape: NodeShape::Card, tooltip: None, footer: None, any: false }
     }
 }
 
@@ -54,7 +56,11 @@ impl NodeKind for Kind {
     }
 
     fn port_direction(&self, port: usize) -> PortDirection {
-        if port == 0 { PortDirection::Input } else { PortDirection::Output }
+        match port {
+            0 if self.any => PortDirection::Any,
+            0 => PortDirection::Input,
+            _ => PortDirection::Output,
+        }
     }
 
     fn port_takes_many(&self, port: usize) -> bool {
@@ -301,7 +307,16 @@ fn a_wire_from_an_input_connects_to_an_output_and_detaches_when_connected() {
     }
 }
 
-/// A port's handle is centred on its node's edge, so half of it lies outside the node: a wire released there, or on
+/// A wire dragged from a port of either direction to an output connects output end first, as a reverse wire does.
+#[trial]
+fn a_wire_from_an_any_port_to_an_output_connects_output_end_first() {
+    let kinds = vec![Kind { any: true, ..Kind::new("A", ["A any", "A out"]) }, Kind::new("B", ["B in", "B out"])];
+    let mut graph = rig(Setup::cards(kinds, vec![Pos2::new(40.0, 40.0), Pos2::new(240.0, 40.0)]));
+    graph.drag(graph.at("A any"), graph.at("B out"));
+    assert_eq!(graph.wired(), [(port(1, 1), port(0, 0), None)]);
+}
+
+/// A port's handle is centred on its node's edge,so half of it lies outside the node: a wire released there, or on
 /// the port's centre, connects as one released on the inner half does, at a small and a large zoom alike.
 #[trial]
 fn a_wire_released_on_the_outer_half_of_a_port_connects() {
