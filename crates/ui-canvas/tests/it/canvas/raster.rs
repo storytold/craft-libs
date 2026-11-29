@@ -105,6 +105,29 @@ impl Rig {
     }
 }
 
+/// An uncapped tiled display of a document whose sides have no divisor near the texture-side factor (8191 is prime)
+/// wraps a base far coarser than that factor; zoomed out to the factor, the view still reads the document no coarser
+/// than a device pixel, in a detail texture, instead of only the coarse base.
+#[trial]
+fn an_uncapped_tiled_display_with_a_coarse_wrap_base_still_reads_detail() {
+    let document = Document::new(8191, 8191);
+    let probe = Fixture::new(|_| {});
+    let side = u32::try_from(probe.ctx().input(|input| input.max_texture_side)).unwrap_or(u32::MAX).clamp(1, 4096);
+    let zoom = 1.0 / f64::from(8191_u32.div_ceil(side));
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4095.5, 4095.5), zoom);
+    let shown = Rc::clone(&document);
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*shown).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    let reads = document.reads.borrow();
+    let finest = reads.iter().map(|(_, factor)| *factor).min().unwrap_or(u32::MAX);
+    assert!(f64::from(finest) * zoom <= 1.0, "the view reads the document no coarser than a device pixel: {reads:?}");
+}
+
 #[trial]
 fn a_pass_the_display_skipped_loses_no_damage() {
     let mut rig = rig(Document::new(400, 300), 1.0);
