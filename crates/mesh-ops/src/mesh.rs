@@ -740,6 +740,9 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
                         entry.remove();
                     }
                 }
+                if pending.iter().all(Option::is_none) {
+                    edges.remove(&key);
+                }
                 for (current, previous) in [(a, previous_a), (b, previous_b)] {
                     let (a, b) = (root(&mut parents, current), root(&mut parents, previous));
                     parents[a.max(b)] = a.min(b);
@@ -806,9 +809,12 @@ fn mikk_uvs_safe(positions: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> bool {
     let (e1, e2) = (positions[b] - positions[a], positions[c] - positions[a]);
     let tangent = e1 * d2.y - e2 * d1.y;
     let bitangent = e2 * d1.x - e1 * d2.x;
+    let Some((wide_tangent, wide_bitangent, _, _)) = fallback_gradients(positions, uvs, indices) else { return false };
     [tangent, bitangent, tangent / determinant, bitangent / determinant]
         .into_iter()
         .all(|v| v.length_squared().is_finite() && v.length_squared() > 0.0)
+        && (tangent / determinant).as_dvec3().dot(wide_tangent) > 0.0
+        && (bitangent / determinant).as_dvec3().dot(wide_bitangent) > 0.0
 }
 
 /// Whether the values are finite and their largest magnitude is zero or lies between the
@@ -1490,6 +1496,20 @@ mod tests {
         };
         mesh.compute_tangents();
         assert!(mesh.tangents.iter().all(|t| t.truncate().dot(Vec3::Y) > 0.99));
+    }
+
+    #[test]
+    fn canceled_mikk_gradients_keep_their_uv_direction() {
+        let mut mesh = Mesh {
+            positions: vec![Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-0.7, 0.0, 0.0), Vec3::new(-0.4, 1e-11, 0.0)],
+            normals: vec![Vec3::Z; 3],
+            uvs: vec![Vec2::new(0.0, 0.1), Vec2::new(1.0, 0.4), Vec2::new(0.0, 0.7)],
+            indices: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices));
+        let corners = mesh.corner_tangents();
+        assert!(corners.iter().all(|tangent| tangent.x > 0.0));
     }
 
     #[test]
