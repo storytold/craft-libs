@@ -932,11 +932,11 @@ impl<'p> Pass<'p> {
                 let bind = line.bind(Some(value), default);
                 let mut field = match lengths {
                     // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
-                    // in the stored unit, so the field steps by it in the shown unit.
+                    // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
                         match (set_step, self.units.length_scale(lengths)) {
-                            (Some(step), Some(scale)) => field.step(step * scale),
+                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
                             _ => field,
                         }
                     }
