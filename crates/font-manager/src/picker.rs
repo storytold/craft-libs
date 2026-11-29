@@ -83,14 +83,26 @@ craft_ui::words! {
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
         script_latin: "fontPicker.scriptLatin" = "Latin";
+        script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
         script_japanese: "fontPicker.scriptJapanese" = "Japanese";
         script_thai: "fontPicker.scriptThai" = "Thai";
+        script_devanagari: "fontPicker.scriptDevanagari" = "Devanagari";
+        script_bengali: "fontPicker.scriptBengali" = "Bengali";
+        script_gurmukhi: "fontPicker.scriptGurmukhi" = "Gurmukhi";
+        script_gujarati: "fontPicker.scriptGujarati" = "Gujarati";
+        script_odia: "fontPicker.scriptOdia" = "Odia";
+        script_tamil: "fontPicker.scriptTamil" = "Tamil";
+        script_telugu: "fontPicker.scriptTelugu" = "Telugu";
+        script_kannada: "fontPicker.scriptKannada" = "Kannada";
+        script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
         preview_small: "fontPicker.previewSmall" = "Small";
         preview_medium: "fontPicker.previewMedium" = "Medium";
         preview_large: "fontPicker.previewLarge" = "Large";
+        /// The dropdown of the host's sample texts, beside the preview size.
+        sample_text: "fontPicker.sampleText" = "Sample Text";
         /// The similar-fonts chip, with `{family}` for the reference family.
         similar_to: template "fontPicker.similarTo" = "≈ {family}";
         clear_similar: "fontPicker.clearSimilar" = "Clear Similar Fonts";
@@ -178,23 +190,80 @@ impl FontPreviewSize {
     }
 }
 
-/// Coverage from the face: Latin, the basic Latin letters in the cmap; Japanese, the OS/2 kana or CJK unicode-range
-/// bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01 and U+0E32 in the cmap. Read lazily like the
-/// class.
+/// A sample text the host offers in the Sample Text dropdown: the key the settings keep, its name in the dropdown and
+/// the text every sample shows while it is chosen.
+#[derive(Clone, Debug)]
+pub struct SampleText<'a> {
+    key: &'a str,
+    label: Label,
+    text: &'a str,
+}
+
+impl<'a> SampleText<'a> {
+    /// The sample text `key` named `label`, showing `text`.
+    pub fn new(key: &'a str, label: impl Into<Label>, text: &'a str) -> Self {
+        SampleText { key, label: label.into(), text }
+    }
+}
+
+/// The sample text the settings keep the key of, else the first of `texts`; `None` when the host offers none.
+fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPickerSettings>) -> Option<&'s SampleText<'a>> {
+    let key = settings.and_then(|s| s.sample_text.as_deref());
+    texts.iter().find(|text| Some(text.key) == key).or_else(|| texts.first())
+}
+
+/// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
+/// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
+/// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
+/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FontScript {
     /// The basic Latin letters.
     Latin,
+    /// Chinese, Japanese or Korean fonts.
+    EastAsian,
     /// Japanese kana and CJK.
     Japanese,
     /// Thai.
     Thai,
+    /// Devanagari.
+    Devanagari,
+    /// Bengali.
+    Bengali,
+    /// Gurmukhi.
+    Gurmukhi,
+    /// Gujarati.
+    Gujarati,
+    /// Odia.
+    Odia,
+    /// Tamil.
+    Tamil,
+    /// Telugu.
+    Telugu,
+    /// Kannada.
+    Kannada,
+    /// Malayalam.
+    Malayalam,
 }
 
 impl FontScript {
     /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 3] = [FontScript::Latin, FontScript::Japanese, FontScript::Thai];
+    pub const ALL: [FontScript; 13] = [
+        FontScript::Latin,
+        FontScript::EastAsian,
+        FontScript::Japanese,
+        FontScript::Thai,
+        FontScript::Devanagari,
+        FontScript::Bengali,
+        FontScript::Gurmukhi,
+        FontScript::Gujarati,
+        FontScript::Odia,
+        FontScript::Tamil,
+        FontScript::Telugu,
+        FontScript::Kannada,
+        FontScript::Malayalam,
+    ];
 }
 
 /// A family set the host gives (VectorCraft: Document, Recently Added), one filter toggle each. An `ordered` set that
@@ -302,6 +371,9 @@ pub struct FontPickerSettings {
     pub names_in_english: bool,
     /// Row samples and the banner paint black type on a white paper fill, in every theme.
     pub samples_on_white: bool,
+    /// The key of the sample text chosen in the Sample Text dropdown; without one, or with a key the host no longer
+    /// offers, the first of the host's sample texts.
+    pub sample_text: Option<String>,
 }
 
 impl Default for FontPickerSettings {
@@ -313,6 +385,7 @@ impl Default for FontPickerSettings {
             preview: FontPreviewSize::default(),
             names_in_english: false,
             samples_on_white: false,
+            sample_text: None,
         }
     }
 }
@@ -700,6 +773,10 @@ pub struct FontPicker<'a> {
     /// The preview banner's text and every row's sample (the sample word when not given).
     #[prop]
     preview_text: Option<&'a str>,
+    /// The sample texts the Sample Text dropdown offers, beside the preview size in the `Chips` layout; the chosen one
+    /// takes the place of `preview_text`. Empty: no dropdown.
+    #[prop]
+    sample_texts: &'a [SampleText<'a>],
     /// Families the host can fetch but that are not installed, listed with the served mark.
     #[prop]
     served: &'a [String],
@@ -770,6 +847,7 @@ impl<'a> FontPicker<'a> {
             rested: None,
             preview: Preview::Unchanged,
             preview_text: None,
+            sample_texts: &[],
             served: &[],
             sets: &[],
             scripts: &[],

@@ -6,7 +6,7 @@ use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
     Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Trigger, WordSetCx as _,
+    Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
 use crate::display::TargetMark;
 use crate::layout_components::Row;
@@ -14,10 +14,11 @@ use crate::menu::{self, Menu, MenuItem};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
 use egui::{Pos2, Rect, Response, Vec2};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -30,12 +31,16 @@ const MARK: PartKey = PartKey::new("mark");
 const BAR: PartKey = PartKey::new("bar");
 
 /// The style of a flyout button: it paints through its face, so it holds no look of its own besides its side, the rail
-/// button's, and the size of the corner mark's press area, which is the size and the inset of the mark the face paints.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// button's, its focus ring, and the size of the corner mark's press area, which is the size and the inset of the mark
+/// the face paints.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FlyoutButtonStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The ring the button shows while it has keyboard focus: a face paints none.
+    #[style(focus)]
+    focus: FocusLook,
     /// The side of the corner mark, which is also its inset from the face's corner.
     mark: f32,
     /// The button's glyph role, which its face shows the icon in.
@@ -98,18 +103,18 @@ struct Held(bool);
 
 /// What the parts step resolved for the tools this pass.
 struct Laid {
-    resolved: Vec<Option<std::sync::Arc<ResolvedCommand>>>,
+    resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
-    click: Option<std::sync::Arc<ResolvedCommand>>,
+    click: Option<Arc<ResolvedCommand>>,
     shown: usize,
 }
 
 /// One rail button that may stand for a group of tools. The face shows the tool `shown` with a mark at the corner
 /// when there is a flyout. A click, Enter or Space selects the shown tool and runs its command; holding the press,
 /// dragging it away from the button, a right click or the Menu key opens the flyout; a press on the corner mark opens it
-/// at once; after a press that opened it, releasing over a row picks it. Rows are the tools' commands, the shown tool with the radio mark. A hold selects the shown tool
-/// unless `hold_selects` is off, as for a command button. An Alt-click selects the next enabled tool of the slot,
-/// wrapping, and opens no flyout. With a `click` command, a click fires that command and selects nothing, and the
+/// at once; after a press that opened it, releasing over a row picks it. Rows are the tools' commands, the shown tool
+/// with a check mark and the others with none. A hold selects the shown tool unless `hold_selects` is off, as for a
+/// command button. An Alt-click selects the next enabled tool of the slot, wrapping, and opens no flyout. With a `click` command, a click fires that command and selects nothing, and the
 /// release that ends a hold fires nothing. A modified press is never a double click.
 ///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
@@ -152,6 +157,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// The index of the tool among `tools` whose row wears the target mark while the flyout is open.
     #[prop(vis = "pub(crate)")]
     marked_row: Option<usize>,
+    /// The tools' commands as the rail resolved them in this pass, one per tool in order: the button shows these in
+    /// place of resolving each command again.
+    #[prop(vis = "pub(crate)")]
+    resolved: Option<&'a [Option<Arc<ResolvedCommand>>]>,
     laid: Option<Laid>,
     picked: Option<T>,
     open: bool,
@@ -177,6 +186,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             tips: None,
             reveal_row: None,
             marked_row: None,
+            resolved: None,
             laid: None,
             picked: None,
             open: false,
@@ -218,11 +228,11 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
     }
 
     fn resolve(&self, cx: &MeasureCx<'_, Self>) -> Laid {
-        Laid {
-            resolved: self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
-            click: self.click.clone().and_then(|command| cx.resolve_command(command)),
-            shown: self.shown_at(),
-        }
+        let resolved = match self.resolved.filter(|resolved| resolved.len() == self.tools.len()) {
+            Some(resolved) => resolved.to_vec(),
+            None => self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
+        };
+        Laid { resolved, click: self.click.clone().and_then(|command| cx.resolve_command(command)), shown: self.shown_at() }
     }
 
     /// The command the face stands for: the click command when there is one, else the shown tool's.
@@ -239,7 +249,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn style(cx: &StyleCx<'_>, _: FlyoutButtonStyleKey<T>) -> FlyoutButtonStyle {
         let side = cx.env::<RailDensity>().button(cx.tokens);
-        FlyoutButtonStyle { metrics: Metrics::new().min_size(Vec2::splat(side)), mark: cx.tokens.space.gap.tight, glyphs: cx.glyph_role() }
+        FlyoutButtonStyle {
+            metrics: Metrics::new().min_size(Vec2::splat(side)),
+            focus: cx.focus_look(),
+            mark: cx.tokens.space.gap.tight,
+            glyphs: cx.glyph_role(),
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -363,9 +378,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         }
     }
 
-    /// The flyout: one row per tool, each the tool's command, the shown tool with the radio mark, and with `tear_off`
-    /// the bar beside the rows. Running a row reports its tool and closes the flyout; tearing it off by the bar
-    /// reports the pointer and closes it.
+    /// The flyout: one row per tool, each the tool's command, the shown tool with a check mark and the others with
+    /// none, and with `tear_off` the bar beside the rows. Running a row reports its tool and closes the flyout; tearing
+    /// it off by the bar reports the pointer and closes it.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         if !self.has_flyout() {
             return;
@@ -385,7 +400,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                     let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
                         let mut ran = None;
                         for (at, tool) in tools.iter().enumerate() {
-                            let mut item = MenuItem::command(tool.command.clone()).radio_mark(tool.id == *shown);
+                            // A check before the shown tool and nothing before the others, as the reference application's
+                            // flyouts do: an unchosen radio row would draw an empty ring before every other tool.
+                            let mut item = MenuItem::command(tool.command.clone()).check(tool.id == *shown);
                             if let Some(icon) = &tool.icon {
                                 item = item.icon(icon.clone());
                             }
@@ -402,8 +419,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         }
                         ran
                     });
-                    let height = rows.output.response.rect.height();
-                    let bar = tear_off.then(|| TearOffBar::new(height).label(bar_name.clone()).show(ui));
+                    let bar = tear_off.then(|| TearOffBar::new().label(bar_name.clone()).show(ui));
                     (rows.inner.flatten(), bar)
                 })
                 .inner
@@ -435,11 +451,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         if let Some(hint) = resolved.and_then(|resolved| resolved.hint.as_ref()) {
             access.description(hint.as_ref().to_owned());
         }
-        // The face covers the whole button, so the button's own node is the face's node.
+        // The face covers the whole button, so the button's own node is the face's node. The corner mark is the
+        // pointer's and has no node: the button's node reports the flyout open or closed and serves Expand and Collapse.
         access.node(FACE, Role::None);
         if self.has_flyout() {
             access.has_popup(PopupKind::Menu);
-            access.node(MARK, Role::BUTTON).name = Name::Text(name.unwrap_or_default());
         }
     }
 
@@ -497,18 +513,17 @@ impl Outcome for TearOffOutput {
 struct TearOffBar {
     #[common]
     common: Common,
-    height: f32,
     torn: Option<Pos2>,
 }
 
 impl TearOffBar {
-    /// A bar `height` tall.
-    fn new(height: f32) -> Self {
-        TearOffBar { common: Common::new(), height, torn: None }
+    /// A bar as tall as the row it stands in, and never shorter than its grip.
+    fn new() -> Self {
+        TearOffBar { common: Common::new(), torn: None }.sizing(Sizing::Fill)
     }
 
     fn sample() -> Self {
-        TearOffBar::new(96.0).label("Tear Off Group")
+        TearOffBar::new().label("Tear Off Group")
     }
 }
 
@@ -530,8 +545,10 @@ impl Component for TearOffBar {
         }
     }
 
+    /// The bar's width and its grip's height, in the measuring run and the real run alike: the row it fills gives it the
+    /// height of the rows beside it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.width, self.height)
+        Vec2::new(cx.style.width, cx.style.grip)
     }
 
     fn sense(&self) -> Sense {

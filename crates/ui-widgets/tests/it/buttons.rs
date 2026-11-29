@@ -1,13 +1,14 @@
 //! Buttons: the stacked arrangement's height, the hover report of a click the pointer stays on, the press a button
 //! reports as held, the compact group level, under which an inline button drops its label and keeps it as its name and
-//! tooltip, the room a button keeps for its widest text, the chord a command button shows, and a picture in the leading
-//! icon's place.
+//! tooltip, the room a button keeps for its widest text, the chord a command button shows (also for a command whose keys
+//! the app runs itself), and a picture in the leading icon's place.
 
 use craft_behavior::{IconId, PartKey};
+use craft_host::target::Os;
 use craft_theme::ControlSize;
 use craft_theme::Variant;
 use craft_ui::buttons::{
-    Arrangement, Button, ButtonChord, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu, ToggleButton,
+    Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu, ToggleButton,
 };
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CommandSet, Entry, Hover, PopupKind, Props as _, Role, Show as _, ShowContainer as _, Trigger};
@@ -16,8 +17,10 @@ use craft_ui::list::ThumbAspect;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::ComboBox;
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Scope};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Dispatch, Scope};
 use craft_ui::runtime::env::{Env, InBar, in_room, with_env};
+use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pictures::sample_picture;
@@ -26,6 +29,126 @@ use craft_ui::testing::{Fixture, Frames, trial};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+pub(crate) mod detail_wrapping {
+    use super::{Button, Cell, Fixture, Frames, IconId, Key, Modifiers, Rc, Rect, vec2};
+    use craft_behavior::Proposal;
+    use craft_ui::contract::{LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::testing::{Target, focus::AccessActionKind, trial};
+
+    const DETAIL: &str = "Learn the essential tools. Choose a skill to see the tutorials for that skill.";
+
+    fn wrapped_detail(fixture: &mut Fixture, title: &str) -> Target {
+        let shapes = fixture.frame_shapes();
+        let detail = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == DETAIL => Some(text),
+                _ => None,
+            })
+            .expect("the whole detail paints");
+        let button = fixture.by_label(title).expect("the button is named");
+        assert!(detail.galley.rows.len() > 1, "the detail wraps across lines");
+        assert!(button.rect.expand(0.5).contains_rect(detail.visual_bounding_rect()), "the detail fits inside the button");
+        button
+    }
+
+    #[trial]
+    fn a_button_detail_stays_on_one_line_without_the_opt_in() {
+        let mut fixture = Fixture::new(|ui| {
+            Button::new("Quick guide").detail(DETAIL).sizing(Sizing::FillWidth).show(ui);
+        });
+        fixture.room(vec2(172.0, 220.0)).settle();
+        let rows = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == DETAIL => Some(text.galley.rows.len()),
+            _ => None,
+        });
+        assert_eq!(rows, Some(1), "ordinary button detail remains a single line");
+    }
+
+    #[trial]
+    fn a_wrapped_button_detail_fits_its_face_and_keeps_one_activation_target() {
+        const TITLE: &str = "Quick guide";
+        let activations = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&activations);
+        let mut fixture = Fixture::new(move |ui| {
+            let button = Button::new(TITLE).icon(IconId::new("copy")).detail(DETAIL).wrap_detail(true).sizing(Sizing::FillWidth);
+            if button.show(ui).clicked() {
+                seen.set(seen.get() + 1);
+            }
+        });
+        fixture.room(vec2(172.0, 220.0)).settle();
+        let button = wrapped_detail(&mut fixture, TITLE);
+        assert_eq!(fixture.tree().description_of(button.node), Some(DETAIL));
+        assert_eq!(fixture.by_role(Role::BUTTON).len(), 1);
+
+        fixture.click(&button).settle();
+        assert_eq!(activations.get(), 1);
+        fixture.access(AccessActionKind::Focus, &button);
+        assert_eq!(fixture.tree().focused_key(), button.node);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(activations.get(), 2, "clicking and pressing Enter each activate the button once");
+    }
+
+    #[trial]
+    fn a_wrapped_button_detail_measures_at_an_explicit_width() {
+        let width = 134.0;
+        for proposal in [Proposal::Width(width), Proposal::Size(vec2(width, 100.0))] {
+            let mut fixture = Fixture::new(move |ui| {
+                let mut button = Button::new("Quick guide").detail(DETAIL).wrap_detail(true);
+                let height = button.measure_in(ui, proposal).y;
+                let room = Rect::from_min_size(ui.cursor().min, vec2(width, height));
+                button.show_at(ui, room);
+            });
+            fixture.room(vec2(440.0, 220.0)).settle();
+            wrapped_detail(&mut fixture, "Quick guide");
+        }
+    }
+
+    #[trial]
+    fn a_wrapped_button_detail_keeps_explicit_unbounded_queries_unwrapped() {
+        let sizes = |width| {
+            let mut frames = Frames::new();
+            let mut out = [egui::Vec2::ZERO; 4];
+            frames.idle(1, |ui| {
+                let room = Rect::from_min_size(ui.cursor().min, vec2(width, 380.0));
+                Stack::new().fill().show_at(ui, room, |ui, _| {
+                    let mut button = Button::new("Quick guide").detail(DETAIL).wrap_detail(true);
+                    out = [Proposal::Ideal, Proposal::Width(f32::INFINITY), Proposal::Size(vec2(f32::INFINITY, 300.0)), Proposal::Width(width)]
+                        .map(|proposal| button.measure_in(ui, proposal));
+                });
+            });
+            out
+        };
+        let narrow = sizes(134.0);
+        let wide = sizes(580.0);
+        assert_eq!(narrow[..3], wide[..3], "the unbounded queries are independent of their parent");
+        assert!(narrow[3].y > narrow[0].y, "the explicit finite width wraps the caption");
+    }
+
+    #[trial]
+    fn a_wrapped_button_detail_measures_its_minimum_height_at_its_style_width_floor() {
+        let mut frames = Frames::new();
+        frames.idle(1, |ui| {
+            let mut button = Button::new("Quick guide").detail(DETAIL).wrap_detail(true).least_width(LeastWidth::SideMenu);
+            let minimum = button.measure_in(ui, Proposal::Min);
+            let at_width = button.measure_in(ui, Proposal::Width(minimum.x));
+            assert!((minimum.y - at_width.y).abs() < 0.5, "the minimum height follows the returned width: {minimum:?}, {at_width:?}");
+        });
+    }
+
+    #[trial]
+    fn a_wrapped_button_detail_measures_its_minimum_height_at_its_reserved_title_width() {
+        let mut frames = Frames::new();
+        frames.idle(1, |ui| {
+            let mut button = Button::new("I").detail(DETAIL).wrap_detail(true).room_for("WWWWWWWWW");
+            let minimum = button.measure_in(ui, Proposal::Min);
+            let at_width = button.measure_in(ui, Proposal::Width(minimum.x));
+            assert!((minimum.y - at_width.y).abs() < 0.5, "the caption uses the reserved width: {minimum:?}, {at_width:?}");
+        });
+    }
+}
 
 /// The button kinds that take an arrangement.
 #[derive(Clone, Copy, Debug)]
@@ -751,6 +874,40 @@ fn a_side_menus_row_shows_the_standard_icon() {
     assert!(menu > plain, "a side menu's icon is the standard one: {menu} against {plain}");
 }
 
+/// An icon-only button in a side menu (WordCraft's Back arrow on the File rail) reads in the menu's ink, as a `Button`
+/// row's icon does, not in the dark ghost ink that vanished on the brand surface; elsewhere it keeps its own ink.
+#[trial]
+fn a_side_menus_icon_button_reads_in_the_menus_ink() {
+    let rest = |side: bool, icon_only: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let show = |ui: &mut Ui| {
+                if icon_only {
+                    let _ = IconButton::new(IconId::new("print")).label("Back").show(ui);
+                } else {
+                    let _ = Button::new("Print").icon(IconId::new("print")).variant(Variant::GHOST).show(ui);
+                }
+            };
+            if side {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ControlPlace::SideMenu);
+                    },
+                    show,
+                );
+            } else {
+                show(ui);
+            }
+        });
+        fixture.settle();
+        let kind = if icon_only { std::any::type_name::<IconButton<'static>>() } else { std::any::type_name::<Button<'static>>() };
+        let style = fixture.styles_of(kind).into_iter().next().expect("the button resolved its style");
+        style.looks.icons.first().expect("the button has an icon look").color.off.rest.egui()
+    };
+    assert_eq!(rest(true, true), rest(true, false), "the icon button takes the ink of the menu's rows");
+    assert_ne!(rest(true, true), rest(false, true), "outside a side menu it keeps its own ink");
+}
+
 /// The command the arrow trial's split button is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "splitTrial", scope = "splitTrial")]
@@ -981,6 +1138,52 @@ fn command_shown(command: &str, chord: ButtonChord, width: f32) -> (Vec<(String,
     (frames.texts().iter().map(|text| (text.text.clone(), text.elided)).collect(), button_width.get())
 }
 
+/// The catalog of the display-only trial: `trial.mark` on J, whose keys the app runs itself with `own`.
+fn mark_catalog(own: bool) -> AppCatalog {
+    let mark =
+        CommandDef::new(CommandRef::new("trial.mark"), "Mark", Scope::app()).with_default(Binding::parse("J").expect("the trial's chord parses"));
+    let mark = if own { mark.with_dispatch(Dispatch::App) } else { mark };
+    AppCatalog::new(vec![mark], 1).expect("the trial's catalog is valid")
+}
+
+/// A command button for `trial.mark` with its chord trailing in a wide room: the texts it painted, the commands the
+/// board fired on a press of J, and whether egui's input still held that press, with the catalog marking the command as
+/// the app's with `own`.
+fn mark_shown_and_pressed(own: bool) -> (Vec<(String, bool)>, Vec<String>, bool) {
+    let kept = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        let room = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 40.0));
+        in_region(ui, room, |ui| Button::command(CommandRef::new("trial.mark")).chord(ButtonChord::Trailing).show(ui));
+        let pressed = ui.input(|input| input.key_pressed(Key::J));
+        kept.set(kept.get() || pressed);
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(mark_catalog(own)));
+    frames.idle(3, &mut show);
+    frames.frame(vec![key_press(Key::J, Modifiers::NONE)], &mut show);
+    let texts = frames.texts().iter().map(|text| (text.text.clone(), text.elided)).collect();
+    let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    frames.frame(vec![key_release(Key::J, Modifiers::NONE)], &mut show);
+    (texts, fired, kept.get())
+}
+
+/// A command whose keys the app runs itself still shows its chord on a bound button, and a press of the key fires
+/// nothing on the board: the key stays in egui's input, for the app's own key handling. A binding the keymap runs fires.
+#[trial]
+fn a_command_the_app_runs_itself_shows_its_chord_and_its_key_fires_nothing() {
+    let (texts, fired, kept) = mark_shown_and_pressed(true);
+    assert!(texts.iter().any(|(text, _)| text == "J"), "the chord shows on the button: {texts:?}");
+    assert!(fired.is_empty(), "the board runs nothing for it: {fired:?}");
+    assert!(kept, "the key stays in egui's input, which the app reads");
+
+    let (texts, fired, _) = mark_shown_and_pressed(false);
+    assert!(texts.iter().any(|(text, _)| text == "J"), "a bound command shows its chord too: {texts:?}");
+    assert_eq!(fired, ["trial.mark"], "the same key fires the command when the keymap runs it");
+    // This case's press stays in egui's input as the app's does: the key stage leaves every press a shortcut may match
+    // to egui, and routing withdraws only a focused component's held ones. So `kept` separates the two cases not at
+    // all; the fired list does.
+}
+
 #[trial]
 fn a_command_button_shows_its_chord_until_the_room_is_short() {
     // PLAN: assumes a command button hugs its content in the room, so the width of the chordless button is a room that
@@ -999,6 +1202,26 @@ fn a_command_button_shows_its_chord_until_the_room_is_short() {
     let (plain_chord, _) = command_shown("trial.plain", ButtonChord::Trailing, 400.0);
     let (plain_hidden, _) = command_shown("trial.plain", ButtonChord::Hidden, 400.0);
     assert_eq!(plain_chord, plain_hidden, "a command with no chord shows none");
+}
+
+/// The command-search opener's chord part is named by the chord spoken, the name its `Kbd` face gives itself, not by
+/// the command's label.
+#[trial]
+fn a_command_search_chord_part_is_named_by_its_chord_spoken() {
+    // Not a Ctrl+Alt+F-key: Linux reserves those for its virtual consoles, so the keymap would drop the default and the
+    // opener would show no chord.
+    let find = CommandDef::new(CommandRef::new("demo.find"), "Find", Scope::app())
+        .with_default(Binding::parse("Cmd+Alt+K").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![find], 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(|ui| {
+        CommandSearch::new(CommandRef::new("demo.find"), "Search commands").show(ui);
+    });
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let opener = fixture.by_label("Search commands").expect("the opener is named by its placeholder");
+    let chord = fixture.by_label("Ctrl+Alt+K").expect("a node is named by the opener's chord spoken");
+    assert!(opener.rect.contains(chord.rect.center()), "the chord's node is the opener's chord part: {:?} in {:?}", chord.rect, opener.rect);
+    assert!(fixture.by_label("Find").is_none(), "no node is named by the command's label");
 }
 
 /// A toggle button says whether it is pressed both ways: on is pressed and off is not pressed, bound to a value or
