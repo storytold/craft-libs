@@ -283,7 +283,66 @@ fn checkbox_dropdown_date_attribute_and_predicate_bindings_round_trip() {
     assert_eq!(back.control_text(&ranges[1]), "B2\"");
     assert!(matches!(ranges[2].control.kind, craft_wordmodel::control::ControlKind::CheckBox { checked: true, .. }));
     assert_eq!(back.control_text(&ranges[3]), "Beta");
-    assert!(matches!(&ranges[4].control.kind, craft_wordmodel::control::ControlKind::Date { full_date, .. } if full_date == "2026-11-29"));
+    assert!(matches!(&ranges[4].control.kind, craft_wordmodel::control::ControlKind::Date { full_date, .. } if full_date == "2026-11-29T00:00:00Z"));
+}
+
+#[test]
+fn predicate_order_attribute_quoting_comment_safety_and_ambiguous_list_values() {
+    let body = concat!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="/root/*[1][local-name()='a']" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Unchanged1</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:dataBinding w:xpath="/root/b[local-name()='a']" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Unchanged2</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="3"/><w:dataBinding w:xpath="/root/c/text()" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Cached</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="4"/><w:dataBinding w:xpath="/root/@code" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>old</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="5"/><w:dataBinding w:xpath="/root/choice" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:dropDownList w:lastValue="b"><w:listItem w:displayText="Same" w:value="a"/><w:listItem w:displayText="Same" w:value="b"/></w:dropDownList></w:sdtPr><w:sdtContent><w:r><w:t>Same</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="6"/><w:dataBinding w:xpath="/root/when" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w:date w:fullDate="2026-10-11T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:storeMappedDataAs w:val="dateTime"/></w:date></w:sdtPr><w:sdtContent><w:r><w:t>10/11/2026</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="7"/><w:dataBinding w:xpath="/root/flag" w:storeItemID="{22222222-2222-2222-2222-222222222222}"/><w14:checkbox><w14:checked w14:val="1"/><w14:checkedState w14:val="2612"/><w14:uncheckedState w14:val="2610"/></w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:t>☐</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+    );
+    let item = r#"<root code='old' other = 'keep' ><b/><a>second</a><c>one<!-- keep -->two</c><choice>b</choice><when>2026-10-12T00:00:00Z</when><flag> 1 </flag></root>"#;
+    let mut doc = craft_docx::read(&zip(&bound_pkg(body, item))).unwrap();
+    let ranges = doc.control_ranges(StoryRef::Body);
+    // Neither /root/*[1][local-name()='a'] nor /root/b[local-name()='a'] matched <a>.
+    assert_eq!(doc.control_text(&ranges[0]), "Unchanged1");
+    assert_eq!(doc.control_text(&ranges[1]), "Unchanged2");
+    // Stale date text was refreshed along with full_date, and checkbox glyph refreshed to ☑.
+    assert_eq!(doc.control_text(&ranges[5]), "10/12/2026");
+    assert_eq!(doc.control_text(&ranges[6]), "\u{2612}");
+
+    replace_control_text(&mut doc, 0, "Edit1");
+    replace_control_text(&mut doc, 1, "Edit2");
+    replace_control_text(&mut doc, 2, "Edit3");
+    replace_control_text(&mut doc, 3, "new'val");
+
+    let saved = craft_docx::write(&doc).unwrap();
+    let xml = text(&unzip(&saved), "customXml/item1.xml");
+    assert!(xml.contains("<a>second</a>"), "{xml}");
+    assert!(xml.contains("<c>one<!-- keep -->two</c>"), "{xml}");
+    assert!(xml.contains("<root code='new&apos;val' other = 'keep' >"), "{xml}");
+    assert!(xml.contains("<choice>b</choice>"), "{xml}");
+    assert!(xml.contains("<flag> 1 </flag>"), "{xml}");
+}
+
+#[test]
+fn oversized_xpath_and_suppressed_legacy_extra_binding() {
+    let long_xpath = format!("/c:customer/c:name{}[2]", " ".repeat(16_500));
+    let body = format!(
+        r#"<w:p><w:sdt><w:sdtPr><w:id w:val="1"/><w:dataBinding w:xpath="{long_xpath}" w:prefixMappings="xmlns:c='urn:original:customer'" w:storeItemID="{{22222222-2222-2222-2222-222222222222}}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Kept</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+    );
+    let mut doc = craft_docx::read(&zip(&bound_pkg(&body, DATA))).unwrap();
+    let r = &doc.control_ranges(StoryRef::Body)[0];
+    assert!(r.control.data_binding.is_none());
+    assert_eq!(doc.control_text(r), "Kept");
+
+    // If a caller replaces data_binding while an old <w:dataBinding> remains in extra, only the typed binding is emitted.
+    let ctl = doc.control_mut(&r.start.clone()).unwrap();
+    ctl.extra.push(r#"<w:dataBinding w:xpath="/stale"/>"#.into());
+    ctl.data_binding = Some(craft_wordmodel::control::DataBinding {
+        xpath: "/c:customer/c:name".into(),
+        store_item_id: "{22222222-2222-2222-2222-222222222222}".into(),
+        prefix_mappings: "xmlns:c='urn:original:customer'".into(),
+    });
+    let doc_xml = text(&unzip(&craft_docx::write(&doc).unwrap()), "word/document.xml");
+    assert!(!doc_xml.contains("/stale"), "{doc_xml}");
+    assert!(doc_xml.contains("/c:customer/c:name"));
 }
 
 #[test]

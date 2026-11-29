@@ -13,12 +13,8 @@ const MAX_EXTRA: usize = 64 * 1024;
 const MAX_BINDING_TEXT: usize = 16 * 1024;
 
 fn text(v: Option<&str>) -> String {
-    text_bounded(v, MAX_CONTROL_TEXT)
-}
-
-fn text_bounded(v: Option<&str>, limit: usize) -> String {
     let v = v.unwrap_or("");
-    v.chars().filter(|c| *c != craft_wordmodel::para::OBJ && !c.is_control()).take(limit).collect()
+    v.chars().filter(|c| *c != craft_wordmodel::para::OBJ && !c.is_control()).take(MAX_CONTROL_TEXT).collect()
 }
 
 /// An on/off element: on unless its value (`w:val`, or the extension's own) says off.
@@ -59,11 +55,27 @@ pub fn sdt_pr(pr: Option<&El>, block: bool) -> ContentControl {
             "w:temporary" => c.temporary = on(k),
             "w:showingPlcHdr" => c.showing_placeholder = on(k),
             "w:dataBinding" => {
-                let xpath = text_bounded(k.attr("w:xpath"), MAX_BINDING_TEXT);
-                let store_item_id = text(k.attr("w:storeItemID"));
-                let prefix_mappings = text_bounded(k.attr("w:prefixMappings"), MAX_BINDING_TEXT);
-                if !xpath.is_empty() || !store_item_id.is_empty() || !prefix_mappings.is_empty() {
-                    c.data_binding = Some(DataBinding { xpath, store_item_id, prefix_mappings });
+                let xpath = k.attr("w:xpath").unwrap_or("");
+                let store_item_id = k.attr("w:storeItemID").unwrap_or("");
+                let prefix_mappings = k.attr("w:prefixMappings").unwrap_or("");
+                let too_long = xpath.chars().count() > MAX_BINDING_TEXT
+                    || prefix_mappings.chars().count() > MAX_BINDING_TEXT
+                    || store_item_id.chars().count() > MAX_CONTROL_TEXT;
+                let bad_obj = xpath.contains(craft_wordmodel::para::OBJ)
+                    || prefix_mappings.contains(craft_wordmodel::para::OBJ)
+                    || store_item_id.contains(craft_wordmodel::para::OBJ);
+                if too_long || bad_obj {
+                    let x = k.to_xml();
+                    if !x.is_empty() && extra_len + x.len() <= MAX_EXTRA {
+                        extra_len += x.len();
+                        c.extra.push(x);
+                    }
+                } else if !xpath.is_empty() || !store_item_id.is_empty() || !prefix_mappings.is_empty() {
+                    c.data_binding = Some(DataBinding {
+                        xpath: xpath.to_string(),
+                        store_item_id: store_item_id.to_string(),
+                        prefix_mappings: prefix_mappings.to_string(),
+                    });
                 }
             }
             "w:richText" => c.kind = ControlKind::RichText,
