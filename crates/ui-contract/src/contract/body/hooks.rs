@@ -52,10 +52,11 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     fn regions(&self, id: Id) -> Vec<(Id, Vec2)> {
         // A body that takes its room (`takes_room`) and does not scroll takes it whatever its content takes: a change in
         // what its content took leaves the container's size as it was, so it does not run the pass again. A share of a
-        // scrolling view takes at least its content, so its body is still compared. A `Row` that places its block at its
-        // center or end places it from the width its content took (`run_row`), so its body is still compared too.
+        // scrolling view takes at least its content, so its body is still compared. Only a `Stack` and a `Row` from its
+        // start edge place their children without this pass's measuring run: a `Row` at its center or end, a `Row` that
+        // spreads its children and a `Grid` place them from what their content took, so their body is still compared.
         let places_from_content =
-            matches!(self.props.layout, layout::BodyLayout::Row { align: layout::RowAlign::Center | layout::RowAlign::End, .. });
+            !matches!(self.props.layout, layout::BodyLayout::Stack | layout::BodyLayout::Row { align: layout::RowAlign::Start, .. });
         let body_fixed = self.takes_room && scroll_of(&self.props).is_none() && !places_from_content;
         [
             ("body", self.body_size.filter(|_| !body_fixed)),

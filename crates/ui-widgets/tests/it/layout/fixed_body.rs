@@ -1,7 +1,8 @@
 //! A body given both axes takes its room whatever its content takes: when what its content takes changes (a canvas
 //! whose overlay grows a line under the pointer), the frame runs once and the body keeps its rect. A body that fills a
 //! share of a scrolling view takes at least its content, so a change in its content still moves what follows it. A
-//! `Row` given its room that places its block at its center or end places it from the width its content takes now.
+//! `Row` given its room that places its block at its center or end, or spreads its children, places them from the width
+//! its content takes now.
 
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing};
@@ -79,6 +80,39 @@ fn a_row_given_its_room_places_its_block_from_the_content_it_now_takes() {
             );
             fixture.idle(2);
         }
+    }
+}
+
+#[trial]
+fn a_row_given_its_room_spreads_its_children_from_the_content_they_now_take() {
+    let label = Rc::new(Cell::new("A"));
+    let shown = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let (asked, out) = (Rc::clone(&label), Rc::clone(&shown));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show_at(ui, ui.available_rect_before_wrap(), |ui, _| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 120.0));
+            let mut blocks = [Rect::NOTHING; 2];
+            let body = Row::new().sizing(Sizing::Fill).align(RowAlign::SpaceBetween).show_at(ui, room, |ui, _| {
+                blocks[0] = Button::new(asked.get()).show(ui).rect;
+                blocks[1] = Button::new("End").show(ui).rect;
+            });
+            if !ui.is_sizing_pass() {
+                out.set([body.output.rect, blocks[0], blocks[1]]);
+            }
+        });
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    fixture.idle(3);
+    for (step, next) in ["A much longer label", "A", "A much longer label"].into_iter().enumerate() {
+        label.set(next);
+        fixture.idle(1);
+        let [body, first, last] = shown.get();
+        assert!(
+            (first.left() - body.left()).abs() <= SNAP && (last.right() - body.right()).abs() <= SNAP,
+            "step {step}: the children span {body:?}, not {first:?} and {last:?}"
+        );
+        assert!(last.left() >= first.right() - SNAP, "step {step}: the last child {last:?} follows the first {first:?}");
+        fixture.idle(2);
     }
 }
 
