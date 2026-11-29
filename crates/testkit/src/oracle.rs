@@ -598,7 +598,7 @@ fn startable(p: &Path, windows: bool) -> bool {
     executable(p)
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "redox"))))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
 }
@@ -614,7 +614,15 @@ fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::empty()))
 }
 
+/// rustix has no `accessat` on Redox, so every regular file is accepted and the launch probe
+/// decides.
+#[cfg(target_os = "redox")]
+fn executable(_: &Path) -> bool {
+    true
+}
+
 #[cfg(unix)]
+#[cfg_attr(target_os = "redox", allow(dead_code))]
 fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
