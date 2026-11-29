@@ -341,10 +341,16 @@ fn device_status_surfaces_loss_even_with_nothing_pending() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn every_context_and_probe_shares_one_wgpu_instance() {
-    let first = crate::native::instance();
-    let again = std::thread::spawn(crate::native::instance).join().expect("instance() on another thread");
+    let first = crate::native::instance().expect("the noop backend is compiled");
+    let again = std::thread::spawn(crate::native::instance).join().expect("instance() on another thread").expect("the noop backend is compiled");
     assert_eq!(first, again, "a second call, from another thread, must return the same instance");
-    assert_eq!(first, crate::native::instance(), "a later call must return the same instance");
+    assert_eq!(Some(first), crate::native::instance(), "a later call must return the same instance");
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
+#[test]
+fn no_compiled_backend_returns_no_instance() {
+    assert!(crate::native::instance_with_backends(wgpu::Backends::empty()).is_none());
 }
 
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without
@@ -462,6 +468,21 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_empty_read_detects_loss_before_the_callback_updates_health() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("empty", b"").expect("upload");
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+        let next_request = ctx.next_request;
+        assert!(matches!(ctx.request_read(handle), Err(GpuFault::DeviceLost(_))));
+        assert_eq!(ctx.next_request, next_request);
+        assert!(ctx.ready.is_empty());
+        assert!(opened.health.device_lost());
+    }
+
+    #[test]
     fn an_upload_to_a_destroyed_device_fails_when_the_loss_waits_for_pending_work() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -540,6 +561,75 @@ mod device_from_craft_gpu_device {
         assert!(other.is_err());
         opened.health.mark(Fault::Lost("gone".into()));
         assert_eq!(ctx.wait_between_reads(request), None);
+    }
+
+    #[test]
+    fn waiting_for_a_read_does_not_submit_more_queue_work() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.queue.submit([]);
+
+        let probe = craft_gpu_device::open(&noop(), None, &Preference::Software, &Request::default()).expect("the noop adapter opens");
+        // The probe supplies an index just beyond this device's submitted work.
+        let next_index = loop {
+            let index = probe.queue.submit([]);
+            match opened.device.poll(wgpu::PollType::Wait { submission_index: Some(index.clone()), timeout: Some(std::time::Duration::ZERO) }) {
+                Err(wgpu::PollError::WrongSubmissionIndex(..)) => break index,
+                Ok(_) => {}
+                Err(err) => panic!("unexpected poll error: {err}"),
+            }
+        };
+
+        assert_eq!(ctx.wait_between_reads(request), None);
+        // An extra submission would make the probe index valid.
+        assert!(matches!(
+            opened.device.poll(wgpu::PollType::Wait { submission_index: Some(next_index), timeout: Some(std::time::Duration::ZERO) }),
+            Err(wgpu::PollError::WrongSubmissionIndex(..))
+        ));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+    }
+
+    #[test]
+    fn a_read_waits_for_its_copy_after_out_of_memory() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.health.mark(Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()));
+
+        assert_eq!(ctx.wait_between_reads(request), None);
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        let pending = d.pending.iter().find(|p| p.request == request).expect("pending read");
+        assert!(matches!(*pending.state.lock().expect("map state"), Some(Ok(()))), "the wait completes the map despite out of memory");
+        assert_eq!(opened.health.device_status(), Ok(()));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert_eq!(outcomes[0].result, Ok(b"abcd".to_vec()));
+    }
+
+    #[test]
+    fn a_rejected_read_submission_uses_the_wait_failure_path_without_recording_loss() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let request = ctx.request_read(handle).expect("read");
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        let rejected = opened.queue.submit([]);
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        d.pending.iter_mut().find(|p| p.request == request).expect("pending read").submission = rejected;
+
+        assert!(matches!(ctx.wait_between_reads(request), Some(GpuFault::Operation(_))));
+        assert_eq!(opened.health.device_status(), Ok(()));
+        assert!(!opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.iter().all(|p| p.request != request));
     }
 
     #[test]
