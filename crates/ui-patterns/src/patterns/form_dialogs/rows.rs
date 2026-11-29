@@ -884,6 +884,9 @@ impl<'p> Pass<'p> {
             if let Some(kind) = line.param.unit {
                 slider = slider.unit_kind(kind);
             }
+            if let Some(lengths) = option.length() {
+                slider = slider.lengths(lengths);
+            }
             if let Some(text) = line.param.unit_label_text() {
                 slider = slider.unit(text.clone());
             }
@@ -920,18 +923,30 @@ impl<'p> Pass<'p> {
         // Match the ordinary range row's number field precision when the caller sets no step.
         let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
         let step = set_step.unwrap_or(default_step);
-        let kind = line.param.unit;
+        let lengths = line.param.option().length();
+        let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
         let symbol: Option<Label> = line.param.unit_label_text().cloned().or_else(|| kind.map(|kind| self.units.symbol(kind).into()));
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
-                let mut field = NumberField::new(line.name.clone(), line.bind(Some(value), default))
-                    .range(range.clone())
-                    .popup_slider(range.clone())
-                    .snap_popup_slider(set_step.is_some())
-                    .commit_decimals(decimals_for_step(step))
-                    .scrub_by_label();
-                if set_step.is_some() || default_step != 1.0 {
+                let bind = line.bind(Some(value), default);
+                let mut field = match lengths {
+                    // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
+                    // in the stored unit, so the field steps by it in the shown unit.
+                    Some(lengths) => {
+                        let field = NumberField::length(line.name.clone(), bind, lengths);
+                        match (set_step, self.units.length_scale(lengths)) {
+                            (Some(step), Some(scale)) => field.step(step * scale),
+                            _ => field,
+                        }
+                    }
+                    None => NumberField::new(line.name.clone(), bind).commit_decimals(decimals_for_step(step)),
+                }
+                .range(range.clone())
+                .popup_slider(range.clone())
+                .snap_popup_slider(set_step.is_some())
+                .scrub_by_label();
+                if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
                 if let Some(kind) = kind {

@@ -7,7 +7,7 @@ use crate::contract::{
     Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, MeasureCx, Outcome, PaintUi, Props as _, Role, SideLabel,
     Sizing, Validity, WordSetCx as _,
 };
-use crate::runtime::env::{Label, UnitKind};
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::{NumberField, RangeAlert};
 use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -108,6 +108,11 @@ pub struct SliderField<'a> {
     /// What the number counts: the field shows its unit and reads its spellings.
     #[prop]
     unit_kind: Option<UnitKind>,
+    /// The lengths the value is kept and shown in ([`NumberField::length`]): the binding, the range, the slider and its
+    /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
+    /// own step and decimals. `step`, `typed_decimals`, `field_decimals` and `unit_kind` then apply to the slider only.
+    #[prop]
+    lengths: Option<LengthUnits>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
@@ -186,6 +191,7 @@ impl<'a> SliderField<'a> {
             wheel_step: None,
             track_press: TrackPress::OnRelease,
             unit_kind: None,
+            lengths: None,
             unit: None,
             fill: true,
             track_face: None,
@@ -225,6 +231,7 @@ impl<'a> SliderField<'a> {
             field_decimals: self.field_decimals,
             wheel_step: self.wheel_step,
             unit_kind: self.unit_kind,
+            lengths: self.lengths,
             unit: self.unit.clone(),
             fill: self.fill,
             thumb: self.thumb,
@@ -256,6 +263,7 @@ struct Look {
     field_decimals: FieldDecimals,
     wheel_step: Option<f64>,
     unit_kind: Option<UnitKind>,
+    lengths: Option<LengthUnits>,
     unit: Option<Label>,
     fill: bool,
     thumb: SliderThumb,
@@ -329,6 +337,11 @@ impl Look {
         if let Some(check) = check {
             bind = bind.check_with(check, |check, value| value.map_or(Validity::Ok, |value| lifted(check.validity(&value))));
         }
+        if let Some(lengths) = self.lengths {
+            // The step, the snap and the decimals below are in the stored unit; a length field keeps the shown unit's own.
+            let field = NumberField::length(name.clone(), bind, lengths).range(self.range.clone()).scrub_by_label();
+            return self.finish_field(field);
+        }
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
@@ -351,11 +364,16 @@ impl Look {
             Some(decimals) => field.fixed_decimals(decimals.min(12)),
             None => field,
         };
-        let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = match self.unit_kind {
             Some(kind) => field.unit_kind(kind),
             None => field,
         };
+        self.finish_field(field)
+    }
+
+    /// `field` with the parts a length field and a plain one share: focus selection, sizing and the unit text.
+    fn finish_field<'c>(&self, field: NumberField<'c>) -> NumberField<'c> {
+        let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
