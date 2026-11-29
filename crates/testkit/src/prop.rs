@@ -6,8 +6,10 @@
 //! - uses the caller's case count unless `PROPTEST_CASES` is set, and
 //! - pins the seed to [`SEED`] unless `PROPTEST_RNG_SEED` is set.
 //!
-//! A set `PROPTEST_CASES` must parse as a `u32`, and a set `PROPTEST_RNG_SEED` must parse as a
-//! `u64`. For any other value, `config` panics with a message that names the variable and its value,
+//! The effective case count must be greater than zero. If `PROPTEST_CASES` is unset, `config(0)`
+//! panics with a message naming the caller's case count. A set `PROPTEST_CASES` must parse as a
+//! nonzero `u32`, and a set `PROPTEST_RNG_SEED` must parse as a `u64`.
+//! For any other value, `config` panics with a message that names the variable and its value,
 //! and the suite fails. Proptest's own fallback of 256 cases or a random seed is not used, so every
 //! run's seed is either [`SEED`] or the number in `PROPTEST_RNG_SEED`.
 //!
@@ -33,14 +35,19 @@ pub const SEED: u64 = 0x5eed_9a7f;
 ///
 /// # Panics
 ///
-/// Panics when `PROPTEST_CASES` is set to a value that is not a `u32`, `PROPTEST_RNG_SEED` to a
-/// value that is not a `u64`, or `PROPTEST_RNG_ALGORITHM` to a value other than `xs`, `cc` or `rc`.
+/// Panics when `cases` is zero and `PROPTEST_CASES` is unset, or when `PROPTEST_CASES` is set to
+/// zero or a value that is not a `u32`. Also panics when `PROPTEST_RNG_SEED` is set to a value
+/// that is not a `u64`, or `PROPTEST_RNG_ALGORITHM` is set to a value other than `xs`, `cc` or `rc`.
 pub fn config(cases: u32) -> Config {
     let mut c = Config { failure_persistence: None, ..Config::default() };
-    c.cases = match std::env::var_os("PROPTEST_CASES") {
+    let cases_var = std::env::var_os("PROPTEST_CASES");
+    c.cases = match cases_var.as_deref() {
         None => cases,
-        Some(value) => parse_var("PROPTEST_CASES", &value, "a u32"),
+        Some(value) => parse_var("PROPTEST_CASES", value, "a u32"),
     };
+    if c.cases == 0 {
+        reject_zero_cases(cases_var.as_deref());
+    }
     c.rng_seed = match std::env::var_os("PROPTEST_RNG_SEED") {
         None => RngSeed::Fixed(SEED),
         Some(value) => RngSeed::Fixed(parse_var("PROPTEST_RNG_SEED", &value, "a u64")),
@@ -52,6 +59,14 @@ pub fn config(cases: u32) -> Config {
         reject_pass_through();
     }
     c
+}
+
+#[allow(clippy::panic)]
+fn reject_zero_cases(value: Option<&OsStr>) -> ! {
+    match value {
+        Some(value) => panic!("PROPTEST_CASES={value:?} must be greater than zero"),
+        None => panic!("the caller's case count is zero: config(0) requires a positive case count"),
+    }
 }
 
 // Proptest falls back to ChaCha with only a warning for a value it does not know.
