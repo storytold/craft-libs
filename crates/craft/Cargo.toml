@@ -621,6 +621,7 @@ jxl-encode = ["jxl", "craft-jxl/encode"]
 
 keymap = ["dep:craft-keymap"]
 keymap-egui = ["keymap", "craft-keymap/egui"]
+keymap-global = ["keymap", "craft-keymap/global"]
 
 kiwi = ["dep:craft-kiwi"]
 
