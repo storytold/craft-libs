@@ -74,7 +74,7 @@ fn parse_kept(xml: &str) -> Option<El> {
 /// content, but it is lenient about the rest of XML: names that aren't XML names, undeclared
 /// prefixes, two attributes with one expanded name, a `<` in an attribute value, `]]>` in text,
 /// characters XML 1.0 doesn't allow. A conforming parser rejects all of those, so it runs last,
-/// with only the canonical prefixes of kept OMML declared (`m:`, `w:`, `mc:`, as the host
+/// with only the canonical prefixes of kept OMML declared (`m:`, `w:`, `a:`, `mc:`, as the host
 /// document's root declares them): any other prefix is undeclared there. The element must be
 /// `m:oMath` by namespace, so an `m:` bound to another URI isn't one.
 fn is_well_formed(xml: &str) -> bool {
@@ -87,7 +87,7 @@ fn is_well_formed(xml: &str) -> bool {
     if !named || Options::default().strict().with_limits(limits).parse(xml.as_bytes()).is_err() {
         return false;
     }
-    let wrapped = format!("<x xmlns:m=\"{MATH_NS}\" xmlns:w=\"{W_NS}\" xmlns:mc=\"{MC_NS}\">{xml}</x>");
+    let wrapped = format!("<x xmlns:m=\"{MATH_NS}\" xmlns:w=\"{W_NS}\" xmlns:a=\"{A_NS}\" xmlns:mc=\"{MC_NS}\">{xml}</x>");
     // The wrapper and the document root are two more nodes.
     let nodes_limit = u32::try_from(limits.max_nodes.saturating_add(2)).unwrap_or(u32::MAX);
     let options = roxmltree::ParsingOptions { nodes_limit, ..roxmltree::ParsingOptions::default() };
@@ -107,7 +107,8 @@ pub fn read_str(xml: &str) -> Option<Math> {
     Some(read_omath(&e, MathJc::default()))
 }
 
-/// An equation as OMML text ([`write_equation`] into a string, no XML declaration).
+/// An equation as OMML text ([`write_equation`] into a string, no XML declaration). The caller
+/// declares the canonical prefixes of the returned fragment, including `a:` for kept DrawingML.
 pub fn write_str(linear: &str, display: bool, math: &Math, color: Option<Rgb>) -> String {
     let mut w = W::default();
     write_equation(&mut w, linear, display, math, color);
