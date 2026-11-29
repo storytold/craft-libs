@@ -349,9 +349,7 @@ impl SvgIcon {
     /// stroke, so all its requests share one.
     fn pixels(&self, side: f32, ppp: f32) -> (u32, u32) {
         let px = (side * ppp).round().max(1.0) as u32;
-        // Never thinner than one physical pixel, so a line stays crisp on a standard display.
-        let stroke_px =
-            if svg_set::entry_stroke_width(self.entry, self.set).is_some() { ((self.stroke * ppp).max(1.0) * 64.0).round() as u32 } else { 0 };
+        let stroke_px = if svg_set::entry_stroke_width(self.entry, self.set).is_some() { (self.stroke * ppp * 64.0).round() as u32 } else { 0 };
         (px, stroke_px)
     }
 
