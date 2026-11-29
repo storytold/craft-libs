@@ -528,6 +528,50 @@ fn a_native_palette_the_app_moves_follows_the_system_pointer_not_a_stale_event()
     assert_eq!(window.min + ROW_AT.to_vec2(), desktop, "the window lands where the pointer let go");
 }
 
+/// While the app moves a native palette by its title row, the dock records no placement, though the OS window reports
+/// a new place in every pass: the workspace takes no edit per pass of the drag, and records where the window was let
+/// go once the move ends.
+#[trial]
+fn a_native_palette_records_its_place_once_its_move_ends_and_not_in_each_pass_of_it() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Linux, Arc::clone(&system));
+    let mut window = FLOAT_AT;
+    let mut desktop = FLOAT_AT.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([desktop.x, desktop.y]));
+    let recorded = |actions: &[Action<u32>]| actions.iter().filter(|action| matches!(action, Action::SetNative { .. })).count();
+    // Each frame, the OS puts the window where the app sent it, and the window reports that place in the next.
+    let frame = |dock: &mut NativeDock, window: &mut Rect, events: Vec<Event>| {
+        let (actions, commands) = dock.frame(events);
+        if let Some(to) = outer_positions(&commands).last() {
+            *window = Rect::from_min_size(*to, window.size());
+            dock.windows.child_info(info(true, *window));
+        }
+        actions
+    };
+    for events in [vec![moved(ROW_AT)], vec![press(ROW_AT)]] {
+        frame(&mut dock, &mut window, events);
+    }
+    // Away from the main window, so the release docks nothing.
+    let step = Vec2::new(40.0, 25.0);
+    let mut during = 0;
+    for _ in 0..6 {
+        desktop += step;
+        system.set_pointer(Some([desktop.x, desktop.y]));
+        let event = moved(desktop - window.min.to_vec2());
+        during += recorded(&frame(&mut dock, &mut window, vec![event]));
+    }
+    assert_ne!(window.min, FLOAT_AT.min, "the window follows the drag");
+    assert_eq!(during, 0, "no placement is recorded while the move runs");
+    let mut after = 0;
+    let let_go = release(desktop - window.min.to_vec2());
+    for events in [vec![let_go], vec![], vec![]] {
+        after += recorded(&frame(&mut dock, &mut window, events));
+    }
+    assert!(after >= 1, "the place the window was let go at is recorded once the move ends");
+    let placed = dock.workspace.layout().floating[0].native.as_ref().and_then(Placement::position);
+    assert_eq!(placed.map(Pos2::from), Some(window.min), "the workspace holds where the window was let go");
+}
+
 /// Where the OS moves windows and the app reads the system pointer and button meanwhile (macOS): the title row's press
 /// hands the move to the OS in its own pass, the system pointer over the main window's group marks it (Cmd keeps the
 /// drop floating), and the window docks when the system tells the button is up, not on the first pass after the
