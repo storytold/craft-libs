@@ -17,7 +17,7 @@ use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx, Pointer as _,
-    Props as _, Remember as _, Role, Sizing, SubNode, THUMB, WordSetCx as _,
+    Props as _, Remember as _, Role, SetPosition, Sizing, SubNode, THUMB, WordSetCx as _,
 };
 use craft_ui::display::Picture;
 use craft_ui::fonts::FontRef;
@@ -1686,7 +1686,11 @@ impl Component for LinedScript<'_> {
                 Kind::Row(row) => {
                     let Some(info) = self.rows.get(row) else { continue };
                     let name = if info.text.is_empty() { words.blank_line.as_str() } else { info.text };
-                    (Role::LIST_BOX_OPTION, name.to_owned(), format!("line.{}", info.id))
+                    let node = access.node(*part, Role::LIST_BOX_OPTION);
+                    node.name = Name::Text(name.to_owned());
+                    node.position = Some(SetPosition::new(row).of(self.rows.len()));
+                    node.automation_key(&format!("line.{}", info.id));
+                    continue;
                 }
                 Kind::Scene(row) => {
                     let Some(info) = self.rows.get(row) else { continue };
