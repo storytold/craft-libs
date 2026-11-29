@@ -1,8 +1,8 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag, TileMark,
-    TilePartEvent, TileStatus, TileZoom,
+    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag,
+    TileMark, TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};
@@ -196,6 +196,18 @@ fn tile_wrapped_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Sample deck: Northern Lights over the harbour")
         .caption(CaptionPlace::BelowWrapped)
         .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .show(ui)
+        .into()
+}
+
+/// `CaptionType::Body`: the name under the picture in body text and the normal ink, as a page of a few large choices
+/// names them.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_body_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Blank Presentation")
+        .caption(CaptionPlace::BelowWrapped)
+        .caption_type(CaptionType::Body)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(1))
         .show(ui)
         .into()
 }

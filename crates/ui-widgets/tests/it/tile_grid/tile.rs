@@ -6,7 +6,7 @@ use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::list::ThumbAspect;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, trial};
-use craft_ui::tile_grid::{BadgeVisibility, CaptionPlace, CardText, Tile, TileFlag};
+use craft_ui::tile_grid::{BadgeVisibility, CaptionPlace, CaptionType, CardText, Tile, TileFlag};
 use egui::{Color32, Rect, Shape, pos2, vec2};
 
 /// The tile's rect and the bounds of the glyphs (stars and flag) and colour dots it paints in a region `width` wide.
@@ -557,6 +557,31 @@ fn a_wrapped_caption_sets_a_long_name_on_two_lines() {
     assert!((long.center().x - tile.center().x).abs() <= 1.0, "the name is centred: {long:?} in {tile:?}");
     assert!(tile.contains_rect(long), "the name is inside the tile: {long:?} in {tile:?}");
     assert_eq!(short_tile.height(), tile.height(), "the band keeps both lines whatever the name");
+}
+
+/// A body caption sets the name of a tile that is not a card taller than the default small caption, and the tile
+/// grows its caption band to hold it, so the name stays inside the tile.
+#[trial]
+fn a_body_caption_sets_the_name_larger_inside_a_taller_tile() {
+    let shown = |caption_type: CaptionType| {
+        let mut frames = Frames::new();
+        let mut tile = Rect::NOTHING;
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 300.0));
+                tile = in_region(ui, region, |ui| {
+                    Tile::new("Slate").caption_type(caption_type).thumb(ThumbAspect::new(16, 9), |_, _| {}).show(ui).response.rect
+                });
+            });
+        }
+        let name = frames.texts().iter().find(|line| line.text == "Slate").expect("the name is painted").rect;
+        (tile, name)
+    };
+    let (small_tile, small) = shown(CaptionType::Small);
+    let (body_tile, body) = shown(CaptionType::Body);
+    assert!(body.height() > small.height(), "the body name is taller: {body:?} against {small:?}");
+    assert!(body_tile.height() > small_tile.height(), "the tile grows with its name: {body_tile:?} against {small_tile:?}");
+    assert!(body_tile.contains_rect(body), "the name is inside the tile: {body:?} in {body_tile:?}");
 }
 
 /// Rich item content stays out of the grid until the pointer rests long enough to open its tooltip layer.

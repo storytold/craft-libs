@@ -41,6 +41,28 @@ pub enum CaptionPlace {
     None,
 }
 
+/// The type of the name under the picture of a tile that is not a card (a card's name follows its [`CardText`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CaptionType {
+    /// Small print in the muted ink: a grid of many pictures, where the name only labels the picture.
+    #[default]
+    Small,
+    /// Body text in the normal ink: a page of a few large choices, each named in reading size (DeckCraft's New and
+    /// Home pages).
+    Body,
+}
+
+impl CaptionType {
+    /// The type role of the name.
+    pub(crate) fn role(self) -> craft_theme::TypeRole {
+        match self {
+            CaptionType::Small => craft_theme::TypeRole::Caption,
+            CaptionType::Body => craft_theme::TypeRole::Body,
+        }
+    }
+}
+
 /// How a framed card (`TileGrid::card`) sets its name and detail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
