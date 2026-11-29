@@ -739,48 +739,39 @@ impl FooterBar {
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
         let content = std::mem::take(&mut self.content);
         let (enter, column, start) = (self.enter, self.column, self.start);
-        if !matches!(content, Content::Body) && leading.is_none() && start == 0 {
-            // Actions or buttons that do not fit beside each other continue on a new line inside the bar. A bar with a
-            // start group lays its two groups out in a wrapping row of its own.
+        let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
+        if !matches!(content, Content::Body) && leading.is_none() && (start == 0 || all_start) {
+            // Actions or buttons that do not fit beside each other continue on a new line inside the bar. A bar whose
+            // start group leaves an end group places that group by its probes.
             self.props.layout = self.props.layout.clone().wrap(true);
         }
         let mut led = None;
-        let probed = leading.is_some()
-            && match &content {
-                Content::Actions(actions) => !actions.is_empty(),
-                Content::Buttons(buttons) => !buttons.is_empty(),
-                Content::Body => false,
-            };
+        let probed = match &content {
+            Content::Actions(actions) => (leading.is_some() && !actions.is_empty()) || (start > 0 && start < actions.len()),
+            Content::Buttons(buttons) => leading.is_some() && !buttons.is_empty(),
+            Content::Body => false,
+        };
         let mut body = |ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>| match &content {
             Content::Body => Shown::default(),
             Content::Actions(actions) => {
                 let mut shown = Shown::default();
                 let start = start.min(actions.len());
                 let from_end = || (start..actions.len()).rev();
-                if let Some(leading) = leading.as_mut() {
-                    // The leading controls are units of the bar's row, so they narrow to leave the actions their
-                    // width; the end group fills the rest. The actions take their ids from the bar, so they keep them
-                    // when the end group wraps.
+                if leading.is_some() || start > 0 {
+                    // The leading controls and the start group are units of the bar's row, so they narrow to leave the
+                    // end group its width; the end group fills the rest, and moves below them when it does not fit
+                    // beside them. The actions take their ids from the bar, so they keep them when the end group wraps.
                     let base = Some(bar.id);
-                    let ran = leading(ui, bar);
-                    if matches!(end, EndGroup::Show { .. }) {
-                        led = Some(ran);
+                    if let Some(leading) = leading.as_mut() {
+                        let ran = leading(ui, bar);
+                        if matches!(end, EndGroup::Show { .. }) {
+                            led = Some(ran);
+                        }
                     }
                     show_actions(ui, actions, 0..start, &mut shown, base);
                     show_end_group(ui, bar, end, |ui| show_actions(ui, actions, from_end(), &mut shown, base));
-                } else if start == 0 {
-                    show_actions(ui, actions, from_end(), &mut shown, None);
                 } else {
-                    // The two groups share a wrapping row. Side by side, the end group fills the rest of the line at its
-                    // end edge; in a bar too narrow for both, it goes on a line of its own.
-                    Row::new().fill_width().wrap(true).show(ui, |ui, _| {
-                        Row::new().wrap(true).show(ui, |ui, _| show_actions(ui, actions, 0..start, &mut shown, None));
-                        Row::new()
-                            .fill_width()
-                            .align(RowAlign::End)
-                            .wrap(true)
-                            .show(ui, |ui, _| show_actions(ui, actions, from_end(), &mut shown, None));
-                    });
+                    show_actions(ui, actions, from_end(), &mut shown, None);
                 }
                 shown.responses.sort_by_key(|(at, _)| *at);
                 shown
@@ -901,13 +892,21 @@ impl FooterBar {
 
     /// The probes measure the end group on one line and with wrapping after the leading controls narrow.
     fn end_group_runs_past(&mut self, ui: &Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>, EndGroup<'_>) -> Shown) -> EndPlacement {
-        let room = ui.available_size();
+        let owner = self.next_id(ui);
+        let mut room = crate::layout::room_in_flow(ui, owner, self.props.sizing);
         if !room.x.is_finite() {
-            return EndPlacement::default();
+            let env = Env::of(ui);
+            if !env.view().measuring_least_width() {
+                // The probes use the remaining viewport width in a horizontally scrolling body.
+                room.x = crate::layout::view_room(ui, &env, craft_behavior::Axis::X).unwrap_or(room.x);
+            }
+        }
+        if !room.x.is_finite() {
+            // Both rows wrap for minimum-width measurement or when there is no finite viewport width.
+            return EndPlacement { wraps: true, below: true };
         }
         // The probes and the kept placements take their ids from the id the bar is shown under next, and the shown
         // placement goes with the bar's other shown state.
-        let owner = self.next_id(ui);
         let id = owner.with("footer.end_probe");
         let placement_id = id.with("footer.placement");
         // The probe carries the bar's props (its size, glyph role and look), under an id of its own.
@@ -927,7 +926,7 @@ impl FooterBar {
         // the body, in this pass or a later one, brings back the answer it found.
         let wraps_id = placement_id.with("wraps");
         let ran_past = Cell::new(None);
-        probe.measure_in(ui, Proposal::Size(room), |ui, bar| {
+        probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
             body(ui, bar, EndGroup::Probe(&ran_past));
             hand_forward(ui.ctx(), wraps_id, ran_past.get());
         });
@@ -937,7 +936,7 @@ impl FooterBar {
             let below_id = placement_id.with("below");
             let ran_past = Cell::new(None);
             probe = probe.id(id.with("wrapped"));
-            probe.measure_in(ui, Proposal::Size(room), |ui, bar| {
+            probe.measure_in(ui, Proposal::Width(room.x), |ui, bar| {
                 body(ui, bar, EndGroup::WrappedProbe(&ran_past));
                 hand_forward(ui.ctx(), below_id, ran_past.get());
             });

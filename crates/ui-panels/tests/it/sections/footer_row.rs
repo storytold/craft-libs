@@ -207,6 +207,7 @@ fn the_start_and_end_groups_of_a_footer_bar_sit_at_their_edges() {
     use craft_ui::runtime::env::Direction;
     let ltr = split(Direction::Ltr);
     assert_eq!(ltr.len(), 4);
+    assert!(ltr.iter().all(|rect| rect.min.y == ltr[0].min.y), "a bar wide enough for both groups keeps them on one line: {ltr:?}");
     let (pair, between) = (ltr[1].min.x - ltr[0].max.x, ltr[3].min.x - ltr[1].max.x);
     assert!(between > pair + WIDE / 4.0, "the room lies between the groups: {ltr:?}");
     assert!(ltr[0].min.x < WIDE / 4.0 && ltr[2].max.x > WIDE * 3.0 / 4.0, "the groups reach the edges: {ltr:?}");
@@ -220,7 +221,7 @@ fn the_start_and_end_groups_of_a_footer_bar_sit_at_their_edges() {
 /// group or leading controls.
 #[trial]
 fn a_footer_bar_too_narrow_for_its_actions_keeps_them_inside_it() {
-    for (start, leading) in [(0, false), (2, false), (0, true), (2, true)] {
+    for (start, leading) in [(0, false), (2, false), (8, false), (0, true), (2, true)] {
         let seen = Rc::new(RefCell::new((Rect::NOTHING, Vec::new())));
         let out = Rc::clone(&seen);
         let mut fixture = Fixture::new(move |ui| {

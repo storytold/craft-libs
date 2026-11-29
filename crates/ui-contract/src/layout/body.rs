@@ -1051,7 +1051,8 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
 /// In a body that scrolls along `axis`, what its view shows along it from the start of the rest of `ui`'s layout: along
 /// x the width a row there shrinks to fit and a child that fills its width fills, along y the height the children that
 /// fill a `Stack` there share. `None` outside such a body.
-pub(crate) fn view_room(ui: &Ui, env: &Env, axis: Axis) -> Option<f32> {
+#[doc(hidden)]
+pub fn view_room(ui: &Ui, env: &Env, axis: Axis) -> Option<f32> {
     let scrolls = |view: &crate::runtime::lazy::View| if axis == Axis::X { env.unbounded.0 && view.axes.0 } else { env.unbounded.1 && view.axes.1 };
     env.lazy.filter(scrolls).map(|view| {
         let start = view.start_of(ui.available_rect_before_wrap());
@@ -1448,6 +1449,20 @@ fn one_line(first: Option<f32>, height: f32) -> Option<f32> {
 pub fn place_in_flow(ui: &mut Ui, size: Vec2) -> Rect {
     let env = Env::of(ui);
     place_in_cell(ui, &env, size, InFlow { fill: false, first: Some(size.y / 2.0), line: false })
+}
+
+/// Returns the flow room for child `id` with `sizing`: the next cell of the `Grid` or spread `Row` body that encloses
+/// `ui` directly, else the rest of `ui`'s layout. A shrinking row caps the width unless the child fills a finite width.
+#[doc(hidden)]
+pub fn room_in_flow(ui: &Ui, id: Id, sizing: crate::contract::Sizing) -> Vec2 {
+    let env = Env::of(ui);
+    let room = flow_room(ui, &env);
+    let fills = !sizing.content_width() && room.x.is_finite();
+    let cap = match env.shrink {
+        Some(Shrink::Apply(row)) if !fills => shrink_cap(ui.ctx(), row, id).map(|cap| cap.width),
+        _ => None,
+    };
+    Vec2::new(cap.map_or(room.x, |cap| room.x.min(cap)), room.y)
 }
 
 /// `place_in_flow` for a child that is `child`. In a measuring run the child reports its line to the row around it
