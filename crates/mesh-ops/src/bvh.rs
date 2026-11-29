@@ -501,49 +501,149 @@ impl Bvh {
     }
 }
 
-/// The point of triangle `t` nearest to `p` and its barycentrics (weights of vertices 1 and 2),
-/// by Voronoi region (Ericson, Real-Time Collision Detection, 5.1.5). Degenerate triangles give
-/// a non-finite distance and are never nearest. The region tests multiply four coordinates,
-/// which overflows f32 for finite inputs past about 1e9, so the test runs in f64. The signed
-/// areas `va`, `vb` and `vc` are computed as `n.dot(x.cross(y))` with `n = ab.cross(ac)`, which equals
-/// Ericson's dot-product differences (Binet-Cauchy) but does not cancel two nearly equal
-/// products on long, thin triangles.
+/// Returns the nearest point and the weights of vertices 1 and 2. Ericson's Voronoi region
+/// tests use exact floating-point expansions of the finite f32 inputs before rounding the result.
 fn closest_on_triangle(p: DVec3, t: [DVec3; 3]) -> (DVec3, f64, f64) {
     let [a, b, c] = t;
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let n = ab.cross(ac);
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
+    let difference = |x: DVec3, y: DVec3| std::array::from_fn::<_, 3, _>(|i| TriangleExpansion::scalar(x[i]).sub(&TriangleExpansion::scalar(y[i])));
+    let dot = |x: &[TriangleExpansion; 3], y: &[TriangleExpansion; 3]| x[0].mul(&y[0]).add(&x[1].mul(&y[1])).add(&x[2].mul(&y[2]));
+    let (ab, ac, ap) = (difference(b, a), difference(c, a), difference(p, a));
+    let (d1, d2) = (dot(&ab, &ap), dot(&ac, &ap));
+    if d1.sign() <= 0.0 && d2.sign() <= 0.0 {
         return (a, 0.0, 0.0);
     }
-    let bp = p - b;
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0.0 && d4 <= d3 {
+    let bp = difference(p, b);
+    let (d3, d4) = (dot(&ab, &bp), dot(&ac, &bp));
+    let d43 = d4.sub(&d3);
+    if d3.sign() >= 0.0 && d43.sign() <= 0.0 {
         return (b, 1.0, 0.0);
     }
-    let vc = n.dot(ap.cross(bp));
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return (a + ab * v, v, 0.0);
+    let point = |weights: [TriangleExpansion; 3]| {
+        let denominator = weights[0].add(&weights[1]).add(&weights[2]).value();
+        let q = DVec3::from_array(std::array::from_fn(|i| {
+            weights[0]
+                .mul(&TriangleExpansion::scalar(a[i]))
+                .add(&weights[1].mul(&TriangleExpansion::scalar(b[i])))
+                .add(&weights[2].mul(&TriangleExpansion::scalar(c[i])))
+                .value()
+                / denominator
+        }));
+        (q, weights[1].value() / denominator, weights[2].value() / denominator)
+    };
+    let vc = d1.mul(&d4).sub(&d3.mul(&d2));
+    if vc.sign() <= 0.0 && d1.sign() >= 0.0 && d3.sign() <= 0.0 {
+        return point([TriangleExpansion::default().sub(&d3), d1, TriangleExpansion::default()]);
     }
-    let cp = p - c;
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0.0 && d5 <= d6 {
+    let cp = difference(p, c);
+    let (d5, d6) = (dot(&ab, &cp), dot(&ac, &cp));
+    let d56 = d5.sub(&d6);
+    if d6.sign() >= 0.0 && d56.sign() <= 0.0 {
         return (c, 0.0, 1.0);
     }
-    let vb = n.dot(cp.cross(ap));
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return (a + ac * w, 0.0, w);
+    let vb = d5.mul(&d2).sub(&d1.mul(&d6));
+    if vb.sign() <= 0.0 && d2.sign() >= 0.0 && d6.sign() <= 0.0 {
+        return point([TriangleExpansion::default().sub(&d6), TriangleExpansion::default(), d2]);
     }
-    let va = n.dot(bp.cross(cp));
-    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return (b + (c - b) * w, 1.0 - w, w);
+    let va = d3.mul(&d6).sub(&d5.mul(&d4));
+    if va.sign() <= 0.0 && d43.sign() >= 0.0 && d56.sign() >= 0.0 {
+        return point([TriangleExpansion::default(), d56, d43]);
     }
-    let denom = 1.0 / (va + vb + vc);
-    let (v, w) = (vb * denom, vc * denom);
-    (a + ab * v + ac * w, v, w)
+    point([va, vb, vc])
+}
+
+/// Nonoverlapping f64 terms in increasing magnitude, with zero terms omitted.
+/// Products have degree at most five in finite f32 coordinates and fit the f64 exponent range.
+#[derive(Clone, Default)]
+struct TriangleExpansion {
+    inline: [f64; 4],
+    spill: Vec<f64>,
+    len: usize,
+}
+
+impl TriangleExpansion {
+    fn terms(&self) -> impl Iterator<Item = f64> + '_ {
+        self.inline[..self.len.min(self.inline.len())].iter().copied().chain(self.spill.iter().copied())
+    }
+
+    fn get(&self, i: usize) -> f64 {
+        if i < self.inline.len() { self.inline[i] } else { self.spill[i - self.inline.len()] }
+    }
+
+    fn set(&mut self, i: usize, x: f64) {
+        if i < self.inline.len() {
+            self.inline[i] = x;
+        } else {
+            let i = i - self.inline.len();
+            if i < self.spill.len() {
+                self.spill[i] = x;
+            } else {
+                self.spill.push(x);
+            }
+        }
+    }
+
+    fn scalar(x: f64) -> Self {
+        let mut result = Self::default();
+        result.push(x);
+        result
+    }
+
+    fn push(&mut self, mut x: f64) {
+        let mut count = 0;
+        for i in 0..self.len {
+            let y = self.get(i);
+            let sum = x + y;
+            let virtual_y = sum - x;
+            let error = (x - (sum - virtual_y)) + (y - virtual_y);
+            if error != 0.0 {
+                self.set(count, error);
+                count += 1;
+            }
+            x = sum;
+        }
+        if x != 0.0 {
+            self.set(count, x);
+            count += 1;
+        }
+        self.len = count;
+        self.spill.truncate(count.saturating_sub(self.inline.len()));
+    }
+
+    fn add(&self, rhs: &Self) -> Self {
+        let mut result = self.clone();
+        for x in rhs.terms() {
+            result.push(x);
+        }
+        result
+    }
+
+    fn sub(&self, rhs: &Self) -> Self {
+        let mut result = self.clone();
+        for x in rhs.terms() {
+            result.push(-x);
+        }
+        result
+    }
+
+    fn mul(&self, rhs: &Self) -> Self {
+        let mut result = Self::default();
+        for x in self.terms() {
+            for y in rhs.terms() {
+                let product = x * y;
+                result.push(x.mul_add(y, -product));
+                result.push(product);
+            }
+        }
+        result
+    }
+
+    fn sign(&self) -> f64 {
+        self.len.checked_sub(1).map_or(0.0, |i| self.get(i))
+    }
+
+    fn value(&self) -> f64 {
+        self.terms().sum()
+    }
 }
 
 #[cfg(test)]
@@ -587,6 +687,60 @@ mod tests {
         let hit = bvh.nearest(Vec3::new(s / 2.0, 0.25, 0.0), 0.125, &|_| true).unwrap();
         assert!(hit.t.abs() < 1e-6, "t = {}", hit.t);
         assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.25).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_ignores_a_large_offset_along_the_normal() {
+        // With the offset left in, rounding gives va = 4 instead of 2 and the weights miss the nearest point.
+        let k = 2.0_f32.powi(52);
+        let bvh = review_triangle([Vec3::new(0.0, -1.0, -1.0), Vec3::new(1.0, -1.0, -1.0), Vec3::new(0.0, 1.0, 1.0)]);
+        let hit = bvh.nearest(Vec3::new(0.25, k, -k), f32::INFINITY, &|_| true).unwrap();
+        assert!((hit.u - 0.25).abs() < 1e-6 && (hit.v - 0.5).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_projects_a_far_query_onto_a_tilted_vertex() {
+        let k = 2.0_f32.powi(66);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(49.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 49.0)]);
+        let hit = bvh.nearest(Vec3::new(0.0, 49.0 * k, -k), f32::INFINITY, &|_| true).unwrap();
+        assert!(hit.u.abs() < 1e-6 && hit.v.abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_keeps_a_far_query_on_a_rounded_normal() {
+        let k = 2.0_f32.powi(60);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(2.0_f32.powi(52), 1.0, 3.0), Vec3::new(0.5, 1.0, 3.0)]);
+        let hit = bvh.nearest(Vec3::new(0.0, 3.0 * k, -k), f32::INFINITY, &|_| true).unwrap();
+        assert!(hit.u.abs() < 1e-6 && hit.v.abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_preserves_small_offsets_from_a_distant_vertex() {
+        let s = 2.0_f32.powi(60);
+        let points = [Vec3::new(s, 0.0, 0.0), Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let bvh = review_triangle(order.map(|i| points[i]));
+            let hit = bvh.nearest(Vec3::new(-0.25, 0.25, 0.0), 0.4, &|_| true).unwrap();
+            assert!((hit.t - 0.125_f32.sqrt()).abs() < 1e-6, "t = {}", hit.t);
+        }
+    }
+
+    #[test]
+    fn nearest_point_preserves_a_small_distance_on_a_long_tilted_triangle() {
+        let l = 2.0_f32.powi(45);
+        let bvh = review_triangle([Vec3::ZERO, Vec3::new(l, -l, 0.0), Vec3::new(0.0, -1.0, 1.0)]);
+        let hit = bvh.nearest(Vec3::new(l / 2.0, -l / 2.0, 0.5), 1.0, &|_| true).unwrap();
+        assert!((hit.t - (1.0_f32 / 12.0).sqrt()).abs() < 1e-3, "t = {}", hit.t);
+        assert!((hit.u - 0.5).abs() < 1e-6 && (hit.v - 1.0 / 3.0).abs() < 1e-6, "u = {}, v = {}", hit.u, hit.v);
+    }
+
+    #[test]
+    fn nearest_point_preserves_a_small_point_between_distant_vertices() {
+        let s = 2.0_f32.powi(60);
+        let bvh = review_triangle([Vec3::new(s, 0.0, 0.0), Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)]);
+        let hit = bvh.nearest(Vec3::new(0.25, 0.125, 0.0), 0.01, &|_| true).unwrap();
+        assert!(hit.t < 1e-6, "t = {}", hit.t);
+        assert!((hit.v - 0.125).abs() < 1e-6, "v = {}", hit.v);
     }
 
     #[test]
