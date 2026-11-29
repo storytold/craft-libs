@@ -132,7 +132,7 @@ pub fn parse_latex_checked(s: &str) -> Result<Arg, String> {
 
 /// The nodes, and the first input they don't carry.
 fn parse(s: &str) -> (Arg, Option<String>) {
-    let mut p = Lp { t: tokenize(s), i: 0, depth: 0, lost: None };
+    let mut p = Lp { t: tokenize(s), i: 0, depth: 0, lost: None, pending_color: None };
     let mut out = Vec::new();
     while p.i < p.t.len() {
         out.extend(p.seq(false));
@@ -162,6 +162,9 @@ struct Lp {
     depth: usize,
     /// The first input the nodes don't carry ([`parse_latex_checked`]).
     lost: Option<String>,
+    /// A `\color` an argument-taking command read ahead; the enclosing `seq` colours the rest of
+    /// its group with it.
+    pending_color: Option<Rgb>,
 }
 
 impl Lp {
@@ -183,7 +186,12 @@ impl Lp {
             self.depth -= 1;
             return out;
         }
+        // A colour read ahead before this group started belongs to the group around it.
+        let outer_pending = self.pending_color.take();
         while let Some(tok) = self.peek().cloned() {
+            if let Some(c) = self.pending_color.take() {
+                color = Some(c);
+            }
             match tok {
                 Tok::Close if in_group => break,
                 Tok::Close | Tok::Amp | Tok::Row => break,
@@ -223,47 +231,24 @@ impl Lp {
             }
         }
         self.depth -= 1;
+        self.pending_color = outer_pending;
         // Big operators take the following term as their operand.
         nary_operands(out, self.depth)
     }
 
-    /// Whether a script operator comes next, past any `\color` declarations: `seq` still attaches
-    /// that script to the item before the declarations, so a wrapper must stay one item.
-    fn script_follows(&self) -> bool {
-        let mut i = self.i;
-        loop {
-            match self.t.get(i) {
-                Some(Tok::Sup | Tok::Sub) => return true,
-                Some(Tok::Cmd(c)) if c == "color" => i += 1,
-                _ => return false,
-            }
-            // The model (`[HTML]`) and the colour, as `color_arg` reads them.
-            if self.t.get(i) == Some(&Tok::Ch('[')) {
-                i += 1;
-                while let Some(Tok::Ch(c)) = self.t.get(i) {
-                    i += 1;
-                    if *c == ']' {
-                        break;
-                    }
-                }
-            }
-            match self.t.get(i) {
-                Some(Tok::Open) => {
-                    let mut level = 0usize;
-                    while let Some(t) = self.t.get(i) {
-                        i += 1;
-                        match t {
-                            Tok::Open => level += 1,
-                            Tok::Close if level == 1 => break,
-                            Tok::Close => level -= 1,
-                            _ => {}
-                        }
-                    }
-                }
-                Some(Tok::Ch(_)) => i += 1,
-                _ => {}
-            }
+    /// Read the `\color` declarations next, for a command that looks for a script or an operand
+    /// after them. The last colour that is known colours what the command reads after it, and
+    /// the enclosing `seq` keeps it for the rest of its group.
+    fn color_decls(&mut self) -> Option<Rgb> {
+        let mut found = None;
+        while matches!(self.peek(), Some(Tok::Cmd(c)) if c == "color") {
+            self.i += 1;
+            found = self.color_arg().or(found);
         }
+        if found.is_some() {
+            self.pending_color = found;
+        }
+        found
     }
 
     /// A command argument: a `{group}` or one token.
@@ -300,7 +285,7 @@ impl Lp {
             }
             toks.push(t);
         }
-        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: None };
+        let mut p = Lp { t: toks, i: 0, depth: self.depth, lost: None, pending_color: None };
         let a = p.seq(false);
         if let Some(lost) = p.lost {
             self.lose(lost);
@@ -402,7 +387,13 @@ impl Lp {
                 "{" => Some('{'),
                 "}" => Some('}'),
                 "|" => Some('‖'),
-                other => symbol(other),
+                other => {
+                    let d = symbol(other);
+                    if d.is_none() {
+                        self.lose(unknown_command(other));
+                    }
+                    d
+                }
             },
             _ => None,
         }
@@ -534,12 +525,13 @@ impl Lp {
                 }
                 let t = self.raw_arg(true);
                 let name = vec![MNode::Run(MRun::plain(t))];
+                let color = self.color_decls();
                 if starred && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
-                    let lim = self.arg();
+                    let lim = paint_if_set(self.arg(), color);
                     vec![MNode::Lim { upper: false, e: name, lim }]
                 } else {
-                    self.apply(name)
+                    self.apply(name, color)
                 }
             }
             "tag" => {
@@ -566,7 +558,9 @@ impl Lp {
             // The tree infers math classes from the contents of these wrappers.
             "mathord" | "mathop" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct" | "mathinner" => {
                 let a = self.arg();
-                if a.len() > 1 && self.script_follows() { one(group(a)) } else { a }
+                // `\color` between the wrapper and its script doesn't split the wrapper.
+                self.color_decls();
+                if a.len() > 1 && matches!(self.peek(), Some(Tok::Sup | Tok::Sub)) { one(group(a)) } else { a }
             }
             "mathit" => {
                 let a = self.arg();
@@ -618,9 +612,10 @@ impl Lp {
                 let e = self.arg();
                 let g = MNode::GroupChr { chr, top, e };
                 let want = if top { Tok::Sup } else { Tok::Sub };
+                let color = self.color_decls();
                 if self.peek() == Some(&want) {
                     self.i += 1;
-                    let lim = self.arg();
+                    let lim = paint_if_set(self.arg(), color);
                     one(MNode::Lim { upper: top, e: vec![g], lim })
                 } else {
                     one(g)
@@ -681,19 +676,20 @@ impl Lp {
             name if FUNCTION_NAMES.contains(&name) => {
                 let plain = vec![MNode::Run(MRun::plain(name))];
                 let limits = matches!(name, "lim" | "liminf" | "limsup" | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "Pr");
+                let color = self.color_decls();
                 let named = if limits && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
-                    let lim = self.arg();
+                    let lim = paint_if_set(self.arg(), color);
                     vec![MNode::Lim { upper: false, e: plain, lim }]
                 } else if matches!(self.peek(), Some(Tok::Sup) | Some(Tok::Sub)) {
                     let sup = self.peek() == Some(&Tok::Sup);
                     self.i += 1;
-                    let s = self.arg();
+                    let s = paint_if_set(self.arg(), color);
                     vec![script(Some(MNode::Run(MRun::plain(name))), sup, s)]
                 } else {
                     plain
                 };
-                self.apply(named)
+                self.apply(named, color)
             }
             name => match symbol(name) {
                 Some(ch) if is_nary_char(ch) => vec![MNode::Nary {
@@ -716,11 +712,15 @@ impl Lp {
     }
 
     /// A function name applied to the next atom (with its scripts).
-    fn apply(&mut self, name: Arg) -> Arg {
-        let mut e = self.atom();
-        while let Some(t @ (Tok::Sup | Tok::Sub)) = self.peek().cloned() {
+    /// `color` is the `\color` read after the name: it colours the scripts and the operand.
+    fn apply(&mut self, name: Arg, mut color: Option<Rgb>) -> Arg {
+        color = self.color_decls().or(color);
+        let mut e = paint_if_set(self.atom(), color);
+        loop {
+            color = self.color_decls().or(color);
+            let Some(t @ (Tok::Sup | Tok::Sub)) = self.peek().cloned() else { break };
             self.i += 1;
-            let s = self.arg();
+            let s = paint_if_set(self.arg(), color);
             if any_too_deep(&e) {
                 e.extend(s);
                 continue;
@@ -1601,6 +1601,95 @@ mod tests {
         assert_eq!(parse_latex(r"\color{blue}\mathord{ab}\color{red}^2"), vec![kept]);
         // Without a script after the declaration there is nothing to attach to the wrapper.
         assert!(!parse_latex(r"\mathord{ab}\color{red}c").iter().any(|n| matches!(n, MNode::Script { .. } | MNode::Delim { .. })));
+    }
+
+    /// The text and colour of every run, in tree order.
+    fn run_colours(src: &str) -> Vec<(String, Option<Rgb>)> {
+        let mut out = Vec::new();
+        crate::math_tree::each_run_mut(&mut parse_latex(src), &mut |r| out.push((r.text.clone(), r.color)));
+        out
+    }
+
+    /// A colour declaration between a limit-taking wrapper and its limit keeps the limit form.
+    #[test]
+    fn color_declarations_keep_limits_on_over_and_under_wrappers() {
+        let red = Some(Rgb(255, 0, 0));
+        for (cmd, script, upper) in [
+            ("overbrace", '^', true),
+            ("overparen", '^', true),
+            ("overbracket", '^', true),
+            ("underbrace", '_', false),
+            ("underparen", '_', false),
+            ("underbracket", '_', false),
+        ] {
+            let tree = parse_latex(&format!(r"\{cmd}{{x}}\color{{red}}{script}2 y"));
+            let [MNode::Lim { upper: got, e, lim }, tail] = tree.as_slice() else { panic!("{cmd}: {tree:?}") };
+            assert_eq!(*got, upper, "{cmd}");
+            assert!(matches!(e.as_slice(), [MNode::GroupChr { .. }]), "{cmd}: {e:?}");
+            assert!(matches!(lim.as_slice(), [MNode::Run(r)] if r.text == "2" && r.color == red), "{cmd}: {lim:?}");
+            // The base keeps its colour, the declaration goes on for what follows.
+            assert_eq!(
+                run_colours(&format!(r"\{cmd}{{x}}\color{{red}}{script}2 y")),
+                [("x".into(), None), ("2".into(), red), ("y".into(), red)],
+                "{cmd}"
+            );
+            assert!(matches!(tail, MNode::Run(r) if r.text == "y" && r.color == red), "{cmd}: {tail:?}");
+        }
+        // The other script of a wrapper that takes the opposite one is still a plain script.
+        assert!(matches!(parse_latex(r"\overbrace{x}\color{red}_2").as_slice(), [MNode::Script { kind: ScriptKind::Sub, .. }]));
+    }
+
+    /// A colour declaration after a function name colours its script and operand, not the name.
+    #[test]
+    fn color_declarations_after_function_names() {
+        let red = Some(Rgb(255, 0, 0));
+        let name = || vec![MNode::Run(MRun::plain("sin"))];
+        let tree = parse_latex(r"\sin\color{red}^2 x+y");
+        let [MNode::Func { name: n, e }, rest] = tree.as_slice() else { panic!("{tree:?}") };
+        assert!(
+            matches!(n.as_slice(), [MNode::Script { kind: ScriptKind::Sup, base, sup, .. }]
+            if *base == name() && matches!(sup.as_slice(), [MNode::Run(r)] if r.text == "2" && r.color == red)),
+            "{n:?}"
+        );
+        assert!(matches!(e.as_slice(), [MNode::Run(r)] if r.text == "x" && r.color == red), "{e:?}");
+        assert!(matches!(rest, MNode::Run(r) if r.text == "+y" && r.color == red), "{rest:?}");
+        // The same without a script, with a limit and after `\operatorname`.
+        assert_eq!(run_colours(r"\sin\color{red}x"), [("sin".into(), None), ("x".into(), red)]);
+        assert_eq!(run_colours(r"\sin^2\color{red}x"), [("sin".into(), None), ("2".into(), None), ("x".into(), red)]);
+        assert_eq!(run_colours(r"\lim\color{red}_n x"), [("lim".into(), None), ("n".into(), red), ("x".into(), red)]);
+        assert!(
+            matches!(parse_latex(r"\lim\color{red}_n x").as_slice(), [MNode::Func { name, .. }] if matches!(name.as_slice(), [MNode::Lim { .. }]))
+        );
+        assert_eq!(run_colours(r"\operatorname*{foo}\color{red}_n x"), [("foo".into(), None), ("n".into(), red), ("x".into(), red)]);
+        assert!(matches!(parse_latex(r"\operatorname*{foo}\color{red}_n x").as_slice(), [MNode::Lim { upper: false, .. }, _]));
+        assert_eq!(run_colours(r"\operatorname{foo}\color{red}x"), [("foo".into(), None), ("x".into(), red)]);
+        assert!(parse_latex_checked(r"\sin\color{red}^2 x").is_ok());
+        // A script after the operand and a colour declaration goes on the operand, as in `\sin x^2`.
+        assert!(
+            matches!(parse_latex(r"\sin x\color{red}^2").as_slice(), [MNode::Func { e, .. }] if matches!(e.as_slice(), [MNode::Script { kind: ScriptKind::Sup, .. }]))
+        );
+        // The declaration ends with its group.
+        assert_eq!(run_colours(r"{\sin\color{red}x}y"), [("sin".into(), None), ("x".into(), red), ("y".into(), None)]);
+    }
+
+    /// An unknown command used as a delimiter is reported like any other lost command.
+    #[test]
+    fn checked_reader_reports_unknown_delimiter_commands() {
+        for src in [
+            r"\left\unknowncmd x\right)",
+            r"\left( x\right\unknowncmd",
+            r"\left( x\middle\unknowncmd y\right)",
+            r"\bigl\unknowncmd x",
+            r"\Bigr\unknowncmd x",
+        ] {
+            assert_eq!(parse_latex_checked(src), Err(r"The command \unknowncmd".into()), "{src}");
+            assert!(!parse_latex(src).is_empty(), "{src}");
+        }
+        for src in
+            [r"\left\lfloor x\right\rfloor", r"\left. x\right|", r"\left\{ x\middle\| y\right\}", r"\bigl\langle x\bigr\rangle", r"\Biggl\lVert x"]
+        {
+            assert!(parse_latex_checked(src).is_ok(), "{src}");
+        }
     }
 
     /// The checked reader names what the tree can't carry; the plain one still reads it.
