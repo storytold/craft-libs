@@ -123,7 +123,7 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 pub use text::EDIT_MENU;
 pub use values::{
-    Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, LineBreak, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of,
+    Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of,
 };
 
 use crate::runtime::env::Env;

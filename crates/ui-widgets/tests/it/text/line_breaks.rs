@@ -1,8 +1,8 @@
 //! `LineBreaks::Host`: a single-line field that edits one line of its host's document reports the keys and pastes that
 //! break or join lines instead of applying them.
 
-use craft_ui::contract::{Bind, LineBreak, Show as _};
-use craft_ui::primitives::LineBreaks;
+use craft_ui::contract::{Bind, Show as _};
+use craft_ui::primitives::{LineBreak, LineBreaks};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers};
@@ -81,15 +81,20 @@ fn a_host_line_field_reports_enter_backspace_at_start_and_multiline_paste_withou
     line.press(Key::ArrowLeft, Modifiers::NONE);
     let split = line.press(Key::Enter, Modifiers::NONE);
     let at = before.len() - "lo".len();
-    assert_eq!(split, vec![LineBreak::Split { at }], "Enter is reported once as a split at the caret's byte");
+    assert!(
+        matches!(split.as_slice(), [LineBreak::Split { at: reported, .. }] if *reported == at),
+        "Enter is reported once as a split at the caret's byte: {split:?}"
+    );
     assert_eq!(line.text(), before, "the split is left to the host");
     assert!(line.fixture.focused_stop().is_some(), "the field keeps the focus after Enter");
 
     line.press(Key::End, Modifiers::NONE);
     line.press(Key::Home, Modifiers::SHIFT);
     let pasted = line.paste("one\ntwo");
-    let whole = LineBreak::Paste { text: "one\ntwo".to_owned(), selection: 0..before.len() };
-    assert_eq!(pasted, vec![whole], "a paste with a line break is reported once with the selection it replaces");
+    assert!(
+        matches!(pasted.as_slice(), [LineBreak::Paste { text, selection, .. }] if text == "one\ntwo" && *selection == (0..before.len())),
+        "a paste with a line break is reported once with the selection it replaces: {pasted:?}"
+    );
     assert_eq!(line.text(), before, "the pasted lines are left to the host");
 
     line.press(Key::End, Modifiers::NONE);

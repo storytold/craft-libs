@@ -2,11 +2,11 @@
 
 use super::TextField;
 use crate::contract::LabelScheme;
-use crate::contract::{Bind, LineBreak, Props as _, Show as _, ShowContainer as _, Sizing, Validity};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing, Validity};
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::Stack;
-use crate::primitives::{Completer, Completion, IconSpec, LineBreaks, SubmitKey};
+use crate::primitives::{Completer, Completion, IconSpec, LineBreak, LineBreaks, SubmitKey};
 use crate::runtime::env::Message;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{IconId, Mixed, PlainText};
@@ -213,7 +213,7 @@ fn text_field_document_line(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown = Stack::new().show(ui, |ui, _| {
         let field = TextField::new("Line", line_at.bind(&mut *line)).line_breaks(LineBreaks::Host).show(ui);
         match &field.line_break {
-            Some(LineBreak::Split { at }) => *last = format!("Split at byte {at}"),
+            Some(LineBreak::Split { at, .. }) => *last = format!("Split at byte {at}"),
             Some(LineBreak::JoinPrevious) => *last = String::from("Join with the line before"),
             Some(LineBreak::Paste { selection, .. }) => *last = format!("Paste of lines over bytes {}..{}", selection.start, selection.end),
             Some(_) | None => {}
