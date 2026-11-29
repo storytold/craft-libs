@@ -10,13 +10,8 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-<<<<<<< HEAD
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Sense};
-=======
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
->>>>>>> 07a8c471ed
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
@@ -300,13 +295,17 @@ impl<'a> Button<'a> {
     }
 }
 
-/// A side menu stands on the brand surface: its names and icons read in the ink of strong fills, a disabled page's
-/// dimmed, and its bands are that ink laid thinly over the brand colour (hover lighter than the page shown), not the
-/// panel's state fills, which painted a light band with dark text over the rail. The row of the page shown (`on`)
-/// keeps its band, so the menu marks where the page is. Returns the ink and the band fill, for every control of the
-/// place (`Button`, `IconButton`).
+/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed, and its bands
+/// are that ink laid thinly over the surface (hover lighter than the page shown), not the panel's state fills;
+/// translucent bands keep the rail's surface visible in every state. The row of the page shown (`on`) keeps its band,
+/// so the menu marks where the page is. Returns the ink and the band fill, for every control of the place (`Button`,
+/// `IconButton`).
 pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleColor>, craft_theme::Stateful<StyleColor>) {
-    let ink = cx.tokens.color.text.on_strong;
+    let ink = match cx.surface_ink {
+        Ink::OnDark => cx.tokens.color.text.on_strong,
+        Ink::Accent => cx.tokens.color.accent.text,
+        _ => cx.tokens.color.text.normal,
+    };
     let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
     let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
     let (clear, hover, shown) =
@@ -360,18 +359,7 @@ impl Component for Button<'_> {
             let pad = &cx.tokens.space.pad;
             style.text.role = TypeRole::BodyLarge;
             style.metrics.padding = Insets::new(pad.roomy, pad.roomy, pad.segment, pad.segment);
-<<<<<<< HEAD
-            // Translucent ink bands keep the rail's surface visible in every state.
-            let ink = match cx.surface_ink {
-                Ink::OnDark => cx.tokens.color.text.on_strong,
-                Ink::Accent => cx.tokens.color.accent.text,
-                _ => cx.tokens.color.text.normal,
-            };
-            let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
-            let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
-=======
             let (text, fill) = side_menu_ink(cx);
->>>>>>> 07a8c471ed
             style.text.color = text.clone();
             // A place's icon is the large icon, not a control's standard one, set off from its name by a section gap: a
             // list of places reads by its icons (WordCraft's File rail: 18 pt icons, nearest token 20 pt, 12 pt before 14 pt names).

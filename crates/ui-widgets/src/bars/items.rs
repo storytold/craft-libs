@@ -196,14 +196,10 @@ fn item_label(present: &Present) -> Label {
 
 /// What the item shows: its display, or its label when the command has no icon for it.
 fn display_of(present: &Present) -> ItemDisplay {
-<<<<<<< HEAD
-    if present.item.display != ItemDisplay::Text && item_icon(present).is_none() { ItemDisplay::Text } else { present.item.display }
-=======
     match present.item.display {
-        ItemDisplay::Icon | ItemDisplay::IconText if icon_of(&present.resolved).is_none() => ItemDisplay::Text,
+        ItemDisplay::Icon | ItemDisplay::IconText if item_icon(present).is_none() => ItemDisplay::Text,
         display => display,
     }
->>>>>>> 07a8c471ed
 }
 
 /// The face of an item: an icon button, a toggle for a command with a checked state, or a text button. Icon-only faces

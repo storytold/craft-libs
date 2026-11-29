@@ -30,7 +30,6 @@ fn a_grouped_place_answers_its_flat_index() {
     assert_eq!(*answer.borrow(), Some(HyperlinkAnswer::set(Hyperlink::new(LinkTarget::Place(3)), None)));
 }
 
-<<<<<<< HEAD
 /// OK preserves targets the dialog cannot edit until the user supplies a replacement address.
 #[trial]
 fn an_other_or_mixed_link_answers_keep_until_a_new_target() {
@@ -63,7 +62,8 @@ fn an_other_or_mixed_link_answers_keep_until_a_new_target() {
             }
         }
     }
-=======
+}
+
 #[trial]
 fn address_field_selects_its_text_on_focus() {
     let current = CurrentLink::One(Hyperlink::new(LinkTarget::Url("https://example.com".to_owned())));
@@ -83,5 +83,4 @@ fn address_field_selects_its_text_on_focus() {
     let ok = fixture.by_label("OK").expect("OK");
     fixture.click(&ok).idle(30);
     assert_eq!(*answer.borrow(), Some(HyperlinkAnswer::set(Hyperlink::new(LinkTarget::Url("https://rust-lang.org".to_owned())), None)));
->>>>>>> 07a8c471ed
 }

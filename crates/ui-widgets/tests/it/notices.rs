@@ -3,15 +3,11 @@
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Politeness, Props as _, Show as _};
-<<<<<<< HEAD
 use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
-=======
-use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
->>>>>>> 07a8c471ed
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
 use std::cell::Cell;

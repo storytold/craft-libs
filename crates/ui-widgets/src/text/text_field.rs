@@ -11,13 +11,8 @@ use crate::contract::{
 };
 use crate::primitives::{Completer, IconSpec, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{Label, Message};
-<<<<<<< HEAD
-use crate::style::Span;
-use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
-=======
 use crate::style::{FieldLook, Span, TypeRole};
-use craft_behavior::{Codec, EditEvent, IconId, Mixed, PartKey, PlainText, Proposal, Sense};
->>>>>>> 07a8c471ed
+use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -98,15 +93,12 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     /// length (`size.length.field`).
     #[style_key]
     width_chars: Option<u16>,
-<<<<<<< HEAD
-    reports_empty_backspace: bool,
-    empty_backspace: bool,
-=======
     /// The type role whose face the text is drawn in, which `width_chars` counts characters in: the field's role, or
     /// `TypeRole::Mono` for a monospace field (`TextField::mono`).
     #[style_key]
     face: TypeRole,
->>>>>>> 07a8c471ed
+    reports_empty_backspace: bool,
+    empty_backspace: bool,
 }
 
 impl<'a> TextField<'a, PlainText> {

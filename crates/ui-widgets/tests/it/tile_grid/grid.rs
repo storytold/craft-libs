@@ -9,16 +9,10 @@ use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{ThumbAspect, ToggleState};
 use craft_ui::runtime::env::Label;
-<<<<<<< HEAD
-use craft_ui::testing::{Fixture, pointer};
+use craft_ui::testing::{Fixture, Target, pointer};
 use craft_ui::tile_grid::{
     Around, ArrangeSpacing, ColumnRule, GridEvent, GridZoom, GroupHeads, HeaderScroll, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling,
     ZoomStep, arrange,
-=======
-use craft_ui::testing::{Fixture, Target, pointer};
-use craft_ui::tile_grid::{
-    Around, ArrangeSpacing, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling, ZoomStep, arrange,
->>>>>>> 07a8c471ed
 };
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
