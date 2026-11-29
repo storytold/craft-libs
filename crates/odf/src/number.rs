@@ -416,9 +416,10 @@ fn read_number(e: &El, scientific: bool) -> Number {
     }
 }
 
-/// `number:number` alone without decimal places is the standard format.
+/// `number:number` alone without decimal places or blank integer digits is the standard format.
 fn is_standard(n: &El) -> bool {
     attr(n, "decimal-places").is_none()
+        && read_int(n, 0).blank == 0
         && !flag(n, "grouping")
         && attr(n, "display-factor").is_none()
         && int_attr(n, "min-integer-digits").unwrap_or(1) == 1
@@ -596,7 +597,9 @@ impl DataStyles {
                         _ => [year, month, day],
                     };
                     let [a, b, c] = fields;
-                    vec![Section { parts: vec![a, lit("/"), b, lit("/"), c], ..Section::default() }]
+                    // Only the date parts change; the colour and condition stay.
+                    let own = s.sections.first().cloned().unwrap_or_default();
+                    vec![Section { parts: vec![a, lit("/"), b, lit("/"), c], ..own }]
                 }
                 _ => s.sections.clone(),
             }
