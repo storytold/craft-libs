@@ -6,6 +6,7 @@ use crate::Mesh;
 #[cfg(test)]
 thread_local! {
     static QUERY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OVERLAP_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Cone {
@@ -177,14 +178,13 @@ fn intersects(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
 }
 
 /// Node visits and triangle pair tests allowed for one chart of `faces` triangles: 64 n (log2 n + 1).
-fn work_budget(faces: usize) -> usize {
+pub(super) fn work_budget(faces: usize) -> usize {
     let log = (usize::BITS - faces.leading_zeros()) as usize;
     faces.saturating_mul(log + 1).saturating_mul(64)
 }
 
 /// Reports whether `face` overlaps a later face. Each node visit and each pair test spends one unit
-/// of `budget`. Once the budget is spent, every remaining face is reported as overlapping, which gives
-/// it a chart of its own: a valid unwrap whose total work stays within the budget.
+/// of `budget`. Once the budget is spent, every remaining face is reported as overlapping.
 fn query(node: usize, face: usize, triangles: &[[DVec2; 3]], order: &[usize], nodes: &[Node], budget: &mut usize) -> bool {
     if *budget == 0 {
         return true;
@@ -192,6 +192,8 @@ fn query(node: usize, face: usize, triangles: &[[DVec2; 3]], order: &[usize], no
     *budget -= 1;
     #[cfg(test)]
     QUERY_WORK.with(|work| work.set(work.get() + 1));
+    #[cfg(test)]
+    OVERLAP_WORK.with(|work| work.set(work.get() + 1));
     let n = &nodes[node];
     let (lo, hi) = bounds(&triangles[face]);
     if n.hi.x < lo.x || n.hi.y < lo.y || hi.x < n.lo.x || hi.y < n.lo.y {
@@ -219,12 +221,28 @@ fn query(node: usize, face: usize, triangles: &[[DVec2; 3]], order: &[usize], no
                 return true;
             }
             *budget -= 1;
+            #[cfg(test)]
+            OVERLAP_WORK.with(|work| work.set(work.get() + 1));
             intersects(&triangles[face], &triangles[*i])
         }),
     }
 }
 
 pub(super) fn overlapping_faces(mesh: &Mesh, chart: &Chart, faces: &[usize]) -> Vec<usize> {
+    overlapping_faces_impl(mesh, chart, faces, None)
+}
+
+pub(super) fn overlapping_faces_with_budget(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: &mut usize) -> Vec<usize> {
+    if *budget == 0 {
+        return faces.to_vec();
+    }
+    if faces.len() < 2 {
+        return overlapping_faces(mesh, chart, faces);
+    }
+    overlapping_faces_impl(mesh, chart, faces, Some(budget))
+}
+
+fn overlapping_faces_impl(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: Option<&mut usize>) -> Vec<usize> {
     if faces.len() < 2 {
         return Vec::new();
     }
@@ -242,8 +260,9 @@ pub(super) fn overlapping_faces(mesh: &Mesh, chart: &Chart, faces: &[usize]) -> 
     let mut nodes = Vec::new();
     let center = projection_center(&triangles);
     let root = build(&mut order, 0, &triangles, &mut nodes, center);
-    let mut budget = work_budget(triangles.len());
-    (0..triangles.len()).filter(|face| query(root, *face, &triangles, &order, &nodes, &mut budget)).map(|face| source_faces[face]).collect()
+    let mut local_budget = work_budget(triangles.len());
+    let budget = budget.unwrap_or(&mut local_budget);
+    (0..triangles.len()).filter(|face| query(root, *face, &triangles, &order, &nodes, budget)).map(|face| source_faces[face]).collect()
 }
 
 #[cfg(test)]
