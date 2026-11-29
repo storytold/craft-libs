@@ -1,11 +1,17 @@
 use std::process::Command;
 
+fn compat_command() -> Command {
+    // Archive shards extract the executable at a different path from the build machine's.
+    let executable = std::env::var_os("NEXTEST_BIN_EXE_craft_compat").unwrap_or_else(|| env!("CARGO_BIN_EXE_craft-compat").into());
+    Command::new(executable)
+}
+
 #[test]
 fn json_stdout_is_one_document_even_for_unverified_consumers() {
     let missing = std::env::temp_dir().join(format!("missing-compat-consumer-{}", std::process::id()));
     assert!(!missing.exists());
     let report_file = missing.with_extension("json");
-    let out = Command::new(env!("CARGO_BIN_EXE_craft-compat"))
+    let out = compat_command()
         .args(["--consumer"])
         .arg(&missing)
         .args(["--target-pkg", "fixture", "--json", "--output"])
@@ -26,7 +32,7 @@ fn json_stdout_is_one_document_even_for_unverified_consumers() {
 #[test]
 fn malformed_cli_exits_before_compatibility_execution() {
     for option in ["--revision", "--consumer", "--target-pkg", "--output"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_craft-compat")).args([option, "--json"]).output().unwrap();
+        let out = compat_command().args([option, "--json"]).output().unwrap();
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         let error = String::from_utf8_lossy(&out.stderr);
@@ -79,10 +85,8 @@ fn standalone_consumer_compares_all_executables_without_mutating_checkout() {
             .status
             .success()
     );
-    let prepare = |program: &str| {
-        let mut command = Command::new(program);
+    let prepare = |mut command: Command| {
         command
-            .current_dir(&consumer)
             .env("CARGO_HOME", root.join("cargo-home"))
             .env("GIT_CONFIG_GLOBAL", &git_config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -97,18 +101,16 @@ fn standalone_consumer_compares_all_executables_without_mutating_checkout() {
     fs::create_dir_all(consumer.join(".cargo")).unwrap();
     let config = "[build]\njobs = 1\n";
     fs::write(consumer.join(".cargo/config.toml"), config).unwrap();
-    let lock = prepare("cargo").arg("generate-lockfile").output().unwrap();
+    let lock = prepare(Command::new("cargo")).current_dir(&consumer).arg("generate-lockfile").output().unwrap();
     assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
     commit(&consumer);
     fs::write(consumer.join("Cargo.lock"), "uncommitted invalid lockfile\n").unwrap();
-    let output = prepare(env!("CARGO_BIN_EXE_craft-compat"))
-        .args(["--consumer"])
-        .arg(&consumer)
-        .args(["--target-pkg", "compat-e2e", "--json"])
-        .output()
-        .unwrap();
+    let output = prepare(compat_command()).args(["--consumer"]).arg(&consumer).args(["--target-pkg", "compat-e2e", "--json"]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let candidate = Command::new("git").args(["rev-parse", "HEAD"]).output().unwrap();
+    assert!(candidate.status.success());
+    assert_eq!(report["candidate_revision"], String::from_utf8(candidate.stdout).unwrap().trim());
     assert_eq!(report["overall_status"], "PASS");
     let result = &report["consumers"]["consumer"];
     assert_eq!(result["status"], "BASELINE_FAILURE");
