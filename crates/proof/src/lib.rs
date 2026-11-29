@@ -596,7 +596,10 @@ fn words_for_spelling(text: &str, lang: &impl Fn(usize) -> ProofLang) -> Vec<(us
     // Skipping vowel marks / combining marks (e.g. צָהָ"ל, וכוּ')
     let is_hebrew_joiner = |idx: usize, c: char| -> bool {
         match c {
-            '״' => true,
+            '״' | '"' | '”' | '“' => {
+                // Only join gershayim and ASCII/curly double quotes if bordered by Hebrew letters (skipping niqqud)
+                prev_base(idx).is_some_and(crate::he::is_hebrew_letter) && next_base(idx, c).is_some_and(crate::he::is_hebrew_letter)
+            }
             '-' | '־' => {
                 // Only join across hyphen/maqaf when both sides are alphanumeric of matching Hebrew/non-Hebrew script.
                 match (prev_base(idx), next_base(idx, c)) {
@@ -605,10 +608,6 @@ fn words_for_spelling(text: &str, lang: &impl Fn(usize) -> ProofLang) -> Vec<(us
                     }
                     _ => false,
                 }
-            }
-            '"' | '”' | '“' => {
-                // Only join ASCII/curly double quotes if bordered by Hebrew letters (skipping niqqud)
-                prev_base(idx).is_some_and(crate::he::is_hebrew_letter) && next_base(idx, c).is_some_and(crate::he::is_hebrew_letter)
             }
             '\'' | '’' => match (prev_base(idx), next_base(idx, c)) {
                 // Geresh/apostrophe can follow or join Hebrew letters (skipping niqqud) without bridging into non-Hebrew alphanumerics.

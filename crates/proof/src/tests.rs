@@ -57,13 +57,27 @@ fn scowl_embedded() -> bool {
 #[test]
 fn hebrew_spelling_tokenizer_mixed_quotes_and_curly_quotes() {
     crate::he::test_dict::install();
-    // Point 1: Quotes/apostrophes joining across language spans (xx"שלום, xx'שלום, xx'שלוםם, xx’שלום, xx’שלוםם should split)
-    for (sample, expected_he) in [("xx\"שלום", "שלום"), ("xx'שלום", "שלום"), ("xx'שלוםם", "שלוםם"), ("xx’שלום", "שלום"), ("xx’שלוםם", "שלוםם")]
-    {
+    // Point 1: Quotes/apostrophes/gershayim joining across language spans (xx"שלום, xx'שלום, xx’שלום, xx״שלום should split)
+    for (sample, expected_he) in [
+        ("xx\"שלום", "שלום"),
+        ("xx'שלום", "שלום"),
+        ("xx'שלוםם", "שלוםם"),
+        ("xx’שלום", "שלום"),
+        ("xx’שלוםם", "שלוםם"),
+        ("xx״שלום", "שלום"),
+        ("xx״שלוםם", "שלוםם"),
+    ] {
         let words_mixed = words_for_spelling(sample, &|_| ProofLang::He);
         let texts: Vec<&str> = words_mixed.iter().map(|&(a, b)| &sample[a..b]).collect();
         assert_eq!(texts, ["xx", expected_he], "{sample} should split mixed-script boundary: {texts:?}");
     }
+
+    let gershayim_mixed = "xx״שלוםם";
+    let gershayim_he_start = gershayim_mixed.find("שלוםם").unwrap();
+    let gershayim_issues =
+        spelling_issues(gershayim_mixed, |idx| if idx >= gershayim_he_start { ProofLang::He } else { ProofLang::Other }, &Options::default());
+    assert_eq!(gershayim_issues.len(), 1, "expected Hebrew misspelling after mixed gershayim to be flagged: {gershayim_issues:?}");
+    assert_eq!(&gershayim_mixed[gershayim_issues[0].start..gershayim_issues[0].end], "שלוםם");
 
     // Point 2: Curly quotes “שלומ” trimmed properly
     let words_curly = words_for_spelling("“שלום”", &|_| ProofLang::He);
