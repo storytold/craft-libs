@@ -6,7 +6,7 @@ use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
     Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Trigger, WordSetCx as _,
+    Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
 use crate::display::TargetMark;
 use crate::layout_components::Row;
@@ -419,8 +419,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         }
                         ran
                     });
-                    let height = rows.output.response.rect.height();
-                    let bar = tear_off.then(|| TearOffBar::new(height).label(bar_name.clone()).show(ui));
+                    let bar = tear_off.then(|| TearOffBar::new().label(bar_name.clone()).show(ui));
                     (rows.inner.flatten(), bar)
                 })
                 .inner
@@ -514,18 +513,17 @@ impl Outcome for TearOffOutput {
 struct TearOffBar {
     #[common]
     common: Common,
-    height: f32,
     torn: Option<Pos2>,
 }
 
 impl TearOffBar {
-    /// A bar `height` tall, and never shorter than its grip.
-    fn new(height: f32) -> Self {
-        TearOffBar { common: Common::new(), height, torn: None }
+    /// A bar as tall as the row it stands in, and never shorter than its grip.
+    fn new() -> Self {
+        TearOffBar { common: Common::new(), torn: None }.sizing(Sizing::Fill)
     }
 
     fn sample() -> Self {
-        TearOffBar::new(96.0).label("Tear Off Group")
+        TearOffBar::new().label("Tear Off Group")
     }
 }
 
@@ -547,10 +545,10 @@ impl Component for TearOffBar {
         }
     }
 
-    /// At least as tall as the grip. In the popup's measuring run the rows report no height yet, and a bar measured with
-    /// none left its width out of the flyout's size, so the flyout cut the bar off at its edge.
+    /// The bar's width and its grip's height, in the measuring run and the real run alike: the row it fills gives it the
+    /// height of the rows beside it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.width, self.height.max(cx.style.grip))
+        Vec2::new(cx.style.width, cx.style.grip)
     }
 
     fn sense(&self) -> Sense {
