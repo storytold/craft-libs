@@ -91,17 +91,21 @@ pub(crate) mod trials {
     use crate::style::Ink;
     use crate::testing::{Frames, trial};
     use craft_theme::{Contrast, Mode, variant::Tone};
-    use egui::{Color32, Pos2, Shape, Stroke, vec2};
+    use egui::{Color32, Pos2, Shape, Stroke, Vec2, vec2};
     use std::cell::RefCell;
 
     #[trial]
     fn a_wave_stays_on_its_segment_and_straight_is_one_segment() {
         let mut frames = Frames::new();
         let width = 2.0;
-        for delta in [vec2(1.0, 0.0), vec2(5.0, 3.0), vec2(20.0, -12.0)] {
+        // Any ink: the shape of the mark does not depend on it.
+        let ink = Color32::from_rgb(200, 40, 40);
+        // Segments shorter than a stroke width, of one peak, and of several, level, rising and falling.
+        for (angle, length) in [(0.0_f32, 1.0_f32), (0.54, 5.8), (-0.54, 23.3)] {
+            let delta = Vec2::angled(angle) * length;
             let a = egui::pos2(40.0, 50.0);
             let b = a + delta;
-            let shapes = frames.frame_shapes(|ui| paint_flag_mark(ui.painter(), a, b, FlagMark::Wave, Color32::RED, width));
+            let shapes = frames.frame_shapes(|ui| paint_flag_mark(ui.painter(), a, b, FlagMark::Wave, ink, width));
             let [Shape::Path(path)] = shapes.as_slice() else { panic!("a wave is an open path") };
             let along = delta.normalized();
             let normal = vec2(-along.y, along.x);
@@ -119,7 +123,7 @@ pub(crate) mod trials {
                 assert!((pair[0] - a).dot(normal) * (pair[1] - a).dot(normal) < 0.0, "successive peaks cross the baseline");
                 assert!(((pair[1] - pair[0]).dot(along) - 2.0 * width).abs() < 1e-4);
             }
-            let shapes = frames.frame_shapes(|ui| paint_flag_mark(ui.painter(), a, b, FlagMark::Straight, Color32::RED, width));
+            let shapes = frames.frame_shapes(|ui| paint_flag_mark(ui.painter(), a, b, FlagMark::Straight, ink, width));
             assert!(matches!(shapes.as_slice(), [Shape::LineSegment { points, .. }] if points[0] == a && points[1] == b));
         }
     }

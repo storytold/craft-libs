@@ -163,7 +163,9 @@ pub struct CommandPalette<'a> {
     entries: &'a [HelpEntry],
     index: &'a SearchIndex,
     open: Bind<'a, bool>,
-    /// The optional query and selection shared with the host.
+    /// The query and selection shared with the host: the bound state is the palette's query and selection authority,
+    /// read and written each pass. Without this binding, the palette keeps its own state.
+    #[prop]
     state: Option<Bind<'a, PaletteState>>,
     /// The pick counts that rank the results, 0 for a command never picked.
     #[prop]
@@ -212,13 +214,6 @@ impl<'a> CommandPalette<'a> {
             fallback: None,
             least_width: LeastWidth::Palette,
         }
-    }
-
-    /// Uses the bound state as the palette's query and selection authority, read and written each pass.
-    /// Without this binding, the palette keeps its own state.
-    pub fn state(mut self, state: Bind<'a, PaletteState>) -> Self {
-        self.state = Some(state);
-        self
     }
 
     /// Puts `command` first in `recents`, once, keeping the newest `RECENT_KEPT`.

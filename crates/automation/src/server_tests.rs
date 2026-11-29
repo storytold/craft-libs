@@ -12,10 +12,9 @@ fn a_failed_accept_waits_before_the_next() {
     let failed = || Err(std::io::Error::other("no file descriptors left"));
     let waits = Cell::new(0);
     let incoming = [failed(), Ok(1), failed(), failed(), Ok(2)].into_iter().map(|result| {
-        result.map(|connection| {
-            let preceding_failures = if connection == 1 { 1 } else { 3 };
+        result.inspect(|connection| {
+            let preceding_failures = if *connection == 1 { 1 } else { 3 };
             assert_eq!(waits.get(), preceding_failures, "every failure waits before the next accept");
-            connection
         })
     });
     let connections: Vec<_> = accepted(incoming, || waits.set(waits.get() + 1)).collect();
