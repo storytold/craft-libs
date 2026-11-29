@@ -14,7 +14,9 @@ pub(crate) mod node;
 pub(crate) mod stories;
 
 pub use annotation::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, Marker, Note};
-pub use kind::{NodeEvent, NodeFooter, NodeHeader, NodeId, NodeKind, NodeShape, PortDirection, PortLabels, PortRef, PortSide, Wire, WireDrag};
+pub use kind::{
+    NodeEvent, NodeFooter, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide, Wire, WireDrag,
+};
 pub use node::{Node, NodeOutput, NodeStyle};
 
 use crate::contract::{
@@ -150,6 +152,9 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     /// When the ports' names show; it reaches every node.
     #[prop]
     port_labels: PortLabels,
+    /// The sizes on screen the nodes' titles and footers stay between at any zoom; it reaches every node.
+    #[prop]
+    text_bounds: NodeTextBounds,
     zoom: CanvasTransform,
     /// A bare Tab on the focused graph stays in it instead of moving focus to the next stop, so a command around the
     /// graph bound to Tab (a node search) runs; Shift+Tab still moves focus back.
@@ -262,6 +267,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             selection: None,
             wire_selection: None,
             port_labels: PortLabels::default(),
+            text_bounds: NodeTextBounds::default(),
             zoom,
             keeps_tab: false,
             backdrops: &[],
@@ -492,7 +498,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
                 *slot = Some((wire.id, wire.from));
             }
         }
-        node.in_graph(fed, self.port_labels).placed(place)
+        node.in_graph(fed, self.port_labels, (self.text_bounds, self.zoom.scale)).placed(place)
     }
 
     /// The wires and annotations lie where the graph places them, as the nodes do.

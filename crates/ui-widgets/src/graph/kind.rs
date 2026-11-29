@@ -145,6 +145,44 @@ impl<'a> NodeFooter<'a> {
     }
 }
 
+/// The sizes on screen, in points, between which a node's title and its footer's caption stay whatever the graph's
+/// zoom: zoomed out, the text stops shrinking at the least; zoomed in, it stops growing at the most. Within them, and
+/// by default everywhere, the text zooms with the node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NodeTextBounds {
+    /// The least and most size of the title.
+    pub title: (f32, f32),
+    /// The least and most size of the footer's caption.
+    pub footer: (f32, f32),
+}
+
+impl Default for NodeTextBounds {
+    fn default() -> Self {
+        NodeTextBounds { title: (0.0, f32::INFINITY), footer: (0.0, f32::INFINITY) }
+    }
+}
+
+impl NodeTextBounds {
+    /// The title stays between `least` and `most` points on screen.
+    #[must_use]
+    pub fn title(self, least: f32, most: f32) -> Self {
+        NodeTextBounds { title: (least, most), ..self }
+    }
+
+    /// The footer's caption stays between `least` and `most` points on screen.
+    #[must_use]
+    pub fn footer(self, least: f32, most: f32) -> Self {
+        NodeTextBounds { footer: (least, most), ..self }
+    }
+
+    /// The factor on a text's size of `size` points that keeps it within `(least, most)` on screen at `zoom`.
+    pub(super) fn scale((least, most): (f32, f32), size: f32, zoom: f32) -> f32 {
+        let shown = size * zoom;
+        if shown <= 0.0 { 1.0 } else { shown.clamp(least, most.max(least)) / shown }
+    }
+}
+
 /// What a drag that starts on a port carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

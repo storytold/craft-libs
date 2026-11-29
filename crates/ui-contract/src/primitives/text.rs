@@ -82,6 +82,8 @@ pub struct TextRun<'a> {
     pub rotation: f32,
     /// The colour of the link spans; `None` takes the link look's.
     pub link_color: Option<Color32>,
+    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen.
+    pub size_scale: f32,
 }
 
 impl<'a> TextRun<'a> {
@@ -101,12 +103,13 @@ impl<'a> TextRun<'a> {
             align: HAlign::Start,
             rotation: 0.0,
             link_color: None,
+            size_scale: 1.0,
         }
     }
 
     /// A run of `spans`.
     pub fn spans(spans: Vec<Span<'a>>) -> Self {
-        TextRun { spans, role: TypeRole::Label, color: None, wrap: Wrap::Line, ltr: false, align: HAlign::Start, rotation: 0.0, link_color: None }
+        TextRun { spans, ..TextRun::new("") }
     }
 
     /// `text` with its character `at` underlined, as a mnemonic shows while it is in use; all of `text` plain when
@@ -164,6 +167,13 @@ impl<'a> TextRun<'a> {
     /// Sets the angle the run is painted at, in radians clockwise about the top-left corner of its layout.
     pub fn rotated(mut self, radians: f32) -> Self {
         self.rotation = radians;
+        self
+    }
+
+    /// Sets the run at `scale` times its role's size: a zoomed view's text that keeps a readable size on screen
+    /// draws at the zoom's inverse within its bounds.
+    pub fn size_scale(mut self, scale: f32) -> Self {
+        self.size_scale = scale;
         self
     }
 
@@ -430,6 +440,7 @@ impl LayoutQuery<'_> {
                 align: self.run.align,
                 rotation: self.run.rotation,
                 link_color: self.run.link_color,
+                size_scale: self.run.size_scale,
             },
             tokens: self.tokens,
             token_values: self.token_values.clone(),
@@ -657,6 +668,7 @@ impl TextRun<'_> {
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
             let mut format = span_format(env.tokens, env.fonts, self.role, span, color, background);
+            format.font_id.size *= self.size_scale;
             if span.underline {
                 format.underline = egui::Stroke::new(env.tokens.stroke.thin, color);
             }

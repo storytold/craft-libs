@@ -6,7 +6,9 @@
 use craft_behavior::{CanvasTransform, EditEvent, Selection, keyed};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, SpaceAction};
-use craft_ui::graph::{Node, NodeEvent, NodeFooter, NodeGraph, NodeId, NodeKind, NodeShape, PortDirection, PortLabels, PortRef, Wire, WireEvent};
+use craft_ui::graph::{
+    Node, NodeEvent, NodeFooter, NodeGraph, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, Wire, WireEvent,
+};
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -105,6 +107,7 @@ struct Setup {
     /// How far the zoom moves the nodes, in points.
     pan: Vec2,
     labels: PortLabels,
+    bounds: NodeTextBounds,
     /// A wire pulled in a pass inserts this node at the pull and selects it, in that pass.
     on_pull: Option<Kind>,
 }
@@ -112,7 +115,17 @@ struct Setup {
 impl Setup {
     fn cards(kinds: Vec<Kind>, places: Vec<Pos2>) -> Self {
         let sizes = vec![CARD; places.len()];
-        Setup { kinds, places, sizes, wires: Vec::new(), zoom: 1.0, pan: Vec2::ZERO, labels: PortLabels::Hidden, on_pull: None }
+        Setup {
+            kinds,
+            places,
+            sizes,
+            wires: Vec::new(),
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            labels: PortLabels::Hidden,
+            bounds: NodeTextBounds::default(),
+            on_pull: None,
+        }
     }
 }
 
@@ -122,7 +135,7 @@ fn rig(setup: Setup) -> Rig {
     let nodes = Rc::new(RefCell::new(Selection::default()));
     let wired = Rc::new(RefCell::new(Selection::default()));
     let (events_in, wires_in, nodes_in, wired_in) = (events.clone(), wire_events.clone(), nodes.clone(), wired.clone());
-    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, on_pull } = setup;
+    let Setup { mut kinds, places, sizes, wires, zoom, pan, labels, bounds, on_pull } = setup;
     let mut rects: Vec<Rect> = places.iter().zip(&sizes).map(|(place, size)| Rect::from_min_size(*place, *size)).collect();
     let mut fixture = Fixture::new(move |ui| {
         let pulled = {
@@ -135,6 +148,7 @@ fn rig(setup: Setup) -> Rig {
                 .selection(Bind::bound(&mut *nodes))
                 .wire_selection(Bind::bound(&mut *wired))
                 .port_labels(labels)
+                .text_bounds(bounds)
                 .zoom(CanvasTransform::new(zoom, pan));
             let out = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, shown[id.0 as usize]));
             events_in.borrow_mut().extend(out.collection.events);
@@ -244,6 +258,23 @@ impl Rig {
 
 fn port(node: u32, port: usize) -> PortRef {
     PortRef::new(NodeId::new(node), port)
+}
+
+/// Text bounds hold a node's title and footer caption on screen: zoomed far out they stop shrinking, zoomed far in
+/// they stop growing, while the unbounded text follows the zoom. Both texts are short enough never to elide.
+#[trial]
+fn bounded_node_text_keeps_its_screen_size_at_any_zoom() {
+    let kind = Kind { footer: Some("Flat"), ..Kind::new("Blend", ["in", "out"]) };
+    let bounds = NodeTextBounds::default().title(9.0, 14.0).footer(8.0, 12.0);
+    let heights = |zoom: f32, bounds: NodeTextBounds| {
+        let rig = rig(Setup { zoom, bounds, ..Setup::cards(vec![kind.clone()], vec![Pos2::new(20.0, 20.0)]) });
+        let height = |text: &str| rig.fixture.texts().iter().find(|run| run.text == text).map_or(0.0, |run| run.rect.height());
+        (height("Blend"), height("Flat"))
+    };
+    let (free, held) = (heights(0.25, NodeTextBounds::default()), heights(0.25, bounds));
+    assert!(held.0 > free.0 && held.1 > free.1, "zoomed out, bounded text is larger than zoomed text: {held:?} against {free:?}");
+    let (free, held) = (heights(3.0, NodeTextBounds::default()), heights(3.0, bounds));
+    assert!(held.0 < free.0 && held.1 < free.1, "zoomed in, bounded text is smaller than zoomed text: {held:?} against {free:?}");
 }
 
 /// A drag from the fed input of a kind that keeps its wires starts no wire: nothing detaches, connects or ends. Beside
