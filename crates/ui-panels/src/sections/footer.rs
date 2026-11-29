@@ -757,7 +757,7 @@ impl FooterBar {
         }
         let mut led = None;
         let probed = match &content {
-            Content::Actions(actions) => (leading.is_some() && !actions.is_empty()) || (start > 0 && start < actions.len()),
+            Content::Actions(actions) => start < actions.len() && (leading.is_some() || start > 0),
             Content::Buttons(buttons) => leading.is_some() && !buttons.is_empty(),
             Content::Body => false,
         };
