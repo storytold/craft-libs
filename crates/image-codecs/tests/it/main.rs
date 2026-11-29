@@ -35,6 +35,8 @@ mod pcx;
 mod png_jpeg;
 #[cfg(feature = "pnm")]
 mod pnm_headers;
+#[cfg(target_os = "linux")]
+mod pnm_peak_memory;
 mod resolution;
 mod roundtrip;
 mod source_settings;
@@ -55,3 +57,7 @@ mod webp_frames;
 mod webp_lossy;
 #[cfg(feature = "xpm")]
 mod xpm;
+
+mod jxl_decode;
+mod jxl_export;
+mod legacy_tiff_raw;
