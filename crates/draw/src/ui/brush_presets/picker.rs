@@ -798,7 +798,7 @@ fn escape_revert<K>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::BrushPickerState;
     use craft_ui::testing::trial;
 
