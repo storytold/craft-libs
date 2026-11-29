@@ -169,6 +169,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// ladder); the step is ignored for them. The range still holds the result.
     #[prop(func = "Fn(f64, i32, f64) -> f64")]
     stepper: Option<NumberStepper<'a>>,
+    /// A composite may route AX increment/decrement in separate model units; editing/typing/wheel still use step.
+    /// Zero (or a non-finite amount) leaves the rule's step.
+    #[prop(quantity = "step", vis = "pub(crate)")]
+    scalar_access_step: f64,
+    /// Pointer-only fine/coarse bindings for the field, label and popup-slider scrubs.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
     /// A unit shown after the number.
     #[prop(into)]
     unit: Option<Label>,
@@ -194,6 +201,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     snap_typed: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
+    /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
     round_trip_f32: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
@@ -297,6 +305,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step: None,
             scrub_step: None,
             stepper: None,
+            scalar_access_step: 0.0,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
             unit: None,
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
@@ -756,7 +766,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // label and the chevrons take their own room beside it, each as `place` gives it. The field is never narrower
         // than a cell, so a column of short fields ends at one edge. A content-sized field takes its whole value and
         // has no floor; in a column group its value area is the group's widest.
-        let content = content_sized(cx);
+        // Exact f32 endpoints and subnormals have long plain-decimal spellings. Keep the normal number cell,
+        // including in content-sized color rows, and let the existing text editor scroll the complete value.
+        let content = content_sized(cx) && !self.round_trip_f32;
         // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let shown = cx.value();
@@ -881,10 +893,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
-        let drag = ValueDrag::relative(step, rule.bounds()).warp(true).hide_cursor(true).coarse(LARGE_STEPS).fine(1.0 / LARGE_STEPS);
-        // Rounded to the field's decimals, so a scrubbed value carries no float noise. The step is not a grid
-        // here: an Alt drag moves by a share of it.
-        let decimals = self.decimals();
+        let drag = ValueDrag::relative(step, rule.bounds())
+            .warp(true)
+            .hide_cursor(true)
+            .coarse(LARGE_STEPS)
+            .fine(1.0 / LARGE_STEPS)
+            .modifiers(self.pointer_modifiers);
+        // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
+        // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
+        // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
+        // moves by a share of it.
+        let decimals = self.decimals().max(decimals_for_step(step));
         let scale = self.scale;
         let exact = self.round_trip_f32;
         let range = self.range.clone();
@@ -896,7 +915,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 V::of_number(if exact {
                     in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
                 } else {
-                    round_to(number, decimals) / scale
+                    rule.settle(round_to(number, decimals)) / scale
                 })
             },
         )
@@ -907,7 +926,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let shown = range.start() * scale..=range.end() * scale;
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
-            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown));
+            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
         }
         Some(scrub)
     }
@@ -1014,7 +1033,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             Some(value) => Numeric::new(value, rule.bounds()),
             None => Numeric::empty(rule.bounds()),
         };
-        access.numeric(numeric.step(rule.step));
+        let access_step = self.scalar_access_step;
+        access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
