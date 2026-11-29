@@ -622,6 +622,17 @@ impl Mesh {
             }
         }
 
+        let splits: Vec<_> = self
+            .tangent_splits
+            .iter()
+            .filter_map(|&(a, b)| {
+                let original = duplicates.get(&a).copied().unwrap_or(a);
+                let copy = duplicates.get(&b).copied().unwrap_or(b);
+                ((original != a || copy != b) && self.vertex_key(original) == self.vertex_key(copy)).then_some((original, copy))
+            })
+            .collect();
+        self.tangent_splits.extend(splits);
+
         // The old tangents follow the old UVs; only this material's vertices get new ones.
         if self.tangents.len() == self.positions.len() && self.normals.len() == self.positions.len() {
             self.generate_tangents_for(&material_triangles);
@@ -1287,6 +1298,52 @@ mod tests {
         m.diagonals = vec![0b100, 0b001];
         let edges = &m.wire_edges()[0];
         assert_eq!(edges.len(), 4, "diagonal drawn after the split: {edges:?}");
+        assert_eq!(crate::unwrap::auto_unwrap(&mut m, 4.0, 256).unwrap(), 1);
+        m.validate().unwrap();
+        assert_eq!(m.wire_edges()[0].len(), 4);
+    }
+
+    #[test]
+    fn material_uv_remap_keeps_tangent_split_diagonals_hidden() {
+        for scale in [1.0, 0.5] {
+            let p = vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+            let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::X];
+            let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 0, 2, 3], "a").unwrap();
+            assert!(m.positions.len() > 4);
+            m.diagonals = vec![0b100, 0b001, 0];
+            m.indices.extend_from_slice(&[0, 1, 2]);
+            m.materials.push("b".into());
+            m.submeshes.push(SubMesh { name: "b".into(), material: 1, start: 6, count: 3 });
+            let other = m.indices[6..].to_vec();
+            let old_uvs = m.uvs[..3].to_vec();
+            assert_eq!(m.wire_edges()[0].len(), 4);
+            m.map_material_uvs_with(0, |_, uv| uv * scale);
+            m.validate().unwrap();
+            assert_eq!(m.indices[6..], other);
+            assert_eq!(m.uvs[..3], old_uvs);
+            assert_eq!(m.wire_edges()[0].len(), 4);
+        }
+    }
+
+    #[test]
+    fn recomputed_normals_smooth_only_coincident_tangent_splits() {
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::X];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 0, 2, 3], "a").unwrap();
+        assert!(m.positions.len() > 4);
+        m.positions[3].z = 1.0;
+        let mut authored = m.clone();
+        authored.tangent_splits.clear();
+        authored.compute_normals();
+        let (a, b) = (m.indices[0] as usize, m.indices[3] as usize);
+        assert!((authored.normals[a] - authored.normals[b]).length() > 0.1);
+        let expected = (Vec3::Z + (m.positions[2] - m.positions[0]).cross(m.positions[3] - m.positions[0])).normalize();
+        m.compute_normals();
+        assert!((m.normals[a] - expected).length() < 1e-6);
+        assert!((m.normals[b] - expected).length() < 1e-6);
+        m.positions[b].z = 0.5;
+        m.compute_normals();
+        assert!((m.normals[a] - m.normals[b]).length() > 0.1);
     }
 
     #[test]
