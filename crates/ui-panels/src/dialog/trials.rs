@@ -22,7 +22,7 @@ use crate::testing::{Fixture, Frames, trial};
 use crate::text::TextField;
 use craft_behavior::{ColumnWidth, keyed};
 use craft_quit::{CloseAnswer, CloseScope};
-use egui::{Key, Modifiers, Rect, Ui, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -577,6 +577,45 @@ fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
     assert_eq!(dialog(&fixture), left, "a reopen under the same key starts where the dialog was left");
 }
 
+/// The dialog moves by its whole top strip, as a title bar does: a drag in the frame's padding above the title, or
+/// beside it at either side, moves it too, not only a drag on the title's line (photocraft#17112).
+#[trial]
+fn a_dialog_moves_by_the_padding_around_its_title() {
+    let open = std::rc::Rc::new(Cell::new(true));
+    let mut fixture = dialog_fixture(
+        &open,
+        |dialog| dialog,
+        |ui| {
+            Text::new("Body text").show(ui);
+        },
+    );
+    fixture.room(BAND_ROOM);
+    fixture.settle();
+    let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog is shown").rect;
+    let title = |fixture: &Fixture| {
+        let band = fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Options"));
+        band.expect("the title band").rect
+    };
+    let start = dialog(&fixture);
+    let line = title(&fixture);
+    let padding = crate::runtime::env::Env::of_root(fixture.ctx()).tokens.space.pad.dialog;
+    assert!(line.top() - start.top() >= padding, "the title lies inside the frame's padding: {line:?} in {start:?}");
+    let points = [
+        ("above the title", Pos2::new(line.center().x, (start.top() + line.top()) / 2.0)),
+        ("before the title", Pos2::new((start.left() + line.left()) / 2.0, line.center().y)),
+        ("after the title", Pos2::new(start.right() - 3.0, line.center().y)),
+    ];
+    for (what, at) in points {
+        let before = dialog(&fixture);
+        let at = at + (before.min - start.min);
+        fixture.drag_at(at, BAND_DRAG).settle();
+        assert_eq!(dialog(&fixture).min - before.min, BAND_DRAG, "a drag in the padding {what} moves the dialog");
+    }
+    let before = dialog(&fixture);
+    fixture.drag_at(before.center_bottom() + IN_BODY, BODY_DRAG).settle();
+    assert_eq!(dialog(&fixture), before, "a drag that starts in the body still moves nothing");
+}
+
 #[trial]
 fn a_tall_body_scrolls_under_a_footer_that_stays_in_view() {
     let open = std::rc::Rc::new(Cell::new(true));
@@ -612,6 +651,62 @@ fn a_tall_body_scrolls_under_a_footer_that_stays_in_view() {
 
     reopen(&mut fixture, &open);
     assert_eq!(first(&fixture), Some(at_top), "a reopen starts at the top");
+}
+
+/// The painted frames of the buttons labeled `label`, each with the part of the window it can be seen in: for each
+/// painted label, the smallest rect shape around its text, and the clip that shape paints under within the window.
+fn button_frames(fixture: &mut Fixture, label: &str) -> Vec<(Rect, Rect)> {
+    let screen = fixture.ctx().content_rect();
+    let shapes = fixture.frame_clipped_shapes();
+    let texts = shapes.iter().filter_map(|(_, shape)| match shape {
+        egui::Shape::Text(text) if text.galley.text() == label => Some(shape.visual_bounding_rect()),
+        _ => None,
+    });
+    texts
+        .filter_map(|text| {
+            let around = shapes.iter().filter_map(|(clip, shape)| match shape {
+                egui::Shape::Rect(frame) if frame.rect.contains_rect(text) => Some((frame.rect, clip.intersect(screen))),
+                _ => None,
+            });
+            around.min_by(|(a, _), (b, _)| a.area().total_cmp(&b.area()))
+        })
+        .collect()
+}
+
+/// A button at the end of a tall body scrolls with the body: its whole frame, not only its label, is out of view
+/// until the body is scrolled to its end, and then in view.
+#[trial]
+fn a_button_at_the_end_of_a_tall_body_comes_wholly_into_view_at_the_end_of_the_scroll() {
+    let open = std::rc::Rc::new(Cell::new(true));
+    let mut fixture = dialog_fixture(
+        &open,
+        |dialog| dialog.buttons([FooterButton::new("OK", DialogRole::Accept)]),
+        |ui| {
+            for line in 0..60 {
+                Text::new(format!("Line {line}")).show(ui);
+            }
+            Button::new("Stop").show(ui);
+        },
+    );
+    fixture.room(SHORT_ROOM);
+    fixture.settle();
+    let before = button_frames(&mut fixture, "Stop");
+    assert!(before.iter().all(|(frame, view)| !view.intersects(*frame)), "the button is out of view before the body scrolls: {before:?}");
+
+    let over = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog is shown").rect.center();
+    for _ in 0..10 {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: WHEEL_DOWN,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        fixture.frame(vec![egui::Event::PointerMoved(over), wheel]).settle();
+    }
+    let after = button_frames(&mut fixture, "Stop");
+    assert!(!after.is_empty(), "the button's frame is painted once the body is scrolled to its end");
+    assert!(after.iter().all(|(frame, view)| view.contains_rect(*frame)), "the button's whole frame is in view at the end of the scroll: {after:?}");
 }
 
 #[trial]
