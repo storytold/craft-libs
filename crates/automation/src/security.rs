@@ -490,12 +490,6 @@ pub fn configure_stream(stream: &std::net::TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(IO_TIMEOUT))
 }
 
-<<<<<<< HEAD
-/// A read wrapper that fails once the supplied `ServerLimits::auth_deadline` ([`AUTH_DEADLINE`] by default)
-/// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
-/// after that only [`IO_TIMEOUT`] applies.
-#[derive(Debug)]
-=======
 /// The time an [`AuthDeadlineStream`] reads its deadline against: [`Instant::now`] in a server, or a time a test sets
 /// by hand.
 pub type DeadlineClock = std::sync::Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -505,9 +499,9 @@ pub fn real_clock() -> DeadlineClock {
     std::sync::Arc::new(Instant::now)
 }
 
-/// A read wrapper that fails once [`AUTH_DEADLINE`] passes without [`Self::authenticated`] being
-/// called, whatever the client sends meanwhile; after that only [`IO_TIMEOUT`] applies.
->>>>>>> 07a8c471ed
+/// A read wrapper that fails once the supplied `ServerLimits::auth_deadline` ([`AUTH_DEADLINE`] by default)
+/// passes without [`Self::authenticated`] being called, whatever the client sends meanwhile;
+/// after that only [`IO_TIMEOUT`] applies.
 pub struct AuthDeadlineStream {
     inner: std::net::TcpStream,
     deadline: Option<std::time::Instant>,

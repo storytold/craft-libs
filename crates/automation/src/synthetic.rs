@@ -25,13 +25,8 @@
 //!
 //! A node of the access tree (`id` or `label`, [`NodeTarget`]) is clicked or focused through the node's own action
 //! instead of a point: [`crate::access::resolve`] finds it in the window's kept tree when the request arrives, so a
-<<<<<<< HEAD
 //! missing, ambiguous, disabled or undeclared node is refused before anything is queued. `ui.move` to a node goes to the
-//! centre of its rect ([`access::node_rect`]). `ui.drag` is a held press, moves and a release in one request; a drag
-//! with modifiers or a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
-=======
-//! missing, ambiguous, disabled or undeclared node is refused before anything is queued.
->>>>>>> 07a8c471ed
+//! centre of its rect ([`access::node_rect`]). A drag with a pause is `ui.click {hold}`, `ui.move` and `ui.release`.
 
 use std::path::PathBuf;
 
@@ -330,54 +325,6 @@ impl Move {
     }
 }
 
-<<<<<<< HEAD
-/// The most moves one `ui.drag` may ask for (`steps`).
-pub const MAX_DRAG_STEPS: u64 = 120;
-
-/// The moves of a `ui.drag` that names no `steps`.
-pub const DRAG_STEPS: u64 = 8;
-
-/// A validated `ui.drag`: a press at one point, moves to another and the release there.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct Drag {
-    /// Where the press goes down.
-    pub from: At,
-    /// Where it is let go.
-    pub to: At,
-    /// The button held.
-    pub button: PointerButton,
-    /// Moves from `from` to `to`, evenly spaced, the last one at `to`.
-    pub steps: u64,
-}
-
-impl Drag {
-    /// `{x, y, toX, toY, coordinates?, page?, steps?, button?}`, no other fields: both points in the space
-    /// `coordinates` names, on the same page. `steps` is 1 to [`MAX_DRAG_STEPS`], default [`DRAG_STEPS`]; `button`
-    /// defaults to `left`.
-    pub fn from_params(params: &Value) -> Result<Self, String> {
-        let p = Params(params).only(None, &["x", "y", "toX", "toY", "coordinates", "page", "steps", "button"])?;
-        let p = Params(&p);
-        let range = Some((-MAX_SCREEN_POINT, MAX_SCREEN_POINT));
-        let to_x = p.number_in("toX", "toX", range)?.ok_or_else(|| "missing `toX`".to_owned())? as f32;
-        let to_y = p.number_in("toY", "toY", range)?.ok_or_else(|| "missing `toY`".to_owned())? as f32;
-        let steps = p.uint_field("steps")?.unwrap_or(DRAG_STEPS);
-        if !(1..=MAX_DRAG_STEPS).contains(&steps) {
-            return Err(format!("`steps` must be 1 to {MAX_DRAG_STEPS} (got {steps})"));
-        }
-        Ok(Self { from: At::required(&p)?, to: At::in_space(&p, pos2(to_x, to_y))?, button: button(&p)?.unwrap_or(PointerButton::Primary), steps })
-    }
-
-    /// Queues the press at `from`, the moves and the release at `to` in `viewport`, one step per pass. Both points are
-    /// placed first, so one that cannot be placed queues nothing.
-    pub fn inject(&self, host: &WindowHost, viewport: ViewportId, map: DocumentMap<'_>) -> Result<(), String> {
-        let (from, to) = (self.from.place(host, viewport, map)?, self.to.place(host, viewport, map)?);
-        host.inject_click(viewport, from, self.button, 1, Mods::default(), true);
-        for step in 1..=self.steps {
-            host.inject_move(viewport, from.lerp(to, step as f32 / self.steps as f32), Mods::default(), 0.0);
-        }
-        host.inject_release(viewport, Some(to), Released::Button(self.button));
-=======
 /// A validated `ui.drag`: a press at one point, moves in even steps to another with the button down, and the release
 /// there.
 #[derive(Clone, Debug, PartialEq)]
@@ -439,7 +386,6 @@ impl Drag {
         // A click of no presses at the pointer's place queues no event: it only lets the modifiers go when nothing
         // stays held.
         host.inject_click(viewport, to, self.button, 0, self.mods, false);
->>>>>>> 07a8c471ed
         Ok(())
     }
 }

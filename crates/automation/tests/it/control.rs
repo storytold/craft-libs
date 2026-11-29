@@ -10,11 +10,7 @@ use craft_automation::client::ControlClient;
 use craft_automation::control::{ControlChannel, ControlRequest, ControlResponse, Reply, expired_error, result_reply, timeout_error};
 use craft_automation::protocol::{MAX_RESPONSE_BYTES, write_reply};
 use craft_automation::security::{CHALLENGE_METHOD, MAX_CONNECTIONS, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, proof_matches};
-<<<<<<< HEAD
-use craft_automation::server::{self, ServerLimits};
-=======
-use craft_automation::server::{self, ServeOptions};
->>>>>>> 07a8c471ed
+use craft_automation::server::{self, ServeOptions, ServerLimits};
 use craft_ui::runtime::motion;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::trial;
@@ -135,13 +131,6 @@ fn host() -> WindowHost {
 /// sent is dispatched.
 #[trial]
 fn an_unauthenticated_connection_is_closed_at_the_deadline_whatever_it_sends() {
-<<<<<<< HEAD
-    // A short deadline, so the test does not wait out the real one.
-    let deadline = Duration::from_millis(400);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
-    let (rx, server) = server::serve_with(listener, TOKEN.into(), host(), ServerLimits::default().auth_deadline(deadline)).expect("started");
-    // Blank lines and partial frames, one byte every 20 ms: each read succeeds long before the idle timeout.
-=======
     let start = motion::now();
     let at = Arc::new(Mutex::new(start));
     let read_at = Arc::clone(&at);
@@ -153,9 +142,8 @@ fn an_unauthenticated_connection_is_closed_at_the_deadline_whatever_it_sends() {
         let _ = read.send(());
         now
     });
-    let options = ServeOptions { auth_deadline: Duration::from_secs(10), clock, ended: Some(ended) };
+    let options = ServeOptions { limits: ServerLimits::default().auth_deadline(Duration::from_secs(10)), clock, ended: Some(ended) };
     let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
->>>>>>> 07a8c471ed
     let mut stream = TcpStream::connect(server.addr).expect("connected");
     stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
     let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
@@ -207,7 +195,8 @@ fn a_reset_connection_counts_as_closed() {
 fn serve_counting_ends() -> (Receiver<ControlRequest>, server::Listening, Receiver<()>) {
     let (ended, connection_ended) = channel();
     let start = motion::now();
-    let options = ServeOptions { auth_deadline: Duration::from_secs(60), clock: Arc::new(move || start), ended: Some(ended) };
+    let options =
+        ServeOptions { limits: ServerLimits::default().auth_deadline(Duration::from_secs(60)), clock: Arc::new(move || start), ended: Some(ended) };
     let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
     (rx, server, connection_ended)
 }
@@ -306,19 +295,8 @@ fn a_refused_first_frame_closes_the_connection() {
 /// and the connection closed, so neither the body's `auth` nor a request after it reaches the app.
 #[trial]
 fn a_browser_post_never_reaches_the_app() {
-<<<<<<< HEAD
-    // Far longer than the trial, so the close comes from the refusal, not the deadline.
-    let (rx, server) = server::serve_with(
-        TcpListener::bind("127.0.0.1:0").expect("bound"),
-        TOKEN.into(),
-        host(),
-        ServerLimits::default().auth_deadline(Duration::from_secs(60)),
-    )
-    .expect("started");
-=======
     // The server's clock stands still, so the close comes from the refusal, not the deadline.
     let (rx, server, ended) = serve_counting_ends();
->>>>>>> 07a8c471ed
     let mut stream = TcpStream::connect(server.addr).expect("connected");
     stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
     let mut reader = BufReader::new(stream.try_clone().expect("cloned"));
@@ -675,19 +653,8 @@ fn a_complete_json_request_at_eof_can_reach_the_app() {
 #[trial]
 fn idle_unauthenticated_connections_are_limited() {
     use craft_automation::security::MAX_CONNECTIONS;
-<<<<<<< HEAD
-    // Far longer than the trial, so only the limit refuses.
-    let (rx, server) = server::serve_with(
-        TcpListener::bind("127.0.0.1:0").expect("bound"),
-        TOKEN.into(),
-        host(),
-        ServerLimits::default().auth_deadline(Duration::from_secs(60)),
-    )
-    .expect("started");
-=======
     // The server's clock stands still, so only the limit refuses.
     let (rx, server, ended) = serve_counting_ends();
->>>>>>> 07a8c471ed
     let idle: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| TcpStream::connect(server.addr).expect("connected")).collect();
     // Admission is counted by the accept thread: it is done once the next connection is answered.
     let refused = |addr| {
