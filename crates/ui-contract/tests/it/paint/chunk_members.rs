@@ -1043,7 +1043,7 @@ fn mirrored_text_underlines_match_egui_vertices() {
             let transform = TSTransform::new(vec2(300.0, 250.0), scale);
             let options = egui::epaint::TessellationOptions {
                 coarse_tessellation_culling: false,
-                feathering: scale == -1.0,
+                feathering: true,
                 round_line_segments_to_pixels: scale == -1.0,
                 ..Default::default()
             };
@@ -1079,7 +1079,7 @@ fn mirrored_text_underlines_match_egui_vertices() {
             assert!(matches!(&clipped[text_index].1, Shape::Text(text) if text.underline == egui::Stroke::NONE));
             for (line_clip, line) in &clipped[text_index + 1..text_index + 3] {
                 assert_eq!(*line_clip, clipped[text_index].0);
-                assert!(matches!(line, Shape::LineSegment { stroke, .. } if stroke.color == FILL));
+                assert!(matches!(line, Shape::Mesh(mesh) if mesh.vertices.iter().any(|vertex| vertex.color == FILL)));
             }
             for shapes in [
                 fixture.frame_shapes().into_iter().map(|shape| ClippedShape::new(clip, shape)).collect(),
