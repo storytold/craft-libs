@@ -28,3 +28,19 @@ fn omitted_tiff_pixels_are_refused_but_metadata_remains_readable() {
         }
     }
 }
+
+#[cfg(not(feature = "tiff"))]
+#[test]
+fn tiff_header_probe_keeps_dimensions_and_allocation_bounded_without_pixels() {
+    let bytes = craft_tiff::plain::encode_rgba16(2, 3, &[0; 24]).unwrap();
+    assert_eq!(probe_stored_size(&bytes, &Limits::default()).unwrap(), (2, 3));
+    for limits in [
+        Limits { max_width: 1, ..Limits::default() },
+        Limits { max_height: 2, ..Limits::default() },
+        Limits { max_pixels: 5, ..Limits::default() },
+        Limits { max_alloc: 1, ..Limits::default() },
+    ] {
+        assert!(matches!(probe_stored_size(&bytes, &limits), Err(CodecError::LimitExceeded(_))));
+    }
+    assert!(probe_stored_size(&bytes[..8], &Limits::default()).is_err());
+}
