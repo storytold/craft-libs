@@ -123,6 +123,14 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         MemoView { lazy: Lazy::new(id, 0.0), props, show }
     }
 
+    /// Shows the view in a scroll area as outside one: out of view it still runs or replays, its focus stops and
+    /// accessibility nodes stay registered, and `show` returns a value. A toolbar that scrolls shows each button's view
+    /// this way.
+    pub fn shown_out_of_view(mut self) -> Self {
+        self.lazy.culls = false;
+        self
+    }
+
     /// Runs the view in a child `Ui` placed in flow in `ui`, or adds its last run again. Returns what the run returned,
     /// the kept value when it replayed; `None` only when it is out of view in a scroll area. A measuring run that
     /// replays returns the kept real run's value, laid out in that run's room and flow: code that measures sizes from
