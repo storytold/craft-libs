@@ -147,7 +147,8 @@ impl<'a, K: Clone + PartialEq + Send + Sync + 'static> PresetSource<'a, K> {
 
 impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<'a, K> {
     /// The prebuilt `rows`, for a host that builds them itself. Keyed by each row's key, name, depth and kind, which
-    /// are all a named preset row shows.
+    /// are all a named preset row shows, and by its caption and its picture's key, so a picture that changes under the
+    /// same name shows.
     pub fn listed(rows: &'a [PresetRow<K>]) -> Self {
         PresetSource::new(ListedRows(rows), PresetFns::new(|listed: &ListedRows<'_, K>, _| listed.0.to_vec()))
     }
@@ -163,6 +164,8 @@ impl<K: MemoProps> MemoProps for ListedRows<'_, K> {
             row.label.key(key);
             row.depth.key(key);
             (row.kind == PresetKind::Item).key(key);
+            row.caption.key(key);
+            row.preview.as_ref().map(|preview| preview.paint.key()).key(key);
         }
         self.0.len().key(key);
     }
