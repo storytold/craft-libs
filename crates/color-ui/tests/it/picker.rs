@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::Mixed;
 use craft_color_ui::ui::{
     ChannelRow, ChannelRowOutput, ChannelRule, ColorPicker, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerLayout, ColorPickerTab,
-    ColorPopover, ColorReadout, ColorWarning, PickedColor, PickerLibrary, PickerSwatches,
+    ColorPopover, ColorReadout, ColorWarning, PickedColor, PickedSwatch, PickerLibrary, PickerSwatches,
 };
 use craft_host::{AppInfo, Host};
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, OklchModel, RgbModel, Rgba, Size, Srgba, ThemeId};
@@ -507,6 +507,163 @@ fn the_color_picker_dialogs_swatch_view_marks_the_current_colour_and_a_pick_is_a
     assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
     fixture.idle(4);
     assert!(fixture.texts().iter().any(|run| run.text == "No swatches"), "an empty library shows the notice");
+}
+
+const SWATCH_RED: Srgba = Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+const SWATCH_BLUE: Srgba = Srgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+
+/// A picker opened on red over two libraries, showing library 1: two swatches of one blue, and red.
+fn swatch_picker() -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let (red, blue) = (SWATCH_RED, SWATCH_BLUE);
+    let id = dialog_id(("color-picker", "fill"));
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    let libraries = vec![
+        PickerLibrary::new("Basic", vec![(Label::from("Red"), red)]),
+        PickerLibrary::new("Inks", vec![(Label::from("Blue A"), blue), (Label::from("Blue B"), blue), (Label::from("Ink Red"), red)]),
+    ];
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red).swatch_view(PickerSwatches::new(libraries, "No swatches")));
+    fixture.idle(6);
+    let ctx = fixture.ctx().clone();
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "library", serde_json::json!(1)), Ok(()));
+    fixture.idle(4);
+    (dialogs, fixture)
+}
+
+/// OK on the picker: its colour and the swatch it names.
+fn swatch_answer(dialogs: &Rc<RefCell<DialogHost>>, fixture: &Fixture) -> Option<(String, Option<PickedSwatch>)> {
+    let ctx = fixture.ctx().clone();
+    assert!(dialogs.borrow_mut().confirm::<ColorPickerDialog>(&ctx));
+    dialogs.borrow_mut().take::<ColorPickerDialog>().and_then(DialogResult::ok).map(|result| (result.picked.color.to_hex(), result.swatch))
+}
+
+/// OK names the swatch the colour was picked from, by its library and its place there, also among swatches of one
+/// colour and for a click on the colour already held; a later change to the colour leaves it named by none.
+#[trial]
+fn the_color_picker_dialog_answers_the_swatch_its_colour_was_picked_from() {
+    let (red, blue) = (SWATCH_RED, SWATCH_BLUE);
+    let id = dialog_id(("color-picker", "fill"));
+    let open = swatch_picker;
+    let answer = swatch_answer;
+    let click = |fixture: &mut Fixture, name: &str| {
+        let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the swatch view shows {name}"));
+        fixture.click(&cell).idle(4);
+    };
+
+    let (dialogs, mut fixture) = open();
+    click(&mut fixture, "Blue B");
+    assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.picked_swatch()), Some(PickedSwatch::new(1, 1)));
+    let selected = |fixture: &Fixture, name: &str| {
+        let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the swatch view shows {name}"));
+        fixture.tree().selected_of(cell.node).unwrap_or(false)
+    };
+    assert!(selected(&fixture, "Blue B") && !selected(&fixture, "Blue A"), "the clicked one of two blue swatches is marked");
+    assert_eq!(answer(&dialogs, &fixture), Some((blue.to_hex(), Some(PickedSwatch::new(1, 1)))), "the second of two blue swatches");
+
+    let (dialogs, mut fixture) = open();
+    click(&mut fixture, "Ink Red");
+    assert_eq!(answer(&dialogs, &fixture), Some((red.to_hex(), Some(PickedSwatch::new(1, 2)))), "a click on the colour already held");
+
+    let (dialogs, mut fixture) = open();
+    click(&mut fixture, "Blue A");
+    let ctx = fixture.ctx().clone();
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "color", serde_json::json!("#00ff00")), Ok(()));
+    fixture.idle(2);
+    assert_eq!(answer(&dialogs, &fixture), Some(("#00ff00".to_owned(), None)), "a colour set after the click is no swatch's");
+
+    let (dialogs, fixture) = open();
+    assert_eq!(answer(&dialogs, &fixture), Some((red.to_hex(), None)), "the opening colour was picked from no swatch");
+}
+
+/// Automation picks a swatch by its place, as a click does, is refused a place the view does not have, and clears the
+/// pick with null; a refused batch of fields leaves the colour, the pick and the library as they were.
+#[trial]
+fn automation_picks_a_color_picker_swatch_and_a_refused_batch_restores_the_pick() {
+    let (red, blue) = (SWATCH_RED, SWATCH_BLUE);
+    let id = dialog_id(("color-picker", "fill"));
+    let open = swatch_picker;
+    let answer = swatch_answer;
+    let (dialogs, fixture) = open();
+    let ctx = fixture.ctx().clone();
+    for bad in [serde_json::json!([1, 3]), serde_json::json!([2, 0]), serde_json::json!([1]), serde_json::json!("1,1")] {
+        assert!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", bad.clone()).is_err(), "{bad} is refused");
+    }
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", serde_json::json!([1, 1])), Ok(()));
+    let fields = dialogs.borrow().get::<ColorPickerDialog>().and_then(StackDialog::json_fields);
+    assert_eq!(fields.as_ref().map(|f| f["swatch"].clone()), Some(serde_json::json!([1, 1])), "the fields report the picked swatch");
+    assert_eq!(answer(&dialogs, &fixture), Some((blue.to_hex(), Some(PickedSwatch::new(1, 1)))), "a swatch picked by automation");
+
+    let (dialogs, fixture) = open();
+    let ctx = fixture.ctx().clone();
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", serde_json::json!([1, 1])), Ok(()));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", serde_json::Value::Null), Ok(()));
+    assert_eq!(dialog_field(&dialogs, "swatch"), Some(serde_json::Value::Null));
+    assert_eq!(answer(&dialogs, &fixture), Some((blue.to_hex(), None)), "clearing the pick keeps its colour");
+
+    for picked in [None, Some(PickedSwatch::new(1, 1))] {
+        let (dialogs, fixture) = open();
+        let ctx = fixture.ctx().clone();
+        if let Some(swatch) = picked {
+            assert_eq!(dialogs.borrow_mut().get_mut::<ColorPickerDialog>().expect("the picker").pick_swatch(swatch), Some(()));
+        }
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "library", serde_json::json!(0)), Ok(()));
+        let before = dialogs.borrow().get::<ColorPickerDialog>().and_then(StackDialog::json_fields);
+        let current = dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.current());
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let edits = [
+                ("color".to_owned(), serde_json::json!("#00ff00")),
+                ("swatch".to_owned(), serde_json::json!([0, 0])),
+                ("library".to_owned(), serde_json::json!(1)),
+            ];
+            let mut fields: Vec<_> = order.into_iter().map(|index| edits[index].clone()).collect();
+            fields.push(("swatch".to_owned(), serde_json::json!([2, 0])));
+            assert!(dialogs.borrow_mut().set_json_fields(&ctx, id, &fields).is_err());
+            assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(StackDialog::json_fields), before);
+            assert_eq!(dialogs.borrow().get::<ColorPickerDialog>().and_then(|d| d.current()), current);
+        }
+        let color = if picked.is_some() { blue } else { red };
+        assert_eq!(answer(&dialogs, &fixture), Some((color.to_hex(), picked)), "a refused batch restores the earlier pick");
+    }
+}
+
+/// A swatch picked before the dialog first runs keeps its colour through the Only Web Colors snap, and OK remembers its
+/// library.
+#[trial]
+fn a_color_picker_swatch_picked_before_startup_survives_it() {
+    let red = SWATCH_RED;
+    let id = dialog_id(("color-picker", "fill"));
+    let answer = swatch_answer;
+    for render in [false, true] {
+        let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&dialogs);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(vec2(900.0, 700.0));
+        fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "swatch-start-test", name: "Picker test", version: "0" }).build()));
+        fixture.idle(1);
+        let ctx = fixture.ctx().clone();
+        dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red));
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "webColors", serde_json::json!(true)), Ok(()));
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
+        assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "library", serde_json::json!(0)), Ok(()));
+        assert_eq!(answer(&dialogs, &fixture), Some((red.to_hex(), None)));
+
+        let ink = Srgba::from_hex("#123456").expect("a colour outside the web colours");
+        let libraries =
+            vec![PickerLibrary::new("Basic", vec![(Label::from("Red"), red)]), PickerLibrary::new("Inks", vec![(Label::from("Ink"), ink)])];
+        let mut dialog = ColorPickerDialog::new("fill", "Fill", red).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+        assert_eq!(dialog.pick_swatch(PickedSwatch::new(1, 0)), Some(()));
+        dialogs.borrow_mut().open(dialog);
+        if render {
+            fixture.idle(6);
+        }
+        assert_eq!(answer(&dialogs, &fixture), Some((ink.to_hex(), Some(PickedSwatch::new(1, 0)))), "startup keeps the direct pick");
+        dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red));
+        fixture.idle(6);
+        assert_eq!(dialog_field(&dialogs, "library"), Some(serde_json::json!(1)), "OK remembers the picked swatch's library");
+    }
 }
 
 /// The Compact picker's width is set by the area and the strip, and its rows take that width; its popover is as wide
