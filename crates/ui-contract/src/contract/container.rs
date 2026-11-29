@@ -162,8 +162,12 @@ pub enum PadEdges {
     Inline,
 }
 
-/// The padding of every popup surface around its content.
+/// The padding of a menu's or a list's popup surface around its rows, which carry their own inset.
 pub const POPUP_PAD: Pad = Pad::Control;
+
+/// The padding of a popover's surface around its content: `space.pad.regular`, as a panel's, so controls stand clear of
+/// its edge.
+pub const POPOVER_PAD: Pad = Pad::Regular;
 
 /// How a container's size follows its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -218,6 +222,9 @@ pub enum LeastWidth {
     SideMenu,
     /// `size.dock.column`: a fixed side pane is as wide as a dock column.
     DockColumn,
+    /// `size.dialog.wrap`: a command palette's box, as wide as a dialog paragraph's line, so it keeps one width
+    /// while its results change instead of following its widest row.
+    Palette,
 }
 
 impl LeastWidth {
@@ -232,6 +239,7 @@ impl LeastWidth {
             LeastWidth::WideDialog => tokens.size.dialog.least + tokens.size.dialog.wrap,
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
+            LeastWidth::Palette => tokens.size.dialog.wrap,
         }
     }
 }
@@ -280,11 +288,16 @@ pub struct HeaderParts {
     pub start: f32,
     /// The width at the end edge.
     pub end: f32,
+    /// The least the end edge narrows to, when the line is too narrow for the header's children to keep `keep`
+    /// beside the end parts' whole width. `None`: the end edge keeps its width.
+    pub end_least: Option<f32>,
+    /// The room the header's children keep before the end edge narrows below `end` (to `end_least`).
+    pub keep: f32,
 }
 
 impl HeaderParts {
     /// No room for parts.
-    pub const NONE: HeaderParts = HeaderParts { start: 0.0, end: 0.0 };
+    pub const NONE: HeaderParts = HeaderParts { start: 0.0, end: 0.0, end_least: None, keep: 0.0 };
 
     /// `width` at the start edge.
     pub const fn start(mut self, width: f32) -> Self {
@@ -295,6 +308,14 @@ impl HeaderParts {
     /// `width` at the end edge.
     pub const fn end(mut self, width: f32) -> Self {
         self.end = width;
+        self
+    }
+
+    /// The end edge narrows, down to `least`, so the header's children keep `keep` of the line: on a line too narrow
+    /// for both, the children's least room comes before the end parts' whole width.
+    pub const fn end_narrows(mut self, least: f32, keep: f32) -> Self {
+        self.end_least = Some(least);
+        self.keep = keep;
         self
     }
 }

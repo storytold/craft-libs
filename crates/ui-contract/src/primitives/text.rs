@@ -243,7 +243,8 @@ pub(crate) struct TextEnv<'a> {
 /// The baseline of a control's line of `role` whose centre line lies at `centre`: where a one-line text of `role` in
 /// its own face sits with its row centred on the centre line, as `Draw::text` centres a line in a taller rect. Every
 /// text in the line sits on it, whatever its face or size: a select's face, a field's mono digits and the smaller unit
-/// after them.
+/// after them. A text part set at a size of the caller's own is the one text that centres its own row on its part
+/// instead, since a row taller than the role's would carry the part's text out of it (`TextOptions::size`).
 pub(crate) fn line_baseline(ctx: &Context, env: &TextEnv<'_>, role: TypeRole, centre: f32) -> f32 {
     let line = TextRun::new("x").role(role).layout(ctx, env, f32::INFINITY);
     centre - line.size().y / 2.0 + line.first_baseline
@@ -1088,7 +1089,8 @@ pub(crate) mod memo_tests {
             let semibold = TextEnv { fonts: StackFacts { semibold: true, ..env.fonts }, ..env };
             let system_ui = TextEnv { fonts: StackFacts { system_ui: true, ..env.fonts }, ..env };
             let line_ratio = TextEnv { fonts: StackFacts { line_ratio: 1.25, ..env.fonts }, ..env };
-            for changed in [rtl, ink, semibold, system_ui, line_ratio] {
+            let tab_title = TextEnv { fonts: StackFacts { tab_title: true, ..env.fonts }, ..env };
+            for changed in [rtl, ink, semibold, system_ui, line_ratio, tab_title] {
                 let before = entries(ctx);
                 let _ = run.layout(ctx, &changed, 80.0);
                 assert_eq!(entries(ctx), before + 1);

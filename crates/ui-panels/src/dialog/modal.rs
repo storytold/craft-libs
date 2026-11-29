@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{FloatPlace, OverlayFit, Place};
+use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, HeaderRegion, Mount, Overlay, Pad,
     Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -194,6 +194,14 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn modeless(self) -> Self {
         self.overlay(Overlay::modeless)
+    }
+
+    /// How much of the dialog stays inside the window when the user moves it by its title band: the whole dialog
+    /// ([`DragBounds::Inside`], the default), or only a strip of its title ([`DragBounds::TitleVisible`]), so a dialog
+    /// that previews its change in the document behind it moves mostly aside and is taken back by its title.
+    #[must_use]
+    pub fn drag_bounds(self, bounds: DragBounds) -> Self {
+        self.overlay(|overlay| overlay.drag_bounds(bounds))
     }
 
     /// What is drawn behind a modal dialog.
@@ -427,7 +435,7 @@ pub(crate) struct ModalDragStripStyle {
 
 /// The chrome a modal dialog puts over a drag area of the window it covers, so that the window still moves by it.
 /// It sits at the strip on the modal-chrome layer (`Overlay::modal_chrome`), paints nothing, takes no keys and is no
-/// Tab stop: a drag moves the window, and a double click maximizes or restores it as the title bar does.
+/// Tab stop: a drag moves the window, and a double click acts on it as the title bar does.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub(crate) struct ModalDragStrip {

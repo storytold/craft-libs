@@ -9,8 +9,10 @@ use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{ThumbAspect, ToggleState};
 use craft_ui::runtime::env::Label;
-use craft_ui::testing::{Fixture, pointer};
-use craft_ui::tile_grid::{Around, ArrangeSpacing, GridEvent, GridZoom, GroupHeads, Tile, TileGrid, TileGroup, TileZoom, Tiling, ZoomStep, arrange};
+use craft_ui::testing::{Fixture, Target, pointer};
+use craft_ui::tile_grid::{
+    Around, ArrangeSpacing, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom, Tiling, ZoomStep, arrange,
+};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -56,6 +58,87 @@ fn a_leading_group_header_sits_at_the_top_edge_and_ungrouped_tiles_keep_the_inse
     assert!((loose.rows[0].top - INSET).abs() < EPS, "tiles that open the grid keep the inset above them");
 }
 
+/// A divider header that opens the grid takes no height: the first tiles sit the inset below the top edge. A divider
+/// between two groups keeps the header height.
+#[craft_ui::testing::trial]
+fn a_leading_divider_header_takes_no_height() {
+    let aspects = [1.0; 6];
+    let groups = [TileGroup::new(0usize, 0, 3, "Alpha"), TileGroup::new(1usize, 3, 3, "Beta")];
+    let laid = arrange(&aspects, &groups, WIDTH, Tiling::justified(ROW), spacing().ruled(true), Around::default());
+    assert!(laid.headers[0].height().abs() < EPS, "the leading divider takes no height: {:?}", laid.headers[0]);
+    assert!((laid.rows[0].top - INSET).abs() < EPS, "the first tiles keep the inset above them: {:?}", laid.rows[0]);
+    assert!((laid.headers[1].height() - HEADER).abs() < EPS, "a divider between groups keeps its height: {:?}", laid.headers[1]);
+}
+
+/// In a grid with `GroupHeads::Rule`, the first tile sits as close to the grid's top as in a grid with no groups.
+#[craft_ui::testing::trial]
+fn a_rule_grid_starts_its_tiles_at_the_top() {
+    let top = |ruled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..6).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100usize, 0, 3, "Alpha"), TileGroup::new(101usize, 3, 3, "Beta")];
+            let grid = TileGrid::new("Library");
+            let grid = if ruled { grid.groups(&groups).group_heads(GroupHeads::Rule) } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {}", key + 1)));
+        });
+        fixture.room(Vec2::new(600.0, 600.0));
+        fixture.settle();
+        fixture.by_label("Tile 1").expect("the first tile").rect.top()
+    };
+    let (ruled, plain) = (top(true), top(false));
+    assert!((ruled - plain).abs() < 0.5, "the first tile of a rule grid sits at {ruled}, of a plain grid at {plain}");
+}
+
+/// A divider between two groups has the gap below it as well as above it.
+#[craft_ui::testing::trial]
+fn a_divider_between_groups_has_the_gap_on_both_sides() {
+    let aspects = [1.0; 6];
+    let groups = [TileGroup::new(0usize, 0, 3, "Alpha"), TileGroup::new(1usize, 3, 3, "Beta")];
+    let laid = arrange(&aspects, &groups, WIDTH, Tiling::justified(ROW), spacing().ruled(true), Around::default());
+    let (above, divider, below) = (&laid.rows[0], laid.headers[1], &laid.rows[1]);
+    let over = divider.top() - (above.top + above.height);
+    let under = below.top - divider.bottom();
+    assert!((over - GAP).abs() < EPS, "the gap above the divider: {over}");
+    assert!((under - GAP).abs() < EPS, "the gap below the divider: {under}");
+}
+
+/// In a grid with `GroupHeads::Rule`, each divider is drawn midway between the last tiles of one group and the first
+/// tiles of the next, for bare tiles and for framed cards.
+#[craft_ui::testing::trial]
+fn a_rule_divider_sits_midway_between_the_groups() {
+    for card in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..6).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100usize, 0, 3, "Alpha"), TileGroup::new(101usize, 3, 3, "Beta")];
+            let grid = TileGrid::new("Library").groups(&groups).group_heads(GroupHeads::Rule);
+            let grid = if card { grid.card() } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {}", key + 1)));
+        });
+        fixture.room(Vec2::new(600.0, 600.0));
+        fixture.settle();
+        let last = fixture.by_label("Tile 3").expect("the last tile of the first group").rect;
+        let next = fixture.by_label("Tile 4").expect("the first tile of the second group").rect;
+        let rules: Vec<f32> = fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [from, to], .. }
+                    if (from.y - to.y).abs() < EPS && (to.x - from.x).abs() > last.width() && from.y > last.bottom() && from.y < next.top() =>
+                {
+                    Some(from.y)
+                }
+                _ => None,
+            })
+            .collect();
+        let [y] = rules[..] else { panic!("one divider between the groups (card {card}): {rules:?}") };
+        let (over, under) = (y - last.bottom(), next.top() - y);
+        // The line is snapped to whole physical pixels, which can put it up to one pixel off the middle.
+        assert!((over - under).abs() <= 1.0 + EPS, "the divider sits {over} under the first group and {under} over the second (card {card})");
+    }
+}
+
 /// Under `GroupHeads::Rule` a head is a divider: it paints no title, a click on it reports no group event, and a group
 /// declared closed still shows its tiles; the group's title stays the heading's name.
 #[craft_ui::testing::trial]
@@ -85,6 +168,71 @@ fn rule_group_heads_take_no_title_no_tab_stop_and_never_close() {
         .iter()
         .any(|event| matches!(event, GridEvent::GroupOpen { .. } | GridEvent::GroupPicked { .. } | GridEvent::GroupMenu { .. }));
     assert!(!grouped, "a click on a rule reports no group event: {:?}", events.borrow());
+}
+
+const DETAIL: &str = "128 tiles";
+const MORE: &str = "More tiles";
+
+/// A grid of `tiles` tiles in the group "Alpha", followed by the tail row "More tiles", in a room `width` points wide
+/// and 400 points high.
+fn headed_grid(tiles: usize, width: f32) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..tiles).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(1000usize, 0, tiles, "Alpha").detail(DETAIL)];
+        let tail = [TailRow::new(2000usize, MORE)];
+        let _ = TileGrid::new("Library").groups(&groups).tail(&tail).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+    });
+    fixture.room(Vec2::new(width, 400.0));
+    fixture.settle();
+    fixture
+}
+
+/// Where a group header's detail is painted and the header's heading node lies, in a grid of `tiles` tiles in a room
+/// 300 points wide and 400 points high.
+fn header_detail(tiles: usize) -> (Rect, Rect) {
+    let fixture = headed_grid(tiles, 300.0);
+    let detail = fixture.texts().iter().find(|run| run.text == DETAIL).map(|run| run.rect).expect("the header's detail is painted");
+    let head = fixture.by_label("Alpha, 128 tiles").expect("the header's heading node").rect;
+    (detail, head)
+}
+
+/// While the grid scrolls, a group header ends at its scroll bar, so the detail at the header's end stays clear of it.
+#[craft_ui::testing::trial]
+fn a_group_header_ends_at_the_scroll_bar() {
+    let (still, still_head) = header_detail(3);
+    let (scrolled, scrolled_head) = header_detail(TILES);
+    assert!(scrolled_head.right() < still_head.right() - 1.0, "the header ends before the bar: {scrolled_head:?} against {still_head:?}");
+    assert!(scrolled.right() < still.right() - 1.0, "the detail moves clear of the bar: {scrolled:?} against {still:?}");
+    assert!(scrolled.right() <= scrolled_head.right() + 0.5, "and stays inside its header: {scrolled:?} in {scrolled_head:?}");
+}
+
+/// While the grid scrolls, a header's face and a tail row's face are cut at the scroll bar, so text laid out past the
+/// row's end is not painted under the bar.
+#[craft_ui::testing::trial]
+fn header_and_tail_faces_are_cut_at_the_scroll_bar() {
+    let mut fixture = headed_grid(TILES, 300.0);
+    let head = fixture.by_label("Alpha, 128 tiles").expect("the header's heading node").rect;
+    let detail = fixture.texts().iter().find(|run| run.text == DETAIL).map(|run| run.clip).expect("the header's detail is painted");
+    assert!(detail.right() <= head.right() + 0.5, "the detail's clip ends at the header's end: {detail:?} in {head:?}");
+    let center = fixture.shown().center();
+    fixture.frame(vec![pointer::moved(center), pointer::wheel(-100_000.0)]);
+    fixture.settle();
+    let row = fixture.by_label(MORE).expect("the tail row is in view at the end").rect;
+    let label = fixture.texts().iter().find(|run| run.text == MORE).map(|run| run.clip).expect("the tail row's label is painted");
+    assert!(label.right() <= row.right() + 0.5, "the tail row's clip ends at the row's end: {label:?} in {row:?}");
+}
+
+/// In a grid too narrow to hold a header beside its scroll bar, the header and the tail row take no part, so no
+/// press lands on an empty row.
+#[craft_ui::testing::trial]
+fn a_grid_too_narrow_for_its_rows_places_no_empty_rows() {
+    let mut fixture = headed_grid(TILES, 8.0);
+    let empty = |target: Option<Target>| target.is_some_and(|target| target.rect.width() <= 0.0);
+    assert!(!empty(fixture.by_label("Alpha, 128 tiles")), "the header is not placed with no width");
+    fixture.frame(vec![pointer::moved(fixture.shown().center()), pointer::wheel(-100_000.0)]);
+    fixture.settle();
+    assert!(!empty(fixture.by_label(MORE)), "the tail row is not placed with no width");
 }
 
 /// A grid in a stack beside another takes its rows' height in the row's measuring run, so the stack holds the whole
