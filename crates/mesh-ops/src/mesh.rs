@@ -390,10 +390,11 @@ impl Mesh {
 
     fn tangent_variant(&mut self, vertex: u32, tangent: Vec4, variants: &mut Vec<(u32, f32, Vec3)>) -> u32 {
         let w = if tangent.w < 0.0 { -1.0 } else { 1.0 };
-        if let Some(entry) =
-            variants.iter_mut().find(|(_, sign, sum)| *sign == w && sum.normalize_or_zero().dot(tangent.truncate().normalize_or_zero()) > 1.0 - 1e-4)
-        {
-            entry.2 += tangent.truncate();
+        let n = tangent_normal(self.normals.get(vertex as usize).copied().unwrap_or(Vec3::Y));
+        let direction = tangent.truncate();
+        let direction = (direction - n * n.dot(direction)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
+        if let Some(entry) = variants.iter_mut().find(|(_, sign, sum)| *sign == w && sum.normalize_or_zero().dot(direction) > 1.0 - 1e-4) {
+            entry.2 += direction;
             return entry.0;
         }
         let target = if variants.is_empty() {
@@ -403,7 +404,7 @@ impl Mesh {
             self.tangent_splits.push((vertex, copy));
             copy
         };
-        variants.push((target, w, tangent.truncate()));
+        variants.push((target, w, direction));
         target
     }
 
@@ -620,7 +621,7 @@ impl Mesh {
         let mut used = std::collections::HashSet::new();
         let mut new_uvs = Vec::with_capacity(corners.len());
         for (k, v, uv) in corners {
-            let key = (v, uv.to_array().map(f32::to_bits));
+            let key = (v, uv.to_array().map(|coordinate| if coordinate == 0.0 { 0 } else { coordinate.to_bits() }));
             let target = if let Some(&i) = results.get(&key) {
                 i
             } else {
@@ -1156,6 +1157,20 @@ mod tests {
     }
 
     #[test]
+    fn repaired_zero_tangents_share_a_vertex() {
+        let mut mesh = quad();
+        mesh.normals.fill(Vec3::X);
+        let mut variants = Vec::new();
+        let count = mesh.vertex_count();
+        for _ in 0..1024 {
+            assert_eq!(mesh.tangent_variant(0, Vec4::W, &mut variants), 0);
+        }
+        assert_eq!(mesh.vertex_count(), count);
+        assert_eq!(variants.len(), 1);
+        assert!(variants[0].2.normalize().dot(Vec3::X).abs() < 1e-6);
+    }
+
+    #[test]
     fn non_finite_positions_skip_mikktspace() {
         let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(f32::NAN, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
         let uvs = vec![Vec2::ZERO; 4];
@@ -1399,6 +1414,18 @@ mod tests {
                 assert!(mesh.indices.as_chunks::<3>().0.iter().any(|tri| tri.contains(&a) && tri.contains(&b)));
             }
         }
+    }
+
+    #[test]
+    fn piecewise_uv_signed_zeros_keep_quad_diagonals_hidden() {
+        let mut mesh = quad();
+        mesh.diagonals = vec![0b100, 0b001];
+        let indices = mesh.indices.clone();
+        let count = mesh.vertex_count();
+        mesh.map_material_uvs_with(0, |center, uv| if uv.x == 0.0 { Vec2::new(if center.x > 0.5 { 0.0 } else { -0.0 }, uv.y) } else { uv });
+        assert_eq!(mesh.vertex_count(), count);
+        assert_eq!(mesh.indices, indices);
+        assert_eq!(mesh.wire_edges()[0].len(), 4);
     }
 
     #[test]

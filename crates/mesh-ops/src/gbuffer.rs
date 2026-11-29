@@ -97,7 +97,14 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-struct Direction(DVec2);
+struct Direction(DVec2, DVec2);
+
+impl Direction {
+    fn start(hit: BoundaryHit) -> Self {
+        let [v, q, r] = hit.triangle;
+        Self(v, if orientation(v, q, r) >= 0.0 { q } else { r })
+    }
+}
 
 impl PartialEq for Direction {
     fn eq(&self, other: &Self) -> bool {
@@ -115,9 +122,9 @@ impl PartialOrd for Direction {
 
 impl Ord for Direction {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        let half = |v: DVec2| v.y < 0.0 || (v.y == 0.0 && v.x < 0.0);
-        half(self.0).cmp(&half(other.0)).then_with(|| {
-            let sign = orientation(DVec2::ZERO, self.0, other.0);
+        let half = |v: DVec2| v.y < self.0.y || (v.y == self.0.y && v.x < self.0.x);
+        half(self.1).cmp(&half(other.1)).then_with(|| {
+            let sign = orientation(self.0, self.1, other.1);
             if sign > 0.0 {
                 std::cmp::Ordering::Less
             } else if sign < 0.0 {
@@ -134,6 +141,11 @@ type CornerWedges = std::collections::BTreeMap<Direction, Vec<BoundaryHit>>;
 #[derive(Default)]
 struct BoundaryHits {
     first: Option<BoundaryHit>,
+    extra: Option<Box<BoundaryExtras>>,
+}
+
+#[derive(Default)]
+struct BoundaryExtras {
     second: Option<BoundaryHit>,
     corners: std::collections::HashMap<[u64; 2], CornerWedges>,
     edges: Vec<BoundaryHit>,
@@ -142,31 +154,40 @@ struct BoundaryHits {
 }
 
 impl BoundaryHits {
-    fn insert(&mut self, hit: BoundaryHit) -> bool {
+    fn insert(&mut self, hit: BoundaryHit, center: DVec2) -> bool {
         if let Some(first) = self.first {
             if first.overlaps(hit) {
                 return true;
             }
-            let Some(second) = self.second else {
-                self.second = Some(hit);
+            let extra = self.extra.get_or_insert_with(|| Box::new(BoundaryExtras { center, ..BoundaryExtras::default() }));
+            let Some(second) = extra.second else {
+                extra.second = Some(hit);
                 return false;
             };
             if second.overlaps(hit) {
                 return true;
             }
             self.first = None;
-            self.second = None;
-            self.store(first);
-            self.store(second);
-            self.store(hit);
-            return false;
-        } else if self.corners.is_empty() && self.edges.is_empty() {
-            self.first = Some(hit);
+            extra.second = None;
+            extra.store(first);
+            extra.store(second);
+            extra.store(hit);
             return false;
         }
+        if let Some(extra) = self.extra.as_mut() {
+            extra.insert(hit)
+        } else {
+            self.first = Some(hit);
+            false
+        }
+    }
+}
+
+impl BoundaryExtras {
+    fn insert(&mut self, hit: BoundaryHit) -> bool {
         let key = (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits);
         if let Some(wedges) = self.corners.get(&key).filter(|_| hit.corner) {
-            let start = Direction(hit.wedge.0);
+            let start = Direction::start(hit);
             let before = wedges.range(..=start).next_back().or_else(|| wedges.last_key_value());
             let after = wedges.range(start..).next().or_else(|| wedges.first_key_value());
             if before.into_iter().chain(after).flat_map(|(_, hits)| hits).any(|earlier| earlier.overlaps(hit)) {
@@ -184,7 +205,7 @@ impl BoundaryHits {
     fn store(&mut self, hit: BoundaryHit) {
         if hit.corner {
             let key = (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits);
-            self.corners.entry(key).or_default().entry(Direction(hit.wedge.0)).or_default().push(hit);
+            self.corners.entry(key).or_default().entry(Direction::start(hit)).or_default().push(hit);
         } else {
             self.edges.push(hit);
         }
@@ -546,7 +567,7 @@ impl UvGBuffer {
                                 if first {
                                     *seen = match hit {
                                         Some(wedge) => {
-                                            wedges.entry(i).or_insert_with(|| BoundaryHits { center: p, ..BoundaryHits::default() }).insert(wedge);
+                                            wedges.entry(i).or_default().insert(wedge, p);
                                             Contact::Boundary
                                         }
                                         None => Contact::Interior,
@@ -554,7 +575,7 @@ impl UvGBuffer {
                                 } else if *seen != Contact::Counted {
                                     let conflict = match hit {
                                         None => true,
-                                        Some(wedge) => *seen == Contact::Interior || wedges.entry(i).or_default().insert(wedge),
+                                        Some(wedge) => *seen == Contact::Interior || wedges.entry(i).or_default().insert(wedge, p),
                                     };
                                     if conflict {
                                         overlaps += 1;
@@ -753,66 +774,120 @@ mod tests {
     }
 
     #[test]
+    fn dense_grid_with_diagonals_through_every_center_rasterizes() {
+        let side = 16u32;
+        let mut uvs = Vec::new();
+        let mut indices = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let base = uvs.len() as u32;
+                let uv = |x: u32, y: u32| Vec2::new(x as f32 / side as f32, y as f32 / side as f32);
+                uvs.extend([uv(x, y), uv(x + 1, y), uv(x + 1, y + 1), uv(x, y + 1)]);
+                indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        let mesh = Mesh::from_parts(vec![Vec3::ZERO; uvs.len()], None, uvs, indices, "grid").unwrap();
+        let buffer = UvGBuffer::new(&mesh, 0, side, side).unwrap();
+        assert_eq!(buffer.covered_count(), (side * side) as usize);
+        assert_eq!(buffer.overlaps, 0);
+    }
+
+    #[test]
+    fn single_boundary_hit_entry_is_only_a_hit_and_pointer() {
+        assert_eq!(std::mem::size_of::<BoundaryHits>(), std::mem::size_of::<BoundaryHit>() + std::mem::size_of::<Option<Box<BoundaryExtras>>>());
+    }
+
+    #[test]
     fn first_boundary_hit_stays_inline() {
         let center = DVec2::splat(0.5);
         for first in [corner_wedge(center, center + DVec2::X, center + DVec2::Y), edge_wedge(center, center + DVec2::X, center + DVec2::Y)] {
             let mut hits = BoundaryHits::default();
-            assert!(!hits.insert(first));
+            assert!(!hits.insert(first, center));
             assert!(hits.first.is_some());
-            assert_eq!(hits.corners.capacity(), 0);
-            assert_eq!(hits.edges.capacity(), 0);
-            assert!(hits.insert(first));
+            assert!(hits.extra.is_none());
+            assert!(hits.insert(first, center));
             assert!(hits.first.is_some());
+            assert!(hits.extra.is_none());
         }
     }
 
     #[test]
-    fn shared_edge_hits_stay_inline_until_a_third_disjoint_hit() {
+    fn shared_edge_hits_allocate_collections_only_after_a_third_disjoint_hit() {
         let center = DVec2::splat(0.5);
         let first = edge_wedge(DVec2::ZERO, DVec2::ONE, DVec2::Y);
         let second = edge_wedge(DVec2::ZERO, DVec2::ONE, DVec2::X);
-        let mut hits = BoundaryHits { center, ..BoundaryHits::default() };
-        assert!(!hits.insert(first));
-        assert!(!hits.insert(second));
-        assert_eq!(hits.corners.capacity(), 0);
-        assert_eq!(hits.edges.capacity(), 0);
-        assert_eq!(hits.spatial.capacity(), 0);
-        assert!(hits.insert(first));
-        assert!(hits.insert(second));
-        assert_eq!(hits.spatial.capacity(), 0);
+        let mut hits = BoundaryHits::default();
+        assert!(!hits.insert(first, center));
+        assert!(!hits.insert(second, center));
+        let extra = hits.extra.as_ref().unwrap();
+        assert_eq!(extra.corners.capacity(), 0);
+        assert_eq!(extra.edges.capacity(), 0);
+        assert_eq!(extra.spatial.capacity(), 0);
+        assert!(hits.insert(first, center));
+        assert!(hits.insert(second, center));
+        assert_eq!(hits.extra.as_ref().unwrap().spatial.capacity(), 0);
 
-        let mut hits = BoundaryHits { center, ..BoundaryHits::default() };
+        let mut hits = BoundaryHits::default();
         let corner = |a, b| corner_wedge(center, center + a, center + b);
         let first = corner(DVec2::X, DVec2::Y);
         let second = corner(DVec2::Y, -DVec2::X);
         let third = corner(-DVec2::X, -DVec2::Y);
         for hit in [first, second, third] {
-            assert!(!hits.insert(hit));
+            assert!(!hits.insert(hit, center));
         }
-        assert!(!hits.spatial.is_empty());
+        assert!(!hits.extra.as_ref().unwrap().spatial.is_empty());
         for hit in [first, second, third] {
-            assert!(hits.insert(hit));
+            assert!(hits.insert(hit, center));
         }
     }
 
     #[test]
-    fn tied_wedge_starts_retain_every_boundary_hit() {
+    fn corner_candidates_use_exact_directions_after_promotion() {
+        let center = DVec2::ONE;
+        let end = DVec2::new(0.0, -2.0);
+        let first = corner_wedge(center, DVec2::new(0.0, -1.5), end);
+        let second = corner_wedge(center, end, DVec2::new(1.0, -2.0));
+        let third = corner_wedge(center, DVec2::new(2.0, 1.0), DVec2::new(1.0, 2.0));
+        let start = DVec2::new(5.0 * 2.0f64.powi(-56), -2.0 + 2.0f64.powi(-52));
+        let query = corner_wedge(center, start, end);
+        assert!(first.overlaps(query));
+        assert!(!second.overlaps(query));
+        assert!(!third.overlaps(query));
+        let orders = [
+            [first, second, third],
+            [first, third, second],
+            [second, first, third],
+            [second, third, first],
+            [third, first, second],
+            [third, second, first],
+        ];
+        for order in orders {
+            let mut hits = BoundaryHits::default();
+            for hit in order {
+                assert!(!hits.insert(hit, center));
+            }
+            assert!(hits.insert(query, center));
+        }
+    }
+
+    #[test]
+    fn rounded_wedge_starts_retain_every_boundary_hit() {
         let center = DVec2::splat(0.5 * 1023.0);
         let tiny = 2.0f64.powi(-58) * 1023.0;
         let first = corner_wedge(center, DVec2::ZERO, DVec2::new(0.0, tiny));
         let second = corner_wedge(center, DVec2::new(0.0, 2.0 * tiny), DVec2::new(0.0, 3.0 * tiny));
         let third = corner_wedge(center, DVec2::new(1023.0, 0.0), DVec2::splat(1023.0));
-        assert!(Direction(first.wedge.0) == Direction(second.wedge.0));
+        assert!(Direction::start(first) != Direction::start(second));
         for order in [[first, second], [second, first]] {
-            let mut hits = BoundaryHits { center, ..BoundaryHits::default() };
+            let mut hits = BoundaryHits::default();
             for hit in order {
-                assert!(!hits.insert(hit));
+                assert!(!hits.insert(hit, center));
             }
-            assert!(hits.insert(first));
-            assert!(hits.insert(second));
-            assert!(!hits.insert(third));
-            assert!(hits.insert(first));
-            assert!(hits.insert(second));
+            assert!(hits.insert(first, center));
+            assert!(hits.insert(second, center));
+            assert!(!hits.insert(third, center));
+            assert!(hits.insert(first, center));
+            assert!(hits.insert(second, center));
         }
     }
 
