@@ -1703,6 +1703,22 @@ fn the_document_look_strokes_nothing_in_the_standard_frame_colour() {
     assert!(document.iter().all(|color| !frame.contains(color)), "no document stroke is the standard frame's colour: {document:?} {frame:?}");
 }
 
+/// A point a host draws beside a box in the document look (a connector's site) takes the rim the box's own handles
+/// take, not the standard handle's.
+#[trial]
+fn a_host_point_in_the_document_look_takes_the_box_handles_rim() {
+    let ctx = egui::Context::default();
+    let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
+    let rims = craft_ui::testing::style::with_cx(&ctx, &tokens, craft_theme::Variant::SECONDARY, craft_theme::ControlSize::Md, |cx| {
+        (BoxLook::Document.handle_look(cx).stroke.egui(), BoxLook::Standard.handle_look(cx).stroke.egui())
+    });
+    let (document, standard) = rims;
+    assert_ne!(document, standard, "the document look's points are not rimmed as the standard look's");
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.look = BoxLook::Document);
+    let painted = stroke_colors(&h.fixture.frame_shapes());
+    assert!(painted.contains(&document), "the box's own handles take the same rim: {document:?} in {painted:?}");
+}
+
 /// A host's handle side draws the corner and side handles at that side: a larger side draws a larger square.
 #[trial]
 fn a_host_handle_side_sets_the_drawn_handle_square() {

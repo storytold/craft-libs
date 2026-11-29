@@ -5,9 +5,10 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
-use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides};
+use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, SmartGuides, SmartLine};
 use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
-use craft_ui::primitives::Draw;
+use craft_ui::primitives::{Draw, StrokeWidth};
+use craft_ui::style::StyleColor;
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -421,4 +422,51 @@ fn a_right_click_on_a_guide_asks_for_the_guide_menu_not_the_tools() {
     };
     assert_eq!(right_click(pos2(200.0, 300.0)), (Some(GuideKey::new(1)), false), "on the guide: its menu, not the tool's");
     assert_eq!(right_click(pos2(400.0, 300.0)), (None, true), "off the guide: the tool's menu");
+}
+
+/// A tool that paints a dashed smart guide extension along y 100 and a line in the theme's dash pattern along y 200.
+struct DashedPair;
+
+impl CanvasTool for DashedPair {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(100.0, 100.0), Point::new(500.0, 100.0)).dashed()];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &[]));
+        draw.dashed(&[pos2(100.0, 200.0), pos2(500.0, 200.0)], draw.dashes(), StrokeWidth::Thin, StyleColor(egui::Color32::RED));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A smart guide extension is dashed in the theme's dash pattern, as the guides and every other dashed line, so it reads
+// as a dashed line and not as dots.
+#[trial]
+fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
+    let mut fixture = ToolFixture::with_view("Document", DashedPair, view_at(1.0), |_, _| {});
+    let shapes = fixture.fixture().frame_shapes();
+    let starts = |y: f32| {
+        let mut xs: Vec<f32> = shapes
+            .iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|bounds| bounds.height() < 3.0 && bounds.width() < 20.0 && (bounds.center().y - y).abs() < 1.5)
+            .map(|bounds| bounds.min.x)
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        xs
+    };
+    let pitch = |xs: &[f32]| xs.windows(2).map(|pair| pair[1] - pair[0]).fold(f32::INFINITY, f32::min);
+    let (smart, theme) = (starts(100.0), starts(200.0));
+    assert!(smart.len() > 2 && theme.len() > 2, "both lines are dashed: {smart:?} {theme:?}");
+    assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
 }

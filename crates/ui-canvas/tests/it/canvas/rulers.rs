@@ -173,6 +173,41 @@ fn signed_tick_labels_carry_the_sign_and_drop_trailing_zeros() {
     }
 }
 
+/// A host table that labels every unit, whatever the zoom.
+fn every_unit(_: f64) -> (f64, u32) {
+    (1.0, 1)
+}
+
+/// Where a host's table labels ticks closer than a label is long, the rulers leave the labels out rather than run one
+/// into the next: no two label runs in the strips overlap, the vertical strip's stacked characters included.
+#[trial]
+fn labels_that_do_not_fit_between_labelled_ticks_are_left_out() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    // A unit every 8 points: two-digit labels are longer than that across and down.
+    let text = RulerText::new(RulerUnits::new(1.0 / 8.0, Ticks::Custom(every_unit)), UnitKind::Points);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let runs: Vec<Rect> =
+        fixture.texts().iter().map(|run| run.rect).filter(|rect| rect.max.y <= content.min.y + 0.5 || rect.max.x <= content.min.x + 0.5).collect();
+    for (at, a) in runs.iter().enumerate() {
+        for b in &runs[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "ruler labels overlap: {a:?} and {b:?}");
+        }
+    }
+}
+
 /// How far past the canvas the tool's fill and the marquee reach.
 const PAST: f32 = 60.0;
 

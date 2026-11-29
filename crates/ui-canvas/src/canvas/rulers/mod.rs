@@ -631,6 +631,10 @@ impl Component for Rulers<'_> {
         for (((part, strip, edge), bar), bands) in parts.into_iter().zip(bars).zip(&margin_bands) {
             let vertical = part == RulerPart::Vertical;
             let ticks = Self::axis_ticks(&text_of(part), &level, strip, part, zero);
+            // A label as long along the strip as the room between labelled ticks would run into the next one.
+            let majors: Vec<f32> = ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major).map(|(_, at)| *at).collect();
+            let room = majors.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(f32::INFINITY, f32::min);
+            let fits = |label: Rect| (if vertical { label.height() } else { label.width() }) + style.pad < room;
             let mut galleys = Vec::new();
             for (tick, at) in ticks.iter().filter(|(tick, _)| tick.rank == TickRank::Major) {
                 let text = text_of(part).tick_label(&numbers, tick.value, tick.step);
@@ -655,6 +659,9 @@ impl Component for Rulers<'_> {
                         })
                         .collect();
                     let column = placed.iter().fold(Rect::NOTHING, |all, (at, layout)| all.union(Rect::from_min_size(*at, layout.size())));
+                    if !fits(column) {
+                        continue;
+                    }
                     if face == RulerFace::Centred && (!shows(strip, column) || bands.iter().any(|band| band.intersects(column))) {
                         continue;
                     }
@@ -670,7 +677,7 @@ impl Component for Rulers<'_> {
                         RulerFace::Centred => RulerFace::centred_number(bar, edge, *at, layout.size()),
                     };
                     let clear = face == RulerFace::Edge || !bands.iter().any(|band| band.intersects(boxed));
-                    if shows(strip, boxed) && clear {
+                    if shows(strip, boxed) && clear && fits(boxed) {
                         galleys.push((boxed.min, layout));
                     }
                 }
