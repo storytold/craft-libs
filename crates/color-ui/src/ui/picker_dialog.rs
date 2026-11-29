@@ -511,9 +511,13 @@ impl ColorPickerDialog {
     }
 
     /// Sets the dialog's layout: Full (Photoshop) or Tabbed (Word's Colors dialog).
+    /// A layout other than Full clears the picked swatch and keeps the current color.
     #[must_use]
     pub fn layout(mut self, l: ColorPickerDialogLayout) -> ColorPickerDialog {
         self.layout = l;
+        if l != ColorPickerDialogLayout::Full {
+            self.picked_swatch = None;
+        }
         self
     }
 
