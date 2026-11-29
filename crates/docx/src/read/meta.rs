@@ -294,8 +294,10 @@ impl Reader<'_> {
                 if let Some(ext) = e.elements().find(|k| k.local() == "extLst")
                     && let Some(markup) = standalone(ext, &[&x, e])
                 {
-                    kept += markup.len();
-                    if kept <= MAX_COMMENT_EXTENSIONS {
+                    // Only a list that is kept is charged, so one over what is left of the budget
+                    // does not shut out the smaller ones after it.
+                    if kept + markup.len() <= MAX_COMMENT_EXTENSIONS {
+                        kept += markup.len();
                         c.extensions = Some(markup);
                     }
                 }
