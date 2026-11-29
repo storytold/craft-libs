@@ -23,6 +23,10 @@ pub enum CloseDecision {
     /// The window stays open, brought forward, while the app asks (for example about unsaved documents) and closes
     /// it with `WindowAction::Close` once the answer allows.
     Hold,
+    /// The root window hides and the app goes on with its document windows: the window the user closed is the one that
+    /// goes, and no other window takes its place. The app ends when the last document window closes. With no document
+    /// window open there is nothing to keep, and the window closes as for `Close`.
+    Hide,
 }
 
 /// Installs the runtime on `ctx`, then `fonts`. Call it once, when the app is created (eframe's `CreationContext`).
@@ -47,8 +51,16 @@ pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) 
 /// takes the close where the platform has one. eframe runs `logic` while the window is minimized or hidden too, so
 /// the close path runs there and nowhere else.
 pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
-    if windows::root_close_requested(ctx) && close_requested() == CloseDecision::Hold {
-        windows::hold_close(ctx);
+    if windows::root_close_requested(ctx) {
+        // The close the framework sends when the last document window of a hidden root closed is not the app's to decide.
+        let decision = if windows::last_window_closed(ctx) { CloseDecision::Close } else { close_requested() };
+        match decision {
+            CloseDecision::Hold => windows::hold_close(ctx),
+            CloseDecision::Hide => {
+                windows::hide_root(ctx);
+            }
+            CloseDecision::Close => {}
+        }
     }
     windows::logic(ctx);
 }

@@ -15,7 +15,8 @@ use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Frames, install_spec, trial};
 use craft_ui_test_kit::windows::Windows;
-use egui::{Event, Key, Modifiers};
+use egui::{Event, Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
+use std::cell::Cell;
 
 /// The app's own state: its dialog's open state and the Escapes it read at window level.
 #[derive(Default)]
@@ -110,4 +111,48 @@ fn before_input_survives_windows_frame_and_reaches_child_viewport() {
         fired.iter().any(|item| item.command.id == CLOSE && item.phase == FirePhase::Press),
         "the shortcut installed by embed::before_input must survive Windows::frame and fire in the child viewport; got {fired:?}",
     );
+}
+
+/// Closing the root window while document windows stay open hides it and sends no `Close`, so no window takes its
+/// place; the framework closes the root once the last document window has gone, without asking the app again.
+#[trial]
+fn a_hidden_root_ends_the_app_when_its_last_document_window_closes() {
+    let windows = Windows::new();
+    let asked = Cell::new(0);
+    let frame = |docs: &[u32], decision: CloseDecision| {
+        windows.frame(vec![], vec![], |ui| {
+            embed::logic(ui.ctx(), || {
+                asked.set(asked.get() + 1);
+                decision
+            });
+            for doc in docs {
+                DocumentWindow::new(format!("Document {doc}")).id_salt(*doc).show(ui, |_, _| {});
+            }
+        })
+    };
+    let sent = |out: &craft_ui_test_kit::windows::Out, command: ViewportCommand| out.commands.contains(&(ViewportId::ROOT, command));
+    frame(&[1, 2], CloseDecision::Close);
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    let out = frame(&[1, 2], CloseDecision::Hide);
+    windows.root_info(ViewportInfo::default());
+    assert!(sent(&out, ViewportCommand::Visible(false)) && sent(&out, ViewportCommand::CancelClose), "the root hides and stays open");
+    assert!(!sent(&frame(&[2], CloseDecision::Hide), ViewportCommand::Close), "a document window remains, so the app goes on");
+    assert!(sent(&frame(&[], CloseDecision::Hide), ViewportCommand::Close), "the last document window is gone: the root closes");
+    let before = asked.get();
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    let out = frame(&[], CloseDecision::Hold);
+    assert_eq!(asked.get(), before, "the app is not asked about the framework's own close");
+    assert!(!sent(&out, ViewportCommand::CancelClose), "the close goes through");
+}
+
+/// With no document window open there is nothing for a hidden root to keep: `Hide` closes the root as `Close` does.
+#[trial]
+fn hide_with_no_document_window_closes_the_root() {
+    let windows = Windows::new();
+    let frame = |decision: CloseDecision| windows.frame(vec![], vec![], |ui| embed::logic(ui.ctx(), || decision));
+    frame(CloseDecision::Close);
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    let out = frame(CloseDecision::Hide);
+    assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Visible(false))), "nothing to keep: the root is not hidden");
+    assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the close goes through");
 }

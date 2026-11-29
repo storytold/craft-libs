@@ -111,6 +111,13 @@ pub(crate) struct Shared {
     stacking: Vec<ViewportId>,
     /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
     presses: Vec<(ViewportId, u64)>,
+    /// How many document windows the last root pass showed.
+    documents: usize,
+    /// Whether the root window is hidden ([`hide_root`]): the app ends when no document window remains.
+    root_hidden: bool,
+    /// Whether the last document window closed under a hidden root and the framework asked the root to close: that
+    /// request is not the app's to decide.
+    last_closed: bool,
 }
 
 /// One viewport's window record.
@@ -632,6 +639,29 @@ pub fn hold_close(ctx: &Context) {
     viewports::raise(ctx, ViewportId::ROOT);
 }
 
+/// Hides the root window instead of closing it, so the app goes on with its document windows: the window the user
+/// closed is the one that goes, and no other window takes its place. The app ends when the last document window
+/// closes ([`last_window_closed`]). Returns false, and hides nothing, when the last root pass showed no document
+/// window: nothing would keep the app running. Call it in `logic` for a root close request, as [`hold_close`].
+#[doc(hidden)]
+pub fn hide_root(ctx: &Context) -> bool {
+    if shared(ctx, |shared| shared.documents == 0) {
+        return false;
+    }
+    viewports::cancel_close(ctx);
+    viewports::set_visible(ctx, ViewportId::ROOT, false);
+    shared(ctx, |shared| shared.root_hidden = true);
+    ctx.request_repaint();
+    true
+}
+
+/// Whether the root's close request is the framework's own, sent when the last document window closed under a
+/// hidden root ([`hide_root`]). The app's close decision is skipped for it: nothing is left to ask about.
+#[doc(hidden)]
+pub fn last_window_closed(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.last_closed)
+}
+
 /// The close path of the root window, for the app's `logic`: a close request goes to the platform quit where the
 /// platform has one (the window stays for the quit to close); otherwise egui goes on as it would. Call it last in
 /// `logic`, after the app's own close decision, so it sees the decision's `CancelClose`. It belongs in `logic`
@@ -694,6 +724,17 @@ fn flush_store(ctx: &Context) {
 /// takes the keyboard from it ([`focus_modal`]).
 fn follow_activity(ctx: &Context) {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
+    let documents =
+        shown.iter().filter(|viewport| PerViewport::<Record>::with(ctx, **viewport, |record| record.kind == Some(WindowKind::Document))).count();
+    let quit = shared(ctx, |shared| {
+        shared.documents = documents;
+        let quit = shared.root_hidden && documents == 0 && !shared.last_closed;
+        shared.last_closed |= quit;
+        quit
+    });
+    if quit {
+        viewports::close(ctx, ViewportId::ROOT);
+    }
     let windows: Vec<ViewportId> = std::iter::once(ViewportId::ROOT).chain(shown).collect();
     let focus: Vec<Option<bool>> =
         windows.iter().map(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.map(|facts| facts.focused))).collect();
