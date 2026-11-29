@@ -634,7 +634,7 @@ pub(crate) struct RowOptions {
     resettable: bool,
     /// The label a footer row shows while on ([`Param::in_footer`]).
     footer_on: Option<Label>,
-    /// The lengths a number row keeps and shows ([`Param::length`]).
+    /// The lengths a number or range row keeps and shows ([`Param::length`]).
     length: Option<LengthUnits>,
     /// The codec a number row reads and writes with ([`Param::codec`]).
     codec: Option<NumberCodec>,
@@ -1080,7 +1080,8 @@ impl Param {
         self
     }
 
-    /// Draws a `Number` row as a length: the stored unit in the binding, the shown unit in the field.
+    /// Draws a `Number` or `Range` row as a length: the stored unit in the binding, the range and a range row's
+    /// slider, the shown unit in the field.
     #[must_use]
     pub fn length(mut self, lengths: LengthUnits) -> Self {
         self.options.get_or_insert_default().length = Some(lengths);
@@ -1710,7 +1711,7 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         .iter()
         .filter(|param| {
             differs(&param.key)
-                || param.unit_key().is_some_and(&differs)
+                || param.unit_key().is_some_and(differs)
                 || matches!(&param.kind, ParamKind::Custom(row) if row.companions.iter().any(|key| differs(key)))
                 || (matches!(param.kind, ParamKind::Files { .. }) && (differs(&param.folder_key()) || differs(&param.use_folder_key())))
         })

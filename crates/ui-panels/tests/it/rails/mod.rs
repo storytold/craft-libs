@@ -3,6 +3,7 @@
 
 pub(crate) mod drawer;
 pub(crate) mod locate;
+pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
@@ -417,6 +418,28 @@ fn dragging_the_flyout_bar_clicking_it_or_releasing_a_hold_over_it_reports_the_t
     let at = first_button(&plain.fixture).center();
     open_by_context(&mut plain.fixture, at);
     assert!(plain.fixture.by_label(TEAR_OFF).is_none(), "a flyout without tear_off has no bar");
+}
+
+/// The flyout is wide enough for its tear-off bar: the bar is not clipped at the flyout's edge, and the three lines of
+/// its grip paint whole inside the clip they paint under.
+#[trial]
+fn the_flyout_tear_off_bar_is_not_clipped_and_draws_its_grip() {
+    let mut rig = tear_rig(true);
+    let at = first_button(&rig.fixture).center();
+    open_by_context(&mut rig.fixture, at);
+    let bar = bar(&rig.fixture).rect;
+    let grip: Vec<(Rect, Rect)> = rig
+        .fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+        .filter(|(_, bounds)| bounds.is_finite() && bounds.width() < bar.width() && bar.expand(1.0).contains_rect(*bounds))
+        .collect();
+    assert_eq!(grip.len(), 3, "the bar paints its three grip lines: {grip:?} in {bar:?}");
+    for (clip, line) in &grip {
+        assert!(clip.width() >= bar.width() - 0.5, "the bar's clip is as wide as the bar, not cut by the flyout's edge: {clip:?} for {bar:?}");
+        assert!(clip.contains_rect(*line), "the grip line paints inside its clip: {line:?} under {clip:?}");
+    }
 }
 
 /// Where the pointer holds the window a group floats in, from its top left: on its title row.
