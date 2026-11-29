@@ -207,6 +207,12 @@ fn hash_of(key: &ColumnKey) -> u64 {
     super::key_hash(key)
 }
 
+/// The part of `rect` inside `into` across: a span outside it keeps its place at the nearer edge with no width.
+fn clamp_x(rect: Rect, into: Rect) -> Rect {
+    let x = rect.min.x.clamp(into.min.x, into.max.x);
+    Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, into.max.x), rect.y_range())
+}
+
 impl Header {
     /// Step 4: the columns in their display order and the header's session memory. A `bound` layout (the
     /// collection's `column_layout`) is the arrangement; the session memory keeps the menu and the resizes.
@@ -414,10 +420,7 @@ impl Header {
         let left = if rtl { area.max.x + offset - wide } else { area.min.x - offset };
         let mut flow = Flow::new(Rect::from_min_size(Pos2::new(left, area.min.y), Vec2::new(wide, self.height)), rtl);
         // The part of `rect` in view: a cell scrolled out keeps its place in the header's roving group with no area.
-        let shown = |rect: Rect| {
-            let x = rect.min.x.clamp(view.min.x, view.max.x);
-            Rect::from_x_y_ranges(x..=rect.max.x.clamp(x, view.max.x), rect.y_range())
-        };
+        let shown = |rect: Rect| clamp_x(rect, view);
         let help = pcx.words::<HeaderWords>().tip.clone();
         for (at, (spec, width)) in self.specs.iter().zip(widths).enumerate() {
             let (rect, rest) = flow.take_start(width);
@@ -435,10 +438,7 @@ impl Header {
             part.priority(HitPriority::new(HitLevel::Body, 0)).state_layer().tooltip(spec.tip.clone().unwrap_or_else(|| help.clone()));
             // The span from `start` to `end` kept inside the cell, so the grip and the remove control of a column
             // narrower than them stay out of the cell before it.
-            let within = |start: f32, end: f32| {
-                let x = start.clamp(rect.min.x, rect.max.x);
-                Rect::from_x_y_ranges(x..=end.clamp(x, rect.max.x), rect.y_range())
-            };
+            let within = |start: f32, end: f32| clamp_x(Rect::from_x_y_ranges(start..=end, rect.y_range()), rect);
             if spec.resizable {
                 let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 pcx.part(GRIP.at(hash), shown(edge))

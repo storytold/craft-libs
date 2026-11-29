@@ -117,7 +117,8 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
 }
 
 /// Clamps the bounds of each node of `update` that `clips` names into its clip. A text run's character positions count
-/// from the edge its text starts at, so they move by as much as that edge does and keep each character where it was.
+/// from the edge its text starts at, as AccessKit reads them and as [`text::directional`] writes them, so they move by
+/// as much as that edge does and keep each character where it was.
 fn clip_bounds(update: &mut accesskit::TreeUpdate, clips: &HashMap<accesskit::NodeId, egui::Rect>) {
     for (id, node) in &mut update.nodes {
         let (Some(clip), Some(bounds)) = (clips.get(id), node.bounds()) else { continue };
