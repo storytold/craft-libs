@@ -101,6 +101,13 @@ pub struct Wheel {
     pub gathered: Vec2,
     /// Whether the owner marked the running gesture moved (`Pointer::mark_wheel_moved`).
     pub moved: bool,
+    /// The modifiers held at any point of the running gesture so far, this share's included: those of its wheel events
+    /// and of the key events between them, so a key tapped between two events counts until the gesture ends. For the
+    /// taker that owns the gesture; another taker's share holds its own `mods`.
+    pub held: Mods,
+    /// A wheel event of the running gesture, or one less than [`GESTURE_GAP`] seconds before it began, arrived while a
+    /// modal layer held the wheel: the turn began or went on under the modal, and it stays marked until it ends.
+    pub modal: bool,
 }
 
 /// The eased motion of a canvas's line wheel: notches gather into owed motion that later passes pay out.
@@ -247,6 +254,8 @@ impl Wheel {
             touch_pan: Vec2::ZERO,
             gathered: Vec2::ZERO,
             moved: false,
+            held: mods,
+            modal: false,
         }
     }
 
