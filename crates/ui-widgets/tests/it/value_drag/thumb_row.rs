@@ -71,15 +71,13 @@ fn a_locked_thumb_bounds_a_move_and_is_never_taken_along_or_pushed() {
     assert_eq!(split.rules().apply(&RowOp::new(0, ThumbOp::Set(40.0)), &at), Mixed::each([40.0, 80.0]));
     assert_eq!(split.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
 
-    let thumbs = [
-        Thumb::new("low").order(Order::between(None, Some(1), 0.0)),
-        Thumb::new("driven").locked(true).order(Order::between(Some(0), None, 0.0)),
-    ];
+    let thumbs =
+        [Thumb::new("low").order(Order::between(None, Some(1), 0.0)), Thumb::new("driven").locked(true).order(Order::between(Some(0), None, 0.0))];
     let pushing = ThumbRow::new(Bind::given(at), 0.0..=255.0).step(1.0).thumbs(thumbs).neighbours(Neighbours::Push);
     assert_eq!(pushing.rules().apply(&RowOp::new(0, ThumbOp::Set(100.0)), &at), Mixed::each([80.0, 80.0]));
 }
 
-const FIELD: Rect =Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(276.0, 50.0) };
+const FIELD: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(276.0, 50.0) };
 
 /// A split thumb shown in `FIELD` over 0..=255, holding its values and where its thumbs travel.
 struct Split {
