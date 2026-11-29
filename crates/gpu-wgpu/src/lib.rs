@@ -190,7 +190,16 @@ impl DeviceBacking {
         if let Err(fault) = self.health.device_status() {
             return fault;
         }
-        GpuFault::Operation(format!("{operation}: {error}"))
+        self.prefer_device_loss(GpuFault::Operation(format!("{operation}: {error}")))
+    }
+
+    fn prefer_device_loss(&self, fault: GpuFault) -> GpuFault {
+        if !matches!(fault, GpuFault::DeviceLost(_))
+            && let Err(loss @ GpuFault::DeviceLost(_)) = self.check_device_valid()
+        {
+            return loss;
+        }
+        fault
     }
 
     fn submit_read_copy(&self, commands: wgpu::CommandBuffer, scope: wgpu::ErrorScopeGuard) -> Result<wgpu::SubmissionIndex, GpuFault> {
@@ -394,14 +403,18 @@ impl WgpuContext {
             if d.health.device_status().is_err() {
                 return None;
             }
-            d.pending.retain(|p| p.request != request);
-            return Some(
+            let fault = d.prefer_device_loss(
                 d.health
                     .polling_fault()
                     .or_else(|| d.health.fault())
                     .map(GpuFault::from)
                     .unwrap_or_else(|| GpuFault::Operation("read_buffer: waiting for the device failed".into())),
             );
+            if matches!(fault, GpuFault::DeviceLost(_)) {
+                return None;
+            }
+            d.pending.retain(|p| p.request != request);
+            return Some(fault);
         }
         None
     }
@@ -450,10 +463,10 @@ impl GpuContext for WgpuContext {
                 let true_len = bytes.len() as u64;
                 let padded_len = true_len.next_multiple_of(COPY_ALIGN);
                 if padded_len > self.caps.max_buffer_size {
-                    return Err(GpuFault::InvalidJob(format!(
+                    return Err(d.prefer_device_loss(GpuFault::InvalidJob(format!(
                         "upload_buffer: {true_len} bytes (padded to {padded_len}) exceeds the device's max_buffer_size {}",
                         self.caps.max_buffer_size
-                    )));
+                    ))));
                 }
                 // The size check above only catches a request past the device's advertised
                 // maximum; it proves nothing about whether the device can actually allocate
@@ -547,8 +560,11 @@ impl GpuContext for WgpuContext {
             }
             #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
             Backing::Device(d) => {
-                let (buffer, true_len) =
-                    d.buffers.get(handle.0 as usize).and_then(Option::as_ref).ok_or_else(|| GpuFault::InvalidJob("bad handle".into()))?;
+                let (buffer, true_len) = d
+                    .buffers
+                    .get(handle.0 as usize)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| d.prefer_device_loss(GpuFault::InvalidJob("bad handle".into())))?;
                 let true_len = *true_len;
                 d.check_device_valid()?;
                 if true_len == 0 {
@@ -647,14 +663,27 @@ impl GpuContext for WgpuContext {
             d.health.probe(&d.device);
             let fault = d.health.polling_fault().map(GpuFault::from);
             if let Some(fault) = fault {
+                let fault = d.prefer_device_loss(fault);
                 outcomes.extend(d.pending.drain(..).map(|p| ReadOutcome { request: p.request, handle: p.handle, result: Err(fault.clone()) }));
                 return outcomes;
             }
-            let mut remaining = Vec::with_capacity(d.pending.len());
-            for pending in d.pending.drain(..) {
+            let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
+            let mut pending_reads = std::mem::take(&mut d.pending).into_iter();
+            while let Some(pending) = pending_reads.next() {
                 let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
                 if is_ready {
-                    outcomes.push(resolve_pending(pending));
+                    let mut outcome = resolve_pending(pending);
+                    outcome.result = outcome.result.map_err(|fault| d.prefer_device_loss(fault));
+                    if let Err(fault @ GpuFault::DeviceLost(_)) = &outcome.result {
+                        outcomes.extend(remaining.into_iter().chain(pending_reads).map(|p| ReadOutcome {
+                            request: p.request,
+                            handle: p.handle,
+                            result: Err(fault.clone()),
+                        }));
+                        outcomes.push(outcome);
+                        return outcomes;
+                    }
+                    outcomes.push(outcome);
                 } else {
                     remaining.push(pending);
                 }
