@@ -322,3 +322,94 @@ fn a_prefix_bound_on_the_timing_element_stays_bound_in_a_kept_sequence() {
     common::assert_prefixes_bound(SLIDE1, &common::bytes_of(&saved, SLIDE1));
     assert_eq!(common::import(&saved).slides[0].kept_sequences.len(), 1);
 }
+
+/// A deck whose Content box appears when a media bookmark on Button is reached, as saved XML
+/// edits make it: the writer only knows click triggers.
+fn bookmark_deck() -> Presentation {
+    let mut p = button_deck();
+    let ids: Vec<_> = p.slides[0].shapes.iter().map(|s| s.id).collect();
+    Arc::make_mut(&mut p.slides[0]).animations.push(Animation {
+        shape: ids[2],
+        trigger: Some(ids[0]),
+        effect: "appear".into(),
+        text_build: TextBuild::AsOne,
+        ..Default::default()
+    });
+    p
+}
+
+fn bookmarked(xml: String) -> String {
+    let out = xml.replace(r#"evt="onClick""#, r#"evt="onMediaBookmark""#);
+    assert_ne!(out, xml, "the trigger was changed");
+    out
+}
+
+/// Only a sequence in the slide's main list is kept. One nested deeper is not, so it is still read
+/// as the effects it holds rather than dropped.
+#[test]
+fn a_bookmark_sequence_outside_the_main_list_is_still_read() {
+    let q = reread_with_slide(&bookmark_deck(), |xml| {
+        let xml = bookmarked(xml);
+        let (from, to) = (xml.find("<p:seq ").unwrap(), xml.find("</p:seq>").unwrap() + "</p:seq>".len());
+        format!(r#"{}<p:par><p:cTn id="900" fill="hold"><p:childTnLst>{}</p:childTnLst></p:cTn></p:par>{}"#, &xml[..from], &xml[from..to], &xml[to..])
+    });
+    let s = &q.slides[0];
+    assert!(s.kept_sequences.is_empty(), "{:?}", s.kept_sequences);
+    assert_eq!(s.animations.len(), 1, "its effect is read, not lost: {:?}", s.animations);
+}
+
+/// A build entry belongs to an effect by shape and group number, however the number is spelt.
+#[test]
+fn a_kept_build_entry_matches_its_group_by_number() {
+    let q = reread_with_slide(&bookmark_deck(), |xml| {
+        let xml = bookmarked(xml);
+        let out = xml.replacen(r#"grpId="0" animBg"#, r#"grpId="00" animBg"#, 1).replacen(r#"grpId="0" build"#, r#"grpId="00" build"#, 1);
+        assert_ne!(out, xml, "the build entry's group was respelt");
+        out
+    });
+    assert_eq!(q.slides[0].kept_sequences.len(), 1);
+    assert_eq!(q.slides[0].kept_sequences[0].builds.len(), 1, "{:?}", q.slides[0].kept_sequences);
+}
+
+/// An effect whose behaviours act on two shapes keeps the build entry of each.
+#[test]
+fn a_kept_effect_on_two_shapes_keeps_both_build_entries() {
+    let p = bookmark_deck();
+    let q = reread_with_slide(&p, |xml| {
+        let other = file_id(&xml, "Other button");
+        let xml = bookmarked(xml);
+        let set = format!(
+            r#"<p:set><p:cBhvr><p:cTn id="901" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="{other}"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>"#
+        );
+        let out = xml.replacen("</p:set>", &format!("</p:set>{set}"), 1).replacen(
+            "</p:bldLst>",
+            &format!(r#"<p:bldP spid="{other}" grpId="0" animBg="1"/></p:bldLst>"#),
+            1,
+        );
+        assert_eq!(out.matches("<p:bldP ").count(), xml.matches("<p:bldP ").count() + 1, "the second build entry was put in");
+        out
+    });
+    assert_eq!(q.slides[0].kept_sequences.len(), 1);
+    assert_eq!(q.slides[0].kept_sequences[0].builds.len(), 2, "{:?}", q.slides[0].kept_sequences[0].builds);
+}
+
+/// Each kept sequence carries its own copy of a build entry it shares with others, so the copies
+/// are bounded in total: a file cannot make the reader hold many times its own size.
+#[test]
+fn kept_build_entries_are_bounded_in_total() {
+    let copies = 100;
+    let q = reread_with_slide(&bookmark_deck(), |xml| {
+        let xml = bookmarked(xml);
+        let (from, to) = (xml.find("<p:seq ").unwrap(), xml.find("</p:seq>").unwrap() + "</p:seq>".len());
+        let seqs = xml[from..to].repeat(copies);
+        let xml = format!("{}{}{}", &xml[..from], seqs, &xml[to..]);
+        let big = format!(r#"<p:bldP name="{}" "#, "x".repeat(200_000));
+        let out = xml.replacen("<p:bldP ", &big, 1);
+        assert_ne!(out, xml, "the build entry was made large");
+        out
+    });
+    let kept = &q.slides[0].kept_sequences;
+    let held: usize = kept.iter().flat_map(|k| &k.builds).map(String::len).sum();
+    assert!(!kept.is_empty() && kept.len() < copies, "{} kept", kept.len());
+    assert!(held <= craft_pptx::MAX_KEPT_BUILD_BYTES, "{held} bytes of build entries kept");
+}

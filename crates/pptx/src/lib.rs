@@ -19,7 +19,7 @@ mod read;
 mod write;
 
 pub use package::{LIMITS, MAX_ENTRIES, MAX_INFLATE_WORK, MAX_PART, MAX_TOTAL, MAX_XML_PART};
-pub use read::MAX_TAG_BYTES;
+pub use read::{MAX_KEPT_BUILD_BYTES, MAX_TAG_BYTES};
 
 use std::sync::Arc;
 
