@@ -302,3 +302,51 @@ fn deep_group_import_fits_a_small_stack() {
         .join()
         .unwrap();
 }
+
+/// PowerPoint keeps a shape id unique within its slide only, so two slides of a file can share
+/// one, while the model's ids are unique in the presentation. A later slide's repeat is given a
+/// fresh id, and that slide's connector and animation follow it.
+#[test]
+fn shape_ids_repeated_across_slides_are_renumbered() {
+    use craft_pptx::{Animation, Shape, ShapeId, Xfrm};
+    let mut p = common::deck();
+    common::add_slide(&mut p);
+    let at = |name: &str, id: u32, x: f64| Shape {
+        id: ShapeId(id),
+        name: name.into(),
+        xfrm: Some(Xfrm::new(x, 100.0, 100.0, 100.0)),
+        ..Default::default()
+    };
+    let mut cx = at("Connector", 902, 100.0);
+    cx.kind = ShapeKind::Connector { start: Some((ShapeId(900), 3)), end: Some((ShapeId(901), 1)) };
+    cx.geom = Geom::preset("straightConnector1");
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.extend([at("A", 900, 0.0), at("B", 901, 200.0)]);
+    let second = std::sync::Arc::make_mut(&mut p.slides[1]);
+    second.shapes.extend([at("C", 900, 0.0), at("D", 901, 200.0), cx]);
+    second.animations = vec![Animation { shape: ShapeId(900), effect: "fade".into(), ..Default::default() }];
+    p.next_id = p.next_id.max(902);
+    let q = common::import(&common::export(&p));
+
+    let mut seen = std::collections::HashSet::new();
+    for s in &q.slides {
+        craft_pptx::walk(&s.shapes, &mut |x, _| {
+            assert!(seen.insert(x.id), "{:?} repeats", x.id);
+            assert!(x.id.0 <= q.next_id, "{:?} is past the next id {}", x.id, q.next_id);
+        });
+    }
+    let on = |slide: usize, name: &str| {
+        let mut found = None;
+        craft_pptx::walk(&q.slides[slide].shapes, &mut |s, _| {
+            if s.name == name {
+                found = Some(s);
+            }
+        });
+        found.unwrap_or_else(|| panic!("no shape {name} on slide {slide}"))
+    };
+    assert_eq!((on(0, "A").id, on(0, "B").id), (ShapeId(900), ShapeId(901)), "the first slide keeps its ids");
+    let (c, d) = (on(1, "C").id, on(1, "D").id);
+    assert!(c != ShapeId(900) && d != ShapeId(901), "{c:?} {d:?}");
+    let k = &on(1, "Connector").kind;
+    assert!(matches!(k, ShapeKind::Connector { start: Some((s, 3)), end: Some((e, 1)) } if *s == c && *e == d), "{k:?}");
+    assert_eq!(q.slides[1].animations.iter().map(|a| a.shape).collect::<Vec<_>>(), vec![c]);
+}
