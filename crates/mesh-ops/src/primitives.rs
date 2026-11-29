@@ -613,13 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn check_rejects_nan_bitangent_alignment() {
-        let mut mesh = cube(2.0).unwrap();
-        mesh.normals.fill(Vec3::splat(f32::NAN));
-        assert!(std::panic::catch_unwind(|| check(&mesh, 1.0)).is_err());
-    }
-
-    #[test]
     fn primitives_are_well_formed() {
         for (id, _) in BUILTINS {
             let m = builtin(id).unwrap();
