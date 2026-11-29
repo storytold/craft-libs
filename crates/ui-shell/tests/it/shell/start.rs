@@ -235,6 +235,25 @@ fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
     );
 }
 
+/// A list that is a page's own section (`heading_sections`) shows its heading taller than the panel section's
+/// heading of the default list, so a page's section reads at the page's heading size.
+#[trial]
+fn a_heading_section_list_shows_a_taller_heading_than_the_default() {
+    let heading_height = |page: bool| {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let mut fixture = Fixture::new(move |ui| {
+            let list = RecentList::new(&files).heading("Presentations");
+            let _ = if page { list.heading_sections() } else { list }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(700.0, 500.0));
+        fixture.settle();
+        fixture.texts().iter().find(|run| run.text == "Presentations").map_or(0.0, |run| run.rect.height())
+    };
+    let (panel, page) = (heading_height(false), heading_height(true));
+    assert!(panel > 0.0, "the heading shows by default");
+    assert!(page > panel, "the page section's heading is taller than the panel section's: {page} against {panel}");
+}
+
 /// A list that always shows remove keeps every row's remove part in one end column: a row with a note ("(missing)")
 /// shows the note before its remove part, not between the part and the row's end.
 #[trial]

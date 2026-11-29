@@ -277,6 +277,14 @@ fn recent_list_remove_always(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     RecentList::new(&files).now(Some(NOW)).remove(RecentRemove::Always).show(ui).into()
 }
 
+/// `RecentList::heading_sections`: the list as a page's own section, its heading in the heading strength with no
+/// rule above it.
+#[story(RecentList<'static>, covers = [], drive = Drive::Never)]
+fn recent_list_heading_sections(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let files = plain_files();
+    RecentList::new(&files).heading("Presentations").heading_sections().now(Some(NOW)).show(ui).into()
+}
+
 /// No recent files: the muted line under the heading, at the reading start.
 #[story(RecentList<'static>, covers = [], drive = Drive::Never)]
 fn recent_list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
