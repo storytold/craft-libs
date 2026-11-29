@@ -426,7 +426,7 @@ fn type_draft(frames: &mut Frames, draft: &Draft, mut show: impl FnMut(&mut Ui))
     frames.idle(1, &mut show);
 }
 
-/// sh.C10: a command a chord fires, a held close of the root window and a file drop each commit the focused field's
+/// sh.C10: a command a chord fires, a close of the root window and a file drop each commit the focused field's
 /// draft before the app reads them, as the press that leaves a field does.
 #[trial]
 fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
@@ -454,11 +454,12 @@ fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
     assert_eq!(fired, [SAVE], "the chord fired the save once");
     assert_eq!(*draft.commits.borrow(), [DRAFT], "the draft committed once, in the frame that fired the save");
 
-    // A close request the app holds, as `embed::logic` does before the UI: the commit lands by the frame after.
+    // A close request, asked as `embed::logic` does before the UI, by an app that holds it only for unsaved work: the
+    // draft is the only change, so the request reaches the app once the draft has committed.
     let draft = Draft::default();
     let held = Cell::new(0);
     let mut show = |ui: &mut Ui| {
-        if root_close_requested(ui.ctx()) {
+        if root_close_requested(ui.ctx()) && !draft.commits.borrow().is_empty() {
             hold_close(ui.ctx());
             held.set(held.get() + 1);
         }
@@ -480,7 +481,7 @@ fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
     windows.root_info(ViewportInfo::default());
     windows.frame(Vec::new(), Vec::new(), &mut show);
     assert_eq!(held.get(), 1, "the app held the close once");
-    assert_eq!(*draft.commits.borrow(), [DRAFT], "the held close committed the draft");
+    assert_eq!(*draft.commits.borrow(), [DRAFT], "the close committed the draft once");
 
     // A file drop: the drop step runs before the pass's focus stage, and the draft commits in the pass that reads it.
     let draft = Draft::default();
