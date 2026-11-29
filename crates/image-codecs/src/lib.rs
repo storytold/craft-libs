@@ -99,6 +99,8 @@ use crate::codecs::iff;
 use crate::codecs::jpegls;
 #[cfg(feature = "pnm")]
 use crate::codecs::pnm;
+#[cfg(feature = "jp2")]
+use crate::codecs::jp2;
 #[cfg(feature = "sgi")]
 use crate::codecs::sgi;
 #[cfg(feature = "sunraster")]
@@ -107,7 +109,7 @@ use crate::codecs::sunraster;
 use crate::codecs::webp;
 #[cfg(feature = "xpm")]
 use crate::codecs::xpm;
-use crate::codecs::{bmp, heif, jp2, jpeg, jxl, pcx, png, tiff, via_image};
+use crate::codecs::{bmp, heif, jpeg, jxl, pcx, png, tiff, via_image};
 
 /// `$codec` in a build with the Cargo feature `$feature`, else the error naming that feature.
 macro_rules! gated {
@@ -187,7 +189,16 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
         Format::JpegLs => gated!("jpegls", format, jpegls::decode(bytes, l)),
         Format::OpenExr => gated!("exr", format, exr::decode(bytes, l)),
         Format::Heif => heif::decode(bytes, l, opts.keep_orientation),
-        Format::Jp2 => jp2::decode(bytes, l),
+        Format::Jp2 => {
+            #[cfg(feature = "jp2")]
+            {
+                jp2::decode(bytes, l)
+            }
+            #[cfg(not(feature = "jp2"))]
+            {
+                Err(CodecError::unsupported(format, "JPEG 2000 support requires the jp2 feature"))
+            }
+        }
         Format::Jxl => jxl::decode(bytes, l),
         #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
         Format::Avif => codecs::avif_decode::decode(bytes, l, opts.keep_orientation),

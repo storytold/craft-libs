@@ -15,7 +15,7 @@ corpus = []
 # Every codec below is on by default; a build that never reads or writes a format can turn
 # `default-features` off and list the ones it needs. A format left out is still detected, and
 # reading or writing it returns `CodecError::Unsupported` naming the feature.
-default = ["dds", "dicom", "dpx", "exr", "fits", "iff", "jpegls", "jxl-encode", "pnm", "tga", "webp", "xpm"]
+default = ["dds", "dicom", "dpx", "exr", "fits", "iff", "jp2", "jpegls", "jxl-encode", "pnm", "tga", "webp", "xpm"]
 dds = []
 dicom = []
 # DPX and Cineon.
@@ -46,6 +46,8 @@ avif-decode = ["dep:craft-video", "craft-video/av1-decode"]
 # `Image::source_profile` and `Image::to_display_rgba8`: convert an image's colors from its ICC
 # profile or CICP description into a display profile with craft-cms.
 cms = ["dep:craft-cms"]
+# JPEG 2000 decode via hayro-jpeg2000; default-on to preserve existing app support.
+jp2 = ["dep:hayro-jpeg2000"]
 
 [dependencies]
 craft-dds = { workspace = true }
@@ -72,7 +74,7 @@ craft-jxl = { workspace = true, optional = true, features = ["decode"] }
 ravif = { version = "0.13", default-features = false, optional = true }
 rav1e = { version = "0.8", default-features = false, optional = true }
 avif-serialize = { version = "0.8", optional = true }
-hayro-jpeg2000 = { version = "=0.3.5", default-features = false, features = ["std", "simd"] }
+hayro-jpeg2000 = { version = "=0.3.5", default-features = false, features = ["std", "simd"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # DDS encodes rows of blocks on several threads, as the other parallel codecs here do on native targets.
