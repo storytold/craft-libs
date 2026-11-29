@@ -512,7 +512,7 @@ match craft_audio::decode(&bytes, None) {
 |---|---|---|
 | WAV, BWF, RF64/BW64 | native | native |
 | AIFF, AIFF-C | native | native |
-| FLAC | native (`.flac` files); symphonia in MP4, Matroska and Ogg | native |
+| FLAC | native (`.flac`, MP4, Matroska); symphonia in Ogg | native |
 | AAC-LC | native | native; M4A through `encode` / `FileEncoder`, packets through `aac::Encoder` |
 | HE-AAC v1 | native (SBR) | — |
 | HE-AAC v2 | native, without parametric stereo (see [Limits](#limits)) | — |
@@ -525,8 +525,8 @@ match craft_audio::decode(&bytes, None) {
 
 | Container | Demuxer | Timing |
 |---|---|---|
-| MP4, M4A, MOV | `craft_media::isobmff` for native codecs; symphonia for the others (FLAC) | edit lists (AAC priming, Opus pre-skip) |
-| Matroska, WebM | `craft_media::matroska` for native codecs; symphonia for the others (Vorbis, FLAC) | `CodecDelay`, `DiscardPadding` |
+| MP4, M4A, MOV | `craft_media::isobmff` | edit lists (AAC priming, Opus pre-skip) |
+| Matroska, WebM | `craft_media::matroska` for native codecs; symphonia for the others (Vorbis) | `CodecDelay`, `DiscardPadding`; FLAC packets placed by their frame numbers |
 | Ogg | `craft_media::ogg` (Opus); symphonia (Vorbis, FLAC) | pre-skip, end trimming |
 | Raw ADTS AAC, AC-3, E-AC-3, MP1/MP2 | native frame sync | — |
 | Raw MP3 | native frame sync; symphonia for the free format | Xing / Info / VBRI frame skipped; LAME tag encoder delay and padding |
@@ -578,7 +578,7 @@ match craft_audio::decode(&bytes, None) {
   ffmpeg and `flac -d` ignore that mask and use their default layout for the channel count.
 - Not decoded at all: Speex.
 - `TrackDecoder` returns `Unsupported` for Vorbis; `decode` and `Decoder` read
-  it through symphonia. FLAC in MP4, Matroska and Ogg also still goes through symphonia. ALAC in CAF still goes through symphonia (craft-media has no CAF
+  it through symphonia. FLAC in Ogg also still goes through symphonia. ALAC in CAF still goes through symphonia (craft-media has no CAF
   demuxer).
 - ALAC: craft-media's MP4 muxer writes no `chan` box, so an M4A of more than two channels (from
   `EncodeFormat::Alac` or muxed from `alac::Encoder` packets) carries no explicit layout; decoders

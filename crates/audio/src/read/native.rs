@@ -222,6 +222,9 @@ enum MkvFrames {
     /// primary syncframes. The packets' places and stored sizes, the bytes header stripping took
     /// off each one, and the starts of the packets read so far.
     Eac3 { samples: Vec<(u64, u32)>, prefix: Vec<u8>, starts: Vec<u64> },
+    /// FLAC: each packet's header numbers its first sample, counted from that of the first packet.
+    /// A number further from the timestamp than its rounding (`slack` frames) is not believed.
+    Flac { dec: crate::flac::Decoder, origin: Option<u64>, slack: u64 },
     /// Opus: each packet's length is in its first bytes (RFC 6716 §3.1); the packets' places and
     /// sizes, and their starts once read.
     Opus { samples: Vec<(u64, u32)>, starts: Option<Vec<u64>> },
@@ -282,6 +285,13 @@ impl MkvFrames {
                     *starts = Some(found);
                 }
                 starts.as_ref()?.get(k).copied()
+            }
+            MkvFrames::Flac { dec, origin, slack } => {
+                if origin.is_none() {
+                    *origin = read(0).and_then(|p| dec.coded_start(&p));
+                }
+                let start = read(k).and_then(|p| dec.coded_start(&p))?.checked_sub((*origin)?)?;
+                (start.abs_diff(timed) <= *slack).then_some(start)
             }
             MkvFrames::Timestamps => None,
         }
@@ -887,11 +897,6 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         return Some(Err(AudioError::Malformed("MP4 sample is larger than the file".into())));
     }
     let params = t.codec_params();
-    // Keep file-level FLAC on its existing path until this reader can index variable packet
-    // lengths and final duration from the frame headers. The packet API has no such timing role.
-    if params.codec == CodecId::Flac {
-        return None;
-    }
     let lookahead: Vec<Vec<u8>> =
         (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| file.read_sample(src, track, i).ok()).collect();
     let timescale = t.timescale;
@@ -969,11 +974,6 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
         return None;
     }
     let params = t.codec_params();
-    // The Matroska file API needs FLAC frame counts to undo timestamp rounding on seeks.
-    // Keep its existing fallback until it can index those counts.
-    if params.codec == CodecId::Flac {
-        return None;
-    }
     let lookahead: Vec<Vec<u8>> =
         (0..t.samples.len().min(crate::track::LOOKAHEAD_PACKETS)).filter_map(|i| demux.read_sample(track, i).ok()).collect();
     let probe = TrackDecoder::new(&params, &lookahead.iter().map(Vec::as_slice).collect::<Vec<_>>()).ok()?;
@@ -985,6 +985,10 @@ fn open_mkv<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     let (num, den) = t.timebase;
     let tick = rescale_round(num, den.max(1), u64::from(rate)).saturating_add(1);
     let frames_of = match (probe.full_packet_frames(), params.pcm) {
+        _ if probe.codec() == CodecId::Flac => match probe.flac_stream_info() {
+            Some(info) => MkvFrames::Flac { dec: crate::flac::Decoder::new(info), origin: None, slack: tick },
+            None => MkvFrames::Timestamps,
+        },
         _ if probe.codec() == CodecId::Eac3 => {
             MkvFrames::Eac3 { samples: t.samples.iter().map(|s| (s.offset, s.size)).collect(), prefix: t.frame_prefix(0), starts: Vec::new() }
         }

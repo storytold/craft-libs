@@ -339,6 +339,18 @@ impl Decoder {
         .then_some(HeaderFields { variable: header.variable, number: header.number, block_size: header.block_size })
     }
 
+    /// The first sample of the frame at the start of `data`, as its header numbers it: the sample
+    /// number of a variable block size stream, the frame number times the STREAMINFO block size
+    /// of a fixed one.
+    pub(crate) fn coded_start(&self, data: &[u8]) -> Option<u64> {
+        let h = self.header_fields(data)?;
+        if h.variable {
+            return Some(h.number);
+        }
+        let block = u64::from(self.info?.max_block_size);
+        (block > 0).then(|| h.number.saturating_mul(block))
+    }
+
     /// Decode the frame at the start of `data`.
     pub fn decode_frame(&self, data: &[u8]) -> Result<Frame> {
         let mut r = Bits::new(data);

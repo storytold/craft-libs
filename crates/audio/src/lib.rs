@@ -8,9 +8,9 @@
 //! `wasm32-unknown-unknown`.
 //!
 //! - [`decode`], [`probe`], [`Decoder`] (streaming, seekable), [`tracks`], [`detect_container`]
-//!   (feature `decode`): WAV, AIFF and `.flac` files are read natively; AAC, ALAC, Opus,
+//!   (feature `decode`): WAV, AIFF and `.flac` files are read natively; AAC, ALAC, FLAC, Opus,
 //!   AC-3/E-AC-3, MP1/MP2/MP3 and PCM in MP4/MOV, Matroska/WebM, Ogg or raw streams go through
-//!   craft-media's demuxers and [`TrackDecoder`]; everything else (FLAC in other containers,
+//!   craft-media's demuxers and [`TrackDecoder`]; everything else (FLAC in Ogg,
 //!   Vorbis, CAF, ADPCM, A-law, µ-law) through
 //!   `symphonia`, which is to be replaced by native decoders. Feature `decode-native` is the
 //!   same without symphonia.

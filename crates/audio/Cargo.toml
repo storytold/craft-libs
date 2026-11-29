@@ -15,8 +15,8 @@ all-features = true
 workspace = true
 
 [features]
-# Probe and decode files: WAV, AIFF and FLAC natively; AAC, ALAC, Opus, AC-3/E-AC-3, MP1/MP2/MP3
-# and PCM through craft-media's demuxers and this crate's decoders; FLAC in MP4, Matroska and Ogg,
+# Probe and decode files: WAV, AIFF and FLAC natively; AAC, ALAC, FLAC, Opus, AC-3/E-AC-3,
+# MP1/MP2/MP3 and PCM through craft-media's demuxers and this crate's decoders; FLAC in Ogg,
 # Vorbis, CAF, ADPCM, A-law, µ-law and free-format MP3 through symphonia.
 decode = ["decode-native", "symphonia"]
 # `decode` without symphonia: only the formats with a native decoder (others are Unsupported).
