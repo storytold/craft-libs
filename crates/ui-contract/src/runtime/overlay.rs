@@ -265,6 +265,10 @@ impl OpenEntry {
 pub(crate) struct Pass {
     current: Vec<OpenEntry>,
     last: Vec<OpenEntry>,
+    /// Each transformed body's layer and the layer it is a sublayer of, this pass and the last: egui forgets its own
+    /// record of sublayers at the end of each pass, before the next pass's begin hooks read it.
+    sublayers: Vec<(Layer, Layer)>,
+    last_sublayers: Vec<(Layer, Layer)>,
     /// The layers whose bodies are running and the tier each shows in, innermost last.
     drawing: Vec<(Id, Tier)>,
     /// Whether each body of `drawing` is that of a layer fading out, in the same order.
@@ -343,8 +347,10 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
         pass::pass_nr(ctx, viewport),
         |pass, step| {
             pass.last = std::mem::take(&mut pass.current);
+            pass.last_sublayers = std::mem::take(&mut pass.sublayers);
             if matches!(step, PassStep::Skipped) {
                 pass.last.clear();
+                pass.last_sublayers.clear();
             }
             pass.drawing.clear();
             pass.exiting.clear();
@@ -1148,6 +1154,54 @@ pub(crate) fn class_open_away_from(ctx: &Context, class: OwnerClass, at: Pos2) -
     with_pass(ctx, |pass| {
         let mut open = pass.last.iter().filter(|entry| !entry.exiting && entry.keys == class).peekable();
         open.peek().is_some() && open.all(|entry| !entry.rect.contains(at))
+    })
+}
+
+/// Records that the transformed body's layer `child` is shown in this pass as a sublayer of `parent`.
+pub(crate) fn note_sublayer(ctx: &Context, child: Layer, parent: Layer) {
+    crate::runtime::replay::journal(ctx, || (child, parent), |ctx, &(child, parent)| note_sublayer(ctx, child, parent));
+    with_pass(ctx, |pass| pass.sublayers.push((child, parent)));
+}
+
+/// The layer of last pass's stack that lies topmost under a screen point, among the layers the running viewport shows
+/// as egui layers of its own.
+pub(crate) struct Under {
+    /// The layer under the point, `None` over the window's base.
+    layer: Option<Id>,
+    /// The layers the running viewport showed last pass, not fading out.
+    shown: SmallVec<[Id; 8]>,
+}
+
+impl Under {
+    /// Whether something drawn inside the layer `drawn_in` (`drawing_parent` when it was drawn) lies in the layer under
+    /// the point. A layer the viewport does not show as its own egui layer, such as the OS window a body is mounted
+    /// in, counts as the window's base.
+    pub(crate) fn holds(&self, drawn_in: Option<Id>) -> bool {
+        drawn_in.filter(|layer| self.shown.contains(layer)) == self.layer
+    }
+}
+
+/// The layer of last pass's stack that lies topmost under the screen point `at`, or `None` over a layer that is fading
+/// out, which registers no wheel takers of its own.
+pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
+    let top = areas::layer_at(ctx, at);
+    with_pass(ctx, |pass| {
+        // A transformed body is a sublayer of its layer, and the entry names the layer.
+        let top = top.map(|mut layer| {
+            for _ in 0..pass.last_sublayers.len() {
+                match pass.last_sublayers.iter().find(|(child, _)| *child == layer) {
+                    Some((_, parent)) => layer = *parent,
+                    None => break,
+                }
+            }
+            layer
+        });
+        let own = || pass.last.iter().filter(|entry| !entry.window && !entry.popup);
+        let shown = own().filter(|entry| !entry.exiting).map(|entry| entry.id).collect();
+        match top.and_then(|top| own().rev().find(|entry| entry.layer == top)) {
+            Some(entry) if entry.exiting => None,
+            entry => Some(Under { layer: entry.map(|entry| entry.id), shown }),
+        }
     })
 }
 

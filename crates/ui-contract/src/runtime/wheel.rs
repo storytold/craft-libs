@@ -280,6 +280,12 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let modal_family = crate::runtime::overlay::top_modal_in(ctx, viewport)
         .filter(|_| !hover.is_some_and(|at| hole.as_ref().is_some_and(|hole| hole.answers(at))))
         .map(|modal| crate::runtime::overlay::family(ctx, modal.id));
+    // The layer under the pointer, read only in a pass that carries wheel, pinch or touch input.
+    let wheel_like = wheel_in.is_some()
+        || pinched
+        || zoom_lines != Vec2::ZERO
+        || frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some() || frame.zoom != 1.0 || frame.rotation != 0.0);
+    let under = hover.filter(|_| wheel_like).and_then(|at| crate::runtime::overlay::layer_under(ctx, at));
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
         state.last = std::mem::take(&mut state.this);
         state.last_layers = std::mem::take(&mut state.this_layers);
@@ -362,13 +368,19 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 let held_mods = if state.gesture.runs(now) { pass_mods } else { wheel_mods };
                 let swipe = state.open_gesture(source, now);
                 // A point over a modal admits its own wheel takers, not a canvas below the modal.
+                // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas
+                // below it. The focused field and the owner of the running gesture keep the wheel wherever the
+                // pointer is, as the split has it.
+                let layer_of = |taker: &WheelTaker<Id>| state.last_layers.get(&taker.owner).copied().flatten();
+                let running_owner = state.gesture.owner.filter(|_| state.gesture.runs(now));
                 let eligible: Vec<_> = state
                     .last
                     .iter()
                     .copied()
+                    .filter(|taker| modal_family.as_ref().is_none_or(|family| layer_of(taker).is_some_and(|layer| family.contains(&layer))))
                     .filter(|taker| {
-                        modal_family.as_ref().is_none_or(|family| {
-                            state.last_layers.get(&taker.owner).and_then(|layer| *layer).is_some_and(|layer| family.contains(&layer))
+                        under.as_ref().is_none_or(|under| {
+                            under.holds(layer_of(taker)) || running_owner == Some(taker.owner) || (taker.field && focused == Some(taker.owner))
                         })
                     })
                     .collect();
