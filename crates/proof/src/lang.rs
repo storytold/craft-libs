@@ -27,8 +27,6 @@ pub enum ProofLang {
     /// Polish (`pl`, `pl-PL`): the installed Hunspell dictionary (when there is one), the Polish grammar rules and the Polish
     /// hyphenation patterns.
     Pl,
-    /// Hebrew (`he`, `he-IL`, `iw`, `iw-IL`): installed Hunspell he_IL dictionary.
-    He,
     /// Bulgarian (`bg`, `bg-BG`): hyphenation by the Bulgarian syllable rules ([`crate::bg`]), and
     /// spelling when a Bulgarian Hunspell dictionary or `bg` pack is found. No grammar rules yet.
     Bg,
@@ -82,6 +80,8 @@ pub enum ProofLang {
     /// ([`crate::hi`]). Hyphenation breaks between aksharas ([`crate::indic`]), or follows a `hi`
     /// pack's patterns.
     Hi,
+    /// Hebrew (`he`, `he-IL`, `iw`, `iw-IL`): installed Hunspell he_IL dictionary.
+    He,
     /// German (`de`, `de-DE`, `de-AT`…; `de-CH` and `de-LI` are [`ProofLang::Pack`] `de-ch`, with
     /// their own dictionary and these patterns): hyphenation by the German patterns (reformed
     /// spelling), and spelling when a German Hunspell dictionary or `de` pack is found. No grammar
@@ -108,7 +108,6 @@ impl ProofLang {
         ProofLang::EnAu,
         ProofLang::EnCa,
         ProofLang::Pl,
-        ProofLang::He,
         ProofLang::Pt,
         ProofLang::It,
         ProofLang::Hr,
@@ -122,6 +121,7 @@ impl ProofLang {
         ProofLang::EsUy,
         ProofLang::Gu,
         ProofLang::Hi,
+        ProofLang::He,
     ];
 
     /// The proofing language of a BCP 47 tag (`pl-PL`, `en_GB`, `PL`…). The primary subtag

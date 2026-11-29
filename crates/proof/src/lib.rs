@@ -610,9 +610,18 @@ fn words_for_spelling(text: &str, lang: &impl Fn(usize) -> ProofLang) -> Vec<(us
                 // Only join ASCII/curly double quotes if bordered by Hebrew letters (skipping niqqud)
                 prev_base(idx).is_some_and(crate::he::is_hebrew_letter) && next_base(idx, c).is_some_and(crate::he::is_hebrew_letter)
             }
-            '\'' | '’' | '׳' => {
-                // Geresh/apostrophe can follow or join Hebrew letters (skipping niqqud)
+            '\'' | '’' => match (prev_base(idx), next_base(idx, c)) {
+                // Geresh/apostrophe can follow or join Hebrew letters (skipping niqqud) without bridging into non-Hebrew alphanumerics.
+                (Some(p), next) if crate::he::is_hebrew_letter(p) => !next.is_some_and(|n| n.is_alphanumeric() && !crate::he::is_hebrew_letter(n)),
+                // Non-Hebrew contractions (e.g. doesn't, doesn’t) require non-Hebrew alphanumerics on both sides so mixed xx'שלום splits.
+                (Some(p), Some(n)) if p.is_alphanumeric() && n.is_alphanumeric() => {
+                    !crate::he::is_hebrew_letter(p) && !crate::he::is_hebrew_letter(n)
+                }
+                _ => false,
+            },
+            '׳' => {
                 prev_base(idx).is_some_and(crate::he::is_hebrew_letter)
+                    && !next_base(idx, c).is_some_and(|n| n.is_alphanumeric() && !crate::he::is_hebrew_letter(n))
             }
             _ => false,
         }
@@ -621,10 +630,10 @@ fn words_for_spelling(text: &str, lang: &impl Fn(usize) -> ProofLang) -> Vec<(us
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     for (i, c) in text.char_indices() {
-        // Keep ''' as a general word character as words() does, so English contractions in mixed paragraphs
-        // (like doesn't) are not split; '-' and '־' are handled by is_hebrew_joiner so same-script compounds
-        // (co-operate, בית-ספר) stay whole while mixed-script compounds (teh-שלום) split.
-        let is_w = c.is_alphanumeric() || c == '\'' || unicode_normalization::char::is_combining_mark(c) || is_hebrew_joiner(i, c);
+        // Apostrophes, quotes, geresh, hyphen, and maqaf are handled by is_hebrew_joiner so same-script
+        // contractions/compounds (doesn't, doesn’t, co-operate, בית-ספר) stay whole while mixed-script joins
+        // (teh-שלום, xx'שלום, xx"שלום) split cleanly.
+        let is_w = c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c) || is_hebrew_joiner(i, c);
         match (start, is_w) {
             (None, true) => start = Some(i),
             (Some(s), false) => {

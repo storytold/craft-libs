@@ -23,14 +23,6 @@ pub(super) struct Language {
 /// lists them. English has a built-in word list and is handled apart.
 pub(super) static LANGUAGES: [Language; 15] = [
     Language {
-        lang: ProofLang::He,
-        slot: &he::DICT,
-        message: "שגיאת איות אפשרית",
-        is_correct: |w, _, o| he::is_correct_with_options(w, o),
-        suggest: |w, n, _| he::suggest(w, n),
-        grammar: |t, _, c| he::grammar::check_with(t, c),
-    },
-    Language {
         lang: ProofLang::Pl,
         slot: &pl::DICT,
         message: "Możliwy błąd pisowni",
@@ -143,6 +135,14 @@ pub(super) static LANGUAGES: [Language; 15] = [
         is_correct: es::is_correct_with_options,
         suggest: es::suggest,
         grammar: |t, l, _| es::grammar::check(t, l),
+    },
+    Language {
+        lang: ProofLang::He,
+        slot: &he::DICT,
+        message: "שגיאת איות אפשרית",
+        is_correct: |w, _, o| he::is_correct_with_options(w, o),
+        suggest: |w, n, _| he::suggest(w, n),
+        grammar: |t, _, c| he::grammar::check_with(t, c),
     },
 ];
 

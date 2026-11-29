@@ -57,10 +57,13 @@ fn scowl_embedded() -> bool {
 #[test]
 fn hebrew_spelling_tokenizer_mixed_quotes_and_curly_quotes() {
     crate::he::test_dict::install();
-    // Point 1: Quotes joining across language spans (xx"שלום should not swallow the Hebrew word)
-    let words_mixed = words_for_spelling("xx\"שלום", &|_| ProofLang::He);
-    let texts: Vec<&str> = words_mixed.iter().map(|&(a, b)| &"xx\"שלום"[a..b]).collect();
-    assert!(texts.contains(&"שלום"), "xx\"שלום should tokenize 'שלום' as Hebrew: {texts:?}");
+    // Point 1: Quotes/apostrophes joining across language spans (xx"שלום, xx'שלום, xx'שלוםם, xx’שלום, xx’שלוםם should split)
+    for (sample, expected_he) in [("xx\"שלום", "שלום"), ("xx'שלום", "שלום"), ("xx'שלוםם", "שלוםם"), ("xx’שלום", "שלום"), ("xx’שלוםם", "שלוםם")]
+    {
+        let words_mixed = words_for_spelling(sample, &|_| ProofLang::He);
+        let texts: Vec<&str> = words_mixed.iter().map(|&(a, b)| &sample[a..b]).collect();
+        assert_eq!(texts, ["xx", expected_he], "{sample} should split mixed-script boundary: {texts:?}");
+    }
 
     // Point 2: Curly quotes “שלומ” trimmed properly
     let words_curly = words_for_spelling("“שלום”", &|_| ProofLang::He);
@@ -77,11 +80,13 @@ fn hebrew_spelling_tokenizer_mixed_quotes_and_curly_quotes() {
     let texts_niqqud: Vec<&str> = words_niqqud.iter().map(|&(a, b)| &"צָהָ\"ל וכוּ'"[a..b]).collect();
     assert_eq!(texts_niqqud, ["צָהָ\"ל", "וכוּ'"], "Niqqud before quotes/apostrophes should remain intact: {texts_niqqud:?}");
 
-    // Mixed paragraphs should not break English apostrophes or hyphens: doesn't co-operate שלום
-    let text_mixed = "doesn't co-operate שלום";
-    let words_eng = words_for_spelling(text_mixed, &|idx| if idx >= 19 { ProofLang::He } else { ProofLang::En });
+    // Mixed paragraphs should not break English ASCII/curly apostrophes or hyphens: doesn't doesn’t co-operate שלום
+    let text_mixed = "doesn't doesn’t co-operate שלום";
+    let he_idx = text_mixed.find("שלום").unwrap();
+    let words_eng = words_for_spelling(text_mixed, &|idx| if idx >= he_idx { ProofLang::He } else { ProofLang::En });
     let texts_eng: Vec<&str> = words_eng.iter().map(|&(a, b)| &text_mixed[a..b]).collect();
     assert!(texts_eng.contains(&"doesn't"), "doesn't should be preserved: {texts_eng:?}");
+    assert!(texts_eng.contains(&"doesn’t"), "doesn’t should be preserved: {texts_eng:?}");
     assert!(texts_eng.contains(&"co-operate"), "co-operate should be preserved: {texts_eng:?}");
 
     // Same-script Hebrew hyphen/maqaf compounds stay whole, while mixed-script compounds (teh-שלום) split
