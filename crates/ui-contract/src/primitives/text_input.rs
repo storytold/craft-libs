@@ -157,6 +157,23 @@ pub struct TextOptions {
     /// only: editing, the caret, selection, wrapping and what assistive technology reads are as without it. A masked or
     /// disabled part, and a text past [`COLORED_TEXT_LIMIT`](crate::primitives::COLORED_TEXT_LIMIT), show no colours.
     pub color_ranges: Option<Arc<ColorRanges>>,
+    /// Who splits and joins lines at the field's edges: the field itself, or the host of a document of lines.
+    pub breaks: LineBreaks,
+}
+
+/// Who acts on the keys that would break or join a line in a single-line text part.
+///
+/// A multi-line part breaks its own lines and ignores `Host`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineBreaks {
+    /// The field's own rules: Enter commits, Backspace at the start does nothing, a pasted line break becomes a space.
+    #[default]
+    Field,
+    /// The field edits one line of the host's document of lines: Enter, Backspace with the caret at the start and
+    /// nothing selected, and a paste holding a line break are reported as an `EditResponse::line_break` and not
+    /// applied, so the host splits, joins or inserts lines. The field keeps focus and its typing run.
+    Host,
 }
 
 /// Which Enter chord submits a multi-line text.
@@ -212,6 +229,7 @@ impl Default for TextOptions {
             escape: craft_behavior::EscapeRule::Restore,
             resting: None,
             color_ranges: None,
+            breaks: LineBreaks::Field,
         }
     }
 }

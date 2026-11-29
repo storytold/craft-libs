@@ -44,6 +44,8 @@ pub(crate) trait TextResult {
     fn caret(&self) -> Option<usize>;
     /// Whether the part lost key focus this pass, edited or not.
     fn text_lost_focus(&self) -> bool;
+    /// The line break a `LineBreaks::Host` part reported this pass and did not apply.
+    fn line_break(&self) -> Option<crate::contract::LineBreak>;
     fn as_any(&self) -> &dyn Any;
 }
 
@@ -54,6 +56,7 @@ pub(crate) struct RecordedText<V> {
     pub(crate) tab: Option<bool>,
     pub(crate) caret: Option<usize>,
     pub(crate) text_lost_focus: bool,
+    pub(crate) line_break: Option<crate::contract::LineBreak>,
 }
 
 impl<V: 'static> TextResult for RecordedText<V> {
@@ -75,6 +78,10 @@ impl<V: 'static> TextResult for RecordedText<V> {
 
     fn text_lost_focus(&self) -> bool {
         self.text_lost_focus
+    }
+
+    fn line_break(&self) -> Option<crate::contract::LineBreak> {
+        self.line_break.clone()
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -3,7 +3,8 @@
 
 mod completion;
 
-use crate::primitives::{SubmitKey, TabKey, TextLayout, TextOptions};
+use crate::contract::LineBreak;
+use crate::primitives::{LineBreaks, SubmitKey, TabKey, TextLayout, TextOptions};
 use crate::runtime::access::text::{Line, Run};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
@@ -128,8 +129,8 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
     };
     let keys = keys.with_value(base.value || options.steps_value);
     let keys = if options.holds_drafts { keys.with_holds_drafts() } else { keys };
-    // A multi-line part makes a plain Enter a line break.
-    if options.submits || options.multiline() { keys.with_submits() } else { keys }
+    // A multi-line part makes a plain Enter a line break, and a host's line part reports it as one.
+    if options.submits || options.multiline() || host_breaks(options) { keys.with_submits() } else { keys }
 }
 
 /// `keys`, the text part's, with the edits its widget `widget` cannot run now inactive: with no selection Cut, Copy
@@ -206,6 +207,13 @@ pub(crate) struct AdapterOut {
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
     pub baseline: Option<f32>,
+    /// The line break a `LineBreaks::Host` part took this pass instead of applying it.
+    pub line_break: Option<LineBreak>,
+}
+
+/// The part edits one line of its host's document (`LineBreaks::Host` on a single-line part).
+fn host_breaks(options: &TextOptions) -> bool {
+    options.breaks == LineBreaks::Host && !options.multiline()
 }
 
 /// The rows of a laid-out text as AccessKit lines, with the byte where each starts in the text.
@@ -349,8 +357,9 @@ fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (u
     text_edit::select(ctx, widget, caret, caret);
 }
 
-/// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed.
-fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id) -> bool {
+/// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed. A
+/// host's line part leaves a paste that holds a line break to its host, in `line_break`.
+fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, line_break: &mut Option<LineBreak>) -> bool {
     let ctx = input.ctx;
     let mut changed = false;
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
@@ -406,13 +415,18 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             }
             EditCommand::Paste => {
                 if let Some(pasted) = keys::pasted_text(ctx, input.id) {
-                    if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
+                    if host_breaks(input.options) && pasted.contains(['\n', '\r']) {
+                        let (a, b) = selection(text);
+                        let selection = byte_of(text, a.min(b))..byte_of(text, a.max(b));
+                        *line_break = Some(LineBreak::Paste { text: pasted.to_string(), selection });
+                    } else if input.options.whole_paste.as_ref().is_some_and(|whole| whole(&pasted)) {
                         replace_selection(ctx, widget, text, (0, text.chars().count()), pasted.trim());
+                        changed = true;
                     } else {
                         let pasted = if input.options.multiline() { pasted.to_string() } else { pasted.replace(['\n', '\r'], " ") };
                         replace_selection(ctx, widget, text, selection(text), &pasted);
+                        changed = true;
                     }
-                    changed = true;
                 }
             }
             EditCommand::Undo | EditCommand::Redo => {
@@ -543,7 +557,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle);
     let mut base =
         state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
-    let mut edited = apply(&mut input, state, &mut base, widget);
+    let mut line_break = None;
+    let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
         let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
         let selection = (chars(range.start), chars(range.end));
@@ -583,6 +598,18 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
             }
             TabKey::Reports => tab = egui_input::take_tab(ctx),
             _ => {}
+        }
+    }
+    // A host's line part takes Enter, and Backspace at the start with nothing selected, before the widget reads them:
+    // the host splits or joins the lines, so the widget neither commits nor loses focus. As for Tab, the take reads
+    // the frame's events, which only its first pass carries, so a second pass reports no break.
+    if host_breaks(input.options) && input.focused && !input.read_only && state.preedit.is_none() && line_break.is_none() {
+        let held = selection(ctx, widget);
+        if egui_input::take_line_key(ctx, egui::Key::Enter) {
+            let caret = held.map_or_else(|| base.chars().count(), |(caret, _)| caret);
+            line_break = Some(LineBreak::Split { at: byte_of(&base, caret) });
+        } else if held.map_or(base.is_empty(), |(caret, anchor)| caret == 0 && anchor == 0) && egui_input::take_line_key(ctx, egui::Key::Backspace) {
+            line_break = Some(LineBreak::JoinPrevious);
         }
     }
     let env = crate::runtime::env::Env::of(input.ui);
@@ -698,7 +725,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline }
+    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.

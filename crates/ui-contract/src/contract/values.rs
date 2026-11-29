@@ -669,8 +669,32 @@ pub struct EditResponse<T> {
     pub tab: Option<bool>,
     /// The bound caret (byte offset) after the pass.
     pub caret: Option<usize>,
+    /// The line break a `LineBreaks::Host` text part reported in this pass and did not apply; `None` on every other
+    /// component.
+    pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
+}
+
+/// A key or paste that would break or join a line, which a single-line text part under `LineBreaks::Host` reports
+/// for its host to apply. Offsets are byte offsets into the part's text, as the bound caret is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineBreak {
+    /// Enter: the line splits at `at`.
+    Split {
+        /// The caret.
+        at: usize,
+    },
+    /// Backspace with the caret at the start and nothing selected: the line joins the one before it.
+    JoinPrevious,
+    /// A paste whose text holds a line break, in place of `selection`.
+    Paste {
+        /// The pasted text, as copied.
+        text: String,
+        /// The selection the paste replaces; empty at the caret.
+        selection: std::ops::Range<usize>,
+    },
 }
 
 /// A command-bound control's report of the pointer's stay over it.
@@ -704,6 +728,7 @@ impl<T> EditResponse<T> {
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -728,6 +753,7 @@ impl<T> EditResponse<T> {
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -770,6 +796,7 @@ impl<T: Clone> EditResponse<T> {
             value_text: self.value_text,
             tab: self.tab,
             caret: self.caret,
+            line_break: self.line_break,
             hover: self.hover,
         }
     }
