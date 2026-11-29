@@ -56,9 +56,13 @@ pub struct NodeInfo {
 /// A link from an output port to an input port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Link {
+    /// The node the link leaves.
     pub from: u64,
+    /// Its output port.
     pub output: usize,
+    /// The node the link enters.
     pub to: u64,
+    /// Its input port.
     pub input: usize,
 }
 
@@ -67,13 +71,17 @@ pub struct Link {
 pub struct Entry {
     /// The host's id for the kind.
     pub id: String,
+    /// The name shown in the browser.
     pub title: String,
+    /// The group it is listed under (searched too).
     pub category: String,
 }
 
 /// What the editor asks of the graph it shows.
 pub trait GraphSource {
+    /// Every node of the graph.
     fn nodes(&self) -> Vec<NodeInfo>;
+    /// Every link of the graph.
     fn links(&self) -> Vec<Link>;
     /// Whether `link` may be made (for example, it would not make a loop).
     fn can_link(&self, link: &Link) -> bool;
@@ -86,20 +94,27 @@ pub trait GraphSource {
 pub enum Edit {
     /// Add a node of the catalogue entry `kind` at `pos` (canvas units).
     Add {
+        /// The catalogue entry's id.
         kind: String,
+        /// Where it goes, in canvas units.
         pos: [f32; 2],
     },
+    /// Remove the node and its links.
     Remove(u64),
     /// Make the link; it replaces any link into the same input.
     Link(Link),
     /// Take away the link into `input` of `to`.
     Unlink {
+        /// The node whose input it is.
         to: u64,
+        /// The input port.
         input: usize,
     },
     /// Put a node at `pos` (canvas units).
     Move {
+        /// The node.
         node: u64,
+        /// Where it goes, in canvas units.
         pos: [f32; 2],
     },
 }
@@ -107,7 +122,9 @@ pub enum Edit {
 /// The most a host lets the graph hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
+    /// The most nodes.
     pub max_nodes: usize,
+    /// The most links.
     pub max_links: usize,
 }
 
@@ -280,10 +297,15 @@ const LAYOUT_CAP: usize = 4096;
 /// A part of the editor that can hold the keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
+    /// The canvas itself (pan and zoom keys).
     Canvas,
+    /// A node.
     Node(u64),
+    /// Input port `.1` of node `.0`.
     Input(u64, usize),
+    /// Output port `.1` of node `.0`.
     Output(u64, usize),
+    /// The node browser's search field.
     Search,
 }
 
@@ -301,6 +323,7 @@ struct Browser {
 pub struct NodeEditor {
     /// The canvas point at the top left of the view.
     pub pan: Vec2,
+    /// The zoom.
     pub zoom: f32,
     /// The node shown selected.
     pub selected: Option<u64>,
@@ -909,6 +932,3 @@ fn arrows(ui: &egui::Ui) -> Vec2 {
     }
     d
 }
-
-#[cfg(test)]
-mod tests;

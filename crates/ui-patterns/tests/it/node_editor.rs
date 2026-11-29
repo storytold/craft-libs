@@ -2,12 +2,13 @@
 //! states), keyboard linking and unlinking, moving and removing nodes, the node browser, the
 //! limits, and undo through the host.
 
+use craft_ui::testing::trial;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use crate::node_editor::{Edit, English, Entry, GraphSource, Limits, Link, NodeEditor, NodeEditorText, NodeInfo, Part};
+use craft_ui::node_editor::{Edit, English, Entry, GraphSource, Limits, Link, NodeEditor, NodeEditorText, NodeInfo, Part};
 
 /// A host graph: nodes with one output and two inputs, and links that may not loop.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,7 +107,7 @@ struct State {
 
 fn harness(graph: Toy) -> Harness<'static, State> {
     let state = State { graph, editor: NodeEditor::default(), limits: Limits::default(), undo: Vec::new() };
-    Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+    Harness::builder().with_size(egui::vec2(900.0, 600.0)).with_context_setup(install).build_ui_state(
         |ui, s: &mut State| {
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z))
                 && let Some(g) = s.undo.pop()
@@ -120,6 +121,12 @@ fn harness(graph: Toy) -> Harness<'static, State> {
         },
         state,
     )
+}
+
+/// The faces egui starts from (the build does not bundle egui's own) on the harness's context
+/// before its first frame.
+fn install(ctx: &egui::Context) {
+    ctx.set_fonts(craft_ui::fonts::deflated_default_definitions());
 }
 
 fn two() -> Toy {
@@ -145,7 +152,7 @@ fn press(h: &mut Harness<'static, State>, k: Key) {
     h.run();
 }
 
-#[test]
+#[trial]
 fn nodes_and_ports_are_in_the_tree_with_roles_names_and_state() {
     let mut h = harness(two());
     h.run();
@@ -165,7 +172,7 @@ fn nodes_and_ports_are_in_the_tree_with_roles_names_and_state() {
     assert_eq!(h.state().editor.announcement, "Alpha selected");
 }
 
-#[test]
+#[trial]
 fn a_link_is_made_and_removed_from_the_keyboard_and_undone() {
     let mut h = harness(two());
     h.run();
@@ -200,7 +207,7 @@ fn a_link_is_made_and_removed_from_the_keyboard_and_undone() {
     assert_eq!(h.state().graph.links.len(), 1, "undo restores the link");
 }
 
-#[test]
+#[trial]
 fn esc_cancels_a_link_being_made_and_keeps_the_focus() {
     let mut h = harness(two());
     h.run();
@@ -213,16 +220,16 @@ fn esc_cancels_a_link_being_made_and_keeps_the_focus() {
     assert!(h.state().graph.links.is_empty());
 }
 
-#[test]
+#[trial]
 fn nodes_move_and_go_from_the_keyboard() {
     let mut h = harness(two());
     h.run();
-    let before = crate::node_editor::layout(&h.state().graph.nodes(), &[])[&1];
+    let before = craft_ui::node_editor::layout(&h.state().graph.nodes(), &[])[&1];
     focus(&mut h, Part::Node(1));
     press(&mut h, Key::ArrowRight);
     press(&mut h, Key::ArrowDown);
     let pos = h.state().graph.nodes.iter().find(|n| n.0 == 1).and_then(|n| n.2).unwrap();
-    assert_eq!(pos, [before[0] + crate::node_editor::NUDGE, before[1] + crate::node_editor::NUDGE]);
+    assert_eq!(pos, [before[0] + craft_ui::node_editor::NUDGE, before[1] + craft_ui::node_editor::NUDGE]);
     assert_eq!(h.state().undo.len(), 2, "each move is a step");
     assert_eq!(focused_label(&h), "Beta, Toy node", "arrows move the node, not the focus");
     press(&mut h, Key::Delete);
@@ -231,7 +238,7 @@ fn nodes_move_and_go_from_the_keyboard() {
     assert!(focused_label(&h).starts_with("Node graph"), "the focus goes back to the canvas");
 }
 
-#[test]
+#[trial]
 fn the_canvas_pans_and_zooms_from_the_keyboard() {
     let mut h = harness(two());
     h.run();
@@ -246,7 +253,7 @@ fn the_canvas_pans_and_zooms_from_the_keyboard() {
     assert!(focused_label(&h).starts_with("Node graph"));
 }
 
-#[test]
+#[trial]
 fn the_node_browser_searches_chooses_with_arrows_and_adds_with_enter() {
     let mut h = harness(two());
     h.run();
@@ -277,7 +284,7 @@ fn the_node_browser_searches_chooses_with_arrows_and_adds_with_enter() {
     assert_eq!(h.state().graph.nodes.len(), 3);
 }
 
-#[test]
+#[trial]
 fn limits_are_checked_before_an_edit_is_made() {
     let mut h = harness(two());
     h.state_mut().limits = Limits { max_nodes: 2, max_links: 1 };
@@ -300,9 +307,9 @@ fn limits_are_checked_before_an_edit_is_made() {
     assert_eq!(h.state().undo.len(), 2, "the first link, then the replacement; the second new link was refused");
 }
 
-#[test]
+#[trial]
 fn the_layout_places_nodes_in_columns_and_survives_a_loop() {
-    use crate::node_editor::layout;
+    use craft_ui::node_editor::layout;
     let mut g = Toy::default();
     for t in ["A", "B", "C"] {
         g.add(t);
@@ -396,10 +403,10 @@ impl NodeEditorText for Host {
     }
 }
 
-#[test]
+#[trial]
 fn the_host_text_names_the_tree_and_the_announcements() {
     let state = State { graph: two(), editor: NodeEditor::default(), limits: Limits::default(), undo: Vec::new() };
-    let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).with_context_setup(install).build_ui_state(
         |ui, s: &mut State| {
             for e in s.editor.show_with_text(ui, "toy", &s.graph, s.limits, &Host) {
                 s.graph.apply(&e);

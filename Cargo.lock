@@ -4680,6 +4680,7 @@ dependencies = [
  "craft-ui-patterns",
  "craft-ui-test-kit",
  "egui",
+ "egui_kittest",
  "serde",
  "serde_json",
  "toml",
