@@ -1426,6 +1426,14 @@ impl Renderer {
         if requested_resize && self.in_type3_glyph && interpolate {
             quality = ImageQuality::High;
         }
+        // PdfCraft patch (#7936): a minified 1-bit Type 3 glyph (`area` is true, `!interpolate`)
+        // is drawn with an unsnapped, often fractional device transform; bilinear (`Medium`)
+        // sampling of the area-averaged raster preserves thin-stroke coverage instead of dropping
+        // it with nearest-neighbour (`Low`), while non-1-bit Type 3 glyphs (`area == false`) keep
+        // `Low`.
+        if self.in_type3_glyph && area {
+            quality = ImageQuality::Medium;
+        }
         // PdfCraft patch: an image the size of a page scan is smoothed when drawn above its
         // resolution, even without `/Interpolate`: bilinearly, as images that ask for it are.
         // Scans rarely ask, and drawn nearest-neighbour each sample of a zoomed scan became a
