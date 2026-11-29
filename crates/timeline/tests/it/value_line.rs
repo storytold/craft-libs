@@ -28,6 +28,8 @@ struct Model {
     selection: Vec<ClipId>,
     keys: Vec<ValueKey>,
     points: Vec<(Tick, f32)>,
+    /// The line is A1's track line instead of the clip's.
+    on_track: bool,
 }
 
 impl Model {
@@ -91,7 +93,11 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume"))
+        (clip == ALPHA && !self.on_track).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume"))
+    }
+
+    fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
+        (track == A1 && self.on_track).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.track.1.volume").name("Track volume"))
     }
 }
 
@@ -109,6 +115,7 @@ fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
         selection: Vec::new(),
         keys: vec![ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)],
         points: Vec::new(),
+        on_track: false,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -195,6 +202,35 @@ fn secondary_click(fixture: &mut Fixture, at: Pos2) {
     fixture.frame(vec![pointer::secondary(at, true)]);
     fixture.frame(vec![pointer::secondary(at, false)]);
     fixture.frame(Vec::new());
+}
+
+/// A track's line takes a click anywhere in its lane while keys are being added, as its lane is its band: the click adds
+/// one key at its own time and height, off the line and past the clip. While not adding, that click adds nothing.
+#[trial]
+fn adding_keys_a_click_anywhere_in_a_tracks_lane_adds_a_key_there() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().on_track = true;
+    fixture.settle();
+    let clip = fixture.by_label("alpha").expect("the clip is in view").rect;
+    // Past the clip's end, near the lane's top: far from the line at half height.
+    let off_line = pos2(clip.right() + 2.0 * POINTS_PER_SECOND as f32, clip.top() + 3.0);
+
+    fixture.click_at(off_line);
+    assert!(sets(&seen.borrow()).is_empty(), "while not adding, a click off the line adds no key");
+
+    seen.borrow_mut().edits.clear();
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.settle();
+    fixture.click_at(off_line);
+    let events = line_events(&seen.borrow());
+    assert!(events.iter().all(|(owner, _)| *owner == LineOwner::Track(A1)), "the track's line reports: {events:?}");
+    match sets(&seen.borrow()).as_slice() {
+        [ValueLineEdit::AddKey { at, position, .. }] => {
+            assert!(*at > seconds(CLIP_END), "the key is at the click's time, past the clip: {at:?}");
+            assert!(*position > LEVEL, "the key is at the click's height, above the line: {position}");
+        }
+        other => panic!("one click in the lane adds one key: {other:?}"),
+    }
 }
 
 /// A drag on the line moves its level between the keys around the press; a key drag moves the key in time and value
