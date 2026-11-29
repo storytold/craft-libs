@@ -1,0 +1,59 @@
+name: Raster3D WASM
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/raster3d/**', 'crates/pbr/**', 'crates/texture/**', 'crates/wasm/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/raster3d.yml']
+  pull_request:
+    paths: ['crates/raster3d/**', 'crates/pbr/**', 'crates/texture/**', 'crates/wasm/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/raster3d.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
+  # too, since the newest run checks everything before it.
+  group: raster3d-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wasm:
+    # fmt, native clippy and the native tests run in the Workspace gate; this runs the wasm32 tests
+    # and the ignored test that runs the headless_scene example built as a wasm32 module.
+    name: Raster3D wasm32 tests
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        shell: bash
+        run: |
+          runner_version=$(python3 -c 'import tomllib; d=tomllib.load(open("Cargo.lock", "rb")); print(next(p["version"] for p in d["package"] if p["name"] == "wasm-bindgen"))')
+          echo "version=$runner_version" >> "$GITHUB_OUTPUT"
+      - name: Install the matching WASM test runner and cargo-nextest
+        uses: step-security/taiki-e-install-action@v2.87.32
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},cargo-nextest@0.9.150
+          fallback: cargo-install
+      - run: cargo clippy -p craft-raster3d --all-targets --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: 'cargo test -p craft-raster3d --locked --target wasm32-unknown-unknown --test it headless::'
+      - run: cargo build -p craft-raster3d --release --locked --target wasm32-unknown-unknown --example headless_scene
+      - name: Run the ignored tests against the module
+        run: cargo nextest run -p craft-raster3d --locked --run-ignored only
+        env:
+          CRAFT_RASTER3D_HEADLESS_WASM: ${{ github.workspace }}/target/wasm32-unknown-unknown/release/examples/headless_scene.wasm
