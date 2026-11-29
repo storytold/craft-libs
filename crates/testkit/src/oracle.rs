@@ -69,8 +69,10 @@ const WINDOWS_SUFFIXES: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
 pub struct ProbeLimits {
     /// The most bytes the child may write to standard output, and separately to standard error.
     pub max_output_bytes: usize,
-    /// How long the child may run before it is killed. A timeout too long to add to the current
-    /// time, such as `Duration::MAX`, returns [`OracleError::InvalidTimeout`].
+    /// How long the probe waits for pipe-reader slots held by other runs, and then, separately,
+    /// how long the child may run before it is killed. Each wait uses the full value, and a failed
+    /// probe can wait up to 2 more seconds for its pipe readers after the kill. A timeout too long to add to the current time, such as `Duration::MAX`, returns
+    /// [`OracleError::InvalidTimeout`].
     pub timeout: Duration,
 }
 
@@ -135,7 +137,8 @@ pub enum OracleError {
     InvalidExplicitPath { variable: String, path: PathBuf },
     /// The program was found but could not be started.
     Start { path: PathBuf, source: io::Error },
-    /// The program ran past the probe's timeout and was killed.
+    /// The program ran past the probe's timeout and was killed, or the probe waited that long for
+    /// pipe-reader slots held by other runs and did not start the program.
     Timeout { path: PathBuf, timeout: Duration },
     /// The program wrote more than the probe's byte limit to one stream and was killed.
     OutputLimit { path: PathBuf, limit: usize },
@@ -163,7 +166,7 @@ impl fmt::Display for OracleError {
             }
             Self::InvalidExplicitPath { variable, path } => write!(f, "{variable} is set but `{}` is not a file the OS can start", path.display()),
             Self::Start { path, source } => write!(f, "could not start `{}`: {source}", path.display()),
-            Self::Timeout { path, timeout } => write!(f, "`{}` did not finish within {timeout:?} and was killed", path.display()),
+            Self::Timeout { path, timeout } => write!(f, "the probe of `{}` did not finish within {timeout:?}", path.display()),
             Self::OutputLimit { path, limit } => write!(f, "`{}` wrote more than {limit} bytes to one stream and was killed", path.display()),
             Self::Read { path, source } => write!(f, "could not read the output of `{}`: {source}", path.display()),
             Self::Failed { path, status } => write!(f, "`{}` exited with {status}", path.display()),

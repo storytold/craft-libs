@@ -5,8 +5,9 @@
 //! passes `max_output_bytes`, when `timeout` passes, or when reading fails, the child is killed and
 //! reaped before the error returns, and `run` waits up to 2 seconds for the pipe readers to finish.
 //! A process that outlives the kill and holds an output pipe keeps that pipe's reader blocked until
-//! it exits. At most 64 readers may be alive in one process; while that many are, a new run fails
-//! with [`RunError::Read`] without reading.
+//! it exits. A run reserves two of the process's 64 reader slots before starting the program.
+//! It waits for slots held by active runs, up to its timeout. If readers left after cleanup
+//! prevent a reservation, it fails with [`RunError::Read`] without starting the program.
 //!
 //! On Unix the child leads its own process group, and the whole group is killed, so a process it
 //! started that still holds the output pipes ends too. Where the runner can see the child's exit
@@ -21,8 +22,8 @@
 use std::fmt;
 use std::io::{self, Read};
 use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(not(windows))]
@@ -35,7 +36,8 @@ type Child = Box<dyn process_wrap::std::ChildWrapper>;
 pub(crate) struct RunLimits {
     /// The most bytes the child may write to standard output, and separately to standard error.
     pub(crate) max_output_bytes: usize,
-    /// How long the child may run, counted from its start. `None` waits for it without a limit.
+    /// How long to wait for reader slots, and how long the child may run from its start.
+    /// `None` waits without a limit.
     pub(crate) timeout: Option<Duration>,
 }
 
@@ -57,18 +59,18 @@ impl fmt::Display for Stream {
     }
 }
 
-/// Why a run failed. For every variant after `Start`, the child has been killed and reaped.
+/// Why a run failed. A child that was started has been killed and reaped.
 #[derive(Debug)]
 pub(crate) enum RunError {
     /// The timeout is too long to add to the current time. Nothing was started.
     InvalidTimeout(Duration),
     /// The program could not be started.
     Start(io::Error),
-    /// The child ran past the timeout, or its exit was first seen after the deadline.
+    /// Waiting for slots timed out, the child ran past the timeout, or its exit was seen too late.
     Timeout(Duration),
     /// `stream` passed `limit` bytes.
     OutputLimit { stream: Stream, limit: usize },
-    /// Reading a stream, starting a reader thread or waiting for the child failed.
+    /// Reserving slots, reading a stream, starting a reader thread or waiting for the child failed.
     Read(io::Error),
 }
 
@@ -77,7 +79,7 @@ impl fmt::Display for RunError {
         match self {
             Self::InvalidTimeout(timeout) => write!(f, "a timeout of {timeout:?} is too long to set a deadline"),
             Self::Start(source) => write!(f, "could not start the program: {source}"),
-            Self::Timeout(timeout) => write!(f, "the child did not finish within {timeout:?} and was killed"),
+            Self::Timeout(timeout) => write!(f, "the run did not finish within {timeout:?}"),
             Self::OutputLimit { stream, limit } => write!(f, "the child wrote more than {limit} bytes to {stream} and was killed"),
             Self::Read(source) => write!(f, "could not read the child's output or exit status: {source}"),
         }
@@ -118,23 +120,118 @@ type StreamResult = (Stream, Result<Vec<u8>, ReadFail>);
 /// How many pipe readers may be alive in one process.
 const MAX_LIVE_READERS: usize = 64;
 
-/// The pipe readers alive in this process.
-static LIVE_READERS: AtomicUsize = AtomicUsize::new(0);
+/// The reserved or live pipe readers, including those left after cleanup.
+static LIVE_READERS: ReaderSlots = ReaderSlots::new();
 
-/// One live pipe reader, counted in `live` until it is dropped.
-struct ReaderSlot(&'static AtomicUsize);
+struct ReaderCounts {
+    live: usize,
+    retired: usize,
+}
+
+struct ReaderSlots {
+    counts: Mutex<ReaderCounts>,
+    changed: Condvar,
+}
+
+impl ReaderSlots {
+    const fn new() -> Self {
+        Self { counts: Mutex::new(ReaderCounts { live: 0, retired: 0 }), changed: Condvar::new() }
+    }
+
+    /// Reserve both readers, waiting for active runs until `deadline`.
+    fn reserve(
+        &'static self,
+        max: usize,
+        deadline: Option<(Duration, Instant)>,
+        mut waiting: impl FnMut(),
+    ) -> Result<(ReaderRun, [ReaderSlot; 2]), RunError> {
+        let mut counts = self.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if counts.retired.saturating_add(2) > max {
+                return Err(RunError::Read(io::Error::other("too many pipe readers are still blocked on earlier runs")));
+            }
+            if counts.live + 2 <= max {
+                counts.live += 2;
+                let run = Arc::new(Mutex::new(ReaderRunCount { live: 2, active: true }));
+                let slots = std::array::from_fn(|_| ReaderSlot { pool: self, run: Some(Arc::clone(&run)) });
+                return Ok((ReaderRun { pool: self, run }, slots));
+            }
+            waiting();
+            counts = match deadline {
+                Some((timeout, until)) => {
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(RunError::Timeout(timeout));
+                    }
+                    // Each wait is at most an hour, since Windows treats a wait of about 49.7 days
+                    // or more as infinite; the loop checks `until` again after each one.
+                    let step = remaining.min(Duration::from_secs(3600));
+                    let (counts, _) = self.changed.wait_timeout(counts, step).unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if Instant::now() >= until {
+                        return Err(RunError::Timeout(timeout));
+                    }
+                    counts
+                }
+                None => self.changed.wait(counts).unwrap_or_else(std::sync::PoisonError::into_inner),
+            };
+        }
+    }
+}
+
+struct ReaderRunCount {
+    live: usize,
+    active: bool,
+}
+
+/// The readers of a run that has not finished cleanup.
+struct ReaderRun {
+    pool: &'static ReaderSlots,
+    run: Arc<Mutex<ReaderRunCount>>,
+}
+
+impl Drop for ReaderRun {
+    fn drop(&mut self) {
+        let mut counts = self.pool.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut run = self.run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        run.active = false;
+        counts.retired += run.live;
+        self.pool.changed.notify_all();
+    }
+}
+
+/// One reserved or live pipe reader, counted until it is dropped.
+struct ReaderSlot {
+    pool: &'static ReaderSlots,
+    run: Option<Arc<Mutex<ReaderRunCount>>>,
+}
 
 impl ReaderSlot {
-    /// Count one more reader in `live`, or return `None` when `max` are already alive.
-    fn take(live: &'static AtomicUsize, max: usize) -> Option<Self> {
-        live.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < max).then_some(n + 1)).ok()?;
-        Some(Self(live))
+    /// Count a reader without an active run, or refuse it when `max` are already alive.
+    #[cfg(test)]
+    fn take(pool: &'static ReaderSlots, max: usize) -> Option<Self> {
+        let mut counts = pool.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if counts.live >= max {
+            return None;
+        }
+        counts.live += 1;
+        counts.retired += 1;
+        Some(Self { pool, run: None })
     }
 }
 
 impl Drop for ReaderSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut counts = self.pool.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        counts.live -= 1;
+        let retired = self.run.as_ref().is_none_or(|run| {
+            let mut run = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            run.live -= 1;
+            !run.active
+        });
+        if retired {
+            counts.retired -= 1;
+        }
+        self.pool.changed.notify_all();
     }
 }
 
@@ -147,11 +244,27 @@ type ReaderRefused = (io::Error, Option<Box<dyn Send>>);
 /// wrapper replaces any creation flags set with `CommandExt::creation_flags`. No caller in this
 /// crate sets them. A timeout too long to set a deadline
 /// returns [`RunError::InvalidTimeout`] without starting the program.
-pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> Result<Output, RunError> {
+/// Before starting, it reserves two reader slots, waiting up to the timeout for active runs.
+/// Readers left after cleanup that prevent a reservation cause [`RunError::Read`].
+/// A slot wait that times out causes [`RunError::Timeout`]. Neither error starts the program.
+pub(crate) fn run(cmd: Command, limits: RunLimits, seen: &mut Observed) -> Result<Output, RunError> {
+    run_in(cmd, limits, seen, &LIVE_READERS, MAX_LIVE_READERS, || {})
+}
+
+/// [`run`] with the reader pool, its limit and a notification before each slot wait given.
+fn run_in(
+    mut cmd: Command,
+    limits: RunLimits,
+    seen: &mut Observed,
+    readers: &'static ReaderSlots,
+    max: usize,
+    waiting: impl FnMut(),
+) -> Result<Output, RunError> {
     let checked = match limits.timeout {
         Some(timeout) => Some((timeout, Instant::now().checked_add(timeout).ok_or(RunError::InvalidTimeout(timeout))?)),
         None => None,
     };
+    let (_readers, [stdout_slot, stderr_slot]) = readers.reserve(max, checked, waiting)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -160,13 +273,13 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     let deadline = checked.map(|(timeout, checked)| start_deadline(checked, Instant::now(), timeout));
     let (tx, rx) = mpsc::channel();
     let (stdout_pipe, stderr_pipe) = take_pipes(&mut child);
-    if let Err((source, pipe)) = spawn_reader(stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone()) {
+    if let Err((source, pipe)) = spawn_reader(stdout_slot, stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone()) {
         // A refused pipe closes only after `abort` has killed the child and its group or job.
         let failed = abort(&mut child, &rx, 0, seen, RunError::Read(source));
         drop(pipe);
         return failed;
     }
-    if let Err((source, pipe)) = spawn_reader(stderr_pipe, Stream::Stderr, limits.max_output_bytes, tx) {
+    if let Err((source, pipe)) = spawn_reader(stderr_slot, stderr_pipe, Stream::Stderr, limits.max_output_bytes, tx) {
         let failed = abort(&mut child, &rx, 1, seen, RunError::Read(source));
         drop(pipe);
         return failed;
@@ -233,12 +346,15 @@ fn read_capped(mut r: impl Read + Send + 'static, cap: usize) -> Result<Vec<u8>,
     }
 }
 
-/// Read one pipe on its own thread and send the result with its stream. It fails without reading
-/// when [`MAX_LIVE_READERS`] readers are alive, which happens when earlier failed runs left readers
-/// blocked on pipes that a surviving process holds open. A refused reader returns the pipe with the
-/// error, so the caller keeps it open until the child has been killed.
-fn spawn_reader(pipe: Option<impl Read + Send + 'static>, stream: Stream, cap: usize, tx: Sender<StreamResult>) -> Result<(), ReaderRefused> {
-    spawn_reader_in(&LIVE_READERS, MAX_LIVE_READERS, pipe, stream, cap, tx, |body| {
+/// Read one pipe in its reserved slot and send the result with its stream.
+fn spawn_reader(
+    slot: ReaderSlot,
+    pipe: Option<impl Read + Send + 'static>,
+    stream: Stream,
+    cap: usize,
+    tx: Sender<StreamResult>,
+) -> Result<(), ReaderRefused> {
+    spawn_reader_in(Some(slot), pipe, stream, cap, tx, |body| {
         std::thread::Builder::new().name(format!("craft-testkit-process-{stream}")).spawn(body).map(drop)
     })
 }
@@ -246,11 +362,10 @@ fn spawn_reader(pipe: Option<impl Read + Send + 'static>, stream: Stream, cap: u
 /// A thread body for one pipe reader.
 type ReaderBody = Box<dyn FnOnce() + Send>;
 
-/// [`spawn_reader`] with the reader count, its limit and the thread starter given. When `start`
-/// fails, the pipe comes back with the error, still open, as it does for a refused reader.
+/// [`spawn_reader`] with the slot and thread starter given. A missing slot refuses the reader.
+/// When `start` fails, the pipe comes back with the error, still open, as for a refused reader.
 fn spawn_reader_in<P: Read + Send + 'static>(
-    live: &'static AtomicUsize,
-    max: usize,
+    slot: Option<ReaderSlot>,
     pipe: Option<P>,
     stream: Stream,
     cap: usize,
@@ -258,10 +373,11 @@ fn spawn_reader_in<P: Read + Send + 'static>(
     start: impl FnOnce(ReaderBody) -> io::Result<()>,
 ) -> Result<(), ReaderRefused> {
     let Some(pipe) = pipe else {
+        drop(slot);
         let _ = tx.send((stream, Ok(Vec::new())));
         return Ok(());
     };
-    let Some(slot) = ReaderSlot::take(live, max) else {
+    let Some(slot) = slot else {
         let e = io::Error::other("too many pipe readers are still blocked on earlier runs");
         return Err((e, Some(Box::new(pipe))));
     };
@@ -269,13 +385,15 @@ fn spawn_reader_in<P: Read + Send + 'static>(
     let held = std::sync::Arc::new(std::sync::Mutex::new(Some(pipe)));
     let reader = std::sync::Arc::clone(&held);
     let body: ReaderBody = Box::new(move || {
-        let _slot = slot;
         let pipe = reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         drop(reader);
         let result = match pipe {
             Some(pipe) => read_capped(pipe, cap),
             None => Err(ReadFail::Io(io::Error::other("the pipe was taken before its reader started"))),
         };
+        // The slot is released once reading ends, before the result is sent, so a finished
+        // reader is never counted as one left blocked after cleanup.
+        drop(slot);
         let _ = tx.send((stream, result));
     });
     start(body).map_err(|e| (e, Some(Box::new(held) as Box<dyn Send>)))
@@ -461,6 +579,7 @@ fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut no
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const LIMITS: RunLimits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
 
@@ -573,10 +692,10 @@ mod tests {
     /// A reader thread that cannot start returns its pipe with the error, still open.
     #[test]
     fn a_reader_thread_that_cannot_start_returns_its_pipe_still_open() {
-        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        static LIVE: ReaderSlots = ReaderSlots::new();
         let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, _rx) = mpsc::channel();
-        let got = spawn_reader_in(&LIVE, 1, Some(Closes(&[], closed.clone())), Stream::Stdout, 10, tx, |body| {
+        let got = spawn_reader_in(ReaderSlot::take(&LIVE, 1), Some(Closes(&[], closed.clone())), Stream::Stdout, 10, tx, |body| {
             drop(body);
             Err(io::Error::other("no thread"))
         });
@@ -585,7 +704,7 @@ mod tests {
         assert!(pipe.is_some(), "the pipe must come back with the error");
         drop(pipe);
         assert!(closed.load(Ordering::SeqCst));
-        assert_eq!(LIVE.load(Ordering::Acquire), 0, "the reader slot must be given back");
+        assert_eq!(LIVE.counts.lock().unwrap().live, 0, "the reader slot must be given back");
     }
 
     #[cfg(all(
@@ -667,14 +786,103 @@ mod tests {
 
     #[test]
     fn reader_slots_stop_at_the_limit_and_come_back_when_dropped() {
-        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        static LIVE: ReaderSlots = ReaderSlots::new();
         let first = ReaderSlot::take(&LIVE, 2).expect("first slot");
         let _second = ReaderSlot::take(&LIVE, 2).expect("second slot");
         assert!(ReaderSlot::take(&LIVE, 2).is_none(), "a third slot must be refused");
-        assert_eq!(LIVE.load(Ordering::Acquire), 2);
+        assert_eq!(LIVE.counts.lock().unwrap().live, 2);
         drop(first);
-        assert_eq!(LIVE.load(Ordering::Acquire), 1);
+        assert_eq!(LIVE.counts.lock().unwrap().live, 1);
         assert!(ReaderSlot::take(&LIVE, 2).is_some(), "a dropped slot must be reusable");
+    }
+
+    #[test]
+    fn a_run_waits_for_a_live_reader_slot_and_then_starts() {
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let (_run, [slot, _other]) = LIVE.reserve(3, None, || {}).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut body = None;
+        let started = spawn_reader_in(Some(slot), Some(&[][..]), Stream::Stdout, 10, tx, |reader| {
+            body = Some(reader);
+            Ok(())
+        });
+        assert!(started.is_ok());
+        let (events, observed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.arg("--help");
+            let mut seen = Observed::default();
+            let limits = RunLimits { max_output_bytes: usize::MAX, timeout: None };
+            let result = run_in(cmd, limits, &mut seen, &LIVE, 3, || {
+                events.send(None).unwrap();
+            });
+            events.send(Some((result, seen))).unwrap();
+        });
+        assert!(observed.recv().unwrap().is_none(), "the run must wait before starting its program");
+        assert!(matches!(observed.try_recv(), Err(mpsc::TryRecvError::Empty) | Ok(None)));
+        body.unwrap()();
+        assert!(rx.recv().unwrap().1.is_ok());
+        let (result, seen) = loop {
+            if let Some(finished) = observed.recv().unwrap() {
+                break finished;
+            }
+        };
+        assert!(result.unwrap().status.success());
+        assert!(seen.pid.is_some());
+        worker.join().unwrap();
+        assert!(ReaderSlot::take(&LIVE, 3).is_some(), "completed readers must release their slots");
+    }
+
+    #[test]
+    fn a_waiting_run_is_refused_when_live_readers_remain_after_cleanup() {
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let (run, slots) = LIVE.reserve(2, None, || {}).unwrap();
+        let (events, observed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut seen = Observed::default();
+            let result = run_in(Command::new(""), RunLimits { max_output_bytes: 10, timeout: None }, &mut seen, &LIVE, 2, || {
+                events.send(None).unwrap();
+            });
+            events.send(Some((result, seen))).unwrap();
+        });
+        assert!(observed.recv().unwrap().is_none(), "active readers must make the run wait");
+        drop(run);
+        let (result, seen) = loop {
+            if let Some(finished) = observed.recv().unwrap() {
+                break finished;
+            }
+        };
+        assert!(matches!(result, Err(RunError::Read(_))), "{result:?}");
+        assert!(seen.pid.is_none(), "a refused run must not start a child");
+        worker.join().unwrap();
+        drop(slots);
+        assert!(LIVE.reserve(2, None, || {}).is_ok(), "readers that finish after cleanup must release their slots");
+    }
+
+    #[test]
+    fn waiting_for_live_reader_slots_respects_the_timeout() {
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let (_run, _slots) = LIVE.reserve(2, None, || {}).unwrap();
+        let mut seen = Observed::default();
+        // No slot is released, so the wait ends at the timeout whatever its length.
+        let timeout = Duration::from_millis(1);
+        let limits = RunLimits { max_output_bytes: 10, timeout: Some(timeout) };
+        let mut waits = 0;
+        let result = run_in(Command::new(""), limits, &mut seen, &LIVE, 2, || waits += 1);
+        assert!(matches!(result, Err(RunError::Timeout(t)) if t == timeout), "{result:?}");
+        assert!(waits > 0, "the run must have waited for a slot");
+        assert!(seen.pid.is_none(), "a slot timeout must not start a child");
+    }
+
+    #[test]
+    fn leaked_readers_refuse_a_run_before_it_starts() {
+        static LIVE: ReaderSlots = ReaderSlots::new();
+        let _slot = ReaderSlot::take(&LIVE, 2).unwrap();
+        let mut seen = Observed::default();
+        let result = run_in(Command::new(""), LIMITS, &mut seen, &LIVE, 2, || {});
+        assert!(matches!(result, Err(RunError::Read(_))), "{result:?}");
+        assert!(seen.pid.is_none(), "a refused run must not start a child");
+        assert_eq!(LIVE.counts.lock().unwrap().live, 1, "a refused pair must not reserve one slot");
     }
 
     #[test]
@@ -691,10 +899,11 @@ mod tests {
                 self.0.fetch_add(1, Ordering::AcqRel);
             }
         }
-        static FULL: AtomicUsize = AtomicUsize::new(1);
+        static FULL: ReaderSlots = ReaderSlots::new();
+        let _slot = ReaderSlot::take(&FULL, 1).unwrap();
         let closed = Arc::new(AtomicUsize::new(0));
         let (tx, _rx) = mpsc::channel();
-        let Err((_, pipe)) = spawn_reader_in(&FULL, 1, Some(Pipe(closed.clone())), Stream::Stdout, 10, tx, |_| Ok(())) else {
+        let Err((_, pipe)) = spawn_reader_in(ReaderSlot::take(&FULL, 1), Some(Pipe(closed.clone())), Stream::Stdout, 10, tx, |_| Ok(())) else {
             panic!("a full reader count must refuse the pipe");
         };
         assert_eq!(closed.load(Ordering::Acquire), 0, "the refused pipe must stay open");
