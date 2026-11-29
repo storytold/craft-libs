@@ -11,7 +11,11 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   glTF 2.0 recommends for meshes without tangents
   (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>): `w` holds the bitangent sign.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
-  vertices where charts meet.
+  vertices where charts meet. It checks the mesh against its size limits and its attribute data
+  first and returns an error without changing the mesh when a check fails. Charts are projected
+  and packed in `f64`. Padding uses the
+  requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
+  error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
   and barycentrics under the texel center; `surface_at` turns them into a position, normal and
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
@@ -22,6 +26,9 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   return `Result<Mesh>`. They reject non-finite or nonpositive dimensions and dimensions whose
   doubled half extents overflow. A box bevel must be finite and between zero and 95% of its
   smallest half extent; an invalid bevel returns `GeomError::Invalid`.
+  Sphere and torus seam endpoints have identical positions and retain distinct UV endpoints.
+  Cylinder caps share exact rim positions with the side, and rounded-box faces share exact boundary positions.
+  Lathe profile lengths and direction normalization use `f64` before the UVs and normals are stored as `f32`.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
   queries. Ray tests use double precision for non-finite intermediate values and hits near triangle
