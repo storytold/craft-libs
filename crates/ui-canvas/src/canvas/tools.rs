@@ -12,6 +12,7 @@ use super::rotate::ViewTurn;
 use super::zoom_motion::{HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use crate::primitives::Draw;
+use crate::runtime::env::Label;
 use craft_behavior::PointerButton;
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::crop::normalized_angle;
@@ -516,6 +517,24 @@ impl ZoomTool {
             cx.set_view(view);
         }
     }
+
+    /// The zoom rectangle's width and height in document pixels beside the pointer, as the marquee shows its size
+    /// (Scrubby Zoom off). The sides are measured along the screen, so a turned view reads them as drawn. A press held
+    /// still that zooms has no rectangle to size.
+    fn show_readout(&self, cx: &mut ToolContext<'_>) {
+        if self.hold.is_some() {
+            return;
+        }
+        let (Some(rect), Some(space)) = (self.drag.as_ref().and_then(ZoomDrag::rect), cx.space()) else { return };
+        let view = space.view;
+        let side = |to: Pos2| (view.to_doc(to) - view.to_doc(rect.left_top())).hypot().round();
+        let (w, h) = (side(rect.right_top()), side(rect.left_bottom()));
+        let (words, units) = (cx.words::<CanvasWords>(), cx.units());
+        cx.readout(vec![
+            (Label::from(words.crop_width.as_str().to_owned()), units.pixels(w)),
+            (Label::from(words.crop_height.as_str().to_owned()), units.pixels(h)),
+        ]);
+    }
 }
 
 /// The view after a Zoom tool click at `screen`: one rung of `scheme` in (or `out`) about the point, or centred on it
@@ -582,6 +601,7 @@ impl CanvasTool for ZoomTool {
             self.hold = None;
         }
         self.advance(pointer.pos, pointer.mods, pointer.time, cx);
+        self.show_readout(cx);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {

@@ -197,6 +197,7 @@ pub(crate) fn show_body_layer<R>(ctx: &Context, body_layer: BodyLayer, body: imp
     let BodyLayer { parent, layer, transform, at, clip, forward } = body_layer;
     ctx.set_transform_layer(layer, transform);
     ctx.set_sublayer(parent, layer);
+    crate::runtime::overlay::note_sublayer(ctx, layer, parent);
     let shown = transform.inverse() * clip;
     // The area sits where the body shows (its clip, anywhere in the layer's space for a view far from the document's
     // origin): egui senses an area's background over its rect, and that widget, topmost under the pointer, hides every
