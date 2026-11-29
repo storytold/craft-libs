@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 use crate::process::{self, Observed, RunError, RunLimits};
 
 const UNIX_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/opt/local/bin", "/snap/bin"];
-const WINDOWS_DIRS: &[&str] = &[r"C:\ffmpeg\bin", r"C:\Program Files\ffmpeg\bin", r"C:\ProgramData\chocolatey\bin"];
+const WINDOWS_DIRS: &[&str] = &[r"C:\Program Files\ffmpeg\bin", r"C:\ProgramData\chocolatey\bin"];
 
 /// The `PATHEXT` suffixes that `std::process::Command` can start on Windows.
 const WINDOWS_SUFFIXES: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
@@ -891,6 +891,13 @@ mod tests {
         let dirs = [d.path().to_path_buf()];
         assert_eq!(locate(&search("ffmpeg", None, Some(OsStr::new("")), &dirs)).unwrap(), f);
         assert!(locate(&search("ffmpeg-does-not-exist", None, None, &dirs)).unwrap_err().is_missing());
+    }
+
+    /// A folder at the root of `C:` can be created by any user, so a program placed there would run
+    /// in place of the oracle. The Windows fallback folders are only ones an installer creates.
+    #[test]
+    fn windows_known_dirs_skip_folders_at_the_drive_root() {
+        assert_eq!(WINDOWS_DIRS, [r"C:\Program Files\ffmpeg\bin", r"C:\ProgramData\chocolatey\bin"]);
     }
 
     const FORMATS_WITH_APV: &str =
