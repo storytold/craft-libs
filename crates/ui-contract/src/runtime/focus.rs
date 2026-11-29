@@ -51,27 +51,6 @@ pub fn take_own_arrival(ctx: &Context, id: Id) -> bool {
     })
 }
 
-/// Whether every live draft in the dialog scope parses.
-pub fn drafts_parse(ctx: &Context, scope: Id) -> bool {
-    // PLAN: assumed crate::contract::text::drafts_parse(ctx: &Context, scope: Id) -> bool (dialogs-w1)
-    crate::contract::text::drafts_parse(ctx, scope)
-}
-
-/// Registers `owner` as the owner of drafts created while `f` runs in this pass.
-/// The pass-local owner stack is restored when `f` returns, including an early return.
-pub fn with_draft_owner<R>(ctx: &Context, owner: Id, f: impl FnOnce() -> R) -> R {
-    // PLAN: assumed crate::contract::text::with_draft_owner<R>(ctx: &Context, owner: Id, f: impl FnOnce() -> R) -> R (dialogs-w1)
-    crate::contract::text::with_draft_owner(ctx, owner, f)
-}
-
-/// Retires registered drafts in `scope`, preserving drafts in sibling and unrelated scopes.
-/// `None` retires every draft in `scope`; `Some(owners)` retires only drafts in
-/// `scope` whose recorded draft owner is in `owners`.
-pub fn retire_drafts(ctx: &Context, scope: Id, owners: Option<&[Id]>) {
-    // PLAN: assumed crate::contract::text::retire_drafts(ctx: &Context, scope: Id, owners: Option<&[Id]>) (dialogs-w1)
-    crate::contract::text::retire_drafts(ctx, scope, owners);
-}
-
 /// The shape the focus ring takes around a part.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
