@@ -90,6 +90,16 @@ impl HeldInput {
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
     }
+
+    pub(crate) fn reset_answers(&self) -> Vec<egui::ImeResetId> {
+        self.events
+            .iter()
+            .filter_map(|arrived| match arrived.event {
+                Event::ImeResetCompleted { request_id } | Event::ImeResetRetired { request_id } => Some(request_id),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// H0: this pass carries at most one pointer press, as its last pointer event. Events after the first press

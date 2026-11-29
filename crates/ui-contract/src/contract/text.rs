@@ -375,7 +375,7 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
                 // A selection keeps out text inserted at either of its ends; a caret goes after it.
                 // The widget selects in the draft, as the input method's edits do (`adapter::apply_ime`).
                 let (anchor, focus) = Splice::selection(edits, anchor, focus);
-                adapter::select(&ctx, widget, to_draft(state, anchor), to_draft(state, focus));
+                adapter::select(&ctx, widget, to_draft(state, &decl.shown, anchor), to_draft(state, &decl.shown, focus));
                 selected = true;
             }
         } else if let Some(text) = text_access::requested_value(&request)
@@ -392,11 +392,24 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             end_composition(&ctx, state, widget, &decl.shown, place, edits);
             let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
             if let Some(limit) = decl.options.limit {
-                // The resolver drops the characters the codec rejects, so they take no room under the limit.
+                // The resolver drops the characters the codec rejects, so they take no room under the limit. The
+                // selection moves with the characters the cleanup keeps.
                 let base = state.draft.as_deref().unwrap_or(&decl.shown);
-                if base.chars().nth(limit).is_some() {
-                    let limited: String = base.chars().filter(|c| (decl.filter)(*c)).take(limit).collect();
-                    edits.extend(Splice::diff(base, &limited));
+                let rejects = !base.chars().all(|c| (decl.filter)(c));
+                if base.chars().nth(limit).is_some() || rejects {
+                    // A rejected character the replacement removes with the selection is no refusal, as in typing.
+                    let end = base.chars().count();
+                    let (caret, anchor) = adapter::selection(&ctx, widget).unwrap_or((end, end));
+                    let replaced = caret.min(anchor)..caret.max(anchor);
+                    if base.chars().enumerate().any(|(at, c)| !(decl.filter)(c) && !replaced.contains(&at)) {
+                        crate::runtime::frame::refuse(&ctx);
+                    }
+                    let (limited, cleanup) = Splice::cleanup(base, |c| (decl.filter)(c), limit);
+                    if let Some((caret, anchor)) = adapter::selection(&ctx, widget) {
+                        let (anchor, caret) = Splice::selection(&cleanup, anchor, caret);
+                        adapter::select(&ctx, widget, anchor, caret);
+                    }
+                    edits.extend(cleanup);
                     state.draft = Some(limited);
                 }
             }
@@ -419,13 +432,21 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         state.access_edits =
             Some(AccessEdits { report: report.clone(), reported: before, current: displayed(state, &decl.shown), splices: edits.clone() });
     }
+    // A selection kept for the edit menu gives way to the one a request set, which focus coming back then restores.
+    if selected && state.held_selection.is_some() {
+        state.held_selection = adapter::selection(&ctx, widget);
+    }
     selected
 }
 
 /// Character `at` of the text the part shows, composing text included, in the draft: a position inside the composing
 /// text goes to its place.
-fn to_draft(state: &TextState, at: usize) -> usize {
-    state.preedit.as_ref().map_or(at, |preedit| preedit.draft_at(at))
+/// The composing text stands at most at the end of the draft over `shown`, as `displayed` shows it.
+fn to_draft(state: &TextState, shown: &str, at: usize) -> usize {
+    state.preedit.as_ref().map_or(at, |preedit| {
+        let place = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
+        adapter::Preedit { at: place, text: preedit.text.clone() }.draft_at(at)
+    })
 }
 
 /// The text the part shows over the draft (or `shown`, the value's own text): the composing text of the input method
@@ -474,7 +495,8 @@ impl Splice {
         let new: Vec<char> = after.chars().skip(changed.start).take(changed.inserted).collect();
         let width = new.len() + 1;
         let Some(cells) = (old.len() + 1).checked_mul(width).filter(|cells| *cells <= 65_536) else {
-            return vec![Splice { inserted: 0, ..changed }, Splice { start: changed.start, removed: 0, inserted: changed.inserted }];
+            return Self::few_edits(&old, &new, changed.start)
+                .unwrap_or_else(|| vec![Splice { inserted: 0, ..changed }, Splice { start: changed.start, removed: 0, inserted: changed.inserted }]);
         };
         let mut lengths = vec![0; cells];
         for i in (0..old.len()).rev() {
@@ -505,9 +527,96 @@ impl Splice {
                     j += 1;
                 }
             }
-            edits.push(Splice { start: changed.start + start_j, removed: i - start_i, inserted: j - start_j });
+            Splice { start: changed.start + start_j, removed: i - start_i, inserted: j - start_j }.push_parts(&mut edits);
         }
         edits
+    }
+
+    /// `text` with the characters `keeps` rejects removed and the rest cut to `limit` characters, and the changes that
+    /// make it, in order: each kept character stays where it is.
+    fn cleanup(text: &str, keeps: impl Fn(char) -> bool, limit: usize) -> (String, Vec<Splice>) {
+        let (mut kept, mut edits) = (String::new(), Vec::<Splice>::new());
+        let mut count = 0;
+        for c in text.chars() {
+            if count < limit && keeps(c) {
+                kept.push(c);
+                count += 1;
+            } else if let Some(last) = edits.last_mut().filter(|last| last.start == count) {
+                last.removed += 1;
+            } else {
+                edits.push(Splice { start: count, removed: 1, inserted: 0 });
+            }
+        }
+        (kept, edits)
+    }
+
+    /// The changes that turn `old` into `new` (the changed middle of a text, at character `start`) when they take few
+    /// edits, found by Myers' shortest edit script: characters both keep stay where they are. `None` when the script
+    /// needs more edits than the bounded search allows.
+    fn few_edits(old: &[char], new: &[char], start: usize) -> Option<Vec<Splice>> {
+        let (n, m) = (old.len() as isize, new.len() as isize);
+        let max_d = (4_194_304 / (old.len() + new.len()).max(1)).min(256) as isize;
+        let offset = max_d + 1;
+        let mut v = vec![0_isize; (2 * offset + 1) as usize];
+        let mut trace = Vec::new();
+        let mut found = None;
+        'search: for d in 0..=max_d {
+            trace.push(v.clone());
+            for k in (-d..=d).step_by(2) {
+                let at = (k + offset) as usize;
+                let mut x = if k == -d || (k != d && v[at - 1] < v[at + 1]) { v[at + 1] } else { v[at - 1] + 1 };
+                let mut y = x - k;
+                while x < n && y < m && old[x as usize] == new[y as usize] {
+                    x += 1;
+                    y += 1;
+                }
+                v[at] = x;
+                if x >= n && y >= m {
+                    found = Some(d);
+                    break 'search;
+                }
+            }
+        }
+        let found = found?;
+        // Walk back from the end through the rounds, collecting the characters both keep.
+        let mut kept = Vec::new();
+        let (mut x, mut y) = (n, m);
+        for d in (0..=found).rev() {
+            let v = &trace[d as usize];
+            let k = x - y;
+            let at = (k + offset) as usize;
+            let prev_k = if k == -d || (k != d && v[at - 1] < v[at + 1]) { k + 1 } else { k - 1 };
+            let prev_x = v[(prev_k + offset) as usize];
+            let prev_y = prev_x - prev_k;
+            while x > prev_x && y > prev_y {
+                x -= 1;
+                y -= 1;
+                kept.push((x as usize, y as usize));
+            }
+            if d > 0 {
+                (x, y) = (prev_x, prev_y);
+            }
+        }
+        kept.reverse();
+        kept.push((old.len(), new.len()));
+        let (mut i, mut j) = (0, 0);
+        let mut edits = Vec::new();
+        for (ki, kj) in kept {
+            if ki > i || kj > j {
+                Splice { start: start + j, removed: ki - i, inserted: kj - j }.push_parts(&mut edits);
+            }
+            (i, j) = (ki + 1, kj + 1);
+        }
+        Some(edits)
+    }
+
+    fn push_parts(self, edits: &mut Vec<Splice>) {
+        if self.removed > 0 {
+            edits.push(Splice { inserted: 0, ..self });
+        }
+        if self.inserted > 0 {
+            edits.push(Splice { start: self.start, removed: 0, inserted: self.inserted });
+        }
     }
 
     /// The change that turns `before` into `after`, found from their common start and end; `None` when they are equal.
@@ -550,8 +659,9 @@ impl Splice {
     /// The change input method edit `edit` makes to the text the part shows, composing text included.
     fn of_ime(ctx: &egui::Context, state: &TextState, widget: egui::Id, draft: &str, edit: &EditorInput) -> Option<Splice> {
         let end = draft.chars().count();
-        let selection = adapter::selection(ctx, widget).unwrap_or((end, end));
-        let composing = state.preedit.as_ref().map(|p| (p.at, p.text.chars().count()));
+        // The adapter edits at the selection and the composing place clamped to the draft (`adapter::apply_ime`).
+        let selection = adapter::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)));
+        let composing = state.preedit.as_ref().map(|p| (p.at.min(end), p.text.chars().count()));
         match edit {
             EditorInput::Preedit { text, .. } => {
                 if state.preedit.as_ref().is_some_and(|p| p.text == text.as_ref()) {
@@ -611,7 +721,8 @@ fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id,
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
-        changes.push(Splice { start: preedit.at, removed: preedit.text.chars().count(), inserted: 0 });
+        let start = preedit.at.min(state.draft.as_deref().unwrap_or(shown).chars().count());
+        changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
     if dropped.is_some() || crate::runtime::ime::composing(ctx, widget) {
         crate::runtime::ime::request_interrupt(ctx, widget);

@@ -494,13 +494,8 @@ fn an_editor_selection_held_after_tab_uses_current_character_boundaries() {
     assert!(inputs.borrow().iter().all(|input| !matches!(input, EditorInput::Select { .. })));
     fixture.settle();
     let expected = EditorInput::select(TextPos::new(0, 3), TextPos::new(0, 4));
-    assert!(inputs.borrow().contains(&expected), "the deferred selection uses byte boundaries in the current line: {:?}", inputs.borrow());
-    for input in inputs.borrow().iter() {
-        if let EditorInput::Select { anchor, focus, .. } = input {
-            let value = value.borrow();
-            assert!(value.is_char_boundary(anchor.byte) && value.is_char_boundary(focus.byte));
-        }
-    }
+    let selections: Vec<EditorInput> = inputs.borrow().iter().filter(|input| matches!(input, EditorInput::Select { .. })).cloned().collect();
+    assert_eq!(selections, vec![expected], "the deferred selection is the one selection, at byte boundaries in the current line");
 }
 
 #[trial]
@@ -684,18 +679,132 @@ fn disjoint_bound_value_edits_preserve_selected_interior_characters() {
 
 #[trial]
 fn a_large_bound_value_change_resets_an_interior_selection_safely() {
-    for (anchor, focus) in [(100, 101), (0, 1), (1, 0), (0, 302), (302, 0)] {
+    for (anchor, focus) in [(100, 101), (0, 1), (1, 0), (0, 300), (300, 0)] {
         let (mut fixture, value, id) = field(TextOptions::default(), false);
-        *value.borrow_mut() = format!("A{}B", "x".repeat(300));
+        *value.borrow_mut() = "x".repeat(300);
         fixture.settle();
         fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
         let mut events = select(&fixture, id, anchor, focus);
         events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
-        let changed = format!("C{}D", "x".repeat(300));
+        let changed = "z".repeat(300);
         *value.borrow_mut() = changed.clone();
         fixture.frame(events).settle();
         assert_eq!(&*value.borrow(), &format!("{changed}Y"), "the bounded fallback collapses selection {anchor} to {focus}");
     }
+}
+
+#[trial]
+fn a_large_bound_value_change_with_few_edits_keeps_an_interior_selection() {
+    let long = "x".repeat(150);
+    for (anchor, focus) in [(151, 152), (152, 151)] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = format!("A{long}f{long}B");
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = select(&fixture, id, anchor, focus);
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        *value.borrow_mut() = format!("C{long}f{long}D");
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), &format!("C{long}Y{long}D"), "the replacement goes over the f, selection {anchor} to {focus}");
+    }
+}
+
+#[trial]
+fn a_fully_replaced_bound_selection_collapses_after_the_inserted_text() {
+    for middle in ["x".repeat(3), "x".repeat(300)] {
+        let end = middle.chars().count() + 1;
+        for (anchor, focus, expected) in [
+            (0, 1, format!("CY{middle}D")),
+            (1, 0, format!("CY{middle}D")),
+            (end, end + 1, format!("C{middle}DY")),
+            (end + 1, end, format!("C{middle}DY")),
+            (1, end, String::from("CYD")),
+            (end, 1, String::from("CYD")),
+        ] {
+            let (mut fixture, value, id) = field(TextOptions::default(), false);
+            *value.borrow_mut() = format!("A{middle}B");
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            let mut events = select(&fixture, id, anchor, focus);
+            events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+            *value.borrow_mut() = format!("C{middle}D");
+            fixture.frame(events).settle();
+            assert_eq!(&*value.borrow(), &expected, "the selection follows surviving characters from {anchor} to {focus}");
+        }
+    }
+}
+
+#[trial]
+fn a_selection_requested_while_the_edit_menu_is_open_stays_when_focus_returns() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 1, 3);
+    fixture.frame(events).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ShowContextMenu, None)).settle();
+    let events = select(&fixture, id, 4, 5);
+    fixture.frame(events).settle();
+    fixture.frame(vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)]).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y"))).settle();
+    assert_eq!(&*value.borrow(), "BefoYe", "the replacement goes over the requested r, not the selection the menu kept");
+}
+
+#[trial]
+fn an_ime_commit_past_a_shortened_value_maps_a_later_selection_after_it() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 6, 6);
+    fixture.frame(events).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("B"));
+    events.push(Event::Ime(egui::ImeEvent::Commit("x".into())));
+    events.extend(select(&fixture, id, 6, 6));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BxY", "the reported end follows the committed x");
+}
+
+#[trial]
+fn canceling_preedit_past_a_shortened_value_keeps_the_reported_end_before_later_growth() {
+    for shorten_bound_value in [false, true] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 6, 6);
+        fixture.frame(events).settle();
+        let mut events = if shorten_bound_value { Vec::new() } else { request(id.accesskit_id(), AccessAction::SetValue, text("B")) };
+        events.push(Event::Ime(egui::ImeEvent::Preedit { text: "x".into(), active_range_chars: None }));
+        events.extend(request(id.accesskit_id(), AccessAction::SetValue, text("B")));
+        events.extend(select(&fixture, id, 6, 6));
+        events.extend(request(id.accesskit_id(), AccessAction::SetValue, text("Bcd")));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        if shorten_bound_value {
+            *value.borrow_mut() = String::from("B");
+        }
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), "BYcd", "the reported end stays after B, bound value shortened: {shorten_bound_value}");
+    }
+}
+
+#[trial]
+fn a_replacement_removes_rejected_draft_characters_before_sizing_its_room() {
+    let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(3), ..TextOptions::default() }, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("!Be"));
+    events.extend(select(&fixture, id, 6, 6));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BeX", "the rejected ! takes no room, so X fits");
+}
+
+#[trial]
+fn a_replacement_moves_the_selection_with_the_draft_cleanup() {
+    let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(4), ..TextOptions::default() }, false, true);
+    *value.borrow_mut() = String::from("abcd");
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("!abcd"));
+    events.extend(select(&fixture, id, 2, 3));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "abXd", "the replacement goes over the reported c");
 }
 
 #[trial]
