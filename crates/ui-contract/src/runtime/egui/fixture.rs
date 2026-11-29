@@ -329,7 +329,12 @@ pub(crate) fn run_frame(
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
                 });
-                let pos = if options.round_text_to_pixels { egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point) } else { text.pos };
+                // egui snaps a text origin before a paint transform; an untransformed text is reported at its own origin.
+                let pos = if options.round_text_to_pixels && *transform != TSTransform::IDENTITY {
+                    egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point)
+                } else {
+                    text.pos
+                };
                 Some(PaintedText {
                     rect: {
                         let moved = *transform * text.galley.rect.translate(pos.to_vec2());
@@ -531,9 +536,16 @@ fn fixture_draws(
     pixels_per_point: f32,
     options: egui::epaint::TessellationOptions,
 ) -> bool {
-    transform.is_valid()
-        && clip.is_positive()
-        && ((!in_chunk && transform == TSTransform::IDENTITY) || egui_draws(shape, transform, clip, pixels_per_point, options))
+    // A top-level shape that egui paints untransformed is reported as before, whatever its clip rect.
+    if !in_chunk && transform == TSTransform::IDENTITY {
+        return true;
+    }
+    // An untransformed chunk member is reported like a top-level shape, invisible paint included, unless its clip hides it.
+    if transform == TSTransform::IDENTITY {
+        let bounds = shape.visual_bounding_rect();
+        return clip.is_positive() && (!bounds.is_finite() || bounds.intersects(clip));
+    }
+    transform.is_valid() && clip.is_positive() && egui_draws(shape, transform, clip, pixels_per_point, options)
 }
 
 fn transform_fixture_shape(shape: &mut Shape, transform: TSTransform) {
@@ -635,9 +647,6 @@ fn flatten_owned(
     options: egui::epaint::TessellationOptions,
     out: &mut Vec<(Shape, Rect)>,
 ) {
-    if !transform.is_valid() || !clip.is_positive() {
-        return;
-    }
     match shape {
         Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten_owned(shape, transform, clip, in_chunk, pixels_per_point, options, out)),
         Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| {
