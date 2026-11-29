@@ -371,15 +371,15 @@ impl<'b> BodyHooks<'b> {
         }
     }
 
-    /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at.
+    /// The room a layer offers its content: the safe rect (the region of a contained layer), or the share of it the overlay caps its content at;
+    /// for a float placed by its top share, no taller than the room below its top.
     fn layer_room(ctx: &Context, env: &Env, overlay: &crate::contract::Overlay) -> Rect {
         let bounds = crate::contract::overlay::screen_for(ctx, env, overlay);
-        match overlay.fit {
-            crate::contract::overlay::OverlayFit::ContentCapped(share) => {
-                Rect::from_min_size(bounds.min, Vec2::new(bounds.width() * share.x, bounds.height() * share.y))
-            }
-            _ => bounds,
-        }
+        let room = match overlay.fit {
+            crate::contract::overlay::OverlayFit::ContentCapped(share) => Vec2::new(bounds.width() * share.x, bounds.height() * share.y),
+            _ => bounds.size(),
+        };
+        Rect::from_min_size(bounds.min, overlay.room_in(bounds, room))
     }
 }
 

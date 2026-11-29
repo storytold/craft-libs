@@ -2,6 +2,7 @@
 
 use super::opener::{Opener, Trigger};
 use super::place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
+use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
@@ -22,8 +23,29 @@ pub enum Outside {
     Close,
     /// Nothing.
     Keep,
-    /// Closes the layer and the press reaches nothing below.
+    /// Closes the layer. A primary press reaches nothing below; a secondary or middle press goes on to the widget
+    /// below, so a right-click elsewhere closes a menu and opens the menu there.
     Absorb,
+}
+
+/// What an untaken Escape at a popup's explicit registered opener does. This does not make the opener a member
+/// of the popup's focus scope or change its Tab order; the focus policy's `CancelRule::Ignore` still wins.
+///
+/// `Default` is the focus policy's own eligibility: an untaken Escape reaches the top layer while the focus is in its
+/// scope, in no layer at all, or on the opener of a scope that opens with `Initial::KeepAnchor`
+/// (`focus::focus_in_layer` counts that opener). [`Overlay::popover`] normally opens with `Initial::First`. If a
+/// popover opts into `Initial::Keep` and leaves focus on its opener in another layer, `Default` does not make that
+/// opener eligible for dismissal. `Close` and `CloseAndBlur` opt into dismissal from that opener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OpenerEscape {
+    /// Use the existing focus-policy eligibility; no additional opener rule.
+    #[default]
+    Default,
+    /// Close from the exact registered opener, without an extra focus change.
+    Close,
+    /// Close from that opener and leave its key focus, without focusing or clearing any other stop.
+    CloseAndBlur,
 }
 
 /// When a layer closes by itself. Escape goes through the focus policy's `CancelRule`.
@@ -36,6 +58,8 @@ pub struct Dismiss {
     pub enter: bool,
     /// Focus moved out of the layer's scope.
     pub focus_left: bool,
+    /// Additional Escape eligibility at the exact registered opener of a popup; unchanged by default.
+    pub opener_escape: OpenerEscape,
     /// A component inside was activated. An opener whose activation toggled its popup (a trigger, `Popup::toggle`) and
     /// a row that keeps the chain open (`Cx::keep_open`) do not count.
     pub on_activate: bool,
@@ -50,7 +74,16 @@ pub struct Dismiss {
 impl Dismiss {
     /// An outside press or a command closes; nothing else does.
     pub const fn new() -> Self {
-        Dismiss { outside: Outside::Close, enter: false, focus_left: false, on_activate: false, anchor_gone: true, commands: true, timeout: None }
+        Dismiss {
+            outside: Outside::Close,
+            enter: false,
+            focus_left: false,
+            opener_escape: OpenerEscape::Default,
+            on_activate: false,
+            anchor_gone: true,
+            commands: true,
+            timeout: None,
+        }
     }
 
     /// Sets what an outside press does.
@@ -68,6 +101,13 @@ impl Dismiss {
     /// Closes when focus leaves the scope.
     pub const fn focus_left(mut self, on: bool) -> Self {
         self.focus_left = on;
+        self
+    }
+
+    /// Chooses what an untaken Escape at a popup's explicit registered opener does, independently of traversal
+    /// and the usual restoration policy. Only that exact root stop qualifies, never another stop of its parent.
+    pub const fn opener_escape(mut self, policy: OpenerEscape) -> Self {
+        self.opener_escape = policy;
         self
     }
 
@@ -146,6 +186,10 @@ pub struct Overlay {
     /// Whether a container mounted as this layer scrolls its body vertically. Off for a layer whose body fills it and
     /// manages its own scrolling (a dock tree); a body that is one collection uses `collection_body` instead.
     pub body_scroll: bool,
+    /// The padding [`OverlayUi::show`](super::OverlayUi::show) puts around a popup's body closure: `POPUP_PAD` for the
+    /// rows of a menu or a list, which carry their own inset, and `POPOVER_PAD` for a popover's content. A container
+    /// mounted as the layer takes its own padding from its props.
+    pub pad: Pad,
     /// Whether the layer's move band moves the OS window the layer is shown in, in place of the layer: the chrome a
     /// modal puts over the part of a title bar it covers. The layer stays where it is placed.
     pub moves_window: bool,
@@ -166,6 +210,9 @@ pub struct Overlay {
     /// them shown, pressed or raised is on top, and the app's own egui windows stack with it. Unset, a `Rank::Popup`
     /// stands above every window instead; a collapsed dock column's flyout sets it.
     pub among_windows: bool,
+    /// Whether an anchored layer stays `space.pad.regular` inside the room it is kept in, except where its anchor
+    /// reaches nearer the edge: a dropdown list hung from a control near the window's edge.
+    pub off_edge: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -203,11 +250,13 @@ impl Overlay {
             bounds: None,
             opacity: 1.0,
             body_scroll: true,
+            pad: POPUP_PAD,
             moves_window: false,
             moved_by_app: false,
             continue_move: None,
             role: LayerRole::default(),
             among_windows: false,
+            off_edge: false,
             full_window: false,
         }
     }
@@ -240,27 +289,29 @@ impl Overlay {
     }
 
     /// A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window,
-    /// taking focus in. It closes when the focus moves out of it.
+    /// taking focus in. It closes when the focus moves out of it. Its content stands `POPOVER_PAD` in from the edges.
     pub fn popover() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Popup, FocusPolicy::POPUP);
         overlay.dismiss = Dismiss::new().focus_left(true);
         overlay.min_width = MinWidth::Anchor;
+        overlay.pad = POPOVER_PAD;
         overlay
     }
 
-    /// A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor. It
-    /// closes when a row is activated or the focus leaves the anchor. The opener's list keys go to the collection
-    /// [`Overlay::list`] names.
+    /// A dropdown list: from its content, at least as wide as its anchor and capped, focus stays on the anchor, and
+    /// `space.pad.regular` off the window's edges ([`Overlay::off_edge`]). It closes when a row is activated or the
+    /// focus leaves the anchor. The opener's list keys go to the collection [`Overlay::list`] names.
     pub fn dropdown() -> Overlay {
         let focus = FocusPolicy::POPUP.trap(false).restore(false).initial(Initial::KeepAnchor);
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::ContentCapped(DROPDOWN_SHARE), OwnerClass::PassivePopup, focus);
         overlay.dismiss = Dismiss::new().on_activate(true).focus_left(true);
         overlay.min_width = MinWidth::Anchor;
         overlay.popup = PopupKind::Listbox;
+        overlay.off_edge = true;
         overlay
     }
 
-    /// A menu: a popup the arrow keys move through. A press outside closes it and goes no further.
+    /// A menu: a popup the arrow keys move through. A press outside closes it, and a primary one goes no further.
     pub fn menu() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Menu, FocusPolicy::MENU);
         overlay.dismiss = Dismiss::new().outside(Outside::Absorb);
@@ -439,6 +490,12 @@ impl Overlay {
     /// Whether a container mounted as this layer scrolls its body vertically (default on).
     pub fn body_scroll(mut self, on: bool) -> Overlay {
         self.body_scroll = on;
+        self
+    }
+
+    /// Sets the padding [`OverlayUi::show`](super::OverlayUi::show) puts around a popup's body closure.
+    pub fn pad(mut self, pad: Pad) -> Overlay {
+        self.pad = pad;
         self
     }
 

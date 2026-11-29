@@ -222,9 +222,9 @@ pub struct FloatingGroupOutput {
 /// Whether a move of the group's window is running: set by its `Begin` and `Update` steps, cleared by its `Commit`
 /// or `Cancel` and by any step of a resize.
 #[derive(Clone, Copy, Default)]
-struct Gesture(bool);
+struct WindowMoving(bool);
 
-/// The memory slot of [`Gesture`] under the group's id.
+/// The memory slot of [`WindowMoving`] under the group's id.
 const GESTURE: &str = "window_gesture";
 
 impl Outcome for FloatingGroupOutput {
@@ -631,7 +631,7 @@ impl Component for FloatingGroup<'_> {
         // A dock window's band double click collapses or expands its column, as a dock column's bar does.
         let collapsed = self.column.map(|column| column.collapsed.is_some());
         let iconic = collapsed.filter(|_| self.chevron || self.toggled).map(|collapsed| !collapsed);
-        let gesture = &mut cx.core.memory.shown::<Gesture>(sub(cx.core.id, GESTURE)).0;
+        let gesture = &mut cx.core.memory.shown::<WindowMoving>(sub(cx.core.id, GESTURE)).0;
         if let Some(change) = self.placed {
             *gesture = change.kind == PlacementKind::Move && matches!(change.phase, GesturePhase::Begin | GesturePhase::Update);
         }
