@@ -423,7 +423,9 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                 if a != b {
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
+                    let before = text.clone();
                     replace_selection(ctx, widget, text, (lo, hi), "");
+                    crate::contract::text::AccessEdits::record_widget(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
             }

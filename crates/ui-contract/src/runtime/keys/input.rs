@@ -535,6 +535,9 @@ impl Strip<'_> {
                     request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
                 };
                 (typed && (request.edits_text() || request.selects_text()))
+                    || (request.edits_text()
+                        && focus::record(ctx, viewport).focused.is_some_and(|focused| focused.accesskit_id().0 != owner(request))
+                        && crate::runtime::ime::queued_before(ctx, viewport, batch.place))
                     || (request.selects_text()
                         && request.1.as_ref().is_some_and(|report| report.editor)
                         && (edited || crate::runtime::ime::queued_before(ctx, viewport, batch.place)))
