@@ -30,7 +30,7 @@ const ARTBOARD_MARGIN: Vec2 = Vec2::new(30.0, 30.0);
 /// The room Fit Layers on Screen leaves around the layers' bounds, in points.
 const LAYERS_MARGIN: Vec2 = Vec2::new(20.0, 20.0);
 
-/// The room Fit on Screen leaves around the document on each side, in points.
+/// The room Fit on Screen leaves around the document on each side by default, in points.
 const FIT_MARGIN: f64 = 20.0;
 
 /// Photoshop's default Screen Resolution (Preferences, Units & Rulers), in pixels per inch.
@@ -55,6 +55,9 @@ pub struct ViewTarget {
     /// The highest device zoom Fit on Screen reaches (1 = 100 %). Default: 1, so a document window never opens a small
     /// document magnified; a full-window dialog magnifies a small image to fill its canvas.
     pub fit_ceiling: f64,
+    /// The room Fit on Screen leaves around the document on each side, in points. Default: 20, so a document window
+    /// shows the pasteboard around the page; an image view fits its image edge to edge with 0.
+    pub fit_margin: f64,
     /// The rect Fit on Screen frames on a document with no edges; `None` for a document of [`document`](Self::document).
     extent: Option<Rect>,
 }
@@ -62,7 +65,7 @@ pub struct ViewTarget {
 impl ViewTarget {
     /// A document of `size` with no artboard and no resolution.
     pub fn new(document: Size) -> Self {
-        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, extent: None }
+        Self { document, artboard: None, ppi: None, screen_ppi: SCREEN_PPI, fit_ceiling: 1.0, fit_margin: FIT_MARGIN, extent: None }
     }
 
     /// A document with no edges: Fit on Screen fits `extent`, a never-shown view opens fitted to it, and overscroll
@@ -101,6 +104,13 @@ impl ViewTarget {
     #[must_use]
     pub fn fit_ceiling(mut self, device: f64) -> Self {
         self.fit_ceiling = device;
+        self
+    }
+
+    /// The room Fit on Screen leaves around the document on each side, in points.
+    #[must_use]
+    pub fn fit_margin(mut self, margin: f64) -> Self {
+        self.fit_margin = margin;
         self
     }
 
@@ -219,11 +229,11 @@ impl ViewCommands {
             ViewCommands::FitOnScreen => match target.extent {
                 Some(extent) => {
                     if let Some(extent) = with_area(Some(extent)) {
-                        let margin = Vec2::new(FIT_MARGIN, FIT_MARGIN);
+                        let margin = Vec2::new(target.fit_margin, target.fit_margin);
                         zoom::fit_rect_up_to(view, extent, size, pixels_per_point, target.fit_ceiling, margin, scheme);
                     }
                 }
-                None => zoom::fit_up_to(view, size, pixels_per_point, target.fit_ceiling, FIT_MARGIN, scheme),
+                None => zoom::fit_up_to(view, size, pixels_per_point, target.fit_ceiling, target.fit_margin, scheme),
             },
             ViewCommands::FillScreen => zoom::fill(view, size, pixels_per_point, scheme),
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),

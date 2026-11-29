@@ -193,6 +193,26 @@ fn view_commands_run_with_their_facts_and_are_disabled_without() {
     }
 }
 
+/// Fit on Screen with no margin fills the view edge to edge on the fitted side; the default leaves room around it.
+#[trial]
+fn fit_on_screen_with_no_margin_fills_the_view_edge_to_edge() {
+    let ppp = 1.0;
+    let size = Size::new(1000.0, 1000.0);
+    let start = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)), Point::new(500.0, 500.0), 0.1);
+    let scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    let fitted = |target: ViewTarget| {
+        let mut view = start;
+        ViewCommands::FitOnScreen.apply(&mut view, &target.fit_ceiling(scheme.max_device()), None, ppp, &scheme);
+        let corners = [Point::ZERO, Point::new(size.width, size.height)].map(|corner| view.to_screen(corner));
+        egui::Rect::from_two_pos(corners[0], corners[1])
+    };
+    let edge = fitted(ViewTarget::new(size).fit_margin(0.0));
+    let margined = fitted(ViewTarget::new(size));
+    assert!(start.rect.expand(0.5).contains_rect(edge), "the image stays inside the view: {edge:?}");
+    assert!((edge.height() - start.rect.height()).abs() < 0.5, "the image spans the view's height: {edge:?} in {:?}", start.rect);
+    assert!(margined.height() < edge.height(), "the default margin leaves room around the image: {margined:?} against {edge:?}");
+}
+
 #[trial]
 fn zoom_drag_keeps_the_press_point_and_fits_the_rectangle() {
     // Device zoom is the view's zoom times the pixels per point, so each case runs at 1 and at 2. Overscroll is on, so
