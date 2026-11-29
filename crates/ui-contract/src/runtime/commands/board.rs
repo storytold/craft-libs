@@ -2279,9 +2279,13 @@ pub(crate) fn begin(ctx: &Context) {
         {
             let published = with(ctx, |board| {
                 let number = board.numbers.get(command.id.as_str()).copied();
-                number.map(|number| (board.this.get(&(number, instance)).map(|s| s.flags().enabled), board.last.get(&(number, instance)).map(|s| s.flags().enabled)))
+                number.map(|number| {
+                    (board.this.get(&(number, instance)).map(|s| s.flags().enabled), board.last.get(&(number, instance)).map(|s| s.flags().enabled))
+                })
             });
-            eprintln!("DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: accept {command} instance {instance:?} enabled {resolved} published (this, last) {published:?}");
+            eprintln!(
+                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: accept {command} instance {instance:?} enabled {resolved} published (this, last) {published:?}"
+            );
         }
         resolved
     };

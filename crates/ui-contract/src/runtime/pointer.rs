@@ -340,7 +340,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         _ => None,
     });
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
-    if let Some(test) = std::thread::current().name().and_then(|name| name.rsplit("::").next()).filter(|name| *name == "track_mixer_controls_by_id_and_by_drag") {
+    if let Some(test) =
+        std::thread::current().name().and_then(|name| name.rsplit("::").next()).filter(|name| *name == "track_mixer_controls_by_id_and_by_drag")
+    {
         eprintln!(
             "DIAG {test}: pointer pass {pass_nr} pos {:?} primary_down {} events {} press {} release {} press_targets click {:?} drag {:?} captured {}",
             read.pos,

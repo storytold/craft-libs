@@ -110,7 +110,13 @@ fn the_file_entries_of_a_row_inside_a_modal_dialog_stay_enabled() {
         });
     });
     fixture.room(egui::Vec2::new(900.0, 700.0)).settle();
-    let import = fixture.tree().find_key("contour.import").into_iter().next().and_then(|node| fixture.target(node)).expect("the row's Load… inside the dialog");
+    let import = fixture
+        .tree()
+        .find_key("contour.import")
+        .into_iter()
+        .next()
+        .and_then(|node| fixture.target(node))
+        .expect("the row's Load… inside the dialog");
     assert!(!fixture.tree().is_disabled_key(import.node), "Load… is enabled inside a modal dialog");
 }
 
