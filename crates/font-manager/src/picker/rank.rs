@@ -200,9 +200,26 @@ const JAPANESE_RANGES: u32 = (1 << (49 - 32)) | (1 << (50 - 32)) | (1 << (59 - 3
 /// Hangul Syllables (56) plus [`JAPANESE_RANGES`].
 const EAST_ASIAN_RANGES: u32 = JAPANESE_RANGES | (1 << (56 - 32));
 
+/// The Indic scripts and the first code point of their Unicode block. Every block has its letter KA and vowel sign AA
+/// at the same offsets.
+const INDIC_BLOCKS: [(FontScript, u32); 9] = [
+    (FontScript::Devanagari, 0x0900),
+    (FontScript::Bengali, 0x0980),
+    (FontScript::Gurmukhi, 0x0A00),
+    (FontScript::Gujarati, 0x0A80),
+    (FontScript::Odia, 0x0B00),
+    (FontScript::Tamil, 0x0B80),
+    (FontScript::Telugu, 0x0C00),
+    (FontScript::Kannada, 0x0C80),
+    (FontScript::Malayalam, 0x0D00),
+];
+const INDIC_KA: u32 = 0x15;
+const INDIC_AA: u32 = 0x3E;
+
 /// The scripts a face covers: Latin, the basic Latin letters in its `cmap`; East Asian, its East Asian Windows code
 /// pages, CJK/kana/Hangul Unicode ranges, CJK ideographs in `cmap`, or a CJK localized name; Japanese, the JIS code
-/// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Thai, ก and า in its `cmap`.
+/// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Thai, ก and า in its `cmap`;
+/// an Indic script, its letter KA and vowel sign AA in its `cmap` (no code page covers these scripts).
 fn read_scripts(catalog: &Catalog, face: &FaceInfo) -> Option<Vec<FontScript>> {
     let data = catalog.load(face).ok()?;
     let font = FontRef::from_index(&data.bytes, face.index).ok()?;
@@ -217,7 +234,11 @@ fn read_scripts(catalog: &Catalog, face: &FaceInfo) -> Option<Vec<FontScript>> {
     let japanese = face.code_pages[0] & JIS_CODE_PAGE != 0 || ranges & JAPANESE_RANGES != 0 || japanese_name(face);
     let thai = ['\u{0E01}', '\u{0E32}'].into_iter().all(&mapped);
     let scripts = [(FontScript::Latin, latin), (FontScript::EastAsian, east_asian), (FontScript::Japanese, japanese), (FontScript::Thai, thai)];
-    Some(scripts.into_iter().filter_map(|(script, covered)| covered.then_some(script)).collect())
+    let indic = INDIC_BLOCKS.into_iter().map(|(script, block)| {
+        let at = |offset: u32| char::from_u32(block + offset).is_some_and(&mapped);
+        (script, at(INDIC_KA) && at(INDIC_AA))
+    });
+    Some(scripts.into_iter().chain(indic).filter_map(|(script, covered)| covered.then_some(script)).collect())
 }
 
 /// The class of a family from its regular face, `None` when the catalog lacks it.
