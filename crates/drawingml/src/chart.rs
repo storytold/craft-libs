@@ -232,7 +232,7 @@ pub struct Series {
     pub data_labels: Option<bool>,
     pub smooth: bool,
     pub marker: Option<String>,
-    /// Connect scatter points with a line (`c:scatterStyle`).
+    /// Connect scatter points when the group style has lines and the series line is visible.
     pub scatter_lines: bool,
     /// Combo charts: this series' own type.
     pub kind: Option<ChartType>,
