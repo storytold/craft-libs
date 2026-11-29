@@ -9,6 +9,10 @@ pub enum ProfileError {
     InvalidAppId(String),
     /// Could not determine the user's home or local application data directory.
     MissingHomeDirectory,
+    /// A required OS directory was unavailable when establishing stable storage boundaries.
+    MissingStableBoundary(&'static str),
+    /// A configured OS directory was not absolute or contained parent traversal.
+    InvalidStableBoundary(&'static str),
     /// Nightly launch flags (`--launch-profile` or `--profile-root`) were passed to a stable build.
     NightlyFlagsInStableBuild,
     /// The app's profile-root override environment variable was set in a stable build.
@@ -70,6 +74,8 @@ impl fmt::Display for ProfileError {
         match self {
             Self::InvalidAppId(id) => write!(f, "invalid Craft app id for nightly profile: {id:?}"),
             Self::MissingHomeDirectory => write!(f, "unable to resolve user home or local data directory for nightly profile"),
+            Self::MissingStableBoundary(var) => write!(f, "unable to establish the stable `{var}` directory boundary"),
+            Self::InvalidStableBoundary(var) => write!(f, "stable `{var}` must be an absolute path with no parent traversal"),
             Self::NightlyFlagsInStableBuild => write!(f, "nightly launch flags are not permitted in a stable build"),
             Self::ProfileRootEnvInStableBuild(var) => write!(f, "profile root environment variable `{var}` is not permitted in a stable build"),
             Self::ConflictingProfileOverrides(var) => {

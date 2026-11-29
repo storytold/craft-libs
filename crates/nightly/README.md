@@ -18,6 +18,9 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
   launcher launches must agree on the selected root after migration; the Flatpak sandbox uses
   its own XDG data scope, not a host filesystem path passed blindly into the sandbox.
 - Portable layouts identified by an app's marker and stable executable or bundle names retain their existing storage policy; unrelated marker files alone do not identify a portable installation.
+- Nightly startup must establish stable storage boundaries before creating its root. The validator
+  requires `HOME` on Unix and `APPDATA`/`LOCALAPPDATA` on Windows, and refuses invalid configured
+  platform directories. Resolving a default nightly path is not a substitute for this validation.
 - Validate each app's actual stable paths and environment overrides, not just its package ID.
   Set `AppProfileSpec::portable_layout` to the former app-specific storage conventions, or `PortableLayoutPolicy::default()` when no additional policy is required.
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
