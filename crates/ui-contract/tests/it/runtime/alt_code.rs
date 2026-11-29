@@ -341,6 +341,21 @@ fn a_composed_character_on_a_key_press_of_its_own_is_typed_once() {
     assert_eq!(of(keys, Key::A), [], "the carrier of the byte a code above 255 reduces to does not reach egui");
     let (_, keys) = send(&mut frames, &mut show, unmapped());
     assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "another key with no physical key reaches egui");
+    // The carrier's release never comes (the platform drops it with a held backslash key's), then the user presses
+    // that key with no physical key in egui: its release reaches egui with its press.
+    let mut lost_release = code("0092");
+    lost_release.push(composed_on_key(Key::Backslash, "\\")[..2].to_vec());
+    lost_release.push(composed_on_key(Key::Backslash, "\\"));
+    let (_, keys) = send(&mut frames, &mut show, lost_release);
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a carrier with no release keeps no later release");
+    // A code the platform sends nothing after, then focus leaves the window and comes back: a key with no physical key
+    // in egui that types the code's character is the user's.
+    let mut refocused = code("0092");
+    refocused.push(vec![Event::WindowFocused(false)]);
+    refocused.push(vec![Event::WindowFocused(true)]);
+    refocused.push(composed_on_key(Key::Backslash, "\\"));
+    let (_, keys) = send(&mut frames, &mut show, refocused);
+    assert_eq!(of(keys, Key::Backslash), [(Key::Backslash, true), (Key::Backslash, false)], "a focus loss ends the code's echo");
 
     click(&mut frames, AT.center(), &mut show);
     frames.idle(1, &mut show);
