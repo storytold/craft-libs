@@ -606,6 +606,13 @@ pub(crate) fn announce(ctx: &Context, text: String) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.announcements.push(text));
 }
 
+/// Notes that something in the running pass is still waiting on background work, so any enclosing `MemoView`
+/// reruns on the next pass without requesting a repaint itself.
+#[doc(hidden)]
+pub fn note_unsettled(ctx: &Context) {
+    crate::runtime::replay::note_unsettled(ctx);
+}
+
 /// Asks for another pass of the viewport the running pass belongs to. Asked in a memoized view's run, that view runs in
 /// the next pass, and so do the views around it, whose replay would hold its old run. Asked outside every view, every
 /// view replays: app data a view shows reaches it through its props.
