@@ -16,6 +16,7 @@ use crate::runtime::motion::{self, Presence};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
 use craft_behavior::ScopeKind;
+use craft_host::target::WindowKind;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 /// The host a mount chose, and whether it shows the container fading out.
@@ -53,6 +54,9 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         Mount::FullWindow => full_window(props.focus),
         Mount::Viewport { fallback, spec } => {
             let viewports = windows::mount_window(ctx, at.id);
+            if !viewports && open && spec.as_ref().is_some_and(|spec| spec.kind == WindowKind::Document) && !at.ui.is_sizing_pass() {
+                windows::note_document_layer(ctx);
+            }
             // A full-window container without OS windows covers the main window, as `Mount::FullWindow` does.
             if !viewports && fallback.is_full_window() {
                 full_window(fallback.focus)

@@ -24,8 +24,11 @@ pub enum CloseDecision {
     /// it with `WindowAction::Close` once the answer allows.
     Hold,
     /// The root window hides and the app goes on with its document windows: the window the user closed is the one that
-    /// goes, and no other window takes its place. The app ends when the last document window closes. With no document
-    /// window open there is nothing to keep, and the window closes as for `Close`.
+    /// goes, and no other window takes its place. The app ends when the last document window closes, once no modal
+    /// blocks the close, and is not asked again; the root is not shown again. Only `DocumentWindow`s count. With
+    /// none open there is nothing to keep, and the window closes as for `Close`. A document window drawn as a layer
+    /// inside the root (no OS windows, or a full-screen or, on Wayland, maximized opener) would hide with it, so then
+    /// the decision is `Hold`: the root stays and the app's next decision handles it.
     Hide,
 }
 
@@ -56,9 +59,7 @@ pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
         let decision = if windows::last_window_closed(ctx) { CloseDecision::Close } else { close_requested() };
         match decision {
             CloseDecision::Hold => windows::hold_close(ctx),
-            CloseDecision::Hide => {
-                windows::hide_root(ctx);
-            }
+            CloseDecision::Hide => windows::hide_root(ctx),
             CloseDecision::Close => {}
         }
     }

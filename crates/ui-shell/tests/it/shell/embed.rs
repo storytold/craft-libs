@@ -1,7 +1,7 @@
 //! An app that drives its own frames hosts the runtime through the `embed` hooks alone.
 
 use craft_behavior::Intent;
-use craft_ui::contract::{Bind, Props as _, Role, ShowContainer as _};
+use craft_ui::contract::{Bind, Overlay, Props as _, Role, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, FirePhase, Scope};
@@ -155,4 +155,106 @@ fn hide_with_no_document_window_closes_the_root() {
     let out = frame(CloseDecision::Hide);
     assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Visible(false))), "nothing to keep: the root is not hidden");
     assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the close goes through");
+}
+
+/// A hidden root under a modal in another window: the last document window closes, the framework's close waits for the
+/// modal and ends the app once it is gone; a document window that shows again before that is asked about as ever.
+#[trial]
+fn a_hidden_root_waits_for_a_modal_before_it_ends_the_app() {
+    let windows = Windows::new();
+    let asked = Cell::new(0);
+    let frame = |docs: &[u32], modal: bool, decision: CloseDecision| {
+        windows.frame(vec![], vec![], |ui| {
+            embed::logic(ui.ctx(), || {
+                asked.set(asked.get() + 1);
+                decision
+            });
+            for doc in docs {
+                DocumentWindow::new(format!("Document {doc}")).id_salt(*doc).show(ui, |_, _| {});
+            }
+            if modal {
+                Dialog::new("Settings").opened(Bind::given(true)).viewport().show(ui, |_, _| {});
+            }
+        })
+    };
+    let closes = |out: &craft_ui_test_kit::windows::Out| out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Close));
+    let close_event = || windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    frame(&[1], false, CloseDecision::Close);
+    close_event();
+    frame(&[1], false, CloseDecision::Hide);
+    windows.root_info(ViewportInfo::default());
+    for _ in 0..4 {
+        frame(&[1], true, CloseDecision::Hide);
+    }
+    let mut sent = false;
+    for _ in 0..4 {
+        sent |= closes(&frame(&[], true, CloseDecision::Hide));
+    }
+    assert!(!sent, "a modal blocks the root's close: the framework waits");
+    let mut sent = false;
+    for _ in 0..8 {
+        sent |= closes(&frame(&[], false, CloseDecision::Hide));
+    }
+    assert!(sent, "the modal is gone: the root closes");
+    let before = asked.get();
+    close_event();
+    let out = frame(&[], false, CloseDecision::Hold);
+    assert_eq!(asked.get(), before, "the app is not asked about the framework's own close");
+    assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the close goes through");
+    // A document window that shows again before the close lands is the app's to ask about.
+    frame(&[3], false, CloseDecision::Hold);
+    close_event();
+    let out = frame(&[3], false, CloseDecision::Hold);
+    assert!(asked.get() > before, "a document window shows: the app is asked");
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the app held the close");
+}
+
+/// Only document windows keep a hidden root's app running: a tool window left open does not.
+#[trial]
+fn an_open_tool_window_does_not_keep_a_hidden_root_running() {
+    let windows = Windows::new();
+    let frame = |docs: &[u32], decision: CloseDecision| {
+        windows.frame(vec![], vec![], |ui| {
+            embed::logic(ui.ctx(), || decision);
+            for doc in docs {
+                DocumentWindow::new(format!("Document {doc}")).id_salt(*doc).show(ui, |_, _| {});
+            }
+            Dialog::new("About").opened(Bind::given(true)).overlay(|_| Overlay::floating()).viewport().show(ui, |_, _| {});
+        })
+    };
+    frame(&[1], CloseDecision::Close);
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    frame(&[1], CloseDecision::Hide);
+    windows.root_info(ViewportInfo::default());
+    let closed = (0..4).any(|_| frame(&[], CloseDecision::Hide).commands.contains(&(ViewportId::ROOT, ViewportCommand::Close)));
+    assert!(closed, "the tool window is no document: the app ends");
+}
+
+/// Document windows drawn as layers inside a full-screen root hide with it: `Hide` holds the close instead, so the app
+/// neither hides them nor quits over their unsaved documents.
+#[trial]
+fn hide_holds_the_close_while_document_windows_are_layers_in_the_root() {
+    let windows = Windows::new();
+    let frame = |docs: &[u32], decision: CloseDecision| {
+        windows.frame(vec![], vec![], |ui| {
+            embed::logic(ui.ctx(), || decision);
+            for doc in docs {
+                DocumentWindow::new(format!("Document {doc}")).id_salt(*doc).show(ui, |_, _| {});
+            }
+        })
+    };
+    let full = ViewportInfo { fullscreen: Some(true), ..ViewportInfo::default() };
+    windows.root_info(full.clone());
+    for _ in 0..3 {
+        frame(&[1, 2], CloseDecision::Close);
+    }
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..full.clone() });
+    let out = frame(&[1, 2], CloseDecision::Hide);
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "the close is held, the app stays");
+    assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Visible(false))), "the root does not hide its documents");
+    windows.root_info(full);
+    frame(&[], CloseDecision::Close);
+    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], fullscreen: Some(true), ..ViewportInfo::default() });
+    let out = frame(&[], CloseDecision::Hide);
+    assert!(!out.commands.contains(&(ViewportId::ROOT, ViewportCommand::CancelClose)), "no document at all: the close goes through");
 }

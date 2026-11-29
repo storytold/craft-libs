@@ -111,13 +111,18 @@ pub(crate) struct Shared {
     stacking: Vec<ViewportId>,
     /// The windows that got a primary press, each with the root frame of the press, in this root frame and the last.
     presses: Vec<(ViewportId, u64)>,
-    /// How many document windows the last root pass showed.
+    /// How many document windows in OS windows the last root pass showed.
     documents: usize,
-    /// Whether the root window is hidden ([`hide_root`]): the app ends when no document window remains.
+    /// Whether the last root pass showed a document window as a fallback layer inside a window (no OS windows, or an
+    /// opener that is full screen or, on Wayland, maximized). Such a window cannot outlive the root window's hiding.
+    layered: bool,
+    /// Whether a document window showed as a fallback layer in the running root pass so far.
+    layer_seen: bool,
+    /// Whether the root window is hidden ([`hide_root`]): the app ends when no document window remains. It stays
+    /// set when a document window shows again, for the root window stays hidden.
     root_hidden: bool,
-    /// Whether the last document window closed under a hidden root and the framework asked the root to close: that
-    /// request is not the app's to decide.
-    last_closed: bool,
+    /// Whether the framework sent the root a close that no modal has refused since ([`follow_activity`]).
+    close_sent: bool,
 }
 
 /// One viewport's window record.
@@ -577,6 +582,8 @@ pub(crate) fn app_away(ctx: &Context) -> bool {
 fn refuse_close_under_modal(ctx: &Context) -> bool {
     let Some(modal) = blocking_modal(ctx) else { return false };
     viewports::cancel_close(ctx);
+    // A close the framework sent is refused: it sends it again once the modal is gone.
+    shared(ctx, |shared| shared.close_sent = false);
     act(ctx, modal, WindowAction::Focus);
     true
 }
@@ -641,25 +648,34 @@ pub fn hold_close(ctx: &Context) {
 
 /// Hides the root window instead of closing it, so the app goes on with its document windows: the window the user
 /// closed is the one that goes, and no other window takes its place. The app ends when the last document window
-/// closes ([`last_window_closed`]). Returns false, and hides nothing, when the last root pass showed no document
-/// window: nothing would keep the app running. Call it in `logic` for a root close request, as [`hold_close`].
+/// closes ([`last_window_closed`]). Only document windows count, in OS windows or in a fallback layer inside a
+/// window. With none, nothing is hidden and the close goes through. With a document window drawn inside a window (a
+/// layer that would hide with it), the root is held as by [`hold_close`] instead: it cannot hide without hiding them,
+/// and the app's next decision handles it. The root is not shown again once hidden. Call it in `logic` for a root close
+/// request, as [`hold_close`].
 #[doc(hidden)]
-pub fn hide_root(ctx: &Context) -> bool {
-    if shared(ctx, |shared| shared.documents == 0) {
-        return false;
+pub fn hide_root(ctx: &Context) {
+    let (documents, layered) = shared(ctx, |shared| (shared.documents, shared.layered));
+    if layered {
+        hold_close(ctx);
+    } else if documents > 0 {
+        viewports::cancel_close(ctx);
+        viewports::set_visible(ctx, ViewportId::ROOT, false);
+        shared(ctx, |shared| shared.root_hidden = true);
+        ctx.request_repaint();
     }
-    viewports::cancel_close(ctx);
-    viewports::set_visible(ctx, ViewportId::ROOT, false);
-    shared(ctx, |shared| shared.root_hidden = true);
-    ctx.request_repaint();
-    true
 }
 
-/// Whether the root's close request is the framework's own, sent when the last document window closed under a
-/// hidden root ([`hide_root`]). The app's close decision is skipped for it: nothing is left to ask about.
+/// Whether the root is hidden ([`hide_root`]) and no document window shows: its close request is the framework's own,
+/// sent when the last document window closed. The app's close decision is skipped for it: nothing is left to ask about.
 #[doc(hidden)]
 pub fn last_window_closed(ctx: &Context) -> bool {
-    shared(ctx, |shared| shared.last_closed)
+    shared(ctx, |shared| shared.root_hidden && shared.documents == 0 && !shared.layered)
+}
+
+/// Notes that a document window shows as a fallback layer in this pass ([`hide_root`]).
+pub(crate) fn note_document_layer(ctx: &Context) {
+    shared(ctx, |shared| shared.layer_seen = true);
 }
 
 /// The close path of the root window, for the app's `logic`: a close request goes to the platform quit where the
@@ -726,10 +742,16 @@ fn follow_activity(ctx: &Context) {
     let shown = shared(ctx, |shared| std::mem::take(&mut shared.shown));
     let documents =
         shown.iter().filter(|viewport| PerViewport::<Record>::with(ctx, **viewport, |record| record.kind == Some(WindowKind::Document))).count();
+    let modal = blocking_modal(ctx).is_some();
     let quit = shared(ctx, |shared| {
         shared.documents = documents;
-        let quit = shared.root_hidden && documents == 0 && !shared.last_closed;
-        shared.last_closed |= quit;
+        shared.layered = std::mem::take(&mut shared.layer_seen);
+        let idle = shared.root_hidden && documents == 0 && !shared.layered;
+        if !idle {
+            shared.close_sent = false;
+        }
+        let quit = idle && !modal && !shared.close_sent;
+        shared.close_sent |= quit;
         quit
     });
     if quit {
