@@ -320,10 +320,10 @@ impl Lp {
                             }
                         }
                     } else {
+                        if report_lost && !matches!(c.as_str(), "{" | "}" | "%" | "$" | "#" | "&" | "_" | "~" | " ") {
+                            self.lose(unknown_command(&c));
+                        }
                         s.push_str(&c);
-                    }
-                    if c == " " {
-                        s.push(' ');
                     }
                 }
                 Tok::Sup => s.push('^'),
@@ -1521,12 +1521,14 @@ mod tests {
             (r"\operatorname{\unknowncmd} x", r"The command \unknowncmd"),
             (r"x\tag{\large 1}", r"The text size command \large"),
             (r"\text{\scriptstyle \href{u}{x}}", r"The script style command \scriptstyle"),
+            (r"\text{a\,b}", r"The command \,"),
+            (r"\text{a\!b}", r"The command \!"),
         ] {
             assert_eq!(parse_latex_checked(src), Err(lost.into()), "{src}");
         }
         assert!(matches!(parse_latex(r"\text{\large x}").as_slice(), [MNode::Run(r)] if r.text == "large x"));
-        let escaped = parse_latex_checked(r"\text{\alpha\& \% \_ \backslash{}}").unwrap();
-        assert!(matches!(escaped.as_slice(), [MNode::Run(r)] if r.text == "α& % _ \\"));
+        let escaped = parse_latex_checked(r"\text{\alpha\& \% \_ \backslash{}\ a\~b}").unwrap();
+        assert!(matches!(escaped.as_slice(), [MNode::Run(r)] if r.text == "α& % _ \\ a~b"));
     }
 
     /// An operator name with a script still applies to its argument when the LaTeX is read back.
