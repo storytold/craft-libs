@@ -16,14 +16,22 @@ use egui::{Context, Id};
 /// wheel only while focused or armed, on the axes it senses; inside a `WheelScope::Free` scope one that senses the
 /// wheel takes it without focus, unless it senses `Sense::WHEEL_Y_FOCUSED`, which no scope frees (a range whose wheel
 /// steps its focused thumb). Inside a `WheelScope::Gated` scope every taker waits for focus or arming. A zoom zone that
-/// takes no axis itself waits only for a gated scope: its wheel goes to the view around it.
+/// takes no axis itself waits only for a gated scope: its wheel goes to the view around it. In a
+/// `WheelScope::Directional` scope, a value control that senses the wheel also takes horizontal intent, and takes
+/// vertical intent only while armed.
 pub(crate) fn register_wheel(ctx: &Context, sensed: Option<craft_behavior::WheelTaker<Id>>, value_control: bool, text: bool, scope: WheelScope) {
     let Some(taker) = sensed else { return };
     let free = !taker.gated && scope == WheelScope::Free;
+    let directional = value_control && scope == WheelScope::Directional;
     let zone = taker.zooms_view && !(taker.horizontal || taker.vertical || taker.zoom);
     wheel::register(
         ctx,
-        taker.value(value_control).field(value_control && text).gated(taker.gated || scope == WheelScope::Gated || (value_control && !free && !zone)),
+        taker
+            .value(value_control)
+            .field(value_control && text)
+            .gated(taker.gated || scope == WheelScope::Gated || (value_control && !free && !zone))
+            .horizontal(taker.horizontal || directional)
+            .directional(directional),
     );
 }
 
