@@ -143,8 +143,10 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   The `headless_scene` example renders the same scene as a program. Built for wasm32, it is a
   module with no imports that exports `main` and its memory. An ignored
   test in `tests/it/headless.rs` checks its import list with `craft-wasm`, runs it in `wasmi`, and
-  requires both hashes to match and the memory to stay at or under 128 pages (8 MiB). Run these
-  commands from the workspace root:
+  requires both hashes to match and the memory to stay at or under 128 pages (8 MiB). The module
+  must be at least as new as every file in `src`, craft-pbr's sources in `../pbr/src`, the example,
+  and `tests/it/headless/scene.rs`. Rebuild the example after changing any of those files. Run
+  these commands from the workspace root:
 
   ```sh
   cargo build -p craft-raster3d --release --target wasm32-unknown-unknown --example headless_scene
