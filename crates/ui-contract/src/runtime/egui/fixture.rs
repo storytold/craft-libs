@@ -294,7 +294,14 @@ pub(crate) fn run_frame(
             if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) || is_shadow(shape) {
                 return None;
             }
-            let rect = shape.visual_bounding_rect();
+            let rect = match shape {
+                Shape::Text(text) if *transform != TSTransform::IDENTITY && options.round_text_to_pixels => {
+                    let mut text = text.clone();
+                    text.pos = egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point);
+                    text.visual_bounding_rect()
+                }
+                _ => shape.visual_bounding_rect(),
+            };
             if !rect.is_finite() {
                 return None;
             }
@@ -671,6 +678,11 @@ fn flatten_owned(
                 text.underline = egui::Stroke::NONE;
             }
             if transform != TSTransform::IDENTITY {
+                if options.round_text_to_pixels
+                    && let Shape::Text(text) = &mut other
+                {
+                    text.pos = egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point);
+                }
                 transform_fixture_shape(&mut other, transform);
                 if transform.scaling != 1.0
                     && let Shape::Text(text) = &mut other
@@ -687,6 +699,16 @@ fn flatten_owned(
                             glyph.font_face_height *= transform.scaling;
                             glyph.uv_rect.offset *= transform.scaling;
                             glyph.uv_rect.size *= transform.scaling;
+                            if transform.scaling < 0.0 {
+                                let rect = glyph.logical_rect();
+                                glyph.advance_width = glyph.advance_width.abs();
+                                glyph.line_height = glyph.line_height.abs();
+                                glyph.font_ascent = glyph.font_ascent.abs();
+                                glyph.font_height = glyph.font_height.abs();
+                                glyph.font_face_ascent = glyph.font_face_ascent.abs();
+                                glyph.font_face_height = glyph.font_face_height.abs();
+                                glyph.pos = Rect::from_two_pos(rect.min, rect.max).min + egui::vec2(0.0, glyph.font_ascent);
+                            }
                         }
                         if transform.scaling < 0.0 {
                             let offset = row.size;
