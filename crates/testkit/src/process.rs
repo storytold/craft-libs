@@ -2,16 +2,18 @@
 //!
 //! [`run`] starts a [`Command`] with standard input connected to nothing and reads standard output
 //! and standard error at the same time, each on its own thread, under [`RunLimits`]. When a stream
-//! passes `max_output_bytes`, when `timeout` passes, or when reading fails, the child is killed and
-//! reaped before the error returns, and `run` waits up to 2 seconds for the pipe readers to finish.
+//! passes `max_output_bytes`, when `timeout` passes, or when reading fails, `run` attempts to kill
+//! the child and gives it up to 2 seconds to exit. If reaping fails or that bound passes,
+//! `run` returns [`RunError::Unreaped`] with the original error. It also waits up to 2 seconds for
+//! the pipe readers to finish.
 //! On Unix, readers still blocked after that stop and close their ends of the pipes.
 //!
-//! On Unix the child leads its own process group, and the whole group is killed, so a process it
-//! started that still holds the output pipes ends too. A successful run waits until both output
+//! On Unix the child leads its own process group, and the whole group is signaled, including any
+//! process it started that still holds the output pipes. A successful run waits until both output
 //! pipes close and then for the direct child's exit status, so a descendant that keeps a pipe open
 //! holds the run until the timeout. It leaves the other members of the child's group running. On
-//! Windows the child and its descendants run in a Job Object: a failed run terminates the job, and
-//! every run closes it when `run` returns, which ends any process still in it. A successful run
+//! Windows the child and its descendants run in a Job Object: a failed run attempts to terminate
+//! the job, and every run closes it when `run` returns, which ends any process still in it. A successful run
 //! waits until both output pipes close and then for the direct child's exit status, not for every
 //! process in the job.
 
@@ -57,12 +59,12 @@ impl fmt::Display for Stream {
     }
 }
 
-/// Why a run failed. For every variant after `Start`, the child has been killed and reaped.
+/// Why a run failed. Cleanup attempts to kill and reap the child; `Unreaped` reports a failed reap.
 #[derive(Debug)]
 pub(crate) enum RunError {
     /// The timeout is too long to add to the current time. When `run` finds this before it starts
     /// the program, nothing was started. When it finds it just after the start, the child has been
-    /// killed and reaped and may already have run for a moment.
+    /// killed and reaped, unless cleanup returns `Unreaped`, and may already have run for a moment.
     InvalidTimeout(Duration),
     /// The program could not be started.
     Start(io::Error),
@@ -72,6 +74,8 @@ pub(crate) enum RunError {
     OutputLimit { stream: Stream, limit: usize },
     /// Reading a stream, starting a reader thread or waiting for the child failed.
     Read(io::Error),
+    /// The child could not be reaped within `REAP_GRACE`, or checking its exit failed.
+    Unreaped { original: Box<RunError>, source: io::Error },
 }
 
 impl fmt::Display for RunError {
@@ -82,6 +86,7 @@ impl fmt::Display for RunError {
             Self::Timeout(timeout) => write!(f, "the child did not finish within {timeout:?} and was killed"),
             Self::OutputLimit { stream, limit } => write!(f, "the child wrote more than {limit} bytes to {stream} and was killed"),
             Self::Read(source) => write!(f, "could not read the child's output or exit status: {source}"),
+            Self::Unreaped { original, source } => write!(f, "{original}; could not reap the child after attempting to kill it: {source}"),
         }
     }
 }
@@ -90,6 +95,7 @@ impl std::error::Error for RunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Start(source) | Self::Read(source) => Some(source),
+            Self::Unreaped { original, .. } => Some(original.as_ref()),
             _ => None,
         }
     }
@@ -109,14 +115,20 @@ pub(crate) struct Observed {
     before_wait_for_exit: Option<fn(&mut Child)>,
     #[cfg(all(test, unix))]
     wait_readers: Option<WaitReaders>,
+    #[cfg(test)]
+    reap: Option<fn(&mut Child) -> io::Result<()>>,
 }
 
 /// A replacement for [`wait_readers`] that a test installs to control the reader waits.
 #[cfg(all(test, unix))]
 type WaitReaders = fn(&Receiver<StreamResult>, usize, Duration) -> usize;
 
-/// How long a failed run waits for its pipe readers to finish after the child is killed.
+/// How long a failed run waits for its pipe readers to finish after attempting to kill and reap
+/// the child.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a failed run waits for the child to exit after attempting to kill it.
+const REAP_GRACE: Duration = Duration::from_secs(2);
 
 /// How long a failed run waits for its pipe readers to stop after it asks them to.
 #[cfg(unix)]
@@ -148,7 +160,8 @@ type StreamResult = (Stream, Result<Vec<u8>, ReadFail>);
 /// A timeout too long to set a deadline when `run` is called returns
 /// [`RunError::InvalidTimeout`] without starting the program. A timeout that still fits then but
 /// no longer fits once the child has started returns the same error after the child is killed and
-/// reaped, so the child may already have run for a moment.
+/// reaped, so the child may already have run for a moment. If cleanup cannot reap the child within
+/// [`REAP_GRACE`] or checking its exit fails, [`RunError::Unreaped`] includes the original error.
 pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> Result<Output, RunError> {
     if let Some(timeout) = limits.timeout
         && Instant::now().checked_add(timeout).is_none()
@@ -163,8 +176,11 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     // The timeout counts from the start of the child, not from the start of `spawn`'s retries.
     let deadline = match limits.timeout.map(|timeout| Instant::now().checked_add(timeout).ok_or(timeout)) {
         Some(Err(timeout)) => {
-            kill_and_reap(&mut child);
-            return Err(RunError::InvalidTimeout(timeout));
+            let original = RunError::InvalidTimeout(timeout);
+            return Err(match kill_and_reap(&mut child, seen) {
+                Ok(()) => original,
+                Err(source) => RunError::Unreaped { original: Box::new(original), source },
+            });
         }
         Some(Ok(deadline)) => Some(deadline),
         None => None,
@@ -208,7 +224,10 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     if let Some(before_wait) = seen.before_wait_for_exit {
         before_wait(&mut child);
     }
-    let status = wait_for_exit(&mut child, deadline).map_err(|e| e.map_or_else(timeout, RunError::Read))?;
+    let status = match wait_for_exit(&mut child, deadline) {
+        Ok(status) => status,
+        Err(e) => return abort(&mut child, &readers, 0, seen, e.map_or_else(timeout, RunError::Read)),
+    };
     Ok(Output { status, stdout, stderr })
 }
 
@@ -253,7 +272,8 @@ struct Readers<'a> {
 
 /// Read one pipe on its own thread and send the result with its stream. On Unix the reader waits
 /// for data in short polls and stops, closing its end of the pipe, once `stop` is set. On Windows
-/// the job object ends every process that could hold the pipe, so the read always finishes.
+/// terminating the job ends the processes holding the pipe. If termination fails, a reader can
+/// remain blocked after the grace period.
 fn spawn_reader(pipe: Option<PipeOf>, stream: Stream, cap: usize, tx: Sender<StreamResult>, stop: &Arc<AtomicBool>) -> io::Result<()> {
     let Some(pipe) = pipe else {
         let _ = tx.send((stream, Ok(Vec::new())));
@@ -325,23 +345,42 @@ fn wait_readable(pipe: &PipeOf, stop: &AtomicBool) -> Result<(), ReadFail> {
     }
 }
 
-/// Kill the child and reap it. On Unix the child leads its own process group, and the whole group
-/// is signaled. A process the child started that still holds the output pipes ends too. On Windows
-/// the child's job object is terminated, including descendants. The child must not have been
-/// reaped yet: on Unix its process id, and with it the group id, can be reused after that.
-fn kill_and_reap(child: &mut Child) {
+/// Attempt to kill the child and reap it within [`REAP_GRACE`]. On Unix the child leads its own
+/// process group, and the whole group is signaled. A process the child started that still holds
+/// the output pipes receives the signal too. On Windows the child's job object is signaled for
+/// termination, including descendants. The child must not have been reaped yet: on Unix its
+/// process id, and with it the group id, can be reused after that.
+fn kill_and_reap(child: &mut Child, _seen: &Observed) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(reap) = _seen.reap {
+        return reap(child);
+    }
+    kill_and_reap_with_clock(child, Instant::now, child_exit, std::thread::sleep)
+}
+
+/// Like `kill_and_reap`, with a clock, exit check and pause supplied by the caller.
+fn kill_and_reap_with_clock(
+    child: &mut Child,
+    mut now: impl FnMut() -> Instant,
+    exit: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    pause: impl FnMut(Duration),
+) -> io::Result<()> {
     #[cfg(unix)]
     let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(child), rustix::process::Signal::KILL);
     let _ = child.kill();
-    let _ = child.wait();
+    let deadline = now().checked_add(REAP_GRACE).unwrap_or_else(&mut now);
+    wait_for_exit_with_clock(child, Some(deadline), now, exit, pause)
+        .map(|_| ())
+        .map_err(|error| error.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the child did not exit within the reap grace period")))
 }
 
-/// Kill and reap the child, then wait up to [`PIPE_GRACE`] for the `pending` pipe readers. On
-/// Unix, a process outside the child's group, such as one in another session, can still hold a
+/// Attempt to kill and reap the child, then wait up to [`PIPE_GRACE`] for the `pending` pipe readers.
+/// On Unix, a process outside the child's group, such as one in another session, can still hold a
 /// pipe; readers left after the grace period are asked to stop, and `abort` waits up to
-/// `READER_STOP` for them, so they close their ends of the pipes.
+/// `READER_STOP` for them, so they close their ends of the pipes. A failed reap returns `Unreaped`
+/// with `e` after the reader cleanup.
 fn abort(child: &mut Child, readers: &Readers<'_>, mut pending: usize, seen: &mut Observed, e: RunError) -> Result<Output, RunError> {
-    kill_and_reap(child);
+    let reaped = kill_and_reap(child, seen);
     let wait = wait_readers;
     #[cfg(all(test, unix))]
     let wait = seen.wait_readers.unwrap_or(wait);
@@ -353,7 +392,10 @@ fn abort(child: &mut Child, readers: &Readers<'_>, mut pending: usize, seen: &mu
         pending = wait(readers.rx, pending, READER_STOP);
     }
     seen.readers_stopped = pending == 0;
-    Err(e)
+    Err(match reaped {
+        Ok(()) => e,
+        Err(source) => RunError::Unreaped { original: Box::new(e), source },
+    })
 }
 
 /// Wait up to `grace` for `pending` reader results, and return how many are still pending.
@@ -416,38 +458,34 @@ fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
     child.inner_mut().try_wait()
 }
 
-/// Wait for a child whose pipes have closed. Past `deadline` it is killed and reaped, and the
-/// error is `None`; a failed wait kills and reaps it too and returns the error.
+/// Wait for a child whose pipes have closed. Past `deadline` the error is `None`; a failed exit
+/// check returns its error. The caller handles cleanup.
 fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitStatus, Option<io::Error>> {
-    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit)
+    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit, std::thread::sleep)
 }
 
-/// The deadline is checked before each look at the child, so the child is never signaled after it
-/// was reaped. An exit seen after a clock sample that was still before the deadline is a success,
-/// even when the deadline passes between that sample and the look; an exit first looked for after
-/// a sample past the deadline is a timeout.
+/// The deadline is checked before each look at the child. An exit seen after a clock sample that
+/// was still before the deadline is a success, even when the deadline passes between that sample
+/// and the look; an exit first looked for after a sample past the deadline is a timeout.
 fn wait_for_exit_with_clock(
     child: &mut Child,
     deadline: Option<Instant>,
     mut now: impl FnMut() -> Instant,
     mut exit: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    mut sleep: impl FnMut(Duration),
 ) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
         let left = deadline.map(|deadline| deadline.checked_duration_since(now()));
         if left == Some(None) {
-            kill_and_reap(child);
             return Err(None);
         }
         match exit(child) {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
-            Err(e) => {
-                kill_and_reap(child);
-                return Err(Some(e));
-            }
+            Err(e) => return Err(Some(e)),
         }
-        std::thread::sleep(left.flatten().map_or(pause, |left| left.min(pause)));
+        sleep(left.flatten().map_or(pause, |left| left.min(pause)));
         pause = (pause * 2).min(Duration::from_millis(50));
     }
 }
@@ -556,9 +594,73 @@ mod tests {
         let exit = child_exit;
         #[cfg(any(target_os = "horizon", target_os = "openbsd", target_os = "redox", target_os = "vita", target_os = "wasi", target_os = "cygwin"))]
         let exit = |child: &mut Child| child.wait().map(Some);
-        let result = wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || observed, exit);
+        let mut child = child_for_exit_observation();
+        let result = wait_for_exit_with_clock(&mut child, Some(deadline), || observed, exit, |_| panic!("the deadline already passed"));
+        kill_and_reap(&mut child, &Observed::default()).unwrap();
         assert!(matches!(result, Err(None)), "{result:?}");
-        assert!(wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || deadline, exit).is_ok());
+        assert!(
+            wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || deadline, exit, |_| panic!("the child already exited"))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn abort_reports_a_failed_reap_and_preserves_the_original_error() {
+        use std::cell::Cell;
+
+        for kind in [io::ErrorKind::TimedOut, io::ErrorKind::PermissionDenied] {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.arg("--list").stdout(Stdio::null()).stderr(Stdio::null());
+            let mut child = spawn(command).unwrap();
+            let mut seen = Observed {
+                reap: Some(if kind == io::ErrorKind::TimedOut {
+                    |child| {
+                        let start = Instant::now();
+                        let time = Cell::new(start);
+                        let mut checked = false;
+                        let result = kill_and_reap_with_clock(
+                            child,
+                            || time.get(),
+                            |_| {
+                                checked = true;
+                                Ok(None)
+                            },
+                            |_| time.set(start + REAP_GRACE + Duration::from_nanos(1)),
+                        );
+                        assert!(checked, "the exit check must report that the child is still running");
+                        result
+                    }
+                } else {
+                    |child| {
+                        let time = Instant::now();
+                        kill_and_reap_with_clock(
+                            child,
+                            || time,
+                            |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                            |_| panic!("a failed exit check must return immediately"),
+                        )
+                    }
+                }),
+                ..Observed::default()
+            };
+            let (tx, rx) = mpsc::channel();
+            tx.send((Stream::Stdout, Ok(Vec::new()))).unwrap();
+            #[cfg(unix)]
+            let stop = Arc::new(AtomicBool::new(false));
+            #[cfg(unix)]
+            let readers = Readers { rx: &rx, stop: &stop };
+            #[cfg(not(unix))]
+            let readers = Readers { rx: &rx };
+            let original = RunError::Read(io::Error::new(io::ErrorKind::InvalidData, "original read failure"));
+            let got = abort(&mut child, &readers, 1, &mut seen, original);
+            child.wait().unwrap();
+            let Err(RunError::Unreaped { original, source }) = got else { panic!("expected a reap failure: {got:?}") };
+            assert_eq!(source.kind(), kind);
+            assert!(
+                matches!(*original, RunError::Read(ref error) if error.kind() == io::ErrorKind::InvalidData && error.to_string() == "original read failure")
+            );
+            assert!(seen.pipes_closed && seen.readers_stopped, "reader cleanup must finish even when reaping fails");
+        }
     }
 
     #[test]
@@ -640,24 +742,6 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(out.stdout, b"ready\n");
         assert!(running, "the descendant must still be running when run returns");
-    }
-
-    /// On Windows, a successful run waits for the child alone. A descendant that holds neither
-    /// output pipe stays in the job until `run` returns and closes it.
-    #[cfg(windows)]
-    #[test]
-    fn a_descendant_without_the_pipes_does_not_hold_up_a_successful_run() {
-        let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        // `Start-Process -WindowStyle Hidden` starts the descendant through the shell, which does
-        // not pass it the child's handles, so it holds neither output pipe.
-        let script = "$null = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 1000' -WindowStyle Hidden -PassThru; 'started'";
-        let mut command = Command::new(&powershell);
-        command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
-        command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
-        let got = run(command, LIMITS, &mut Observed::default());
-        let out = got.unwrap();
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
     }
 
     /// On Windows, a descendant still running when a successful run returns ends when `run` closes

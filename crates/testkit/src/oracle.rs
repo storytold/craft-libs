@@ -743,6 +743,7 @@ fn probe_error(path: &Path, e: RunError) -> OracleError {
         RunError::Timeout(timeout) => OracleError::Timeout { path, timeout },
         RunError::OutputLimit { limit, .. } => OracleError::OutputLimit { path, limit },
         RunError::Read(source) => OracleError::Read { path, source },
+        error @ RunError::Unreaped { .. } => OracleError::Read { path, source: io::Error::other(error) },
     }
 }
 
