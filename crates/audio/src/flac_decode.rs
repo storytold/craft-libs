@@ -116,15 +116,30 @@ fn crc8(data: &[u8]) -> u8 {
     crc
 }
 
-fn crc16(data: &[u8]) -> u16 {
-    let mut crc = 0u16;
-    for &b in data {
-        crc ^= u16::from(b) << 8;
-        for _ in 0..8 {
+/// The frame footer's CRC-16 (polynomial 0x8005), a byte at a time.
+const CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = (i as u16) << 8;
+        let mut bit = 0;
+        while bit < 8 {
             crc = if crc & 0x8000 != 0 { crc << 1 ^ 0x8005 } else { crc << 1 };
+            bit += 1;
         }
+        table[i] = crc;
+        i += 1;
     }
-    crc
+    table
+};
+
+/// `crc` continued over `data`. A whole frame, footer included, comes to 0.
+pub(crate) fn crc16_update(crc: u16, data: &[u8]) -> u16 {
+    data.iter().fold(crc, |crc, &b| crc << 8 ^ CRC16_TABLE[usize::from((crc >> 8) as u8 ^ b)])
+}
+
+fn crc16(data: &[u8]) -> u16 {
+    crc16_update(0, data)
 }
 
 // ---- bits ----
@@ -215,6 +230,15 @@ struct FrameHeader {
     mode: Stereo,
 }
 
+/// What a frame header says about the frame's place in the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeaderFields {
+    /// Variable block size: `number` counts samples, not frames.
+    pub(crate) variable: bool,
+    pub(crate) number: u64,
+    pub(crate) block_size: usize,
+}
+
 /// A frame decoder. `info` supplies what a frame header leaves to the STREAMINFO.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decoder {
@@ -300,13 +324,19 @@ impl Decoder {
 
     /// Read a FLAC packet's sample count from an intact header even if the body is damaged.
     pub(crate) fn packet_block_size(&self, data: &[u8]) -> Option<usize> {
+        self.header_fields(data).map(|h| h.block_size)
+    }
+
+    /// The frame header at the start of `data`, when its CRC-8 holds and it matches the
+    /// STREAMINFO's rate, depth and channel count.
+    pub(crate) fn header_fields(&self, data: &[u8]) -> Option<HeaderFields> {
         let info = self.info?;
         let header = self.read_frame_header(&mut Bits::new(data)).ok()?;
         (header.sample_rate == info.sample_rate
             && header.bits == u32::from(info.bits_per_sample)
             && header.channels == usize::from(info.channels)
             && header.block_size <= usize::from(u16::MAX))
-        .then_some(header.block_size)
+        .then_some(HeaderFields { variable: header.variable, number: header.number, block_size: header.block_size })
     }
 
     /// Decode the frame at the start of `data`.
