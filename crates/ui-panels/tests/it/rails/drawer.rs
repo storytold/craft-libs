@@ -325,9 +325,11 @@ fn a_rule_parts_the_drawers_list_from_its_footer_at_the_drawers_foot() {
     let text = |label: &str| fixture.texts().iter().find(|text| text.text == label).unwrap_or_else(|| panic!("the text {label}")).rect;
     let (title, hint, below) = (text("Edit Toolbar"), text("Drag tools to or from the toolbar."), text("Below"));
     let row = fixture.by_label("Cut").expect("the Cut row").rect;
+    // The widest of the list and the hint sets the drawer's width: on macOS short key labels (⌘X) leave the hint wider.
+    let content = row.right().max(hint.right());
     assert!(
-        drawer.right() < row.right() + row.width() / 4.0,
-        "the drawer {drawer:?} stays about as wide as its list {row:?}: filling it does not stretch it across the room"
+        drawer.right() < content + row.width() / 4.0,
+        "the drawer {drawer:?} stays about as wide as its list {row:?} and hint {hint:?}: filling it does not stretch it across the room"
     );
     let shapes = fixture.frame_shapes();
     let rules = level_rules(&shapes, hint.bottom(), below.top(), drawer.width() / 2.0);

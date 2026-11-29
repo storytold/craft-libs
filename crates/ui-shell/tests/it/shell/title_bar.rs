@@ -605,9 +605,11 @@ fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn
 }
 
 /// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`
-/// between Home and the first menu title and between the two trailing buttons.
+/// between Home and the first menu title and between the two trailing buttons. Pinned to Windows: on macOS the menu
+/// bar is the system's, not drawn in the window.
 #[trial]
 fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
+    use craft_host::target::Os;
     use craft_ui::buttons::Button;
     use craft_ui::contract::{BodyCx, Show as _};
     use craft_ui::menu::MenuItem;
@@ -637,6 +639,7 @@ fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
         };
         let _ = TitleBar::new().frame(frame).show_fitted(ui, leading, trailing);
     });
+    fixture.os(Os::Windows);
     fixture.room(vec2(1000.0, 80.0)).settle();
     let item = item.get();
     assert!(item > 0.0, "the theme has an item gap");
