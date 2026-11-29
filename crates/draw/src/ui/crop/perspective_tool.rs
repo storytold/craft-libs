@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use craft_behavior::geometry::Constraint;
-use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds};
+use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
 use craft_theme::variant::Tone;
 use craft_ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
@@ -130,6 +130,24 @@ fn boxed(anchor: Point, to: Point) -> PerspectiveQuad {
     (x1 > x0 && y1 > y0).then_some([Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)])
 }
 
+/// Where a box drag pressed at `press` starts. While the canvas snaps to the document bounds
+/// ([`ToolContext::snaps_to_document_bounds`]), a press beyond a document corner (outside on both axes) starts at that
+/// corner, and one within the snap distance of an edge starts on the nearest edge ([`ToolContext::snap_of`]). Any other
+/// press starts where it was. Clicked corners don't come here: they keep their place.
+fn drag_start(press: Point, cx: &ToolContext<'_>) -> Point {
+    let document = cx.space().and_then(|space| space.document());
+    // A size that is negative or not finite has no corner to start at (and would make `clamp` panic).
+    let size = document.filter(|size| size.width.is_finite() && size.height.is_finite() && size.width >= 0.0 && size.height >= 0.0);
+    if let Some(size) = size
+        && cx.snaps_to_document_bounds()
+        && !(0.0..=size.width).contains(&press.x)
+        && !(0.0..=size.height).contains(&press.y)
+    {
+        return Point::new(press.x.clamp(0.0, size.width), press.y.clamp(0.0, size.height));
+    }
+    cx.snap_of(press, SnapKinds::only(SnapKind::Bounds))
+}
+
 /// What the host hands the perspective crop pass each frame.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
@@ -141,51 +159,6 @@ pub struct PerspectiveInput<'a> {
     pub show_grid: bool,
     /// The shield over the area outside the quad; `None` shows none.
     pub shield: Option<&'a CropShield>,
-    /// Snapping of a box drag's start to the document's bounds (the app's Snap with Snap To Document Bounds on);
-    /// `None` snaps nothing. Clicked corners are never snapped.
-    pub snap: Option<StartSnap>,
-}
-
-/// Where a box drag starts when the document's bounds snap ([`PerspectiveInput::snap`]): a press beyond a document
-/// corner (outside on both axes) starts at that corner, and one within `tolerance` of an edge starts on the nearest
-/// such edge. Any other press starts where it was.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StartSnap {
-    /// The document's size in document units; its bounds run from the origin.
-    pub size: Size,
-    /// The snap distance in document units (the app's screen distance divided by the zoom).
-    pub tolerance: f64,
-}
-
-impl StartSnap {
-    /// A snap to the bounds of a document of `size`, within `tolerance` document units.
-    pub fn new(size: Size, tolerance: f64) -> Self {
-        Self { size, tolerance }
-    }
-
-    /// Where a box drag pressed at `p` starts. A size that is negative or not finite snaps nothing.
-    pub fn start(&self, p: Point) -> Point {
-        let (w, h) = (self.size.width, self.size.height);
-        if !(w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0) {
-            return p;
-        }
-        let corner = !(0.0..=w).contains(&p.x) && !(0.0..=h).contains(&p.y);
-        let tol = self.tolerance;
-        let snap = |v: f64, max: f64| {
-            let (to_min, to_max) = (v.abs(), (v - max).abs());
-            if corner {
-                v.clamp(0.0, max)
-            } else if to_min <= tol && to_min <= to_max {
-                // Within reach of both edges (a small document or a low zoom), the nearer one wins.
-                0.0
-            } else if to_max <= tol {
-                max
-            } else {
-                v
-            }
-        };
-        Point::new(snap(p.x, w), snap(p.y, h))
-    }
 }
 
 /// This pass's perspective crop tool for the host, borrowing its input; it is the canvas tool while the pass lives.
@@ -252,8 +225,7 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         }
         if press.began {
             // The snapped start shapes the box from its first move, so the drag shows where its release puts it.
-            let anchor = self.input.snap.map_or(press.anchor, |snap| snap.start(press.anchor));
-            let (a, b) = Constraint::Free.corners(anchor, space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
+            let (a, b) = Constraint::Free.corners(drag_start(press.anchor, cx), space.view.to_doc(pointer.pos), pointer.mods.shift, pointer.mods.alt);
             self.tool.quad = boxed(a, b);
             if self.tool.quad.is_some() {
                 // A drag that makes no box keeps the corners clicked so far.
