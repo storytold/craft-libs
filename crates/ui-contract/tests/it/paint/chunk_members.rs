@@ -220,6 +220,27 @@ fn chunk_members_with_empty_effective_clips_are_not_reported() {
 }
 
 #[trial]
+fn positively_scaled_chunk_members_outside_their_clip_are_not_reported() {
+    let transform = TSTransform::new(vec2(400.0, 0.0), 2.0);
+    let paint = move |ui: &mut Ui| {
+        let member = ClippedShape { clip_rect: MEMBER_CLIP, shape: Shape::rect_filled(BOX, 0.0, FILL), transform_after_tessellation: transform };
+        ui.painter().add(Shape::PaintChunk(Arc::from([member])));
+        ui.painter().text(pos2(30.0, 40.0), egui::Align2::LEFT_TOP, "visible", FontId::proportional(14.0), Color32::WHITE);
+    };
+    let mut fixture = Fixture::new(paint);
+    fixture.settle();
+
+    assert!(!fixture.shape_bounds().contains(&(transform * BOX)));
+    assert!(fixture.texts().iter().any(|text| text.text == "visible"));
+    for shapes in
+        [fixture.frame_shapes(), fixture.frame_clipped_shapes().into_iter().map(|(_, shape)| shape).collect(), Frames::new().frame_shapes(paint)]
+    {
+        assert!(!shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == FILL)));
+        assert!(shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.job.text == "visible")));
+    }
+}
+
+#[trial]
 fn inverted_source_bounds_are_not_reported() {
     for bounds in [
         Rect::from_min_max(pos2(140.0, 100.0), pos2(100.0, 140.0)),

@@ -607,7 +607,7 @@ fn flatten_owned(
             flatten_owned(clipped.shape.clone(), transform, clip, pixels_per_point, options, out);
         }),
         mut other => {
-            if transform.scaling < 0.0 && !egui_draws(&other, transform, clip, pixels_per_point, options) {
+            if transform != TSTransform::IDENTITY && !egui_draws(&other, transform, clip, pixels_per_point, options) {
                 return;
             }
             if transform != TSTransform::IDENTITY {
