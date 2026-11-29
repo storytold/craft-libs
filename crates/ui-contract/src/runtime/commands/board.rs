@@ -1958,6 +1958,16 @@ fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &Com
             Some(at) => board.instance_around(at, chain, scope),
             None => board.innermost(chain, scope),
         };
+        if command.id.as_str() == "canvasMomentary.hand"
+            && std::thread::current().name().is_some_and(|name| name.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
+        {
+            eprintln!(
+                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: publish at {:?} instance {:?} enabled {}",
+                at.map(|at| at.short_debug_format()),
+                instance.map(|at| at.short_debug_format()),
+                state.flags().enabled
+            );
+        }
         let instance = instance?;
         let number = board.number(&command.id);
         let key = (number, Some(instance));
@@ -2284,7 +2294,8 @@ pub(crate) fn begin(ctx: &Context) {
                 })
             });
             eprintln!(
-                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: accept {command} instance {instance:?} enabled {resolved} published (this, last) {published:?}"
+                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: accept {command} instance {:?} enabled {resolved} published (this, last) {published:?}",
+                instance.map(|at| at.short_debug_format())
             );
         }
         resolved
