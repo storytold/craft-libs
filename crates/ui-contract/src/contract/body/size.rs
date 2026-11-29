@@ -350,7 +350,11 @@ impl<'b> BodyHooks<'b> {
                     let y = shares_view.then(|| crate::layout::view_room(ui, craft_behavior::Axis::Y)).flatten().unwrap_or(room.y);
                     // A body that fills the height of the row line it stands on runs in that line.
                     let y = self.line_height(props, &Env::of(ui), at).unwrap_or(y);
-                    let most = props.most_height.map(|crate::contract::MostHeight::Share(share)| y * share);
+                    // A most height is a share of the flow's whole height, not of what the earlier siblings left: in the
+                    // real run a sibling above that fills has taken its share already, which the measuring run counted as
+                    // nothing. It never exceeds what is left.
+                    let whole = if Env::of(ui).unbounded.1 { f32::INFINITY } else { ui.max_rect().height() };
+                    let most = props.most_height.map(|crate::contract::MostHeight::Share(share)| (whole * share).min(y));
                     Vec2::new(cap.map_or(room.x, |cap| room.x.min(cap)), props.room_height.or(most).unwrap_or(y))
                 }
             },
