@@ -52,6 +52,8 @@ pub(crate) struct Budget {
     pub(crate) cells: usize,
     /// Points of pressure curves ([`MAX_DOCUMENT_PRESSURE_POINTS`] in all).
     pub(crate) pressure: usize,
+    /// Outline points traced on QR cache misses ([`crate::qr::MAX_TRACE_POINTS`] in all).
+    pub(crate) qr_trace_points: usize,
     /// Child references, page rectangles and outline segments ([`MAX_DOCUMENT_WORK`] in all).
     pub(crate) work: usize,
     /// Layer-name characters ([`MAX_DOCUMENT_NAME_CHARS`] in all).
@@ -65,6 +67,7 @@ impl Budget {
         chars: MAX_DOCUMENT_CHARS,
         cells: MAX_DOCUMENT_CELLS,
         pressure: MAX_DOCUMENT_PRESSURE_POINTS,
+        qr_trace_points: crate::qr::MAX_TRACE_POINTS,
         work: MAX_DOCUMENT_WORK,
         name_chars: MAX_DOCUMENT_NAME_CHARS,
     };
@@ -137,6 +140,8 @@ pub(crate) struct Reader<'s, 'a, 'b> {
     /// The traced modules of each QR code content read so far, by the object that holds it: a
     /// shape or payload shared by many layers is encoded once.
     pub(crate) qr_loops: std::collections::HashMap<ObjId, Option<crate::qr::Traced>>,
+    /// Outline points held in [`Reader::qr_loops`] ([`crate::qr::MAX_CACHED_POINTS`] in all).
+    pub(crate) qr_cached_points: usize,
 }
 
 impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
@@ -155,6 +160,7 @@ impl<'s, 'a, 'b> Reader<'s, 'a, 'b> {
             master_ids: Vec::new(),
             budget: Budget::FULL,
             qr_loops: std::collections::HashMap::new(),
+            qr_cached_points: 0,
         }
     }
 
@@ -716,6 +722,128 @@ mod budget_tests {
         let mut b = Budget::FULL;
         assert!(b.spend(MAX_DOCUMENT_WORK).is_ok());
         assert_eq!(b.spend(1), Err(Error::Limit("too much shared geometry or page data")));
+    }
+
+    #[test]
+    fn a_qr_outline_past_the_cache_limit_replaces_the_cached_ones() -> Result<(), Error> {
+        let shape = |id, text: &str| {
+            F::Def(
+                id,
+                vec![tag(b"ShpN")],
+                vec![
+                    (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                    (tag(b"Shpe"), F::Def(id + 10, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str(text.to_owned()))])),
+                ],
+            )
+        };
+        let data = synth::stream(&[(
+            tag(b"DocR"),
+            F::Def(1, vec![tag(b"Grup")], vec![(tag(b"Chld"), F::Shared(vec![shape(100, "ONE"), shape(101, "TWO")]))]),
+        )]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let shapes = s.objs(group, b"Chld");
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        assert!(matches!(r.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)?, Kind::Shape { .. }));
+        let kept = r.qr_cached_points;
+        assert!(kept > 0);
+        assert_eq!(r.qr_loops.len(), 1);
+        r.qr_cached_points = crate::qr::MAX_CACHED_POINTS - 1;
+        let Kind::Shape { path, .. } = r.kind(shapes[1], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test shape"));
+        };
+        assert!(path.subpaths.len() > 1);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let points: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+        assert_eq!(r.qr_loops.len(), 1);
+        assert_eq!(r.qr_cached_points, points);
+        Ok(())
+    }
+
+    #[test]
+    fn qr_trace_work_stops_cache_misses() -> Result<(), Error> {
+        let shapes = (100..102)
+            .map(|id| {
+                F::Def(
+                    id,
+                    vec![tag(b"ShpN")],
+                    vec![
+                        (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                        (tag(b"Shpe"), F::Def(id + 10, vec![tag(b"SpQR"), tag(b"Shpe")], vec![(tag(b"Payl"), F::Str("ONE".to_owned()))])),
+                    ],
+                )
+            })
+            .collect();
+        let data = synth::stream(&[(tag(b"DocR"), F::Def(1, vec![tag(b"Grup")], vec![(tag(b"Chld"), F::Shared(shapes))]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = Archive::open(&bytes, Limits::default())?;
+        let s = stream::parse(&data)?;
+        let group = s.objects.iter().position(|o| o.class == tag(b"Grup")).ok_or(Error::Malformed("test group"))?;
+        let shapes = s.objs(group, b"Chld");
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let Kind::Shape { path, .. } = r.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test shape"));
+        };
+        let points: usize = path.subpaths.iter().map(|sp| sp.segments.len() + 1).sum();
+        assert!(points > 1);
+        assert_eq!(r.budget.qr_trace_points, crate::qr::MAX_TRACE_POINTS - points);
+        r.budget.qr_trace_points = 1;
+        let Kind::Shape { path, .. } = r.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test cached shape"));
+        };
+        assert!(path.subpaths.len() > 1);
+        assert_eq!(r.budget.qr_trace_points, 1);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let mut budget = r.budget;
+        let Kind::Shape { path, .. } = r.kind(shapes[1], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test fallback shape"));
+        };
+        assert_eq!(path.subpaths.len(), 1);
+        let warning = "QR codes past the outline trace limit (imported as their bounding ellipses)";
+        assert_eq!(r.warnings.len(), 1);
+        assert_eq!(r.warnings.get(warning), Some(&1));
+        assert_eq!(r.budget.qr_trace_points, 0);
+        assert_eq!(r.qr_cached_points, points);
+        assert_eq!(r.qr_loops.len(), 1);
+        r.kind(shapes[1], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)?;
+        assert_eq!(r.budget.qr_trace_points, 0);
+        assert_eq!(r.warnings.len(), 1);
+        assert_eq!(r.warnings.get(warning), Some(&2));
+        let Kind::Shape { path, .. } = r.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test cached shape after trace limit"));
+        };
+        assert!(path.subpaths.len() > 1);
+        assert_eq!(r.budget.qr_trace_points, 0);
+        assert_eq!(r.warnings.get(warning), Some(&2));
+        drop(r);
+
+        let mut embedded = Reader::new(&s, &mut archive, Affine::IDENTITY, 1);
+        embedded.budget = budget;
+        let Kind::Shape { path, .. } = embedded.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test shared trace budget fallback"));
+        };
+        assert_eq!(path.subpaths.len(), 1);
+        assert_eq!(embedded.budget.qr_trace_points, 0);
+        assert_eq!(embedded.qr_cached_points, 0);
+        assert!(embedded.qr_loops.is_empty());
+        assert_eq!(embedded.warnings.len(), 1);
+        assert_eq!(embedded.warnings.get(warning), Some(&1));
+        budget = embedded.budget;
+        drop(embedded);
+
+        let mut placed = Reader::new(&s, &mut archive, Affine::IDENTITY, 1);
+        placed.budget = budget;
+        let Kind::Shape { path, .. } = placed.kind(shapes[0], tag(b"ShpN"), Affine::IDENTITY, Affine::IDENTITY)? else {
+            return Err(Error::Malformed("test exhausted shared trace budget fallback"));
+        };
+        assert_eq!(path.subpaths.len(), 1);
+        assert_eq!(placed.budget.qr_trace_points, 0);
+        assert!(placed.qr_loops.is_empty());
+        assert_eq!(placed.warnings.len(), 1);
+        assert_eq!(placed.warnings.get(warning), Some(&1));
+        Ok(())
     }
 
     #[test]

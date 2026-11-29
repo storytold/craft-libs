@@ -52,10 +52,10 @@ pub(crate) fn shape(r: &mut Reader, shape: ObjId, b: [f64; 4], world: Affine) ->
     let class = r.s.class(shape)?;
     if class == Tag::of(b"SpQR") {
         // A QR code's modules come from its content, filled even-odd so its holes stay open.
-        if let Some(path) = crate::qr::outline(r, shape, b) {
-            return Some(finite_or_box(r, path, true, b));
+        match crate::qr::outline(r, shape, b) {
+            Ok(path) => return Some(finite_or_box(r, path, true, b)),
+            Err(warning) => r.warn(warning),
         }
-        r.warn("a QR code whose content could not be read (imported as its bounding ellipse)");
         return Some(finite_or_box(r, Path { subpaths: vec![ellipse(cx, cy, rx, ry)] }, false, b));
     }
     let sub = match &class.0.to_be_bytes() {

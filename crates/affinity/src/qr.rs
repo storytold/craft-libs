@@ -16,6 +16,12 @@ use crate::stream::{ObjId, Tag, Value};
 /// the encoder cannot fit is drawn as the shape's bounding ellipse with a warning.
 const MAX_TEXT_BYTES: usize = 7089;
 
+/// The most outline points kept in the QR cache of one read.
+pub(crate) const MAX_CACHED_POINTS: usize = 1 << 22;
+
+/// The most outline points traced on QR cache misses in one import, embedded documents included.
+pub(crate) const MAX_TRACE_POINTS: usize = 1 << 24;
+
 /// Slots of a contact's telephone numbers, one per telephone type.
 const PHONE_SLOTS: usize = 13;
 
@@ -38,20 +44,40 @@ pub(crate) type Traced = (u32, Rc<Vec<Vec<(u32, u32)>>>);
 
 /// Outline of the QR code shape `shape` in the node box `b` = (x0, y0, x1, y1): one closed
 /// subpath per edge loop of the dark modules (outer edges and holes), to be filled even-odd.
-pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) -> Option<Path> {
+pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) -> Result<Path, &'static str> {
+    const UNREADABLE: &str = "a QR code whose content could not be read (imported as its bounding ellipse)";
+    const TRACE_LIMIT: &str = "QR codes past the outline trace limit (imported as their bounding ellipses)";
     // Keyed by the object that holds the content, so shapes that share one payload object build
     // its text and encode it once.
-    let key = source(r, shape)?;
+    let key = source(r, shape).ok_or(UNREADABLE)?;
     let (size, loops): Traced = match r.qr_loops.get(&key) {
-        Some(cached) => cached.clone()?,
+        Some(cached) => cached.clone().ok_or(UNREADABLE)?,
         None => {
+            if r.budget.qr_trace_points == 0 {
+                return Err(TRACE_LIMIT);
+            }
             let entry = content(r, shape).and_then(|text| {
                 let code = QrCode::encode_text(&text, QrCodeEcc::Low).ok()?;
                 let size = u32::try_from(code.size()).ok()?;
                 Some((size, Rc::new(trace(&code, size))))
             });
-            r.qr_loops.insert(key, entry.clone());
-            entry?
+            let points = entry.as_ref().map_or(0, |(_, loops)| loops.iter().map(Vec::len).sum());
+            let remaining = r.budget.qr_trace_points;
+            r.budget.qr_trace_points = remaining.saturating_sub(points);
+            if points > remaining {
+                return Err(TRACE_LIMIT);
+            }
+            // An outline that does not fit under the cache limit empties the cache first, so
+            // outlines that no layer keeps cannot pile up and the newest content is still reused.
+            if points > MAX_CACHED_POINTS.saturating_sub(r.qr_cached_points) {
+                r.qr_loops.clear();
+                r.qr_cached_points = 0;
+            }
+            if points <= MAX_CACHED_POINTS {
+                r.qr_cached_points += points;
+                r.qr_loops.insert(key, entry.clone());
+            }
+            entry.ok_or(UNREADABLE)?
         }
     };
     let (sx, sy) = ((x1 - x0) / f64::from(size), (y1 - y0) / f64::from(size));
@@ -63,7 +89,7 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
             Some(SubPath { start: at(*first), segments: rest.iter().map(|&p| [at(p); 3]).collect(), closed: true })
         })
         .collect();
-    Some(Path { subpaths })
+    Ok(Path { subpaths })
 }
 
 /// Text built up to [`MAX_TEXT_BYTES`] bytes; a push that would pass the limit returns `None`.
