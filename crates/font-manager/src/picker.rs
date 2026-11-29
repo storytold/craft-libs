@@ -89,6 +89,15 @@ craft_ui::words! {
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
         script_japanese: "fontPicker.scriptJapanese" = "Japanese";
         script_thai: "fontPicker.scriptThai" = "Thai";
+        script_devanagari: "fontPicker.scriptDevanagari" = "Devanagari";
+        script_bengali: "fontPicker.scriptBengali" = "Bengali";
+        script_gurmukhi: "fontPicker.scriptGurmukhi" = "Gurmukhi";
+        script_gujarati: "fontPicker.scriptGujarati" = "Gujarati";
+        script_odia: "fontPicker.scriptOdia" = "Odia";
+        script_tamil: "fontPicker.scriptTamil" = "Tamil";
+        script_telugu: "fontPicker.scriptTelugu" = "Telugu";
+        script_kannada: "fontPicker.scriptKannada" = "Kannada";
+        script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
@@ -233,7 +242,7 @@ fn chosen_sample<'s, 'a>(texts: &'s [SampleText<'a>], settings: Option<&FontPick
 /// Coverage from the face: Latin, the basic Latin letters in the cmap; East Asian, the CJK Windows code pages
 /// (JIS, Simplified/Traditional Chinese, Wansung, Johab) or CJK ideographs/kana/Hangul when no code pages are declared;
 /// Japanese, the OS/2 kana or CJK unicode-range bits or the JIS code page bit, or a Japanese family name; Thai, U+0E01
-/// and U+0E32 in the cmap. Read lazily like the class.
+/// and U+0E32 in the cmap; an Indic script, its letter KA and vowel sign AA in the cmap. Read lazily like the class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FontScript {
@@ -245,11 +254,43 @@ pub enum FontScript {
     Japanese,
     /// Thai.
     Thai,
+    /// Devanagari.
+    Devanagari,
+    /// Bengali.
+    Bengali,
+    /// Gurmukhi.
+    Gurmukhi,
+    /// Gujarati.
+    Gujarati,
+    /// Odia.
+    Odia,
+    /// Tamil.
+    Tamil,
+    /// Telugu.
+    Telugu,
+    /// Kannada.
+    Kannada,
+    /// Malayalam.
+    Malayalam,
 }
 
 impl FontScript {
     /// Every script the script row can offer, in order.
-    pub const ALL: [FontScript; 4] = [FontScript::Latin, FontScript::EastAsian, FontScript::Japanese, FontScript::Thai];
+    pub const ALL: [FontScript; 13] = [
+        FontScript::Latin,
+        FontScript::EastAsian,
+        FontScript::Japanese,
+        FontScript::Thai,
+        FontScript::Devanagari,
+        FontScript::Bengali,
+        FontScript::Gurmukhi,
+        FontScript::Gujarati,
+        FontScript::Odia,
+        FontScript::Tamil,
+        FontScript::Telugu,
+        FontScript::Kannada,
+        FontScript::Malayalam,
+    ];
 }
 
 /// A grade of a font property, from least to most: for weight light, regular and heavy; for width narrow, normal and

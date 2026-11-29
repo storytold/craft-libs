@@ -350,6 +350,15 @@ fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
         FontScript::EastAsian => words.script_east_asian.clone(),
         FontScript::Japanese => words.script_japanese.clone(),
         FontScript::Thai => words.script_thai.clone(),
+        FontScript::Devanagari => words.script_devanagari.clone(),
+        FontScript::Bengali => words.script_bengali.clone(),
+        FontScript::Gurmukhi => words.script_gurmukhi.clone(),
+        FontScript::Gujarati => words.script_gujarati.clone(),
+        FontScript::Odia => words.script_odia.clone(),
+        FontScript::Tamil => words.script_tamil.clone(),
+        FontScript::Telugu => words.script_telugu.clone(),
+        FontScript::Kannada => words.script_kannada.clone(),
+        FontScript::Malayalam => words.script_malayalam.clone(),
     }
 }
 
