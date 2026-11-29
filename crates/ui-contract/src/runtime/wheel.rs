@@ -252,6 +252,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let pass_mods = input::pass_held_mods(ctx, input::HeldSpan::Pass);
     let wheel_mods = input::pass_held_mods(ctx, input::HeldSpan::FromWheel);
     let press_mods = input::pass_held_mods(ctx, input::HeldSpan::ToPress);
+    let wheel_before_press = input::wheel_before_press(ctx);
     // A Ctrl+wheel the input layer folded into a pinch is wheel input too, for a modal's hold on the turn.
     let pinched = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::Zoom(_))));
     let zoom_lines = input::zoom_wheel_lines(ctx);
@@ -301,7 +302,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         // A key tapped in the pass before the press that ends a running gesture was held during that gesture.
         let closing_press = pressed_on.is_some() && state.gesture.runs(now);
         let held_before = if closing_press { either(state.held, press_mods) } else { state.held };
-        let modal_before = state.modal;
+        // A wheel a modal held in the pass before that press arrived during the gesture too.
+        let modal_before = state.modal || (closing_press && wheel_before_press && (blocked || modal_family.is_some()));
         let ended = state.close_gesture(pressed_on.is_some(), now);
         let ended = ended.filter(|owner| state.last.iter().any(|taker| taker.owner == *owner && taker.value));
         // A key tapped between the running gesture's wheel events counts as held for the rest of it, and one tapped
