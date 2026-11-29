@@ -44,6 +44,25 @@ use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
 use std::sync::Arc;
 
+/// The layout inputs and measured regions of a settled end-region footer.
+#[derive(Clone, PartialEq)]
+struct FooterFit {
+    /// The props, environment and room used to measure the body.
+    key: super::size::MeasureKey,
+    /// The room the mount offers before view constraints.
+    room: Vec2,
+    /// The window's available size.
+    screen: Vec2,
+    /// The container's frame size.
+    frame: Vec2,
+    /// The measured body, header, footer and end region.
+    sizes: [Vec2; 4],
+    /// The inline header gap, end gap with its rule, upper rule band and stacked header space.
+    spacing: [f32; 4],
+    /// Whether the settled footer uses a row.
+    squeezed: bool,
+}
+
 impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     fn shape(&self) -> crate::contract::steps::ShapeKind {
         crate::contract::steps::ShapeKind::Body
@@ -192,6 +211,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.egui_cell = env.egui_cell;
         self.content_capped = self.capped(props, env, at);
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
+        let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
         let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
@@ -199,7 +219,7 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.overflow = self.wanted_width(props).map_or(0.0, |wanted| (wanted - room.max(0.0)).max(0.0));
         let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
         let height = self.regions_size(props, body, header, self.measured_footer, end).y;
-        Vec2::new(width, height) + self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens))
+        Vec2::new(width, height) + frame
     }
 
     /// The regions run once in an invisible sizing pass over the room, as `content` runs them, and the container takes
@@ -244,31 +264,93 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
         self.takes_room = false;
         self.flow_unbounded = false;
-        if !layer || self.open || fading {
-            // The measuring run starts from what this run's `read` found: the measuring run of a sizing parent reads
-            // the same state.
-            let mut stage = MemoryStage::open_peek(&ctx, id);
-            let mut fresh = self.measuring_hooks(fading);
-            crate::contract::run::measured_extent(comp, &mut *fresh, at, &mut stage, style, shown);
-            let takes_room = fresh.takes_room;
-            let flow_unbounded = fresh.flow_unbounded;
-            drop(fresh);
-            self.takes_room = takes_room;
-            self.flow_unbounded = flow_unbounded;
+        let fit_id = sub(id, "footer fit");
+        let mut cached = if footer_in_end(&props) { MemoryStage::peek::<Option<FooterFit>>(&ctx, fit_id) } else { None };
+        self.squeezed = cached.as_ref().is_some_and(|fit| fit.squeezed);
+        let mut column = Vec2::ZERO;
+        let mut settled = false;
+        let mut fit = None;
+        loop {
+            let mut run = || {
+                let squeezed = self.squeezed;
+                if !layer || self.open || fading {
+                    // The measuring run starts from what this run's `read` found: the measuring run of a sizing parent reads
+                    // the same state.
+                    let mut stage = MemoryStage::open_peek(&ctx, id);
+                    let mut fresh = self.measuring_hooks(fading);
+                    fresh.squeezed = squeezed;
+                    crate::contract::run::measured_extent(comp, &mut *fresh, at, &mut stage, style, shown.clone());
+                    let takes_room = fresh.takes_room;
+                    let flow_unbounded = fresh.flow_unbounded;
+                    drop(fresh);
+                    self.takes_room = takes_room;
+                    self.flow_unbounded = flow_unbounded;
+                }
+                self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
+                let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
+                // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
+                // bars, the strips) and how far it scrolls.
+                if let Some(extent) = took(sub(id, "extent")).filter(|_| scroll_of(&props).is_some()) {
+                    self.last_extent = (extent.x, extent.y);
+                }
+                self.measured_body = took(id);
+                self.measured_header = props.header.and_then(|_| took(sub(id, "header")));
+                self.measured_footer = props.footer.as_ref().and_then(|_| took(sub(id, "footer"))).unwrap_or(Vec2::ZERO);
+                self.measured_end = props.end.as_ref().and_then(|_| took(sub(id, "end")));
+                self.measured_controls = took(sub(id, "controls"));
+                let extent = self.extent(comp, at.ui, at.place, at.at, id, at.scx);
+                let frame = self.frame_size(&props, at.scx.tokens, top_band(&props, &ctx, id, at.scx.tokens));
+                fit = footer_in_end(&props).then(|| FooterFit {
+                    key: self.measure_key(at.env, at.width),
+                    room: self.room,
+                    screen: ctx.content_rect().size(),
+                    frame,
+                    sizes: [
+                        self.measured_body.unwrap_or(Vec2::ZERO),
+                        self.measured_header.unwrap_or(Vec2::ZERO),
+                        self.measured_footer,
+                        self.measured_end.unwrap_or(Vec2::ZERO),
+                    ],
+                    spacing: [
+                        self.region_gap,
+                        self.end_gap + self.rules.end,
+                        self.rules.above_band(),
+                        self.header_space(self.measured_header.map_or(0.0, |header| header.y)),
+                    ],
+                    squeezed,
+                });
+                if let Some(cached) = cached.take() {
+                    if squeezed && fit.as_ref() == Some(&cached) {
+                        return (extent, true);
+                    }
+                    if squeezed {
+                        self.squeezed = false;
+                        return (extent, false);
+                    }
+                }
+                if settled || layer && !self.open && !fading {
+                    return (extent, true);
+                }
+                if !squeezed {
+                    column = self.measured_footer;
+                }
+                self.decide_squeezed(&ctx, &props, frame, column, squeezed.then_some(self.measured_footer));
+                if self.squeezed == squeezed {
+                    return (extent, true);
+                }
+                settled = squeezed;
+                (extent, false)
+            };
+            let ((extent, done), _) = if footer_in_end(&props) { crate::contract::draft(&ctx, run, |(_, done)| *done) } else { (run(), true) };
+            if done {
+                if footer_in_end(&props) {
+                    let mut stage = MemoryStage::open_after(&ctx, fit_id, id);
+                    *stage.shown::<Option<FooterFit>>(fit_id) = fit;
+                    stage.write_back();
+                }
+                return extent;
+            }
         }
-        self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
-        let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
-        // The real run decides the scroll from the content this pass measured: whether it overflows (the wheel, the
-        // bars, the strips) and how far it scrolls.
-        if let Some(extent) = took(sub(id, "extent")).filter(|_| scroll_of(&props).is_some()) {
-            self.last_extent = (extent.x, extent.y);
-        }
-        self.measured_body = took(id);
-        self.measured_header = props.header.and_then(|_| took(sub(id, "header")));
-        self.measured_footer = props.footer.as_ref().and_then(|_| took(sub(id, "footer"))).unwrap_or(Vec2::ZERO);
-        self.measured_end = props.end.as_ref().and_then(|_| took(sub(id, "end")));
-        self.measured_controls = took(sub(id, "controls"));
-        self.extent(comp, at.ui, at.place, at.at, id, at.scx)
     }
 
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
@@ -1882,7 +1964,8 @@ impl BodyHooks<'_> {
             &mut plan.open,
             plan.gate.as_mut(),
             Some(share),
-        );
+        )
+        .with_footer_across(self.squeezed);
         let installed = Env::install_for(&footer_ui, plan.footer_env.clone());
         comp.footer(&mut footer_ui, &mut bcx);
         Env::restore(&plan.ctx, installed);
@@ -2062,7 +2145,7 @@ impl BodyHooks<'_> {
         // content-sized.
         let reused = ((self.reuse || at.ui.is_sizing_pass()) && !(self.across && at.ui.is_sizing_pass()))
             .then(|| {
-                let found = layout_memory::run_found(&ctx, id);
+                let found = layout_memory::run_found(&ctx, id) && layout_memory::run_key_matches(&ctx, id, |was| key.same_layout(was));
                 let serves = found || layout_memory::kept_serves(&ctx, id, &key);
                 serves.then(|| self.reusable(&props, &ctx, id, pad, tolerance)).flatten().map(|took| (took, found))
             })

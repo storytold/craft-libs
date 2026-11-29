@@ -189,17 +189,23 @@ pub(crate) fn footer_in(
     let mut close = None;
     let show_content = |ui: &mut Ui, cx: &mut BodyCx<'_>, content: &mut Option<FooterFn<'_>>, close: &mut Option<CloseReason>| {
         if let Some(content) = content.as_mut() {
-            let bar = if column { FooterBar::body().column() } else { FooterBar::body() };
+            // Under side buttons that stand in a row, the content stays stacked as it is under their column.
+            let stacked = column || cx.footer_across();
+            let bar = if stacked { FooterBar::body().column() } else { FooterBar::body() };
+            let bar = bar.id(cx.resolved.id.with("footer content"));
             bar.show(ui, |ui, bar| content(ui, &mut FooterCx { bar, dialog: cx, close }));
         }
     };
     if buttons.is_empty() {
         show_content(ui, cx, content, &mut close);
     } else {
-        let bar = FooterBar::buttons(buttons.iter().cloned()).enter_activates(enter);
+        let bar = FooterBar::buttons(buttons.iter().cloned()).id(cx.resolved.id.with("footer buttons")).enter_activates(enter);
+        // Side buttons that stand in a row in a short window (`BodyCx::footer_across`) keep their content under them,
+        // in the place and scope it has under their column, so its controls keep their state and focus.
+        let across = cx.footer_across();
         *picked = if column {
             bar.column().show_footer(ui).picked
-        } else if content.is_some() {
+        } else if content.is_some() && !across {
             // The content stands at the start of the buttons' line.
             bar.show_footer_leading(ui, |ui, bar| {
                 if let Some(content) = content.as_mut() {
@@ -224,7 +230,7 @@ pub(crate) fn footer_in(
                 }
             }
         }
-        if column {
+        if column || across {
             show_content(ui, cx, content, &mut close);
         }
     }

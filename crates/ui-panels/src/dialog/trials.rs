@@ -653,6 +653,158 @@ fn a_tall_body_scrolls_under_a_footer_that_stays_in_view() {
     assert_eq!(first(&fixture), Some(at_top), "a reopen starts at the top");
 }
 
+/// A window too short for the column of side buttons: every button stays inside the window, and the body scrolls.
+#[trial]
+fn side_buttons_stay_in_a_window_shorter_than_their_column() {
+    let open = std::rc::Rc::new(Cell::new(true));
+    let labels = ["OK", "Cancel", "Copy", "Reset"];
+    let mut fixture = dialog_fixture(
+        &open,
+        |dialog| {
+            dialog.button_place(ButtonPlace::Side).buttons([
+                FooterButton::new("OK", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+                FooterButton::new("Copy", DialogRole::Other),
+                FooterButton::new("Reset", DialogRole::Other),
+            ])
+        },
+        |ui| {
+            for line in 0..30 {
+                Text::new(format!("Line {line}")).show(ui);
+            }
+        },
+    );
+    fixture.window(Vec2::new(1200.0, 140.0));
+    fixture.settle();
+    let screen = fixture.ctx().content_rect();
+    for label in labels {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(screen.contains_rect(button), "{label} stays inside the short window: {button:?} in {screen:?}");
+    }
+    let first = |fixture: &Fixture| fixture.by_label("Line 0").map(|target| target.rect);
+    let at_top = first(&fixture).expect("the first line is shown");
+    assert!(screen.contains_rect(at_top), "the body keeps room for its first line: {at_top:?} in {screen:?}");
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: WHEEL_DOWN,
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(at_top.center()), wheel]).settle();
+    assert_ne!(first(&fixture), Some(at_top), "the wheel scrolled the body");
+    for label in labels {
+        let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(screen.contains_rect(button), "{label} stays in view while the body scrolls: {button:?} in {screen:?}");
+    }
+}
+
+/// Cancel and a footer checkbox keep keyboard focus when side buttons change between a column and a row.
+#[trial]
+fn side_buttons_keep_focus_when_the_window_height_changes() {
+    for leading in [false, true] {
+        let open = Rc::new(Cell::new(true));
+        let mut fixture = dialog_fixture(
+            &open,
+            move |dialog| {
+                let dialog = dialog.button_place(ButtonPlace::Side).buttons([
+                    FooterButton::new("OK", DialogRole::Accept),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                    FooterButton::new("Copy", DialogRole::Other),
+                    FooterButton::new("Reset", DialogRole::Other),
+                ]);
+                if leading {
+                    dialog.footer(move |ui, _| {
+                        Checkbox::new(Bind::given(true)).label("Preview").show(ui);
+                    })
+                } else {
+                    dialog
+                }
+            },
+            |ui| {
+                for line in 0..30 {
+                    Text::new(format!("Line {line}")).show(ui);
+                }
+            },
+        );
+        fixture.window(Vec2::new(1200.0, 600.0)).settle();
+        let cancel = fixture.by_label("Cancel").expect("Cancel is shown");
+        let ok = fixture.by_label("OK").expect("OK is shown").rect;
+        assert!(same_column(ok, cancel.rect), "the buttons start in a column");
+        for _ in 0..8 {
+            if crate::testing::access::focused_key(fixture.tree()) == cancel.node {
+                break;
+            }
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+        assert_eq!(crate::testing::access::focused_key(fixture.tree()), cancel.node, "Tab focuses Cancel");
+        let focused = fixture.focused_stop().expect("Cancel holds focus");
+        fixture.window(Vec2::new(1200.0, 140.0)).settle();
+        let cancel = fixture.by_label("Cancel").expect("Cancel is shown in the row");
+        let ok = fixture.by_label("OK").expect("OK is shown in the row").rect;
+        assert!(!same_column(ok, cancel.rect), "the buttons move into a row");
+        assert_eq!(fixture.focused_stop(), Some(focused), "Cancel keeps its focus after reflow");
+        assert_eq!(crate::testing::access::focused_key(fixture.tree()), cancel.node, "Cancel remains the focused button");
+        fixture.window(Vec2::new(1200.0, 600.0)).settle();
+        let cancel = fixture.by_label("Cancel").expect("Cancel is shown in the column");
+        let ok = fixture.by_label("OK").expect("OK is shown in the column").rect;
+        assert!(same_column(ok, cancel.rect), "the buttons return to a column");
+        assert_eq!(fixture.focused_stop(), Some(focused), "Cancel keeps its focus when the column returns");
+        if leading {
+            let checkbox = fixture.by_label("Preview").expect("Preview is shown");
+            fixture.click(&checkbox).settle();
+            let focused = fixture.focused_stop().expect("Preview holds focus");
+            for height in [600.0, 140.0, 600.0] {
+                fixture.window(Vec2::new(1200.0, height)).settle();
+                assert!(fixture.by_label("Preview").is_some(), "Preview stays shown");
+                assert_eq!(fixture.focused_stop(), Some(focused), "Preview keeps its focus after reflow");
+                let ok = fixture.by_label("OK").expect("OK stays shown").rect;
+                let cancel = fixture.by_label("Cancel").expect("Cancel stays shown").rect;
+                assert_eq!(same_column(ok, cancel), height > 140.0, "the buttons reflow with the window height");
+            }
+        }
+    }
+}
+
+/// A window too short for the column of side buttons and too narrow for them in a row: the buttons keep their
+/// column, so none of them runs past the window's side.
+#[trial]
+fn side_buttons_keep_their_column_when_a_row_is_wider_than_the_window() {
+    let open = std::rc::Rc::new(Cell::new(true));
+    let labels = ["OK", "Cancel", "Copy", "Reset"];
+    let mut fixture = dialog_fixture(
+        &open,
+        |dialog| {
+            dialog.button_place(ButtonPlace::Side).buttons([
+                FooterButton::new("OK", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+                FooterButton::new("Copy", DialogRole::Other),
+                FooterButton::new("Reset", DialogRole::Other),
+            ])
+        },
+        |ui| {
+            for line in 0..30 {
+                Text::new(format!("Line {line}")).show(ui);
+            }
+        },
+    );
+    fixture.settle();
+    let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("the dialog is shown").rect;
+    let ok = fixture.by_label("OK").expect("OK is shown").rect;
+    let width = dialog(&fixture).width();
+    // Four buttons in a row are wider than the dialog's column of them and the body's lines together.
+    fixture.window(Vec2::new(width + 8.0, 140.0));
+    fixture.settle();
+    let shown = dialog(&fixture);
+    assert!(shown.width() <= width + 0.5, "the dialog is no wider than in a tall window: {shown:?} {width}");
+    let rects: Vec<Rect> = labels.iter().map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect).collect();
+    for (label, button) in labels.iter().zip(&rects) {
+        assert!(button.max.x <= shown.max.x + 0.5, "{label} stays inside the dialog's side: {button:?} in {shown:?}");
+    }
+    assert!(rects.windows(2).all(|pair| pair[1].min.y >= pair[0].max.y - 0.5), "the buttons keep their column: {rects:?}");
+    assert!((rects[0].width() - ok.width()).abs() <= 0.5, "OK keeps its column width: {:?} {ok:?}", rects[0]);
+}
+
 /// The painted frames of the buttons labeled `label`, each with the part of the window it can be seen in: for each
 /// painted label, the smallest rect shape around its text, and the clip that shape paints under within the window.
 fn button_frames(fixture: &mut Fixture, label: &str) -> Vec<(Rect, Rect)> {
