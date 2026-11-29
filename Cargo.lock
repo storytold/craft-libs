@@ -2960,6 +2960,7 @@ name = "craft-gpu-wgpu"
 version = "0.1.0"
 dependencies = [
  "craft-gpu",
+ "craft-gpu-device",
  "craft-gpu-providers",
  "pollster 0.4.0",
  "wgpu",
@@ -3512,6 +3513,7 @@ dependencies = [
 name = "craft-nightly"
 version = "0.1.0"
 dependencies = [
+ "uds_windows",
  "winsafe",
 ]
 
@@ -4366,7 +4368,9 @@ name = "craft-testkit"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "log",
  "png 0.18.1",
+ "proptest",
  "rustix 1.1.6",
  "serde_json",
  "sha2 0.10.9",
