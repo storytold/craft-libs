@@ -543,6 +543,33 @@ fn dialog_field(dialogs: &Rc<RefCell<DialogHost>>, name: &str) -> Option<serde_j
     dialogs.borrow().get::<ColorPickerDialog>().and_then(|dialog| dialog.json_fields()).and_then(|fields| fields.get(name).cloned())
 }
 
+/// #7984: a dialog with no current colour shows the Colors heading and the compare block, its current half is not a
+/// restore button, and the dialog still opens on the colour it was given.
+#[trial]
+fn the_standard_page_without_a_current_colour_offers_no_restore() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(vec2(900.0, 700.0));
+    fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "picker-test", name: "Picker test", version: "0" }).build()));
+    let cells = vec![(Label::from("Standard 0"), Srgba::from_hex("#ff0000").expect("a colour"))];
+    dialogs.borrow_mut().open(
+        ColorPickerDialog::new("fill", "Fill", Srgba::from_hex("#000000").expect("a colour"))
+            .layout(ColorPickerDialogLayout::Tabbed)
+            .standard(cells, Vec::new())
+            .no_current()
+            .web_colors_remembered(false),
+    );
+    fixture.idle(6);
+    assert!(fixture.by_label("Colors:").is_some(), "the honeycomb has its heading");
+    assert!(fixture.by_label("New color").is_some(), "the compare block shows without a current colour");
+    assert!(fixture.by_label("Restore current color").is_none(), "there is nothing to restore");
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#000000"), "the dialog opens on the colour it was given");
+    fixture.click(&fixture.by_label("Standard 0").expect("a cell"));
+    fixture.idle(4);
+    assert_eq!(dialog_color(&dialogs).as_deref(), Some("#ff0000"));
+}
+
 /// The current colour of the open dialog as `#rrggbb`.
 fn dialog_color(dialogs: &Rc<RefCell<DialogHost>>) -> Option<String> {
     dialogs.borrow().get::<ColorPickerDialog>().and_then(|dialog| dialog.current()).map(|picked| picked.color.to_hex())
@@ -577,6 +604,7 @@ fn the_tabbed_colors_dialog_opens_on_its_tab_and_answers_from_either_page() {
     fixture.idle(6);
     assert_eq!(dialog_field(&dialogs, "tab"), Some(serde_json::json!("custom")), "the dialog opens on the tab it was given");
     assert!(fixture.by_label("Hex color").is_some(), "the Custom page shows the compact picker");
+    assert!(fixture.by_label("Colors:").is_some(), "and the Colors heading over it");
     assert!(fixture.by_label("Standard 0").is_none(), "and not the honeycomb");
     assert_eq!(dialog_field(&dialogs, "model"), Some(serde_json::Value::Null), "no model is picked yet");
     assert!(fixture.by_label("Red").is_none(), "the first model (HSB) shows no red channel");
@@ -658,6 +686,33 @@ fn a_request_for_the_swatches_opens_the_picker_on_its_swatch_view() {
     assert!(!shows_swatches(request()), "without it the picker opens on the Color Models");
 }
 
+/// The actual RGB consumers leave room for their fields and, on Inline rows, a usable track.
+fn assert_exact_rgb_controls_fit(fixture: &Fixture, context: &str, inline: bool) {
+    let room = fixture.ctx().content_rect();
+    let dialog = fixture.by_role(Role::DIALOG).first().map(|target| target.rect);
+    for name in ["Red", "Green", "Blue"] {
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(name))
+            .unwrap_or_else(|| panic!("{context}: the {name} number field"));
+        assert!(room.contains_rect(field.rect), "{context}: {name} field fits the room: {:?} in {room:?}", field.rect);
+        if let Some(dialog) = dialog {
+            assert!(dialog.contains_rect(field.rect), "{context}: {name} field fits its dialog");
+        }
+        if inline {
+            let track = fixture
+                .by_role(Role::SLIDER)
+                .into_iter()
+                .find(|target| fixture.tree().name_of(target.node) == Some(name))
+                .unwrap_or_else(|| panic!("{context}: the {name} channel track"));
+            assert!(track.rect.width() > 0.0, "{context}: {name} leaves a positive-width slider");
+            assert!(room.contains_rect(track.rect), "{context}: {name} track fits the room");
+            assert!(track.rect.right() <= field.rect.left(), "{context}: the track and number field do not overlap");
+        }
+    }
+}
+
 #[trial]
 fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_layouts() {
     use craft_theme::FloatRgbModel;
@@ -679,6 +734,7 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
         let id = dialog_id(("color-picker", "float"));
         assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "model", serde_json::json!("rgb")), Ok(()));
         fixture.idle(4);
+        assert_exact_rgb_controls_fit(&fixture, "working-RGB dialog", layout == ColorPickerDialogLayout::Tabbed);
         // The Full layout's area-mode radio is also named Red; address the number field by role and name.
         let red = fixture
             .by_role(Role::SPIN_BUTTON)
@@ -715,110 +771,12 @@ fn exact_working_rgb_fields_and_automation_preserve_components_in_both_dialog_la
             .into_iter()
             .find(|target| fixture.tree().name_of(target.node) == Some("Cancel"))
             .expect("the Cancel button after the changed color is shown");
-        let cancel_rect = cancel.rect;
-        let visible = fixture.visible(&cancel).map(|target| target.rect);
-        let content = fixture.ctx().content_rect();
-        let before_serial = dialogs.borrow().open_serial(id);
-        let record_hit = |fixture: &Fixture, stage: &str| {
-            let ctx = fixture.ctx();
-            let shapes: Vec<_> = craft_ui::runtime::pointer::shapes_at(ctx, cancel.center())
-                .into_iter()
-                .map(|(owner, part)| {
-                    let node = fixture.node_of(owner);
-                    let is_cancel = node.is_some_and(|target| target.node == cancel.node);
-                    let response = is_cancel.then(|| ctx.read_response(owner)).flatten().map(|response| {
-                        let interact_global = ctx
-                            .layer_transform_to_global(response.layer_id)
-                            .map_or(response.interact_rect, |map| map * response.interact_rect);
-                        serde_json::json!({
-                            "read_response_enabled": response.enabled(),
-                            "read_response_clicked_last_pass": craft_ui::contract::clicked(&response),
-                            "layer": format!("{:?}", response.layer_id),
-                            "interact_rect": [[response.interact_rect.min.x, response.interact_rect.min.y],
-                                [response.interact_rect.max.x, response.interact_rect.max.y]],
-                            "interact_rect_global": [[interact_global.min.x, interact_global.min.y], [interact_global.max.x, interact_global.max.y]],
-                            "interact_contains_center": interact_global.contains(cancel.center())
-                        })
-                    });
-                    serde_json::json!({
-                        "owner": format!("{owner:?}"), "part": format!("{part:?}"),
-                        "node": node.map(|target| format!("{:?}", target.node)), "is_cancel": is_cancel,
-                        "role": node.and_then(|target| fixture.tree().role_of(target.node)).map(|role| format!("{role:?}")),
-                        "name": node.and_then(|target| fixture.tree().name_of(target.node)), "response": response
-                    })
-                })
-                .collect();
-            let pointer = ctx.input(|input| {
-                serde_json::json!({"position": input.pointer.latest_pos().map(|pos| [pos.x, pos.y]), "primary_down": input.pointer.button_down(egui::PointerButton::Primary)})
-            });
-            let describe_owner = |owner: egui::Id| {
-                let node = fixture.node_of(owner);
-                serde_json::json!({
-                    "id": format!("{owner:?}"), "node": node.map(|target| format!("{:?}", target.node)),
-                    "role": node.and_then(|target| fixture.tree().role_of(target.node)).map(|role| format!("{role:?}")),
-                    "name": node.and_then(|target| fixture.tree().name_of(target.node))
-                })
-            };
-            // Copy the raw native facts out before querying the context or AccessKit again.
-            let (click_hit, clicked, dragged) = ctx.viewport(|viewport| {
-                (viewport.hits.click, viewport.interact_widgets.clicked, viewport.interact_widgets.dragged)
-            });
-            let click_hit = click_hit.map(|widget| {
-                let interact_global = ctx
-                    .layer_transform_to_global(widget.layer_id)
-                    .map_or(widget.interact_rect, |map| map * widget.interact_rect);
-                serde_json::json!({
-                    "owner": describe_owner(widget.id), "layer": format!("{:?}", widget.layer_id),
-                    "enabled": widget.enabled, "visible": widget.visible, "sense": format!("{:?}", widget.sense),
-                    "interact_rect": [[widget.interact_rect.min.x, widget.interact_rect.min.y],
-                        [widget.interact_rect.max.x, widget.interact_rect.max.y]],
-                    "interact_rect_global": [[interact_global.min.x, interact_global.min.y], [interact_global.max.x, interact_global.max.y]],
-                    "interact_contains_center": interact_global.contains(cancel.center())
-                })
-            });
-            eprintln!(
-                "hdr-cancel-hit: {}",
-                serde_json::json!({
-                    "layout": format!("{layout:?}"), "stage": stage, "passes": fixture.passes(),
-                    "target": format!("{:?}", cancel.node), "target_present": fixture.target(cancel.node).is_some(),
-                    "disabled": fixture.tree().is_disabled_key(cancel.node),
-                    "hidden": fixture.tree().is_hidden(cancel.node), "pointer": pointer, "top_layer_shapes": shapes,
-                    "native_click_hit": click_hit, "native_clicked": clicked.map(describe_owner), "native_dragged": dragged.map(describe_owner)
-                })
-            );
-        };
-        // The same hover/down/up/idle frames as Fixture::click; this trial holds no modifiers.
-        use craft_ui::testing::pointer::{moved, press, release};
-        for (stage, events) in [
-            ("hover", vec![moved(cancel.center())]), ("down", vec![press(cancel.center())]),
-            ("up", vec![release(cancel.center())]), ("idle", Vec::new()),
-        ] {
-            fixture.frame(events);
-            record_hit(&fixture, stage);
-        }
-        fixture.settle();
+        let dialog = fixture.by_role(Role::DIALOG).first().expect("the color dialog").rect;
+        assert!(dialog.contains_rect(cancel.rect), "{layout:?}: the complete Cancel button fits the dialog");
+        assert!(fixture.ctx().content_rect().contains_rect(cancel.rect), "{layout:?}: Cancel fits the visible room");
+        fixture.click(&cancel).settle();
         let answer = dialogs.borrow_mut().take::<ColorPickerDialog>();
-        let after_rect = fixture.target(cancel.node).map(|target| target.rect);
-        let host_state = {
-            let host = dialogs.borrow();
-            (
-                before_serial,
-                host.is_open::<ColorPickerDialog>(),
-                host.open_serial(id),
-                host.stack().contains(id),
-                host.get::<ColorPickerDialog>().and_then(|dialog| dialog.current()).map(|picked| picked.color),
-            )
-        };
-        assert!(
-            answer
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{layout:?}: a Cancel answer; rect={cancel_rect:?}, visible={visible:?}, content={content:?}, after={after_rect:?}, host={host_state:?}"
-                    )
-                })
-                .ok()
-                .is_none()
-        );
+        assert!(answer.unwrap_or_else(|| panic!("{layout:?}: a Cancel answer")).ok().is_none());
     }
 }
 
@@ -888,6 +846,28 @@ fn raw_float_channel_keeps_untouched_hdr_numbers_but_edits_an_sdr_track() {
     let track = fixture.by_role(Role::SLIDER).first().expect("the bounded SDR track").rect;
     fixture.click_at(track.center()).settle();
     assert!((0.45..=0.55).contains(&*value.borrow()), "the midpoint selects an SDR component near 0.5, not the raw range's zero");
+
+    // Exercise the production Compact picker and Color panel, not just the shared row in a wide room.
+    for model in [FloatRgbModel::raw(), FloatRgbModel::bounded()] {
+        let color = Srgba::rgb(0.1234567, 0.5, 0.75);
+        let mut compact = Fixture::new(move |ui| {
+            let mut picked = PickedColor::in_model(color, model.from_srgb(color));
+            let _ = ColorPicker::new("Color", Bind::bound(&mut picked))
+                .layout(ColorPickerLayout::Compact)
+                .models([&model as &dyn ColorModel])
+                .show(ui);
+        });
+        compact.room(vec2(600.0, 700.0)).settle();
+        assert_exact_rgb_controls_fit(&compact, "Compact exact RGB", true);
+
+        let mut panel = Fixture::new(move |ui| {
+            use craft_color_ui::ui::{ColorPanel, ColorPanelMode, ColorPanelState};
+            let mut state = ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() };
+            let _ = ColorPanel::new(Bind::bound(&mut state), [color, color]).working_rgb(&model).show(ui);
+        });
+        panel.room(vec2(320.0, 600.0)).settle();
+        assert_exact_rgb_controls_fit(&panel, "Color panel exact RGB", true);
+    }
 }
 
 #[trial]
@@ -932,4 +912,34 @@ fn exact_non_rgb_channels_keep_their_declared_track_range() {
     let track = fixture.by_role(Role::SLIDER).first().expect("the hue track").rect;
     fixture.click_at(track.center()).settle();
     assert!((170.0..=190.0).contains(&*value.borrow()), "float precision does not replace the declared hue range with SDR RGB");
+}
+
+/// The number a Compact picker's channel field named `channel` paints, the picker showing HSB `values`.
+fn compact_field_number(values: [f32; 3], channel: &str) -> String {
+    let hsb = ModelValues::new(HsbModel.id(), &values);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut color = PickedColor::in_model(HsbModel.to_srgb(&hsb.values), hsb);
+        let models: [&dyn ColorModel; 2] = [&HsbModel, &RgbModel];
+        let _ = ColorPicker::new("Color", Bind::bound(&mut color)).layout(ColorPickerLayout::Compact).models(models).show(ui);
+    });
+    fixture.room(vec2(600.0, 700.0));
+    fixture.settle();
+    let tree = fixture.tree();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|t| tree.name_of(t.node) == Some(channel));
+    let field = field.unwrap_or_else(|| panic!("the picker shows a {channel} field")).rect;
+    let texts = fixture.texts();
+    let number = texts.iter().find(|run| field.contains(run.rect.center()) && run.text.starts_with(|c: char| c.is_ascii_digit()));
+    number
+        .unwrap_or_else(|| panic!("the {channel} field shows its value: {:?}", texts.iter().map(|r| r.text.to_string()).collect::<Vec<_>>()))
+        .text
+        .to_string()
+}
+
+/// A Compact picker's channel rows, which the Color panel and the harmony brightness row share, show the decimals their
+/// channel declares, a percent channel too: HSB saturation declares none, so 66.7 % reads "67", not the percent look's
+/// "66.7".
+#[trial]
+fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
+    assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Saturation"), "67");
+    assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
 }

@@ -634,7 +634,15 @@ impl DialogHost {
     /// Where the held OK of the open dialog `id` names stands ([`StackDialog::held_state`]); `None` when no such dialog
     /// is open or its OK holds nothing now.
     pub fn held_state(&self, id: DialogId) -> Option<HeldOk> {
-        self.open.iter().find(|dialog| dialog.id() == id)?.held_state()
+        self.held_state_with_open_serial(id)?.1
+    }
+
+    /// The opening serial and held OK state for the dialog [`confirm_by_id`](Self::confirm_by_id) addresses.
+    /// If dialogs share the ID, this follows that action's first match. The outer `None` means no such dialog is
+    /// open. An opening with no held OK has a serial and a `None` state.
+    pub fn held_state_with_open_serial(&self, id: DialogId) -> Option<(u64, Option<HeldOk>)> {
+        let dialog = &self.open[self.position_by_id(id)?];
+        Some((dialog.serial, dialog.held_state()))
     }
 
     /// The canvas of the most recently opened dialog that shows the document on one ([`StackDialog::canvas`]): where
