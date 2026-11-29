@@ -46,6 +46,7 @@
 
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, Numeric, PaintUi, Props as _, Role, Sizing};
 use crate::primitives::{DataWidth, PaintShape};
+use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, StyleCx};
 use craft_behavior::{Axis, Input, Metrics, Sense};
 use egui::{Color32, CornerRadius, Rect, Response, Stroke, Vec2, pos2};
@@ -269,7 +270,7 @@ pub struct LevelMeter {
 
 impl LevelMeter {
     /// A meter showing silence until [`LevelMeter::level_db`] sets a level.
-    pub fn new(label: &str, size: Vec2) -> Self {
+    pub fn new(label: impl Into<Label>, size: Vec2) -> Self {
         Self {
             common: Common::new(),
             size,
@@ -279,7 +280,7 @@ impl LevelMeter {
             orientation: MeterOrientation::Horizontal,
             value_text: None,
         }
-        .label(label.to_owned())
+        .label(label)
         .sizing(Sizing::Content)
         .ltr_axis()
         .read_only(true)
