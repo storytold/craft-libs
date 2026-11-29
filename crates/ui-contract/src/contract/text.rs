@@ -663,6 +663,9 @@ pub(crate) fn run<C: Component>(
     if let Some(baseline) = out.baseline {
         cx.core.paint.borrow_mut().baseline.get_or_insert(baseline);
     }
+    if state.draft.is_some() && out.focused {
+        crate::runtime::focus::note_draft(&ctx, id);
+    }
     let enabled = cx.core.resolved.enabled && part.options.enabled;
     facts(cx.core, &mut state, widget, &out, part.rect, FieldFacts { masked: part.options.mask, read_only, enabled });
     cx.core.text_invalid = state.invalid;

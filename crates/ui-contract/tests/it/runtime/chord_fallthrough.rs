@@ -26,7 +26,7 @@ use craft_ui::testing::layout::allocate;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::Windows;
-use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportEvent, ViewportInfo};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
 
 /// The app's command on Alt+F7.
@@ -504,31 +504,45 @@ fn a_chord_that_fires_a_command_commits_the_focused_text_draft_first() {
     assert!(draft.uncommitted(), "a chord the field takes itself leaves its draft uncommitted");
 }
 
-/// A close asked in the app's `logic` while a text field holds a draft, as for a minimized or hidden window that runs
-/// no UI pass: the close stays put off until a pass has committed the draft, and is asked again after it.
+/// A close asked in the app's `logic` of a minimized window, which runs no UI pass. A focused field with a draft puts
+/// the close off and restores the window, so a pass commits the draft before the close is asked again; a focused
+/// field with nothing typed lets it close at once.
 #[trial]
-fn a_close_put_off_for_a_draft_waits_for_the_pass_that_commits_it() {
-    let draft = Draft::default();
-    let mut show = |ui: &mut Ui| draft.show(ui);
-    let windows = Windows::new();
-    for _ in 0..2 {
+fn a_hidden_window_closes_with_its_draft_committed_after_one_restored_pass() {
+    let minimized_close = || ViewportInfo { minimized: Some(true), events: vec![ViewportEvent::Close], ..ViewportInfo::default() };
+    for typed in [true, false] {
+        let draft = Draft::default();
+        let mut show = |ui: &mut Ui| draft.show(ui);
+        let windows = Windows::new();
+        for _ in 0..2 {
+            windows.frame(Vec::new(), Vec::new(), &mut show);
+        }
+        request(&windows.ctx, FocusTarget::Id(draft.id.get().expect("the field showed")));
+        for _ in 0..2 {
+            windows.frame(Vec::new(), Vec::new(), &mut show);
+        }
+        let text = if typed { vec![Event::Text(DRAFT.into())] } else { Vec::new() };
+        windows.frame(text, Vec::new(), &mut show);
+        windows.root_info(minimized_close());
         windows.frame(Vec::new(), Vec::new(), &mut show);
-    }
-    request(&windows.ctx, FocusTarget::Id(draft.id.get().expect("the field showed")));
-    for _ in 0..2 {
+        assert!(draft.uncommitted(), "nothing is committed before the close");
+        if !typed {
+            assert!(root_close_requested(&windows.ctx), "a focused field with nothing typed does not put the close off");
+            continue;
+        }
+        // `logic` between passes: the first ask puts the close off; with no pass since, the draft is not in the document.
+        assert!(!root_close_requested(&windows.ctx), "a close that finds a draft is put off");
+        assert!(!root_close_requested(&windows.ctx), "the put-off close waits while no pass has committed the draft");
+        let out = windows.frame(Vec::new(), Vec::new(), &mut show);
+        assert!(
+            out.commands.iter().any(|(viewport, command)| *viewport == ViewportId::ROOT && *command == ViewportCommand::Minimized(false)),
+            "the put-off close restores the minimized window, so a pass can commit the draft"
+        );
+        windows.root_info(ViewportInfo::default());
         windows.frame(Vec::new(), Vec::new(), &mut show);
+        assert_eq!(*draft.commits.borrow(), [DRAFT], "the restored window's pass committed the draft");
+        assert!(root_close_requested(&windows.ctx), "the close is asked again once the draft committed");
     }
-    windows.frame(vec![Event::Text(DRAFT.into())], Vec::new(), &mut show);
-    windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
-    windows.frame(Vec::new(), Vec::new(), &mut show);
-    assert!(draft.uncommitted(), "the typed text is a draft before the close");
-    // `logic` between passes: the first ask puts the close off; with no pass since, the draft is not in the document.
-    assert!(!root_close_requested(&windows.ctx), "a close that finds a draft is put off");
-    assert!(!root_close_requested(&windows.ctx), "the put-off close waits while no pass has committed the draft");
-    windows.root_info(ViewportInfo::default());
-    windows.frame(Vec::new(), Vec::new(), &mut show);
-    assert_eq!(*draft.commits.borrow(), [DRAFT], "the pass committed the draft");
-    assert!(root_close_requested(&windows.ctx), "the close is asked again once the draft committed");
 }
 
 /// The text the platform's paste event carries.

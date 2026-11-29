@@ -219,6 +219,11 @@ pub(crate) struct State {
     /// A commit of the focused draft asked for outside a pass or before this pass's focus stage (`commit_focused`);
     /// the next `begin` applies it once, after `PressState::rotate` cleared the last pass's.
     commit_requested: bool,
+    /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
+    /// last one between passes.
+    drafts: Vec<Id>,
+    /// `drafts` of the pass before the running one, which an ask inside a pass reads.
+    last_drafts: Vec<Id>,
     /// This viewport's `begin` ran and its `end` has not: a commit asked for now applies to the running pass.
     in_pass: bool,
 }
@@ -1082,9 +1087,17 @@ pub(crate) fn commit_pending(ctx: &Context) -> bool {
     with(ctx, |state| state.commit_requested)
 }
 
-/// Whether the focused stop is a text stop, whose typed text may be a draft not yet committed.
-pub(crate) fn text_focused(ctx: &Context) -> bool {
-    with(ctx, |state| state.stop_of_focus().is_some_and(|rec| rec.stop.text))
+/// Records that the text part of `id` holds typed text not yet committed, for `draft_focused` until the next pass.
+pub(crate) fn note_draft(ctx: &Context, id: Id) {
+    with(ctx, |state| state.drafts.push(id));
+}
+
+/// Whether the focused stop is a text stop that held typed text not yet committed at the end of the last pass.
+pub(crate) fn draft_focused(ctx: &Context) -> bool {
+    with(ctx, |state| {
+        let drafts = if state.in_pass { &state.last_drafts } else { &state.drafts };
+        state.stop_of_focus().is_some_and(|rec| rec.stop.text && drafts.contains(&rec.stop.id))
+    })
 }
 
 /// Sets `commit_now` to the focused stop when it is a text stop, as a press that leaves it does (`classify_press`),
@@ -1183,6 +1196,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach)
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
         state.awaited = None;
+        state.last_drafts = std::mem::take(&mut state.drafts);
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
         state.in_pass = true;
