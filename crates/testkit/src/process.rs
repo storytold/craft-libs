@@ -996,10 +996,7 @@ $output.Flush()
                     assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)), "the descendant must still hold stderr open");
                     return pending;
                 }
-                let (stream, result) = rx.recv().expect("the stopped reader must report its result");
-                assert_eq!(stream, Stream::Stderr);
-                assert!(matches!(result, Err(ReadFail::Io(error)) if error.kind() == io::ErrorKind::Other), "the reader must report a stop error");
-                0
+                wait_readers(rx, pending, grace)
             }),
             ..Observed::default()
         };
