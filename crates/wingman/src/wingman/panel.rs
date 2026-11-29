@@ -54,29 +54,13 @@ fn rich(ui: &mut Ui, text: &str, refs: &[&str]) {
     const MAX: usize = 32 * 1024;
     let end = text.floor_char_boundary(text.len().min(MAX));
     let shown = &text[..end];
-    let mut offset = 0;
-    let mut start = 0;
-    let mut fence = None;
-    for line in shown.split_inclusive('\n') {
-        let next = offset + line.len();
-        let clean = line.trim();
-        if let Some((lang, body)) = fence {
-            if clean == "```" {
-                ui.push_id(offset, |ui| block(ui, lang, &shown[body..offset]));
-                fence = None;
-                start = next;
-            }
-        } else if let Some(lang) = clean.strip_prefix("```") {
-            prose(ui, &shown[start..offset], refs);
-            fence = Some((lang, next));
+    transcript::message_parts(shown, |language, offset, part, closed| {
+        if let Some(lang) = language {
+            ui.push_id(offset, |ui| block(ui, lang, part, closed));
+        } else {
+            prose(ui, part, refs);
         }
-        offset = next;
-    }
-    if let Some((lang, body)) = fence {
-        block(ui, lang, &shown[body..]);
-    } else {
-        prose(ui, &shown[start..], refs);
-    }
+    });
     if end < text.len() {
         ui.weak("Preview limited to 32 KiB.");
         if ui.small_button("Copy full message").clicked() {
@@ -84,15 +68,16 @@ fn rich(ui: &mut Ui, text: &str, refs: &[&str]) {
         }
     }
 }
-fn block(ui: &mut Ui, lang: &str, body: &str) {
+fn block(ui: &mut Ui, lang: &str, body: &str, closed: bool) {
     if ui.small_button("Copy code").clicked() {
         ui.ctx().copy_text(body.to_owned());
     }
-    let rendered = match lang {
-        "mermaid" => mermaid::show(ui, body).is_ok(),
-        "math" | "latex" | "tex" => math_preview::show(ui, body.trim()).is_ok(),
-        _ => false,
-    };
+    let rendered = closed
+        && match lang {
+            "mermaid" => mermaid::show(ui, body).is_ok(),
+            "math" | "latex" | "tex" => math_preview::show(ui, body.trim()).is_ok(),
+            _ => false,
+        };
     let source = |ui: &mut Ui| {
         use egui_extras::syntax_highlighting::{CodeTheme, highlight};
         let src = &body[..body.floor_char_boundary(body.len().min(8192))];

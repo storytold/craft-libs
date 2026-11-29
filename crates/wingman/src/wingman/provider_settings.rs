@@ -626,6 +626,7 @@ mod tests {
                     Err(e) => panic!("No chat request: {e}"),
                 }
             };
+            conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut reader = BufReader::new(&conn);
             let mut header = String::new();

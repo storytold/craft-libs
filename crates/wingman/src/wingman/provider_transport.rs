@@ -407,6 +407,15 @@ impl Discovery {
         self.0.poll()
     }
 }
+// Only serving limits belong here. Training context and output-token limits
+// do not describe the current slot (notably when a server splits its KV pool).
+fn served_context(model: &Value) -> Option<u32> {
+    [&model["max_model_len"], &model["context_length"], &model["meta"]["n_ctx"]]
+        .into_iter()
+        .filter_map(|v| u32::try_from(v.as_u64()?).ok().filter(|n| *n > 0))
+        .min()
+}
+
 async fn list(h: &Host) -> Result<Vec<(String, Option<u32>)>, String> {
     let a = &h.template;
     let native = a.protocol == Protocol::Ollama;
@@ -420,8 +429,7 @@ async fn list(h: &Host) -> Result<Vec<(String, Option<u32>)>, String> {
         .iter()
         .filter_map(|v| {
             let id = v[if native { "name" } else { "id" }].as_str().filter(|n| !n.is_empty() && n.len() <= 512)?;
-            let limit = ["max_model_len", "context_length"].iter().filter_map(|&k| u32::try_from(v[k].as_u64()?).ok().filter(|&n| n > 0)).min();
-            Some((id.to_owned(), limit))
+            Some((id.to_owned(), served_context(v)))
         })
         .collect())
 }
@@ -469,6 +477,13 @@ pub fn discover(ctx: egui::Context) -> Result<Discovery, String> {
 #[cfg(test)]
 mod vision_tests {
     use super::*;
+
+    #[test]
+    fn discovery_uses_the_loaded_slot_not_architecture_or_output_size() {
+        assert_eq!(served_context(&json!({"id":"local","meta":{"n_ctx":262144,"n_ctx_train":1048576},"max_output_tokens":8192})), Some(262144));
+        assert_eq!(served_context(&json!({"max_model_len":128000,"meta":{"n_ctx":64000}})), Some(64000));
+        assert_eq!(served_context(&json!({"meta":{"n_ctx":0,"n_ctx_train":262144},"max_output_tokens":8192})), None);
+    }
 
     #[test]
     fn native_vision_keeps_tool_receipts_and_places_pixels_only_on_the_user_message() {

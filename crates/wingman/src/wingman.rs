@@ -20,7 +20,7 @@ use provider::{Agent, ToolCall};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 pub use suggestions::Suggestions;
-pub use transcript::assistant_parts;
+pub use transcript::{assistant_parts, message_parts};
 
 /// The app owns its edit dispatcher, undo stack and current document. No filesystem or
 /// desktop control is implicitly granted by implementing this interface.

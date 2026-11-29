@@ -1,7 +1,9 @@
 //! Native Wingman UI and agent runtime, shared by the ArtCraft document editors.
 pub mod commands;
 mod wingman;
-pub use wingman::{Host, Suggestions, Tool, Wingman, assistant_parts, compact, mcp, mermaid, message_math, pixels, provider, set_config_dir, snap};
+pub use wingman::{
+    Host, Suggestions, Tool, Wingman, assistant_parts, compact, mcp, mermaid, message_math, message_parts, pixels, provider, set_config_dir, snap,
+};
 
 /// Translation supplied by a host rendering Wingman controls in its own interface.
 pub trait Labels: Copy {
