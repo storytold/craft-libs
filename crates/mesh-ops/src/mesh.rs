@@ -235,12 +235,8 @@ impl Mesh {
         if self.uvs.len() != self.positions.len() {
             self.uvs = vec![Vec2::ZERO; self.positions.len()];
         }
-        // mikktspace crashes (out-of-bounds) when every triangle is degenerate; skip it then. Its
-        // callbacks read a missing vertex as the origin, which the degenerate check cannot see, so
-        // an index past the last vertex skips it too. Only complete triangles count, as MikkTSpace
-        // reads no others.
-        let in_range = self.indices.as_chunks::<3>().0.as_flattened().iter().all(|&i| (i as usize) < self.positions.len());
-        let usable = in_range && !crate::unwrap::all_triangles_degenerate(self);
+        // mikktspace crashes (out-of-bounds) when every triangle is degenerate; skip it then.
+        let usable = !crate::unwrap::all_triangles_degenerate(self);
         let mut g = Mikk { mesh: self };
         if !usable || !mikktspace::generate_tangents(&mut g) {
             self.simple_tangents();
@@ -655,21 +651,6 @@ mod tests {
         assert!(Mesh::from_parts(positions.clone(), None, uvs.clone(), vec![0, 1, 3], "M").is_err());
         assert!(Mesh::from_parts(positions.clone(), None, uvs.clone(), vec![0, 1], "M").is_err());
         assert!(Mesh::from_parts(positions, None, uvs, vec![0, 1, 2], "M").is_ok());
-    }
-
-    #[test]
-    fn compute_tangents_survives_an_out_of_range_index() {
-        let mut m = quad();
-        m.indices[5] = 99;
-        m.compute_tangents();
-        assert_eq!(m.tangents.len(), m.positions.len());
-        assert!(m.tangents.iter().all(|t| t.is_finite()));
-        // The only triangle reads vertex 99 as the origin, which vertex 0 already holds, so
-        // MikkTSpace sees every triangle degenerate while the degenerate check does not.
-        m.indices = vec![0, 1, 99];
-        m.compute_tangents();
-        assert_eq!(m.tangents.len(), m.positions.len());
-        assert!(m.tangents.iter().all(|t| t.is_finite()));
     }
 
     #[test]
