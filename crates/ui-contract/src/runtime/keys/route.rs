@@ -296,7 +296,7 @@ pub(super) fn unfocused_canvas(ctx: &Context) -> Option<StopRec> {
 
 /// The intent a collection under the pointer that takes `held` there reads for `press`, if it takes the press: a plain
 /// Delete or Backspace, the platform's rename key, or a fresh Enter, which activates its lead.
-fn hover_intent(os: Os, held: crate::contract::HoverKeys, press: &Press) -> Option<Intent> {
+fn hover_intent(os: Os, held: super::HoverKeys, press: &Press) -> Option<Intent> {
     if !press.mods.is_none() {
         return None;
     }
