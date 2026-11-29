@@ -36,7 +36,7 @@ fn probe_fallback(backend_name: &str, device_name: &str) -> DeviceCaps {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 fn probe_caps_native() -> DeviceCaps {
-    native::probe_caps_on(&native::instance())
+    native::instance().as_ref().map(native::probe_caps_on).unwrap_or_else(|| probe_fallback("wgpu", "no-adapter"))
 }
 
 /// Adapter-advertised limits, when an adapter is available; otherwise conservative defaults. This
@@ -89,17 +89,26 @@ mod native {
     /// it. An instance per context loads and unloads every installed Vulkan driver each time, and
     /// on Linux with Ubuntu's `mesa-vulkan-drivers` installed, contexts opened that way from
     /// several threads at once crash with SIGSEGV while a lavapipe device is in use.
-    pub(crate) fn instance() -> wgpu::Instance {
+    pub(crate) fn instance() -> Option<wgpu::Instance> {
+        instance_with_backends(wgpu::Instance::enabled_backend_features())
+    }
+
+    pub(crate) fn instance_with_backends(backends: wgpu::Backends) -> Option<wgpu::Instance> {
+        if backends.is_empty() {
+            return None;
+        }
         static SHARED: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-        SHARED
-            .get_or_init(|| {
-                let mut desc = craft_gpu_device::native_descriptor();
-                if let Some(backends) = wgpu::Backends::from_env() {
-                    desc.backends = backends;
-                }
-                wgpu::Instance::new(desc)
-            })
-            .clone()
+        Some(
+            SHARED
+                .get_or_init(|| {
+                    let mut desc = craft_gpu_device::native_descriptor();
+                    if let Some(backends) = wgpu::Backends::from_env() {
+                        desc.backends = backends;
+                    }
+                    wgpu::Instance::new(desc)
+                })
+                .clone(),
+        )
     }
 
     /// Open a real device on `instance` with `craft-gpu-device`'s choice for
@@ -117,7 +126,7 @@ mod native {
     }
 
     pub(crate) fn create_device() -> Option<(DeviceCaps, Backing)> {
-        create_device_on(&instance())
+        create_device_on(&instance()?)
     }
 
     pub(crate) fn backing_of(opened: &Opened) -> (DeviceCaps, Backing) {
@@ -221,6 +230,7 @@ struct PendingRead {
     request: ReadRequest,
     handle: HandleId,
     staging: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
     /// True length to truncate the mapped (padded) bytes back down to.
     true_len: u64,
     state: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
@@ -228,7 +238,7 @@ struct PendingRead {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 fn resolve_pending(pending: PendingRead) -> ReadOutcome {
-    let PendingRead { request, handle, staging, true_len, state } = pending;
+    let PendingRead { request, handle, staging, true_len, state, .. } = pending;
     let result = match state.lock() {
         Ok(mut guard) => match guard.take() {
             Some(Ok(())) => match staging.get_mapped_range(0..true_len.next_multiple_of(COPY_ALIGN)) {
@@ -348,7 +358,7 @@ impl WgpuContext {
         None
     }
 
-    /// `read_buffer`'s wait for the device between polls, for the work submitted so far.
+    /// `read_buffer` waits for the requested read's copy submission between polls.
     /// `DeviceHealth::wait` does not wait once the device reported an error other than out of
     /// memory, stops after its current 100 ms slice when another user of the device records
     /// such an error, and fails when its poll fails. Then the read of `request` is dropped and
@@ -359,8 +369,8 @@ impl WgpuContext {
     fn wait_between_reads(&mut self, request: ReadRequest) -> Option<GpuFault> {
         #[cfg(feature = "adapter-probe")]
         if let Backing::Device(d) = &mut self.backing
-            // a recorded fault other than out of memory: no empty submission to wait on
-            && (d.health.polling_fault().is_some() || !d.health.wait(&d.device, d.queue.submit([])))
+            && (d.health.polling_fault().is_some()
+                || d.pending.iter().find(|p| p.request == request).is_some_and(|p| !d.health.wait(&d.device, p.submission.clone())))
         {
             d.health.probe(&d.device);
             if d.health.device_status().is_err() {
@@ -511,6 +521,7 @@ impl GpuContext for WgpuContext {
                     d.buffers.get(handle.0 as usize).and_then(Option::as_ref).ok_or_else(|| GpuFault::InvalidJob("bad handle".into()))?;
                 let true_len = *true_len;
                 if true_len == 0 {
+                    d.check_device_valid()?;
                     // An empty buffer has nothing to copy or map (wgpu refuses an empty map
                     // range); resolve it immediately, same as the staging path.
                     let id = self.next_request;
@@ -549,7 +560,7 @@ impl GpuContext for WgpuContext {
                 let copy_scope = d.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
                 let mut encoder = d.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("craft-gpu-wgpu.read-copy") });
                 encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, copy_len);
-                d.queue.submit(Some(encoder.finish()));
+                let submission = d.queue.submit(Some(encoder.finish()));
                 if let Some(err) = pollster::block_on(copy_scope.pop()) {
                     d.health.caught(&d.device, &err);
                     return Err(GpuFault::Operation(format!("request_read: device reported an allocation error copying the buffer: {err}")));
@@ -566,7 +577,7 @@ impl GpuContext for WgpuContext {
                 let id = self.next_request;
                 self.next_request = self.next_request.wrapping_add(1);
                 let request = ReadRequest(id);
-                d.pending.push(PendingRead { request, handle, staging, true_len, state });
+                d.pending.push(PendingRead { request, handle, staging, submission, true_len, state });
                 Ok(request)
             }
         }
