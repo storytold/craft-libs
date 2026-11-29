@@ -106,6 +106,20 @@ fn hebrew_spelling_tokenizer_preserves_acronyms_and_abbreviations() {
     assert!(issues.is_empty(), "צה״ל and וכו׳ should be accepted as valid tokens without false flags: {issues:?}");
 }
 
+/// Combining marks stay in their word: a decomposed word is one word, with the byte range of
+/// what was typed, and it is checked as its composed form in every language.
+#[test]
+fn decomposed_words_stay_whole() {
+    let text = "tambie\u{301}n, cafe\u{301}  \u{301}x";
+    let ws: Vec<&str> = words(text).into_iter().map(|(a, b)| &text[a..b]).collect();
+    assert_eq!(ws, ["tambie\u{301}n", "cafe\u{301}", "\u{301}x"]);
+    assert_eq!(words("tambie\u{301}n"), [(0, 9)]);
+    assert_eq!(&*composed("tambie\u{301}n"), "también");
+    assert!(matches!(composed("también"), std::borrow::Cow::Borrowed(_)) && matches!(composed("plain"), std::borrow::Cow::Borrowed(_)));
+    pt::test_dict::install();
+    assert!(is_correct_in("corac\u{327}a\u{303}o", ProofLang::Pt), "Portuguese gets the same composition");
+}
+
 /// R6.4: an English Hunspell dictionary that is there but can't be read (an encoding we don't
 /// read, bytes that aren't UTF-8, no words) is an error reported for its English, never a
 /// panic, and that English falls back to the next dictionary or the built-in word list, which
