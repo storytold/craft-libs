@@ -552,6 +552,39 @@ impl AffixDict {
         self.can_suggest(changed)
     }
 
+    /// Does a listed spelling block a language-specific compound fallback?
+    pub(crate) fn excludes_spelling(&self, word: &str) -> bool {
+        self.excludes_variant(word, false)
+    }
+
+    /// Does a listed spelling block suggestion fallback, including case variants?
+    pub(crate) fn excludes_suggestions(&self, word: &str) -> bool {
+        self.excludes_variant(word, true)
+    }
+
+    /// Is `word`, as written, in lower case or capitalized, a form the dictionary lists and then
+    /// excludes: forbidden, a NEEDAFFIX stem on its own, or (for `suggesting`) NOSUGGEST or
+    /// SUBSTANDARD? The public spelling and suggestion exclusions are not relaxed. A language
+    /// calls this once per hyphenated word, so each distinct form is checked with no exclusions
+    /// once, and with them only when it is a word at all.
+    fn excludes_variant(&self, word: &str, suggesting: bool) -> bool {
+        let excluded = self.excluded(suggesting).keeping(self.keepcase);
+        let blocked = |form: &str| {
+            let normalized = self.normalize(form);
+            if self.is_forbidden(&normalized) {
+                return true;
+            }
+            let plain = self.check_except(form, Excluded::default());
+            // A form listed only as a NEEDAFFIX stem (`casă-caz/NA`) is no word on its own, so its
+            // parts can't make it one either.
+            let needs_affix = !plain && self.need_affix.is_some_and(|f| self.stem_set(&normalized).is_some_and(|set| has(set, f)));
+            needs_affix || (plain && !self.check_except(form, excluded))
+        };
+        let lower = word.to_lowercase();
+        let capital = capitalize(&lower);
+        blocked(word) || (lower != word && blocked(&lower)) || (capital != word && capital != lower && blocked(&capital))
+    }
+
     /// Whether `w` is a word only through a `KEEPCASE` stem, so it is correct in this letter case
     /// alone (`km` from `km/K`, which `Km` and `KM` are not).
     pub(crate) fn case_locked(&self, w: &str) -> bool {
@@ -560,6 +593,10 @@ impl AffixDict {
 
     fn check_except(&self, w: &str, excluded: Excluded) -> bool {
         let w = self.normalize(w);
+        // An explicitly forbidden spelling wins over every case/compound fallback.
+        if self.is_forbidden(&w) {
+            return false;
+        }
         if self.contains_except(&w, excluded) {
             return true;
         }
@@ -568,7 +605,13 @@ impl AffixDict {
             return false;
         }
         let keep = excluded.keeping(self.keepcase);
-        match casing(&w) {
+        let case = casing(&w);
+        // A listed spelling excluded from suggestions must not return through its
+        // allowed lower-case homograph (CAZ/N versus caz). Unlisted capitals still fall back.
+        if case != Casing::Lower && self.contains_except(&w, Excluded::default()) {
+            return false;
+        }
+        match case {
             Casing::Lower => false,
             // A compound may join a capitalized stem to others, and the word start with a
             // capital (`FooQux` from `foo` and `Qux`: right in the CLI).

@@ -35,6 +35,12 @@
 //! - **Indonesian** ([`ProofLang::Id`], module [`id`]): the installed Hunspell `id_ID`
 //!   dictionary (not bundled), dictionary-driven suggestions and generic checks with Indonesian
 //!   messages. Hyphenation uses the existing English fallback.
+//! - **Romanian** ([`ProofLang::Ro`], module [`ro`]): spelling against the Hunspell `ro_RO`
+//!   dictionary installed on the system (rospell, e.g. LibreOffice's; not bundled), cedilla
+//!   `ş`/`ţ` read as comma-below `ș`/`ț`, hyphenated forms (`într-o`, `s-a`) part by part,
+//!   suggestions tuned for Romanian (missing diacritics, `î`/`â`, missing hyphens and spaces),
+//!   and conservative grammar rules with Romanian messages (`nici un` → `niciun`, a comma
+//!   before `ci`/`dar`). Hyphenation from a `ro` Language pack, else the English fallback.
 //! - **Gujarati** ([`ProofLang::Gu`], module [`gu`]): the installed Hunspell `gu_IN`
 //!   dictionary (not bundled), dictionary-driven suggestions and generic checks with Gujarati
 //!   messages. Hyphenation uses the existing English fallback.
@@ -103,6 +109,7 @@ pub mod packs;
 pub mod patterns;
 pub mod pl;
 pub mod pt;
+pub mod ro;
 pub mod ru;
 pub mod scowl;
 mod script_checks;
@@ -140,10 +147,10 @@ use grammar_en::grammar_en;
 pub use lang::{PackLocale, ProofLang};
 pub use languages::{dictionary_load_error, english_source, installed_dictionaries, pack_dictionary_file, set_dictionaries_folder};
 pub(crate) use languages::{language, reload_dictionaries};
-pub(crate) use user_dict::in_user_dictionary;
 pub use user_dict::{
     MAX_CUSTOM_WORD_CHARS, add_word, custom_word, ignore_word, load_user_dictionary, remove_word, save_user_dictionary, user_dictionary,
 };
+pub(crate) use user_dict::{in_user_dictionary, user_and_ignored_words};
 
 /// A problem found in text: byte range, kind, message and suggestions.
 #[derive(Clone, Debug, PartialEq)]
