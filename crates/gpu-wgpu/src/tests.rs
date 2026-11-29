@@ -444,6 +444,26 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn an_allocation_fault_detects_loss_before_callback_delivery() {
+        for validation in [false, true] {
+            let opened = opened();
+            let ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            if validation {
+                opened.health.mark(Fault::Error("Validation Error".into()));
+            }
+            opened.device.set_device_lost_callback(|_, _| {});
+            opened.device.destroy();
+            assert_eq!(opened.health.device_status(), Ok(()));
+            let error = wgpu::Error::OutOfMemory { source: Box::new(std::io::Error::other("allocation failed")) };
+
+            let fault = d.allocation_fault(error, "allocation");
+            assert!(matches!(fault, GpuFault::DeviceLost(_)), "{fault:?}");
+            assert!(opened.health.device_lost());
+        }
+    }
+
+    #[test]
     fn the_default_device_is_the_one_craft_gpu_device_opens() {
         let (caps, backing) = native::create_device_on(&noop()).expect("the noop adapter opens");
         let Backing::Device(d) = &backing else { panic!("a device backing") };
@@ -713,7 +733,7 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
-    fn a_rejected_read_submission_uses_the_wait_failure_path_without_recording_loss() {
+    fn a_rejected_read_submission_detects_loss_before_callback_delivery() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
         let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
@@ -724,11 +744,14 @@ mod device_from_craft_gpu_device {
         let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
         d.pending.iter_mut().find(|p| p.request == request).expect("pending read").submission = rejected;
 
-        assert!(matches!(ctx.wait_between_reads(request), Some(GpuFault::Operation(_))));
-        assert_eq!(opened.health.device_status(), Ok(()));
-        assert!(!opened.health.device_lost());
+        assert_eq!(ctx.wait_between_reads(request), None);
+        assert!(opened.health.device_lost());
         let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
-        assert!(d.pending.iter().all(|p| p.request != request));
+        assert!(d.pending.iter().any(|p| p.request == request));
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].request, request);
+        assert!(matches!(outcomes[0].result, Err(GpuFault::DeviceLost(_))));
     }
 
     #[test]
@@ -771,6 +794,98 @@ mod device_from_craft_gpu_device {
             assert_eq!(outcomes[0].result, Err(GpuFault::Operation("Validation Error".into())));
             assert!(ctx.poll_reads().is_empty());
         }
+    }
+
+    #[test]
+    fn polling_pending_reads_prefers_loss_before_callback_delivery() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let first = ctx.request_read(handle).expect("first read");
+        let second = ctx.request_read(handle).expect("second read");
+        opened.health.mark(Fault::Error("Validation Error".into()));
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes.iter().any(|outcome| outcome.request == first));
+        assert!(outcomes.iter().any(|outcome| outcome.request == second));
+        for outcome in outcomes {
+            assert_eq!(outcome.handle, handle);
+            assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+        }
+        assert!(opened.health.device_lost());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
+    fn device_errors_prefer_loss_before_callback_delivery() {
+        for operation in 0..4 {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+            let request = ctx.request_read(handle).expect("read");
+            let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+            d.pending[0].state = std::sync::Arc::new(std::sync::Mutex::new(Some(Err("mapping failed".into()))));
+            opened.device.set_device_lost_callback(|_, _| {});
+            opened.device.destroy();
+            assert_eq!(opened.health.device_status(), Ok(()));
+
+            let result = match operation {
+                0 => {
+                    ctx.caps.max_buffer_size = 0;
+                    ctx.upload_buffer("oversized", b"abcd").map(|_| ())
+                }
+                1 => ctx.buffer_len(craft_gpu::HandleId(u32::MAX)).map(|_| ()),
+                2 => ctx.request_read(craft_gpu::HandleId(u32::MAX)).map(|_| ()),
+                _ => {
+                    let outcomes = ctx.poll_reads();
+                    assert_eq!(outcomes.len(), 1);
+                    assert_eq!(outcomes[0].request, request);
+                    outcomes.into_iter().next().expect("read outcome").result.map(|_| ())
+                }
+            };
+            if operation == 1 {
+                assert_eq!(result, Err(GpuFault::InvalidJob("bad handle".into())));
+                assert!(!opened.health.device_lost());
+            } else {
+                assert!(matches!(result, Err(GpuFault::DeviceLost(_))), "{result:?}");
+                assert!(opened.health.device_lost());
+            }
+        }
+    }
+
+    #[test]
+    fn a_map_error_revealing_loss_completes_all_pending_reads_once() {
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let first = ctx.request_read(handle).expect("first read");
+        let second = ctx.request_read(handle).expect("second read");
+        let third = ctx.request_read(handle).expect("third read");
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        for pending in &mut d.pending {
+            pending.state = std::sync::Arc::new(std::sync::Mutex::new(None));
+        }
+        *d.pending[1].state.lock().expect("map state") = Some(Err("mapping failed".into()));
+        opened.device.set_device_lost_callback(|_, _| {});
+        opened.device.destroy();
+        assert_eq!(opened.health.device_status(), Ok(()));
+
+        let outcomes = ctx.poll_reads();
+        assert_eq!(outcomes.len(), 3);
+        let loss = opened.health.device_status().expect_err("device loss");
+        assert!(matches!(loss, GpuFault::DeviceLost(_)));
+        for request in [first, second, third] {
+            let outcome = outcomes.iter().find(|outcome| outcome.request == request).expect("read outcome");
+            assert_eq!(outcome.handle, handle);
+            assert_eq!(outcome.result, Err(loss.clone()));
+        }
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
     }
 
     #[test]
