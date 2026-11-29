@@ -889,11 +889,9 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::First => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
-        Initial::FirstField => stops
-            .iter()
-            .find(|rec| rec.stop.text && !rec.stop.press_only)
-            .or_else(|| stops.iter().find(|rec| rec.stop.default))
-            .or(in_body.as_ref()),
+        Initial::FirstField => {
+            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
+        }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
         _ => None,
     };

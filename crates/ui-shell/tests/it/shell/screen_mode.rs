@@ -107,9 +107,14 @@ fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rer
             .body(|ui, _, _| {
                 Text::new("Document").show(ui);
             })
-            .page(shown, CommandScope::APP, |_| None, |ui, _, _| {
-                Text::new("Slides").show(ui);
-            })
+            .page(
+                shown,
+                CommandScope::APP,
+                |_| None,
+                |ui, _, _| {
+                    Text::new("Slides").show(ui);
+                },
+            )
             .page_kind(PageKind::Presentation)
             .show(ui, &mut ());
         if rerun && ui.ctx().current_pass_index() == 0 {

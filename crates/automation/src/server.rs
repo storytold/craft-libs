@@ -149,7 +149,12 @@ pub fn serve_with(
 }
 
 /// Binds `127.0.0.1:port` and serves it under the supplied limits.
-pub fn listen_with(port: u16, token: String, host: WindowHost, options: impl Into<ServeOptions>) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
+pub fn listen_with(
+    port: u16,
+    token: String,
+    host: WindowHost,
+    options: impl Into<ServeOptions>,
+) -> std::io::Result<(Receiver<ControlRequest>, Listening)> {
     serve_with(TcpListener::bind(("127.0.0.1", port))?, token, host, options)
 }
 
