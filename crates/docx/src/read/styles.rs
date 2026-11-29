@@ -445,14 +445,13 @@ impl Reader<'_> {
             let choice = super::story::children_of_choice(ac).and_then(|b| b.child("w:numFmt"));
             match choice.and_then(|f| f.attr("w:val")) {
                 Some("custom") => {
-                    if let Some(p) = choice.and_then(|f| f.attr("w:format")).filter(|p| p.chars().count() <= MAX_CUSTOM_FORMAT) {
-                        lv.custom_format = Some(p.to_string());
-                    }
-                    if let Some(fb) = ac.child("mc:Fallback").and_then(|x| x.child_val("w:numFmt")) {
-                        lv.format = NumFormat::from_ooxml(fb);
-                    }
+                    lv.custom_format = choice.and_then(|f| f.attr("w:format")).filter(|p| p.chars().count() <= MAX_CUSTOM_FORMAT).map(str::to_string);
+                    lv.format = ac.child("mc:Fallback").and_then(|x| x.child_val("w:numFmt")).map_or(NumFormat::Decimal, NumFormat::from_ooxml);
                 }
-                Some(val) => lv.format = NumFormat::from_ooxml(val),
+                Some(val) => {
+                    lv.format = NumFormat::from_ooxml(val);
+                    lv.custom_format = None;
+                }
                 None => {
                     // No w:numFmt in the selected branch: read the Fallback only when no Choice
                     // matched; a matched-but-empty Choice keeps the Fallback inactive.
@@ -460,6 +459,7 @@ impl Reader<'_> {
                         && let Some(fb) = ac.child("mc:Fallback").and_then(|x| x.child_val("w:numFmt"))
                     {
                         lv.format = NumFormat::from_ooxml(fb);
+                        lv.custom_format = None;
                     }
                 }
             }

@@ -5581,3 +5581,100 @@ fn unsupported_choice_without_fallback_imports_no_numfmt() {
     assert_eq!(back.numbering.level(1, 0).expect("level").format, craft_wordmodel::section::NumFormat::Decimal);
     assert_eq!(back.numbering.level(1, 0).expect("level").custom_format, None);
 }
+
+/// A selected `mc:Choice` with a standard `w:val` supersedes an earlier direct custom `w:numFmt`:
+/// reading must clear the stale `custom_format` so saving flattens to the active standard format
+/// instead of emitting the stale custom pattern.
+#[test]
+fn standard_choice_clears_direct_custom_numfmt() {
+    let numbering = format!(
+        r#"<w:numbering {W_NS} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="custom" w:format="0001, 0002, 0003, ..."/><mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="upperRoman"/></mc:Choice><mc:Fallback><w:numFmt w:val="lowerLetter"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="[%1]"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let bytes = docx("<w:p/>", &[], &[("word/numbering.xml", numbering.as_str())]);
+    let d = craft_docx::read(&bytes).unwrap();
+    let level = d.numbering.level(1, 0).expect("level");
+    assert_eq!(level.format, craft_wordmodel::section::NumFormat::UpperRoman);
+    assert_eq!(level.custom_format, None, "standard Choice must clear direct custom_format");
+    // Save and reopen: flattened to standard upperRoman with no stale custom pattern.
+    let saved = craft_docx::write(&d).unwrap();
+    let files = unzip(&saved);
+    let saved_xml = text(&files, "word/numbering.xml");
+    assert!(!saved_xml.contains("0001, 0002, 0003, ..."), "stale custom pattern leaked into saved numbering.xml: {saved_xml}");
+    assert!(saved_xml.contains(r#"<w:numFmt w:val="upperRoman"/>"#), "expected standard upperRoman numFmt in saved numbering.xml: {saved_xml}");
+    let back = craft_docx::read(&saved).unwrap();
+    let got = back.numbering.level(1, 0).expect("level");
+    assert_eq!(got.format, craft_wordmodel::section::NumFormat::UpperRoman);
+    assert_eq!(got.custom_format, None);
+}
+
+/// Standard formats selected via an active `mc:Fallback` (when no `mc:Choice` matches) or via a
+/// later `mc:AlternateContent` block must also clear any previously retained `custom_format`.
+#[test]
+fn standard_fallback_and_later_choice_clear_prior_custom_numfmt() {
+    let numbering = format!(
+        r#"<w:numbering {W_NS} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w20="http://schemas.microsoft.com/office/word/2099/wordml"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="custom" w:format="0001, 0002, 0003, ..."/><mc:AlternateContent><mc:Choice Requires="w20"><w:numFmt w:val="lowerLetter"/></mc:Choice><mc:Fallback><w:numFmt w:val="upperRoman"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="[%1]"/></w:lvl><w:lvl w:ilvl="1"><mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="custom" w:format="0001, 0002, 0003, ..."/></mc:Choice><mc:Fallback><w:numFmt w:val="decimal"/></mc:Fallback></mc:AlternateContent><mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="lowerRoman"/></mc:Choice><mc:Fallback><w:numFmt w:val="decimal"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="(%2)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let bytes = docx("<w:p/>", &[], &[("word/numbering.xml", numbering.as_str())]);
+    let d = craft_docx::read(&bytes).unwrap();
+    let l0 = d.numbering.level(1, 0).expect("level 0");
+    assert_eq!((l0.format, l0.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::UpperRoman, None));
+    let l1 = d.numbering.level(1, 1).expect("level 1");
+    assert_eq!((l1.format, l1.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::LowerRoman, None));
+    // Save and reopen: neither level retains the stale custom pattern.
+    let saved = craft_docx::write(&d).unwrap();
+    let files = unzip(&saved);
+    let saved_xml = text(&files, "word/numbering.xml");
+    assert!(!saved_xml.contains("0001, 0002, 0003, ..."), "stale custom pattern leaked into saved numbering.xml: {saved_xml}");
+    let back = craft_docx::read(&saved).unwrap();
+    let b0 = back.numbering.level(1, 0).expect("level 0");
+    assert_eq!((b0.format, b0.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::UpperRoman, None));
+    let b1 = back.numbering.level(1, 1).expect("level 1");
+    assert_eq!((b1.format, b1.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::LowerRoman, None));
+}
+
+/// A selected `mc:Choice` with `w:val="custom"` whose `w:format` is missing or oversized (>1024
+/// chars) must drop the pattern whole and clear any earlier direct `custom_format`, falling back
+/// to the `mc:Fallback` format on read and write/reopen.
+#[test]
+fn oversized_or_missing_choice_custom_numfmt_clears_prior_custom_numfmt() {
+    let huge = "0".repeat(1025);
+    let numbering = format!(
+        r#"<w:numbering {W_NS} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="custom" w:format="0001, 0002, 0003, ..."/><mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="custom" w:format="{huge}"/></mc:Choice><mc:Fallback><w:numFmt w:val="lowerLetter"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="[%1]"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="custom" w:format="0001, 0002, 0003, ..."/><mc:AlternateContent><mc:Choice Requires="w14"><w:numFmt w:val="custom"/></mc:Choice><mc:Fallback><w:numFmt w:val="upperRoman"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="(%2)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let bytes = docx("<w:p/>", &[], &[("word/numbering.xml", numbering.as_str())]);
+    let d = craft_docx::read(&bytes).unwrap();
+    let l0 = d.numbering.level(1, 0).expect("level 0");
+    assert_eq!((l0.format, l0.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::LowerLetter, None));
+    let l1 = d.numbering.level(1, 1).expect("level 1");
+    assert_eq!((l1.format, l1.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::UpperRoman, None));
+    let saved = craft_docx::write(&d).unwrap();
+    let files = unzip(&saved);
+    let saved_xml = text(&files, "word/numbering.xml");
+    assert!(!saved_xml.contains("0001, 0002, 0003, ..."), "stale custom pattern leaked into saved numbering.xml: {saved_xml}");
+    let back = craft_docx::read(&saved).unwrap();
+    let b0 = back.numbering.level(1, 0).expect("level 0");
+    assert_eq!((b0.format, b0.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::LowerLetter, None));
+    let b1 = back.numbering.level(1, 1).expect("level 1");
+    assert_eq!((b1.format, b1.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::UpperRoman, None));
+}
+
+/// An `mc:AlternateContent` block that imports no `w:numFmt` (matched Choice with no `w:numFmt`,
+/// or unsupported Choice with no `mc:Fallback`) must preserve an existing direct custom pattern
+/// across read and write/reopen.
+#[test]
+fn non_numfmt_alternate_content_preserves_direct_custom_numfmt() {
+    let numbering = format!(
+        r#"<w:numbering {W_NS} xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w20="http://schemas.microsoft.com/office/word/2099/wordml"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="custom" w:format="0001, 0002, 0003, ..."/><mc:AlternateContent><mc:Choice Requires="w14"><w:lvlText w:val="[%1]"/></mc:Choice><mc:Fallback><w:numFmt w:val="upperRoman"/></mc:Fallback></mc:AlternateContent><w:lvlText w:val="[%1]"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="custom" w:format="00001, 00002, 00003, ..."/><mc:AlternateContent><mc:Choice Requires="w20"><w:numFmt w:val="upperRoman"/></mc:Choice></mc:AlternateContent><w:lvlText w:val="[%2]"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let bytes = docx("<w:p/>", &[], &[("word/numbering.xml", numbering.as_str())]);
+    let d = craft_docx::read(&bytes).unwrap();
+    let l0 = d.numbering.level(1, 0).expect("level 0");
+    assert_eq!((l0.format, l0.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::Decimal, Some("0001, 0002, 0003, ...")));
+    let l1 = d.numbering.level(1, 1).expect("level 1");
+    assert_eq!((l1.format, l1.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::Decimal, Some("00001, 00002, 00003, ...")));
+    let back = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let b0 = back.numbering.level(1, 0).expect("level 0");
+    assert_eq!((b0.format, b0.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::Decimal, Some("0001, 0002, 0003, ...")));
+    let b1 = back.numbering.level(1, 1).expect("level 1");
+    assert_eq!((b1.format, b1.custom_format.as_deref()), (craft_wordmodel::section::NumFormat::Decimal, Some("00001, 00002, 00003, ...")));
+}
