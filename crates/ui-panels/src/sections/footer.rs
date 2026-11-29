@@ -1032,8 +1032,9 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, mut body: im
     match end {
         EndGroup::Probe(ran_past) => {
             let room = ui.max_rect();
-            // In a room without an end, the group takes its one-line length.
-            let unbounded = Proposal::Width(f32::INFINITY);
+            // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
+            // a drop slot in the group a room of NaN width.
+            let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
