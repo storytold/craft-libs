@@ -243,15 +243,11 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         }
     }
     if let Some(folded) = &folded {
-<<<<<<< HEAD
         keys::register_node(ctx, id, folded.inner, None, focusable, false);
-=======
-        keys::register_node(ctx, id, folded.inner, None, focusable);
         // Disabled with the inner component it stands for, or with that component's text part.
         if !resolved.enabled || folded.disabled {
             keys::register_disabled(ctx, id);
         }
->>>>>>> 07a8c471ed
     }
     if let Some(facts) = text_facts {
         crate::runtime::access::text::report_text(ctx, id, &facts, access.unit.as_deref(), access.value.as_deref());
@@ -314,15 +310,19 @@ fn report_sub(core: &CxCore<'_>, decls: &Decls, node: &SubNode, face: Option<&Fa
     let declared = decls.iter().find(|(decl, _)| (decl.key, decl.index) == key);
     let mut node = node.clone();
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
+    // A toggle cell the collection does not flip in this row is declared inactive: its node is disabled and offers no
+    // Click.
+    let closed_cell = declared.is_some_and(|(_, extras)| extras.toggle_cell) && result.is_some_and(|result| result.inactive);
     let decl = SubDecl {
         owner: core.id,
         component: "",
         node: &node,
         rect: result.map_or(core.rect, |result| result.rect),
-        enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
+        enabled: core.resolved.enabled && node.enabled && !closed_cell && face.is_none_or(|face| face.enabled),
         focusable: takes_focus(core.resolved) && node.enabled && declared.is_some_and(|(_, extras)| extras.focusable),
         clickable: core.resolved.enabled
             && node.enabled
+            && !closed_cell
             && declared.is_some_and(|(decl, extras)| (decl.sense.contains(Sense::CLICK) && !extras.no_access_click) || extras.toggle_cell),
         active: core.active == Some(node.part),
         face: face.map(|face| FaceFacts {

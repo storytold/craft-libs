@@ -113,14 +113,10 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
                     &RunNode { id, parent: owner, rect: line.rect, text, rtl: run.rtl, positions: &run.positions, widths: &run.widths },
                 );
                 let index = u64::try_from(entries.len()).ok();
-<<<<<<< HEAD
                 keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false, false);
-=======
-                keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false);
                 if facts.disabled {
                     keys::register_disabled(ctx, id);
                 }
->>>>>>> 07a8c471ed
                 entries.push(Entry { node: adapter::node_key(id), line: line_at, bytes: run.bytes.clone(), text: text.to_owned() });
             }
         }

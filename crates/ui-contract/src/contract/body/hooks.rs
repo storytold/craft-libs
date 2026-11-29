@@ -153,102 +153,6 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn read(&mut self, comp: &mut C, stage: &mut MemoryStage, id: Id, env: &Env) {
-<<<<<<< HEAD
-        let ctx = stage.ctx().clone();
-        // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
-        // region reads the props without it.
-        if let Mount::Viewport { spec, .. } = &self.props.mount
-            && self.props.header.is_some_and(|header| header.os_title)
-            && windows::os_title_bar(&ctx, id, spec.as_ref())
-        {
-            Arc::make_mut(&mut self.props).header = None;
-        }
-        let props = Arc::clone(&self.props);
-        let props = &*props;
-        let scroll = scroll_of(props);
-        let collapse = props.collapse;
-        let save = props.save.clone();
-        self.save = save.clone();
-        // The overlay host decides a layer's Escape; so does a full-window mount's.
-        self.layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
-        self.region_gap = gap_of(&env.tokens, Gap::Tight);
-        self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
-        self.header_gap = header_gap_of(props, &env.tokens);
-        let start = layout::flow_start(&ctx, env);
-        self.after_rule = start == Some(true);
-        self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
-        self.least_width = least_of(&env.tokens, props.least_width);
-        let quiet = stage.is_peek() || crate::runtime::measure::active(&ctx);
-        if !matches!(props.mount, Mount::Inline | Mount::Pane(_))
-            && let Some(why) = if quiet { crate::runtime::overlay::peek_close(&ctx, id) } else { crate::runtime::overlay::take_close(&ctx, id) }
-        {
-            self.close = true;
-            self.reason = Some(why);
-        }
-        self.open_bound = comp.open().is_some();
-        self.open = open_now(comp, stage, id, props);
-        self.open_at_read = self.open;
-        self.presence = match collapse {
-            Some(collapse) if collapse.animated => {
-                Driver { stage: &*stage, base: id, policy: env.motion }.presence("collapse", self.open, spec::OPEN_RISE)
-            }
-            _ => Presence { t: f32::from(u8::from(self.open)), visible: self.open, exiting: false },
-        };
-        self.mode = stage.session::<WindowMode>(sub(id, "window_mode")).clone();
-        self.fixed = match &props.mount {
-            Mount::FullWindow => true,
-            // A viewport whose fallback covers the window is fixed in both modes, as a full-window mount is: its body
-            // never sizes as a layer's content.
-            Mount::Viewport { fallback, .. } if fallback.is_full_window() => true,
-            Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()) => true,
-            Mount::Layer(_) | Mount::Viewport { .. } => {
-                let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
-                    let screen = crate::contract::overlay::screen_for(&ctx, env, overlay);
-                    shown_placement(&ctx, id, save.as_ref(), overlay, None, screen, env.tokens.space.inset.screen)
-                });
-                // A layer the user sized takes that size, at its saved position or where its anchor places it.
-                placement.size.is_some()
-            }
-            _ => false,
-        };
-        self.last = stage.recall::<BodyView>(sub(id, "view"));
-        self.strip = scroll_strip_height(&env.tokens);
-        self.row = env.tokens.size.control.md;
-        let Some(scroll) = scroll else { return };
-        // A scrolled body of a layer, or in one, starts at the top at every opening of the layer, as at its first.
-        let opening = match props.mount {
-            Mount::Layer(_) => crate::runtime::overlay::appears(&ctx, id, false),
-            _ => crate::runtime::overlay::drawing_parent(&ctx).is_some_and(|layer| crate::runtime::overlay::opening(&ctx, layer)),
-        };
-        if opening && comp.scroll().is_none() {
-            *stage.session::<ScrollState>(sub(id, "scroll")) = ScrollState::default();
-        }
-        self.last_extent = stage.session::<ScrollState>(sub(id, "scroll")).extent;
-        self.scroll_bound = comp.scroll().is_some();
-        let held = match comp.scroll() {
-            Some(bind) => match bind.get() {
-                Some(Mixed::Same(pos)) => pos,
-                _ => ScrollPos::default(),
-            },
-            None => {
-                let state = stage.session::<ScrollState>(sub(id, "scroll"));
-                self.anchor = state.anchor;
-                ScrollPos { x: state.offset.0, y: state.offset.1 }
-            }
-        };
-        self.anchor_at_read = self.anchor;
-        self.offset = held;
-        self.offset_at_read = held;
-        let rtl = env.direction.is_rtl();
-        let view = self.last.view.map_or(Vec2::ZERO, |view| self.shown_view(scroll, rect_of(view)).size());
-        // Step 4 applies, in order, the scroll bar, AccessKit and reveal moves the update step of the last pass queued
-        // (`Jumps`), this pass's wheel share and the scroll moves queued for the body.
-        let frame = jump_frame(&ctx);
-        let jump = pass_state::with::<Jumps, _>(&ctx, |jumps| {
-            jumps.0.retain(|(.., queued)| queued + 1 >= frame);
-            let at = jumps.0.iter().position(|(owner, ..)| *owner == id)?;
-            Some(if quiet { jumps.0[at].1 } else { jumps.0.remove(at).1 })
-=======
         let quiet = self.read_before_open(stage, id, env);
         self.open_bound = comp.open().is_some();
         let props = Arc::clone(&self.props);
@@ -257,7 +161,6 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         let bound_scroll = comp.scroll().map(|bind| match bind.get() {
             Some(Mixed::Same(pos)) => pos,
             _ => ScrollPos::default(),
->>>>>>> 07a8c471ed
         });
         self.read_after_open(stage, id, env, quiet, bound_scroll);
     }
@@ -271,14 +174,9 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at);
         self.fixed_height = self.fixed_height(props, at);
-<<<<<<< HEAD
-        self.least_width = self.least_width_of(props, &env, scx.tokens);
-        self.passes = self.passes_width(props, &env, at);
-        self.held = self.held(props, &env);
-=======
+        self.least_width = self.least_width_of(props, env, scx.tokens);
         self.passes = self.passes_width(props, env, at);
         self.held = self.held(props, env);
->>>>>>> 07a8c471ed
         self.across = self.held && matches!(env.column, Some(ColumnSweep::Column(..)));
         self.in_column = label::in_column(ui, env);
         self.egui_cell = env.egui_cell;
@@ -518,70 +416,9 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     }
 
     fn updated(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
-<<<<<<< HEAD
-        use crate::contract::Pointer as _;
-        let props = comp.props(Internal::new());
-        let (scroll, layer) = (scroll_of(props), matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. }));
-        // The OS asked a viewport mount's window to close: the container closes at step 15.
-        if matches!(props.mount, Mount::Viewport { .. }) && windows::take_close_request(cx.core.memory.ctx(), cx.core.id) {
-            self.close = true;
-            self.reason = self.reason.or(Some(CloseReason::Requested));
-        }
-        if scroll.is_some() {
-            self.scroll_input(props, cx);
-        }
-        // A reveal queued for the body moves its offset against the view this pass shows, on top of a move
-        // `scroll_input` queued, within the offsets the content allows; the next pass takes the offset at step 4, as it
-        // takes the scroll bar's, and places by it. A reveal that moves nothing queues no jump, so it costs no pass. The
-        // part of the rect the moved view shows goes on to the scroll owner around.
-        if let Some((scroll, view)) = scroll.zip(self.view)
-            && let Some(rect) = crate::contract::take_reveal(&cx.core.ctx, cx.core.id)
-        {
-            let view = self.shown_view(scroll, view);
-            let (by, _) = crate::contract::steps::reveal_move(rect, view);
-            let rtl = cx.core.env.direction().is_rtl();
-            let id = cx.core.id;
-            let from = super::scroll::queued_jump(&cx.core.ctx, id).unwrap_or(self.offset);
-            let mut offset = from;
-            offset.y += f64::from(by.y);
-            offset.x += f64::from(if rtl { -by.x } else { by.x });
-            let offset = self.clamped(scroll, view.size(), offset);
-            // A reveal of what the view shows moves nothing: no jump, so no repeated pass.
-            if offset != from {
-                super::scroll::queue_jump(&cx.core.ctx, id, offset);
-            }
-            let moved = Vec2::new((offset.x - from.x) as f32, (offset.y - from.y) as f32);
-            let moved = Vec2::new(if rtl { -moved.x } else { moved.x }, moved.y);
-            crate::contract::Focus::reveal(cx, rect.translate(-moved).intersect(view));
-        }
-        // AccessKit Expand, Collapse and Click reach a collapsible container as an activation: it folds or unfolds.
-        if props.collapse.is_some() && cx.activation().is_some_and(|activation| activation.by_key) {
-            self.open = !self.open;
-        }
-        self.band_double(cx.core);
-        self.surface_press(comp.sense().contains(craft_behavior::Sense::SURFACE), cx.core);
-        let band = props.header.is_some_and(|header| header.band == DragBand::Move);
-        if (band || matches!(props.mount, Mount::Viewport { .. } | Mount::Window { .. }))
-            && let Some(viewport) = os_window(props, cx.core.memory.ctx(), cx.core.id, &cx.core.env)
-        {
-            self.window_os(viewport, props, cx);
-            self.window_movable(viewport, cx.core);
-        }
-        self.pane_drag(props, cx.core);
-        let own_window = match &props.mount {
-            Mount::Viewport { spec, .. } => windows::mount_window(cx.core.memory.ctx(), cx.core.id, spec.as_ref()),
-            _ => false,
-        };
-        if layer && !own_window {
-            self.window_keys(props, cx);
-            self.window_drag(props, cx);
-        }
-        self.window_placed(props, cx.core);
-=======
         let style_min = cx.style.metrics().min_size;
         let surface = comp.sense().contains(craft_behavior::Sense::SURFACE);
         self.updated_core(comp.props(Internal::new()), surface, style_min, cx.core);
->>>>>>> 07a8c471ed
         // The body moves and resizes the layer in screen space; the caller places it in its parent's layer space.
         let from_screen = crate::runtime::overlay::parent_space(&cx.core.ctx, cx.core.id).inverse();
         for mut change in std::mem::take(&mut self.reports) {
@@ -774,6 +611,14 @@ impl BodyHooks<'_> {
     /// Whether the stage only peeks (a peek or a measuring pass), which the rest of the step needs too.
     fn read_before_open(&mut self, stage: &mut MemoryStage, id: Id, env: &Env) -> bool {
         let ctx = stage.ctx().clone();
+        // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
+        // region reads the props without it.
+        if let Mount::Viewport { spec, .. } = &self.props.mount
+            && self.props.header.is_some_and(|header| header.os_title)
+            && windows::os_title_bar(&ctx, id, spec.as_ref())
+        {
+            Arc::make_mut(&mut self.props).header = None;
+        }
         let props = Arc::clone(&self.props);
         let props = &*props;
         self.save = props.save.clone();
@@ -817,7 +662,7 @@ impl BodyHooks<'_> {
             // A viewport whose fallback covers the window is fixed in both modes, as a full-window mount is: its body
             // never sizes as a layer's content.
             Mount::Viewport { fallback, .. } if fallback.is_full_window() => true,
-            Mount::Viewport { .. } if windows::mount_window(&ctx, id) => true,
+            Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()) => true,
             Mount::Layer(_) | Mount::Viewport { .. } => {
                 let placement = overlay_of(props).map_or_else(Placement::default, |overlay| {
                     let screen = crate::contract::overlay::screen_for(&ctx, env, overlay);
@@ -972,7 +817,11 @@ impl BodyHooks<'_> {
             self.window_movable(viewport, core);
         }
         self.pane_drag(props, core);
-        if layer && !(matches!(props.mount, Mount::Viewport { .. }) && windows::mount_window(core.memory.ctx(), core.id)) {
+        let own_window = match &props.mount {
+            Mount::Viewport { spec, .. } => windows::mount_window(core.memory.ctx(), core.id, spec.as_ref()),
+            _ => false,
+        };
+        if layer && !own_window {
             self.window_keys(props, core, style_min);
             self.window_drag(props, core, style_min);
         }
