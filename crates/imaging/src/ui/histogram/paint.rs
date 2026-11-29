@@ -17,10 +17,10 @@ use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, p
 pub struct HistogramInks {
     /// The tone look's colour per [`ChannelColor`], in [`ChannelColor::ALL`] order: the data tokens, `text.muted` for
     /// neutral.
-    tones: [Color32; 7],
+    tones: [Color32; ChannelColor::ALL.len()],
     /// The colour of each [`ChannelColor`] on the scope, in [`ChannelColor::ALL`] order: its data token, `data.luma`
     /// for neutral.
-    inks: [Color32; 7],
+    inks: [Color32; ChannelColor::ALL.len()],
     /// The plot behind ribbons: `data.scope`, dark in every theme.
     scope: Color32,
     /// The tone look's outline in the neutral channel: `text.normal`, so it stands out from the `text.muted` neutral
