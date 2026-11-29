@@ -1,6 +1,5 @@
 //! `StandardPrompt::answer_key`: an app keeps the key its scripts give one footer button.
 
-use craft_ui::contract::Props as _;
 use craft_ui::dialog::{DialogHost, PromptChoice, PromptKind, StandardPrompt};
 use craft_ui::testing::{Fixture, trial};
 use std::cell::RefCell;

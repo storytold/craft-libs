@@ -308,7 +308,6 @@ pub enum ScriptHit {
 /// geometry whose queries answer `None`.
 #[derive(Clone, Debug)]
 pub struct ScriptGeometry {
-    pub(super) rect: Rect,
     pub(super) ruler: Rect,
     pub(super) body: Rect,
     pub(super) take_bar: Option<Rect>,
@@ -335,7 +334,6 @@ pub struct ScriptGeometry {
 impl Default for ScriptGeometry {
     fn default() -> Self {
         ScriptGeometry {
-            rect: Rect::NOTHING,
             ruler: Rect::NOTHING,
             body: Rect::NOTHING,
             take_bar: None,
@@ -421,7 +419,6 @@ impl ScriptGeometry {
         let take_bar = take_bar.then(|| Rect::from_min_max(pos2(rect.left(), body.bottom()), pos2(body.right(), rect.bottom())));
         let row_bar = row_bar.then(|| Rect::from_min_max(pos2(body.right(), body.top()), pos2(rect.right(), body.bottom())));
         ScriptGeometry {
-            rect,
             ruler,
             body,
             take_bar,

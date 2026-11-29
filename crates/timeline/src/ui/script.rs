@@ -16,7 +16,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx, Pointer as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Sizing, SubNode, THUMB, WordSetCx as _,
 };
 use craft_ui::display::Picture;

@@ -650,7 +650,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         galley: None,
         baseline,
         scroll,
-        line_break: line_break(input.options.submit_key),
+        line_break: self::line_break(input.options.submit_key),
         colors: input.options.color_ranges.as_deref(),
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do;
