@@ -181,15 +181,15 @@ impl UvGBuffer {
                     if !(qa.is_finite() && qb.is_finite() && qc.is_finite()) {
                         continue;
                     }
-                    let area = edge(qa, qb, qc);
-                    if area.abs() < 1e-12 {
-                        continue;
-                    }
                     let x0 = qa.x.min(qb.x).min(qc.x).floor().max(0.0) as u32;
                     let x1 = (qa.x.max(qb.x).max(qc.x).ceil().min(size.x) as u32).min(w);
                     let y0 = (qa.y.min(qb.y).min(qc.y).floor().max(f64::from(row0)) as u32).max(row0);
                     let y1 = (qa.y.max(qb.y).max(qc.y).ceil() as u32).min(row0 + rows);
                     if y0 >= y1 || x0 >= x1 {
+                        continue;
+                    }
+                    let area = edge(qa, qb, qc);
+                    if area.abs() < 1e-12 {
                         continue;
                     }
                     // Each edge function is taken in full at the first texel center of the box and
@@ -222,10 +222,34 @@ impl UvGBuffer {
                                 let (sx, sy) = (step[i].x * d.x, step[i].y * d.y);
                                 let w = base[i] + (sx + sy);
                                 let bound = 4.0 * f64::EPSILON * (base[i].abs() + sx.abs() + sy.abs());
-                                if (w - eps[i]).abs() <= bound { (exact(i), 0.0) } else { (w, bound) }
+                                // From the threshold up to zero both the coverage and the sign
+                                // that picks the segment test below depend on it.
+                                if w >= eps[i] - bound && w <= bound { (exact(i), 0.0) } else { (w, bound) }
                             });
                             if (0..3).any(|i| stepped[i].0 < eps[i]) {
                                 continue;
+                            }
+                            // A center on or outside an edge line counts only within the slack of
+                            // the triangle's edges as segments, so the slack does not reach along
+                            // an edge line past a thin tip.
+                            if (0..3).any(|i| stepped[i].0 <= 0.0) {
+                                // For a center that projects inside a segment, the distance is the
+                                // edge value over the edge's length. Otherwise the nearest point of
+                                // that segment is the closer corner.
+                                let near = (0..3).any(|i| {
+                                    let (a, b) = edges[i];
+                                    // Each end is tested from its own corner, so a long edge does
+                                    // not round away the side of the near corner.
+                                    let (past_a, past_b) = ((center - a).dot(b - a) < 0.0, (center - b).dot(a - b) < 0.0);
+                                    match (past_a, past_b) {
+                                        (false, false) => stepped[i].0.abs() <= -eps[i],
+                                        (true, _) => (center - a).length() <= slack,
+                                        (false, true) => (center - b).length() <= slack,
+                                    }
+                                });
+                                if !near {
+                                    continue;
+                                }
                             }
                             // A stored weight whose bound exceeds 1e-8 of the weight is taken again
                             // too, so it is within one `f32` step of the exact weight.
@@ -503,6 +527,34 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 64, 1).unwrap();
         assert!(g.covered(16));
         assert!((g.bary[16][1] - 1.0 / 3.0).abs() < 1e-5, "{:?}", g.bary[16]);
+        // A center a quarter texel past a thin tip, though within the slack of both edge lines,
+        // is not covered.
+        let corners = [(0.75, 0.5), (512.75, 0.5 + 1.0 / 2048.0), (512.75, 0.5 - 1.0 / 2048.0)];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 1024.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 1024, 1).unwrap();
+        assert!(!g.covered(0));
+        assert!(g.covered(1));
+        // The same with one edge along the row of centers, which lie exactly on its line.
+        let corners = [(0.75, 0.5), (512.75, 0.5), (512.75, 0.5 - 1.0 / 1024.0)];
+        let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 1024.0, y)).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 1024, 1).unwrap();
+        assert!(!g.covered(0));
+        assert!(g.covered(1));
+        // A center on an edge whose corners lie far outside the buffer is covered.
+        let big = 2f32.powi(54);
+        let m = Mesh { uvs: vec![Vec2::new(-big, 0.25), Vec2::new(big, 0.25), Vec2::new(0.5, 0.75)], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 2).unwrap();
+        assert!(g.covered(0));
+        // A center a quarter texel past the tip of long edges is not covered.
+        let m = Mesh { uvs: vec![Vec2::new(0.25, 0.5), Vec2::new(-big, 0.75), Vec2::new(-big, 0.25)], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(!g.covered(0));
+        // The same where a stepped edge value rounds from just outside to inside.
+        let (b52, b49) = (2f32.powi(52), 2f32.powi(49));
+        let uvs = [(1.4375, 5.3125), (-b52, -3.0 * b52), (-b49, -3.0 * b49)];
+        let m = Mesh { uvs: uvs.iter().map(|&(x, y)| Vec2::new(x, y) / 128.0).collect(), ..m };
+        let g = UvGBuffer::new(&m, 0, 128, 128).unwrap();
+        assert!(!g.covered(5 * 128 + 1));
         // A center exactly on a long edge far outside the buffer keeps a zero weight.
         let corners = [(-3e9, -3_000_005_632.0), (3e9, 2_999_994_368.0), (5632.0, 1.0 / 512.0)];
         let m = Mesh { uvs: corners.iter().map(|&(x, y)| Vec2::new(x / 8192.0, y)).collect(), ..m };
