@@ -646,11 +646,16 @@ pub fn root_close_requested(ctx: &Context) -> bool {
             shared(ctx, |shared| shared.close_commit = CloseCommit::None);
             true
         }
-        _ if asked && crate::runtime::focus::text_focused(ctx) => {
+        _ if asked && crate::runtime::focus::draft_focused(ctx) => {
             crate::runtime::focus::commit_focused(ctx);
             viewports::cancel_close(ctx);
             shared(ctx, |shared| shared.close_commit = CloseCommit::Deferred);
-            repaint::request_of(ctx, ViewportId::ROOT);
+            // A hidden or minimized window runs no pass to commit the draft in: it is shown for one.
+            if viewports::current(ctx).visible {
+                repaint::request_of(ctx, ViewportId::ROOT);
+            } else {
+                viewports::raise(ctx, ViewportId::ROOT);
+            }
             false
         }
         _ => asked,
