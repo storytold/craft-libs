@@ -57,7 +57,6 @@ use std::time::{Duration, Instant};
 use crate::process::{self, Observed, RunError, RunLimits};
 
 const UNIX_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/opt/local/bin", "/snap/bin"];
-const WINDOWS_DIRS: &[&str] = &[r"C:\Program Files\ffmpeg\bin"];
 
 /// The `PATHEXT` suffixes that `std::process::Command` can start on Windows.
 const WINDOWS_SUFFIXES: &[&str] = &[".com", ".exe", ".bat", ".cmd"];
@@ -125,6 +124,8 @@ pub enum OracleError {
     InvalidName { program: String },
     /// The probe's timeout is too long to set a deadline from the current time.
     InvalidTimeout { timeout: Duration },
+    /// The version argument contains NUL.
+    InvalidVersionArg { version_arg: String },
     /// The variable name is empty or contains `=` or NUL, so the environment cannot be read for it.
     InvalidVariable { variable: String },
     /// No file with the program's name was found. The `require_*` macros skip on this error.
@@ -157,6 +158,7 @@ impl fmt::Display for OracleError {
         match self {
             Self::InvalidName { program } => write!(f, "{program:?} is not a program name"),
             Self::InvalidTimeout { timeout } => write!(f, "a probe timeout of {timeout:?} is too long to set a deadline"),
+            Self::InvalidVersionArg { version_arg } => write!(f, "a probe version argument of {version_arg:?} contains NUL"),
             Self::InvalidVariable { variable } => write!(f, "{variable:?} is not an environment variable name"),
             Self::Missing { program } => {
                 write!(f, "`{program}` was not found on PATH or in the known install folders ({})", install_hint(program))
@@ -199,9 +201,18 @@ pub fn explicit_var(program: &str) -> String {
 }
 
 /// The install folders searched after `PATH` on this platform.
+/// On Windows, `ProgramW6432`, or `ProgramFiles` when it is unset, supplies the base for
+/// `ffmpeg/bin`. An empty or non-absolute base supplies no fallback folder.
 pub fn known_dirs() -> Vec<PathBuf> {
-    let dirs = if cfg!(windows) { WINDOWS_DIRS } else { UNIX_DIRS };
-    dirs.iter().map(PathBuf::from).collect()
+    if cfg!(windows) {
+        windows_known_dirs(std::env::var_os("ProgramW6432").as_deref(), std::env::var_os("ProgramFiles").as_deref())
+    } else {
+        UNIX_DIRS.iter().map(PathBuf::from).collect()
+    }
+}
+
+fn windows_known_dirs(program_w6432: Option<&OsStr>, program_files: Option<&OsStr>) -> Vec<PathBuf> {
+    program_w6432.or(program_files).map(Path::new).filter(|base| base.is_absolute()).map(|base| base.join("ffmpeg").join("bin")).into_iter().collect()
 }
 
 /// Find `program`, reading its explicit path from `CRAFT_<PROGRAM>`, with [`ProbeLimits::VERSION`].
@@ -497,9 +508,13 @@ fn lookup_with_probe(
     limits: ProbeLimits,
     mut probe: impl FnMut(&Path) -> Result<Oracle, OracleError>,
 ) -> Result<Oracle, OracleError> {
-    // Checked before the search, so a missing program cannot turn an invalid timeout into a skip.
+    // Checked before the search, so a missing program cannot turn an invalid timeout or version
+    // argument into a skip.
     if Instant::now().checked_add(limits.timeout).is_none() {
         return Err(OracleError::InvalidTimeout { timeout: limits.timeout });
+    }
+    if version_arg.contains('\0') {
+        return Err(OracleError::InvalidVersionArg { version_arg: version_arg.to_owned() });
     }
     let mut denied = HashSet::new();
     loop {
@@ -953,12 +968,28 @@ mod tests {
         assert!(locate(&search("ffmpeg-does-not-exist", None, None, &dirs)).unwrap_err().is_missing());
     }
 
-    /// Any user can create a folder at the root of `C:` or under `C:\ProgramData`, so a program
-    /// placed there would run in place of the oracle. The Windows fallback folder is under
-    /// `C:\Program Files`, which needs administrator rights to write.
     #[test]
-    fn windows_known_dirs_are_only_admin_writable_folders() {
-        assert_eq!(WINDOWS_DIRS, [r"C:\Program Files\ffmpeg\bin"]);
+    fn windows_known_dirs_prefer_program_w6432() {
+        let native = Path::new(if cfg!(windows) { r"D:\Native Apps" } else { "/native-apps" });
+        let other = Path::new(if cfg!(windows) { r"D:\Other Apps" } else { "/other-apps" });
+        assert_eq!(windows_known_dirs(Some(native.as_os_str()), Some(other.as_os_str())), [native.join("ffmpeg").join("bin")]);
+        assert_eq!(windows_known_dirs(Some(native.as_os_str()), None), [native.join("ffmpeg").join("bin")]);
+    }
+
+    #[test]
+    fn windows_known_dirs_use_program_files_when_program_w6432_is_unset() {
+        let base = Path::new(if cfg!(windows) { r"D:\Apps" } else { "/apps" });
+        assert_eq!(windows_known_dirs(None, Some(base.as_os_str())), [base.join("ffmpeg").join("bin")]);
+    }
+
+    #[test]
+    fn windows_known_dirs_omit_missing_empty_and_relative_bases() {
+        assert!(windows_known_dirs(None, None).is_empty());
+        let base = OsStr::new(if cfg!(windows) { r"D:\Apps" } else { "/apps" });
+        for invalid in ["", "relative/apps", r"D:Apps", r"\Apps"] {
+            assert!(windows_known_dirs(None, Some(OsStr::new(invalid))).is_empty(), "{invalid:?}");
+            assert!(windows_known_dirs(Some(OsStr::new(invalid)), Some(base)).is_empty(), "{invalid:?}");
+        }
     }
 
     const FORMATS_WITH_APV: &str =
@@ -1325,5 +1356,15 @@ mod tests {
         let limits = ProbeLimits { max_output_bytes: 1024, timeout: Duration::MAX };
         let got = find_in("tool", "-v", None, Some(d.path().as_os_str()), &[], limits);
         assert!(matches!(got, Err(OracleError::InvalidTimeout { timeout: Duration::MAX })), "{got:?}");
+    }
+
+    #[test]
+    fn a_nul_version_argument_is_reported_before_the_search() {
+        let d = Scratch::new("nul-version-missing");
+        let got = find_in("tool", "--version\0extra", None, Some(d.path().as_os_str()), &[], ProbeLimits::VERSION);
+        let error = got.unwrap_err();
+        assert!(matches!(&error, OracleError::InvalidVersionArg { version_arg } if version_arg == "--version\0extra"), "{error:?}");
+        assert_eq!(error.to_string(), "a probe version argument of \"--version\\0extra\" contains NUL");
+        assert!(matches!(outcome(Err(error), "CRAFT_TEST_ORACLES_REQUIRED"), Err(Outcome::Fail(_))));
     }
 }

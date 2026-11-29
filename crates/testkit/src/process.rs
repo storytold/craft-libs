@@ -107,7 +107,13 @@ pub(crate) struct Observed {
     pub(crate) readers_stopped: bool,
     #[cfg(all(test, windows))]
     before_wait_for_exit: Option<fn(&mut Child)>,
+    #[cfg(all(test, unix))]
+    wait_readers: Option<WaitReaders>,
 }
+
+/// A replacement for [`wait_readers`] that a test installs to control the reader waits.
+#[cfg(all(test, unix))]
+type WaitReaders = fn(&Receiver<StreamResult>, usize, Duration) -> usize;
 
 /// How long a failed run waits for its pipe readers to finish after the child is killed.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
@@ -336,12 +342,15 @@ fn kill_and_reap(child: &mut Child) {
 /// `READER_STOP` for them, so they close their ends of the pipes.
 fn abort(child: &mut Child, readers: &Readers<'_>, mut pending: usize, seen: &mut Observed, e: RunError) -> Result<Output, RunError> {
     kill_and_reap(child);
-    pending = wait_readers(readers.rx, pending, PIPE_GRACE);
+    let wait = wait_readers;
+    #[cfg(all(test, unix))]
+    let wait = seen.wait_readers.unwrap_or(wait);
+    pending = wait(readers.rx, pending, PIPE_GRACE);
     seen.pipes_closed = pending == 0;
     #[cfg(unix)]
     if pending > 0 {
         readers.stop.store(true, Ordering::Release);
-        pending = wait_readers(readers.rx, pending, READER_STOP);
+        pending = wait(readers.rx, pending, READER_STOP);
     }
     seen.readers_stopped = pending == 0;
     Err(e)
@@ -819,7 +828,7 @@ $output.Flush()
     }
 
     /// A process the child started in its own session keeps the pipes open after the child's group
-    /// is killed. Once the grace period passes, the readers stop and close their ends of the pipes.
+    /// is killed. After the stop request, the readers stop and close their ends of the pipes.
     #[cfg(target_os = "linux")]
     #[test]
     fn readers_stop_when_a_process_in_another_session_holds_the_pipes() {
@@ -832,11 +841,24 @@ $output.Flush()
              read ready < ready; [ \"$ready\" = ready ] || { printf '%s\\n' \"$ready\" >&2; exit 2; }; exec yes",
         );
         command.env("CRAFT_TEST_PROCESS_SESSION", "1");
-        let mut seen = Observed::default();
-        let got = run(command, LIMITS, &mut seen);
+        let mut seen = Observed {
+            wait_readers: Some(|rx, pending, grace| {
+                assert_eq!(pending, 1, "the stderr reader must still be pending");
+                if grace == PIPE_GRACE {
+                    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)), "the descendant must still hold stderr open");
+                    return pending;
+                }
+                let (stream, result) = rx.recv().expect("the stopped reader must report its result");
+                assert_eq!(stream, Stream::Stderr);
+                assert!(matches!(result, Err(ReadFail::Io(error)) if error.kind() == io::ErrorKind::Other), "the reader must report a stop error");
+                0
+            }),
+            ..Observed::default()
+        };
+        let got = run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut seen);
         drop(held.accept().expect("the descendant connected before the output limit"));
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         assert!(!seen.pipes_closed, "the process in another session should still hold the pipes");
-        assert!(seen.readers_stopped, "a pipe reader stayed blocked after the grace period");
+        assert!(seen.readers_stopped, "a pipe reader stayed blocked after the stop request");
     }
 }
