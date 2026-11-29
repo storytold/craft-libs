@@ -58,6 +58,38 @@ fn a_leading_group_header_sits_at_the_top_edge_and_ungrouped_tiles_keep_the_inse
     assert!((loose.rows[0].top - INSET).abs() < EPS, "tiles that open the grid keep the inset above them");
 }
 
+/// A divider header that opens the grid takes no height: the first tiles sit the inset below the top edge. A divider
+/// between two groups keeps the header height.
+#[craft_ui::testing::trial]
+fn a_leading_divider_header_takes_no_height() {
+    let aspects = [1.0; 6];
+    let groups = [TileGroup::new(0usize, 0, 3, "Alpha"), TileGroup::new(1usize, 3, 3, "Beta")];
+    let laid = arrange(&aspects, &groups, WIDTH, Tiling::justified(ROW), spacing().ruled(true), Around::default());
+    assert!(laid.headers[0].height().abs() < EPS, "the leading divider takes no height: {:?}", laid.headers[0]);
+    assert!((laid.rows[0].top - INSET).abs() < EPS, "the first tiles keep the inset above them: {:?}", laid.rows[0]);
+    assert!((laid.headers[1].height() - HEADER).abs() < EPS, "a divider between groups keeps its height: {:?}", laid.headers[1]);
+}
+
+/// In a grid with `GroupHeads::Rule`, the first tile sits as close to the grid's top as in a grid with no groups.
+#[craft_ui::testing::trial]
+fn a_rule_grid_starts_its_tiles_at_the_top() {
+    let top = |ruled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..6).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100usize, 0, 3, "Alpha"), TileGroup::new(101usize, 3, 3, "Beta")];
+            let grid = TileGrid::new("Library");
+            let grid = if ruled { grid.groups(&groups).group_heads(GroupHeads::Rule) } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {}", key + 1)));
+        });
+        fixture.room(Vec2::new(600.0, 600.0));
+        fixture.settle();
+        fixture.by_label("Tile 1").expect("the first tile").rect.top()
+    };
+    let (ruled, plain) = (top(true), top(false));
+    assert!((ruled - plain).abs() < 0.5, "the first tile of a rule grid sits at {ruled}, of a plain grid at {plain}");
+}
+
 /// Under `GroupHeads::Rule` a head is a divider: it paints no title, a click on it reports no group event, and a group
 /// declared closed still shows its tiles; the group's title stays the heading's name.
 #[craft_ui::testing::trial]

@@ -1861,10 +1861,10 @@ impl BodyHooks<'_> {
         if took.x > 0.0 {
             took.x += offset + 2.0 * inset;
         }
+        // A footer that drew nothing takes no band, gap or rule: a rule over nothing would part the body from empty room.
         if took.y > 0.0 {
-            took.y += lead + inset;
+            took.y += lead + inset + self.rules.footer;
         }
-        took.y += self.rules.footer;
         if slot.is_none() {
             self.footer_size = Some(took);
         }
