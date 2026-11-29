@@ -97,3 +97,31 @@ fn a_first_new_face_reuses_colour_index_zero_through_its_duplicate_flag() {
     let colour = mesh.colors[third.position as usize];
     assert!(colour[0] > colour[1] && colour[0] > colour[2], "{colour:?}");
 }
+
+#[test]
+fn the_local_third_position_array_leaves_out_the_split_position() {
+    // Split position 2 has neighbours 3 and 1, so the array is [3, 1]; with the split in it,
+    // index 1 would land on the split itself.
+    let mut base_data = Vec::new();
+    string(&mut base_data, "shape");
+    u32s(&mut base_data, &[0, 1, 4, 0, 0, 0, 0]);
+    floats(&mut base_data, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0]);
+    u32s(&mut base_data, &[0, 1, 2, 3]);
+    let mut update = Vec::new();
+    string(&mut update, "shape");
+    u32s(&mut update, &[0, 4, 5, 2]); // positions 4..5, split 2
+    for _ in 0..3 {
+        update.extend(0u16.to_le_bytes());
+    }
+    u32s(&mut update, &[1, 0]); // one new face, shading 0
+    update.extend([1, 1]); // left orientation, local third position
+    u32s(&mut update, &[1]);
+    update.push(0); // the old face stays
+    update.push(0);
+    u32s(&mut update, &[0, 0, 1]);
+    let b = file(&[declaration("shape", 2, 5, 4)], &[block(0xffff_ff3b, &base_data), block(0xffff_ff3c, &update)]);
+    let scene = crate::u3d::read(&b, &Limits::default()).unwrap();
+    let mesh = &scene.meshes[0];
+    let third = mesh.parts[0].corners[5];
+    assert_eq!(mesh.positions[third.position as usize], [2.0, 0.0, 0.0], "local index 1 names position 1");
+}

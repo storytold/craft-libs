@@ -163,8 +163,9 @@ neighbours' decoded stay or move (§9.6.1.3.4.7); and a duplicate flag on the fi
 reuses index 0 (§9.6.1.3.4.9.1.1).
 
 This is not a complete U3D runtime. Point/line generators, subdivision, 2D glyphs, references to
-other files, free-form surfaces, 3D/4D texture coordinates and multi-image texture composition are
-refused. Animation and bone-weight modifiers, motion resources and extension blocks are skipped
+other files, 3D/4D texture coordinates and multi-image texture composition are refused, and so is
+a model whose geometry is an extension block, such as a free-form surface (clause 11). Animation
+and bone-weight modifiers, motion resources and extension blocks that no model uses are skipped
 with a warning, and the model is read in its stored pose. Artwork cameras and lights are not
 imported. Material properties without a shared-model equivalent produce warnings;
 ambient/specular/reflectivity terms are retained as material metadata rather than claimed as a
@@ -177,7 +178,8 @@ Size are not read and are reported; a stream shorter than its File Size is an er
 U3D shares counts and storage allowances across all blocks and resources, including conversion
 copies and colour/UV seam expansion. Arithmetic decoding, adjacency processing, normal prediction
 and graph visits share a deterministic work allowance (`u3d::DEFAULT_WORK_LIMIT`); merging the
-predicted normals of a position used by n faces costs about n² log n. Modifier nesting is capped
+predicted normals of a position used by n faces usually costs about n² work, and any input stops
+at the allowance. Modifier nesting is capped
 at 64 or the caller's lower `max_depth`; at most 100,000 blocks are processed. Each parent link
 of a U3D node becomes its own placement node, so `max_depth`, counted over scene nodes as
 `Scene::instances` counts it, allows a U3D hierarchy about half as deep. Metadata fields are validated but are not imported or executed. Embedded

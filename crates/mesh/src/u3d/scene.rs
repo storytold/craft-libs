@@ -1,7 +1,7 @@
 //! Named U3D resources and the node DAG (ECMA-363 §§9.3, 9.5).
 use super::{Budget, bits::Reader, large, malformed, mesh::AuthorMesh, push, resources::Resources, unsupported};
 use crate::{Limits, Mat4, Node, Result, Scene};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 struct RawNode {
     name: String,
@@ -19,6 +19,8 @@ pub(super) struct State {
     omitted_presentation: bool,
     skipped_animation: bool,
     skipped_extensions: bool,
+    /// Names that New Object blocks declare: extension geometry such as free-form surfaces.
+    extension_names: HashSet<String>,
 }
 
 impl State {
@@ -34,6 +36,17 @@ impl State {
             }
             0xffff_ff16 | 0x0000_0100..=0x0044_3354 | 0x0044_3356..=0x00ff_ffff => {
                 self.skipped_extensions = true;
+                // A New Object block names its object first. Clause 11 sends free-form surfaces
+                // this way, as a model resource's geometry generator (§11.3, §11.5); a model that
+                // uses one is refused as unsupported, not drawn without its geometry.
+                if kind != 0xffff_ff16 {
+                    let name = r.string()?;
+                    for name in chain.filter(|(_, palette)| *palette == 1).map(|(chain, _)| chain.to_owned()).into_iter().chain([name]) {
+                        r.budget.bytes(name.len() + 64)?;
+                        self.extension_names.try_reserve(1).map_err(|_| large("extension name allocation"))?;
+                        self.extension_names.insert(name);
+                    }
+                }
                 r.raw_rest()?;
                 return Ok(());
             }
@@ -167,7 +180,15 @@ impl State {
             let mut mesh = raw
                 .mesh
                 .as_ref()
-                .map(|name| self.mesh_ids.get(name).copied().ok_or_else(|| malformed("node references an undefined mesh")))
+                .map(|name| {
+                    self.mesh_ids.get(name).copied().ok_or_else(|| {
+                        if self.extension_names.contains(name) {
+                            unsupported("extension geometry such as free-form surfaces is not read")
+                        } else {
+                            malformed("node references an undefined mesh")
+                        }
+                    })
+                })
                 .transpose()?;
             if let Some(index) = mesh.filter(|_| raw.visibility != 0) {
                 let source = self.meshes.get(index).ok_or_else(|| malformed("node mesh index"))?;

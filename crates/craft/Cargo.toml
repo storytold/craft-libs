@@ -692,6 +692,7 @@ mesh-obj = ["mesh", "craft-mesh/obj"]
 mesh-ply = ["mesh", "craft-mesh/ply"]
 mesh-stl = ["mesh", "craft-mesh/stl"]
 mesh-threemf = ["mesh", "craft-mesh/threemf"]
+mesh-u3d = ["mesh", "craft-mesh/u3d"]
 
 mesh-ops = ["dep:craft-mesh-ops"]
 

@@ -59,3 +59,26 @@ fn bytes_after_the_declared_file_size_are_reported_and_not_read() {
     let whole = triangle();
     assert!(crate::u3d::read(&whole[..whole.len() - 4], &Limits::default()).is_err(), "a stream shorter than its file size is cut");
 }
+
+/// A New Object block at the head of a model resource chain, the form clause 11 gives free-form
+/// surfaces, with a model node that uses it or a separate triangle mesh that does not.
+pub(super) fn extension_geometry(used: bool) -> Vec<u8> {
+    let mut object = Vec::new();
+    string(&mut object, "shape");
+    u32s(&mut object, &[0, 0]);
+    let geometry = resources::chain("shape", 1, &[block(0x0000_0100, &object)]);
+    let declare = block(0xffff_ff16, &[0; 8]);
+    if used {
+        file(&[declare, geometry, node("part", "", Some("shape"), 0.0)], &[])
+    } else {
+        file(&[declare, geometry, declaration("other", 1, 3, 3)], &[base("other")])
+    }
+}
+
+#[test]
+fn a_model_whose_geometry_is_an_extension_block_is_unsupported() {
+    // Unused, such a block is skipped; a model that uses it is refused, not drawn empty.
+    assert!(matches!(crate::u3d::read(&extension_geometry(true), &Limits::default()), Err(Error::Unsupported(_))));
+    let scene = crate::u3d::read(&extension_geometry(false), &Limits::default()).unwrap();
+    assert!(scene.warnings.iter().any(|w| w.contains("extension")), "{:?}", scene.warnings);
+}
