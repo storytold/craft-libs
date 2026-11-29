@@ -221,7 +221,7 @@ fn bound(ctx: &Context) -> bool {
 /// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
 /// server or agent link thread never may.
 pub(crate) fn in_pass_here(ctx: &Context) -> bool {
-    bound(ctx) || frame::running(ctx).is_some()
+    bound(ctx) || crate::runtime::frame::running(ctx).is_some()
 }
 
 pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
