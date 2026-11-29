@@ -1925,13 +1925,24 @@ fn fire_in(ctx: &Context, command: &CommandRef, source: FireSource, from: Option
 /// A publish is a board effect, which a measuring run skips as it skips registration: the real run of the same content
 /// publishes, and its edit check sees the reads the measuring runs made.
 pub(crate) fn publish(ctx: &Context, chain: &CommandChain, command: &CommandRef, state: CommandState) {
+    publish_at(ctx, None, chain, command, state);
+}
+
+/// Publishes `state` of `command` for the instance of its scope at `at` (a canvas that is one itself) or, when `at` is
+/// no instance of it, for the innermost instance in `around`: the instance [`take_around`] takes the command from.
+#[doc(hidden)]
+pub fn publish_around(ctx: &Context, at: Id, around: &CommandChain, command: &CommandRef, state: CommandState) {
+    publish_at(ctx, Some(at), around, command, state);
+}
+
+fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &CommandRef, state: CommandState) {
     if !measure::effect(ctx, "commands::publish") {
         return;
     }
     replay::journal(
         ctx,
-        || (chain.clone(), command.clone(), state.clone()),
-        |ctx, (chain, command, state)| publish(ctx, chain, command, state.clone()),
+        || (at, chain.clone(), command.clone(), state.clone()),
+        |ctx, (at, chain, command, state)| publish_at(ctx, *at, chain, command, state.clone()),
     );
     let changed = with(ctx, |board| {
         let scope = board.scope_of(command);
@@ -1942,7 +1953,11 @@ pub(crate) fn publish(ctx: &Context, chain: &CommandChain, command: &CommandRef,
         );
         // A declared app-scope command is published by the innermost instance around the caller, inside whichever
         // modal layer it sits in.
-        let instance = if is_app(scope) { chain.innermost_any() } else { board.innermost(chain, scope) };
+        let instance = match at {
+            _ if is_app(scope) => chain.innermost_any(),
+            Some(at) => board.instance_around(at, chain, scope),
+            None => board.innermost(chain, scope),
+        };
         let instance = instance?;
         let number = board.number(&command.id);
         let key = (number, Some(instance));
@@ -2258,7 +2273,17 @@ pub(crate) fn begin(ctx: &Context) {
     // or of its next chord candidate, as if the disabled one were unbound.
     let enabled = |command: &CommandRef| {
         let (_, instance) = with(ctx, |board| board.target_of(ctx, command, &board.here));
-        resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled
+        let resolved = resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled;
+        if command.id.as_str().starts_with("canvasMomentary")
+            && std::thread::current().name().is_some_and(|name| name.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
+        {
+            let published = with(ctx, |board| {
+                let number = board.numbers.get(command.id.as_str()).copied();
+                number.map(|number| (board.this.get(&(number, instance)).map(|s| s.flags().enabled), board.last.get(&(number, instance)).map(|s| s.flags().enabled)))
+            });
+            eprintln!("DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: accept {command} instance {instance:?} enabled {resolved} published (this, last) {published:?}");
+        }
+        resolved
     };
     // Whether a text component has the keys for `shortcut`'s press; one that lets command keys through leaves their
     // presses to the app's commands.
@@ -2324,6 +2349,17 @@ pub(crate) fn begin(ctx: &Context) {
                     .filter(|_| !typing && !modal_at_start)
                     .and_then(|key| keys.hold(&shortcuts.layout, &shortcut.input, typing).map(|hold| (key, hold)));
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, false, &enabled)));
+                if std::thread::current().name().is_some_and(|name| name.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it")) {
+                    eprintln!(
+                        "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: press {:?} typing {typing} scopes {:?} held {:?} hold {} tap {:?} focused {:?}",
+                        key,
+                        keys.scopes,
+                        keys.held,
+                        hold.is_some(),
+                        tap.as_ref().map(|tap| tap.command.key_text().into_owned()),
+                        focus::focused_rec(ctx).map(|rec| (rec.stop.id, rec.stop.root)),
+                    );
+                }
                 match (hold, tap) {
                     (Some((key, hold)), tap) => wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport }),
                     (None, Some(tap)) => {

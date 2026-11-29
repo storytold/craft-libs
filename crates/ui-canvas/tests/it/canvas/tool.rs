@@ -1460,6 +1460,41 @@ fn a_queued_space_whose_hand_the_gate_refuses_leaves_the_press_to_the_selected_t
     assert!(calls.iter().any(|call| call == "main drag"), "the press under the queued Space is the selected tool's: {calls:?}");
 }
 
+/// Space with the key focus in a canvas is the momentary Hand only where the canvas's host runs the momentary set: at
+/// a canvas whose host runs none (a monitor's picture), the key reaches the window's own binding of Space.
+#[trial]
+fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
+    let space_runs_the_window_command = |momentary: bool| {
+        let log = Log::default();
+        let mut main = Probe::new("main", &log);
+        let mut set = Momentary::new(NavigationOptions::default());
+        let canvas = Rc::new(Cell::new(Id::NULL));
+        let shown_canvas = Rc::clone(&canvas);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(600.0, 450.0), 1.0);
+            let shown = Canvas::new("Document").document(DOCUMENT).view(view).show(ui, |ui, cx| {
+                if let Some(pass) = tool_pass(&cx.env) {
+                    let host = if momentary { ToolHost::new().momentary(&mut set) } else { ToolHost::new() };
+                    let _ = host.run(ui, &pass, &mut main);
+                }
+            });
+            shown_canvas.set(shown.output.response.id);
+        });
+        let mut overrides = craft_keymap::Overrides::default();
+        overrides.insert(craft_ui::runtime::commands::ChromeCommand::TogglePanels.id(), vec!["Space".to_string()]);
+        fixture.overrides(Arc::new(overrides)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.focused(), Some(canvas.get()), "Tab focuses the canvas");
+        frame::take_output(fixture.ctx());
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]);
+        let fired = frame::take_output(fixture.ctx()).fired;
+        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        fired.iter().any(|fired| craft_ui::runtime::commands::ChromeCommand::from_ref(&fired.command) == Some(craft_ui::runtime::commands::ChromeCommand::TogglePanels))
+    };
+    assert!(!space_runs_the_window_command(true), "with the momentary set Space is the canvas's Hand");
+    assert!(space_runs_the_window_command(false), "without the momentary set Space reaches the window's binding");
+}
+
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
 fn kept_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>) -> CanvasRig<Rect> {
     let view = Rc::new(Cell::new(None::<CanvasView>));

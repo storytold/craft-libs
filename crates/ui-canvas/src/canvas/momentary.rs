@@ -38,6 +38,12 @@ pub enum MomentaryCommands {
     RotateView,
 }
 
+impl MomentaryCommands {
+    /// Every momentary command.
+    pub(super) const ALL: [MomentaryCommands; 4] =
+        [MomentaryCommands::Hand, MomentaryCommands::ZoomIn, MomentaryCommands::ZoomOut, MomentaryCommands::RotateView];
+}
+
 /// What a held Shift does to the momentary Hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
