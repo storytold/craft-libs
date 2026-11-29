@@ -62,7 +62,9 @@ craft_ui::words! {
         part_of: "aboutDialog.partOf" = "Part of";
         grab_bag: "aboutDialog.grabBag" = "Grab bag";
         table: "aboutDialog.table" = "Table";
-        counts: template "aboutDialog.counts" = "Contributors: {contributors} · Commits: {commits}";
+        /// `{contributors}` and `{commits}` are the counted phrases ("10 contributors", "41 commits").
+        counts: template "aboutDialog.countLine" = "{contributors} · {commits}";
+        contributor_count: count "aboutDialog.contributorCount" = "{n} contributor" | "{n} contributors";
         no_contributors: "aboutDialog.noContributors" = "No contributor data was built into this copy.";
         no_models: "aboutDialog.noModels" = "No model credits were built into this copy.";
         sort_name: "aboutDialog.sortName" = "Name (A–Z)";
@@ -552,8 +554,11 @@ impl Shown<'_> {
                 Divider::vertical().show(ui);
                 Segmented::new(words.view.clone(), Bind::bound(&mut work.table), &views).show(ui);
             });
-            let counts =
-                words.counts.fill(&[("contributors", &writer.count(list.len() as u64)), ("commits", &writer.count(self.credits.total_commits))]);
+            let (people, commits) = (list.len() as u64, self.credits.total_commits);
+            let counts = words.counts.fill(&[
+                ("contributors", &words.contributor_count.text(people, &writer.count(people))),
+                ("commits", &words.commit_count.text(commits, &writer.count(commits))),
+            ]);
             Text::new(counts).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             if list.is_empty() {
                 Text::new(words.no_contributors.clone()).show(ui);

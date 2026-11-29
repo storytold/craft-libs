@@ -6,7 +6,8 @@ use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, open_fields, set_color_field, set_param_field,
+    DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields, set_color_field,
+    set_param_field,
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::runtime::env::{Label, Scale, UnitKind};
@@ -984,6 +985,28 @@ fn typing_in_a_freshly_opened_parameter_dialog_replaces_its_first_field() {
     assert_eq!(values.borrow().number("radius"), Some(7.0), "typing replaced the radius");
 }
 
+/// DeckCraft's comment box: a dialog that opens on a multi-line field leaves its text unselected with the caret at the
+/// start, so typing adds before the text instead of replacing it; a full-width multi-line row's field spans the form,
+/// wider than a captioned row's field.
+#[trial]
+fn a_dialog_opening_on_a_multi_line_field_starts_at_its_first_line_across_the_form() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let params = vec![
+            Param::new("text", "Comment", ParamKind::text("first line\nsecond line")).multiline(4).full_width(),
+            Param::new("name", "A long caption for a name", ParamKind::text("")),
+        ];
+        let _ = ParamDialog::new("comment", "New Comment", params).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let width = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field")).rect.width();
+    let (text, name) = (width("Comment"), width("A long caption for a name"));
+    assert!(text > name, "the full-width multi-line field spans the form: {text} against {name}");
+    fixture.type_text("New ").settle();
+    assert_eq!(values.borrow().text("text"), Some("New first line\nsecond line"), "typing went in at the start, the text kept");
+}
+
 /// A fixture showing `params` as rows over `values`, logging the edit events of every pass as `(phase, gesture)`. While
 /// `twice` is on, every frame runs a second pass.
 fn logged_rows(params: Vec<Param>, values: &Rc<RefCell<DialogFields>>, twice: bool) -> (Fixture, Rc<RefCell<Vec<EditEvent<DialogFields>>>>) {
@@ -1537,6 +1560,31 @@ fn inline_texts(params: Vec<Param>) -> Vec<(String, egui::Rect)> {
     });
     fixture.settle();
     fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect()
+}
+
+/// DeckCraft's Paste Special: under `RadioLayout::Column` a document form's radio row puts its caption over its
+/// options, one per line, where the default line arrangement sets the caption and options on one line.
+#[trial]
+fn a_document_forms_radio_column_heads_its_options_one_per_line() {
+    let texts = |layout: RadioLayout| {
+        let ways = vec![("theme".to_owned(), Label::from("Use Destination Theme")), ("text".to_owned(), Label::from("Keep Text Only"))];
+        let params = vec![Param::new("as", "As", ParamKind::radio(ways, Some("theme".to_owned())))];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).labels(LabelScheme::Inline).radios(layout).show(ui);
+        });
+        fixture.settle();
+        let texts: Vec<(String, egui::Rect)> = fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect();
+        let at =
+            |name: &str| texts.iter().find(|(text, _)| text.trim() == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name}: {texts:?}"));
+        (at("As"), at("Use Destination Theme"), at("Keep Text Only"))
+    };
+    let (caption, first, second) = texts(RadioLayout::Line);
+    assert!((caption.center().y - first.center().y).abs() < 3.0, "the line arrangement sets the caption beside the options");
+    assert!(second.left() > first.right(), "the line arrangement sets the options side by side");
+    let (caption, first, second) = texts(RadioLayout::Column);
+    assert!(caption.bottom() <= first.top() + 1.0, "the caption heads the options");
+    assert!(second.top() >= first.bottom(), "the options stand one per line");
 }
 
 /// The rect of the first text that contains `name`.

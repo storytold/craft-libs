@@ -37,7 +37,8 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct UpdateWords {
         available_title: "updateDialog.availableTitle" = "Update available";
-        available_message: template "updateDialog.availableMessage" = "{app} {version} is available. You have {running}.";
+        /// The head's version line already names the running version, so the message names only the new one.
+        available_message: template "updateDialog.availableWithFixes" = "{app} {version} is available with the latest features and bug fixes.";
         update_and_restart: "updateDialog.updateAndRestart" = "Update and Restart";
         /// The prompt's and the check dialog's button once an update is ready and waits for the app to close.
         restart_to_update: "updateDialog.restartToUpdate" = "Restart to Update";
@@ -259,7 +260,7 @@ impl UpdatePromptDialog {
         let words = env.words::<UpdateWords>();
         let subject = Subject::of(&env);
         let version = self.release.version_label();
-        let message = words.available_message.fill(&[("app", subject.name), ("version", &version), ("running", &self.running_version)]);
+        let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
         let version_line = words.version_line.fill(&[("running", &self.running_version), ("version", &version)]);
         let enabled = !self.installing && !self.saving;
         let mut choices = Vec::new();
@@ -540,7 +541,7 @@ impl UpdateCheckDialog {
                     if installing {
                         busy(ui, &installing_label);
                     } else {
-                        let text = words.available_message.fill(&[("app", subject.name), ("version", version), ("running", running)]);
+                        let text = words.available_message.fill(&[("app", subject.name), ("version", version)]);
                         Text::new(text).show(ui);
                     }
                     if let Some(url) = &notes {
