@@ -665,8 +665,14 @@ fn drawingml_run_properties_with_declared_namespaces() {
         ];
         let drawing = crate::omml::read_str(&out).unwrap();
         assert_eq!(drawing.nodes, expected);
+        assert_eq!(crate::omml::write_str("", false, &drawing, None), drawing.omml);
 
-        let word = crate::omml::write_str("", false, &drawing, None);
+        let recolored = crate::omml::write_str("", false, &drawing, Some(RED));
+        assert!(!recolored.contains("a:rPr"), "{recolored}");
+        let recolored = crate::omml::read_str(&recolored).unwrap();
+        assert_eq!(runs(&recolored.nodes).into_iter().map(|r| r.color).collect::<Vec<_>>(), [Some(BLUE), Some(RED)]);
+
+        let word = crate::omml::write_str("", false, &Math { omml: String::new(), ..drawing }, None);
         assert!(!word.contains("a:rPr"), "{word}");
         assert_eq!(crate::omml::read_str(&word).unwrap().nodes, expected);
     }
