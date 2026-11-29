@@ -16,7 +16,7 @@ use crate::contract::{
     PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
-use crate::runtime::env::{Label, LengthUnits, UnitKind, Units};
+use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps};
@@ -26,7 +26,6 @@ use craft_behavior::{
 };
 use craft_theme::{Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
-use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 
@@ -68,6 +67,36 @@ pub enum StepArrows {
     /// Up and down halves at the start edge. A press steps once as ArrowUp or ArrowDown, one edit step each; a held
     /// press repeats after the hold delay at the hold interval; disabled or read-only arrows take no press.
     Leading,
+}
+
+/// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
+/// the centred number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum NumberLook {
+    /// The number centred in the mono face, the unit apart at the end of the value area in caption text, so a column
+    /// of fields lines its units up; a percentage stands against its sign at the end.
+    #[default]
+    Centred,
+    /// The number and its unit as one run ("720 pt", "0°", "100%") at the field's start, in the interface face and
+    /// the value's colour: editing shows the same text, and the caret and the selection go through the whole run.
+    Inline,
+}
+
+/// How many decimals a number field without a codec, fixed or maximum decimals of its own shows. An app sets it once
+/// at its root (`RootEnv::values`); the default is the standard precision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum NumberPrecision {
+    /// A percentage reads one decimal, written in full ("100.0%"); other numbers their unit kind's decimals.
+    #[default]
+    Standard,
+    /// A percentage reads whole ("60%"), and a length field to a thousandth of points, pixels, picas, Q and Ha and a
+    /// ten-thousandth of the larger units, without trailing zeros ("357.114 pt", "8.2677 in"): a drawing app's
+    /// positions and sizes.
+    Measured,
 }
 
 /// The placeholder of a mixed field.
@@ -140,6 +169,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// ladder); the step is ignored for them. The range still holds the result.
     #[prop(func = "Fn(f64, i32, f64) -> f64")]
     stepper: Option<NumberStepper<'a>>,
+    /// A composite may route AX increment/decrement in separate model units; editing/typing/wheel still use step.
+    /// Zero (or a non-finite amount) leaves the rule's step.
+    #[prop(quantity = "step", vis = "pub(crate)")]
+    scalar_access_step: f64,
+    /// Pointer-only fine/coarse bindings for the field, label and popup-slider scrubs.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
     /// A unit shown after the number.
     #[prop(into)]
     unit: Option<Label>,
@@ -164,7 +200,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
-    /// The decimals a committed value is rounded to; the display keeps the codec's.
+    /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
+    /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
@@ -174,6 +211,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// several sizes).
     #[prop]
     mixed_word: bool,
+    /// The value is derived, not chosen (an automatic leading that follows the font size). While the field is not in
+    /// edit it shows the value in parentheses, with its unit inside them ("(87.6 pt)"), and that text is its
+    /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
+    /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
+    /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
+    /// A blank, mixed or named value is shown as it would be without this.
+    #[prop]
+    derived: bool,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
@@ -190,6 +235,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
     scale: f64,
+    /// The scope's look, read from the env in measure and parts.
+    look: NumberLook,
+    /// The scope's precision, read from the env in measure and parts.
+    precision: NumberPrecision,
     options: TextOptions,
     positive_only: bool,
     scrub: bool,
@@ -252,6 +301,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step: None,
             scrub_step: None,
             stepper: None,
+            scalar_access_step: 0.0,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
             unit: None,
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
@@ -262,12 +313,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             snap_typed: false,
             automatic: false,
             mixed_word: false,
+            derived: false,
             commit_decimals: None,
             fixed_decimals: None,
             name_number: None,
             max_decimals: None,
             lengths: None,
             scale: 1.0,
+            look: NumberLook::Centred,
+            precision: NumberPrecision::Standard,
             options: TextOptions::default(),
             positive_only: false,
             scrub: false,
@@ -297,7 +351,27 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
-    /// Zoom typing: a Tab rewrites the draft and a press on the field's other parts keeps it unapplied.
+    /// The whole value is selected when the field takes focus, so typing replaces it, as a value field in a photo
+    /// editor's sliders behaves. Focus by key or request selects it at once; a pointer press keeps the caret or range
+    /// it makes, and a plain click selects the whole value once it is released, as an address bar does.
+    #[must_use]
+    pub fn select_on_focus(mut self) -> Self {
+        self.options.select_on_focus = true;
+        self
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across drawings or selections.
+    /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
+    /// two bound values are equal. Late composition commits cannot enter the new target's draft.
+    /// The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.options.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// Zoom typing: a Tab rewrites the draft (with no draft it moves focus) and a press on the field's other parts
+    /// keeps it unapplied.
     #[must_use]
     pub(super) fn zoom_typing(mut self) -> Self {
         self.options.tab = crate::primitives::TabKey::Rewrites;
@@ -326,26 +400,85 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         Rule::new(range.as_ref(), self.step)
     }
 
-    /// Reads a length field's scale from stored to shown from the env.
-    fn settle_lengths(&mut self, units: &Units) {
+    /// Reads the scope's look and precision and a length field's scale from stored to shown from the env. The status bar's zoom
+    /// well keeps its own look.
+    fn settle(&mut self, env: &EnvView<'_>) {
+        self.look = if self.status_zoom { NumberLook::Centred } else { env.get() };
+        self.precision = env.get();
         if let Some(lengths) = self.lengths {
-            self.scale = units.length_scale(lengths).unwrap_or(1.0);
+            self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
         }
     }
 
-    /// The unit drawn inside the field after the number: the field's own, else the symbol of its unit kind; none when
-    /// the host draws it after the field.
-    fn shown_unit(&self, units: &Units) -> Option<Label> {
-        if self.status_zoom || self.unit_placement == UnitPlacement::After {
+    /// Whether the field draws its unit inside the box, not the host after the field.
+    fn unit_inside(&self) -> bool {
+        !self.status_zoom && self.unit_placement == UnitPlacement::Inside
+    }
+
+    /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
+    /// draws it after the field.
+    fn unit_label(&self, units: &Units) -> Option<Label> {
+        if !self.unit_inside() {
             return None;
         }
         self.unit.clone().or_else(|| self.unit_kind.map(|kind| units.symbol(kind).into()))
     }
 
+    /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
+    /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
+    fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
+        if self.look == NumberLook::Inline || self.derives(value) { None } else { self.unit_label(units) }
+    }
+
+    /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
+    /// blank, a mixed value or a name.
+    fn derives(&self, value: Option<&V>) -> bool {
+        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
+    }
+
+    /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
+    /// already carries its unit.
+    fn derived_text(&self, number: &str, units: &Units) -> String {
+        match self.unit_label(units).filter(|_| self.look != NumberLook::Inline) {
+            Some(unit) => format!("({number} {})", unit.as_str()),
+            None => format!("({number})"),
+        }
+    }
+
+    /// The text the number's run holds around the number: the status zoom's sign; in the inline look the unit kind's
+    /// unit word, else the field's own unit, against the number when it is one sign ("%", "°") and after a space
+    /// otherwise.
+    fn affixes(&self, env: &EnvView<'_>) -> Option<(String, String)> {
+        if self.status_zoom {
+            return Some((String::new(), env.units().symbol(UnitKind::Percent)));
+        }
+        if !self.unit_inside() || self.look != NumberLook::Inline {
+            return None;
+        }
+        match (&self.unit, self.unit_kind) {
+            (Some(unit), _) => {
+                let unit = env.resolve(unit);
+                let mut chars = unit.as_str().chars();
+                let sign = chars.next().is_some_and(|c| !c.is_alphanumeric()) && chars.next().is_none();
+                Some((String::new(), if sign { unit.as_str().to_owned() } else { format!(" {}", unit.as_str()) }))
+            }
+            (None, Some(kind)) => Some(env.units().affixes(kind)),
+            (None, None) => None,
+        }
+    }
+
+    /// The face the number is set in: the mono face, or the interface's label face in the inline look.
+    fn value_role(&self) -> TypeRole {
+        match self.look {
+            NumberLook::Centred => TypeRole::Mono,
+            NumberLook::Inline => TypeRole::Label,
+        }
+    }
+
     /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
     /// selection does not have.
     fn painted_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
-        self.shown_unit(&cx.env.units()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
+        self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
     }
 
     /// `stored` in the shown unit.
@@ -368,9 +501,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
     }
 
-    /// Whether the field counts percent: it shows one decimal and its sign right after the number.
+    /// Whether the field counts percent: it shows its sign right after the number.
     fn is_percent(&self) -> bool {
         self.codec.is_none() && self.unit_kind == Some(UnitKind::Percent)
+    }
+
+    /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
+    /// ("100.0%"), none at the measured precision ("100%") or for a field whose committed values carry none
+    /// (`commit_decimals(0)`).
+    fn percent_decimals(&self) -> Option<usize> {
+        (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
+            NumberPrecision::Standard => self.commit_decimals.unwrap_or(1).min(1),
+            NumberPrecision::Measured => 0,
+        })
     }
 
     /// Whether the field uses the dash for a missing or invalid value.
@@ -387,19 +530,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => units.reader(self.unit_kind),
             };
             let codec = NumberCodec::new(reader, self.decimals());
-            if self.fixed_decimals.is_some() || self.is_percent() { codec.fixed() } else { codec }
+            if self.fixed_decimals.is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
         })
     }
 
-    /// The decimals the field shows: its codec's, fixed or maximum precision, else its unit kind's.
+    /// The decimals the field shows: its codec's, fixed or maximum precision, a percent field's own, else its unit
+    /// kind's.
     fn shown_decimals(&self) -> RangeInclusive<usize> {
+        if let Some(percent) = self.percent_decimals() {
+            return percent..=percent;
+        }
         match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
             (Some(codec), _, _, _) => 0..=codec.decimals(),
-            // A percentage reads "100.0%": one decimal, written in full.
-            (None, _, _, Some(UnitKind::Percent)) => 1..=1,
             (None, Some(fixed), _, _) => fixed..=fixed,
             (None, None, Some(max), _) => 0..=max.min(12),
-            (None, None, None, Some(kind)) => kind.decimals(),
+            (None, None, None, Some(kind)) => match (self.precision, self.lengths) {
+                (NumberPrecision::Measured, Some(_)) => {
+                    0..=if matches!(kind, UnitKind::Points | UnitKind::Pixels | UnitKind::Picas | UnitKind::Q | UnitKind::Ha) { 3 } else { 4 }
+                }
+                _ => kind.decimals(),
+            },
             (None, None, None, None) => 0..=DEFAULT_DECIMALS,
         }
     }
@@ -420,16 +570,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             .collect()
     }
 
-    fn ruled(&self, units: &Units, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+    fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
         Ruled {
-            inner: self.number_codec(units),
+            inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed,
             decimals: self.commit_decimals,
             mixed,
             positive_only: self.positive_only,
             names,
-            suffix: self.status_zoom.then(|| units.symbol(UnitKind::Percent)),
+            affixes: self.affixes(env),
             scale: self.scale,
             value: PhantomData,
         }
@@ -454,7 +604,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let shared = content_sized(cx);
         // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
         let worded = self.mixed_word && cx.value().is_none();
-        let unit = self.shown_unit(&cx.env.units()).filter(|_| !worded).map(|unit| {
+        let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
             let unit = Adornment::text(unit, cx.style.unit.role).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
         });
@@ -585,25 +735,35 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.settle_lengths(&cx.env.units());
-        let codec = self.ruled(&cx.env.units(), false, self.names(|row| cx.env.resolve(&row.label().clone())));
-        // The value area holds the widest value the field shows (the range's ends at the codec's precision, or at the
-        // places it commits when it rounds what it commits, or the value when the range is open) with the caret and the unit, at most one number cell; a longer value scrolls
-        // inside it. The inside label and the chevrons take their own room beside it, each as `place` gives it. The
-        // field is never narrower than a cell, so a column of short fields ends at one edge. A content-sized field
-        // takes its whole value and has no floor; in a column group its value area is the group's widest.
+        self.settle(&cx.env);
+        let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
+        // The value area holds the widest value the field shows, shaped in the face it paints (the range's ends at the
+        // codec's precision, or at the places it commits when it rounds what it commits, or the value when the range is
+        // open) with the caret and the unit, at most one number cell; a longer value scrolls inside it. The inside
+        // label and the chevrons take their own room beside it, each as `place` gives it. The field is never narrower
+        // than a cell, so a column of short fields ends at one edge. A content-sized field takes its whole value and
+        // has no floor; in a column group its value area is the group's widest.
         let content = content_sized(cx);
         // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let shown = cx.value();
         let no_zoom_value = self.status_zoom && self.shows_blank(shown);
-        let (sample, role) = if no_zoom_value {
+        let mut text = if no_zoom_value {
             // Text editors draw their hint in the proportional face.
-            (Cow::Borrowed(BLANK), self.options.role)
+            cx.field_text(&TextRun::new(BLANK).role(self.options.role))
         } else {
-            (codec.sample(shown.unwrap_or(&blank)), TypeRole::Mono)
+            // Every value the field is sized for, shaped in the face it paints: a proportional face sets a shorter
+            // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
+            // value is sized as it shows at rest, in parentheses with its unit.
+            let derived = self.derives(shown);
+            let role = self.value_role();
+            let units = cx.env.units();
+            codec
+                .samples(shown.unwrap_or(&blank))
+                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| cx.field_text(&TextRun::new(sample.as_str()).role(role)))
+                .fold(Vec2::ZERO, Vec2::max)
         };
-        let mut text = cx.field_text(&TextRun::new(sample.as_ref()).role(role));
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
@@ -622,16 +782,21 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.settle_lengths(&cx.env.units());
+        self.settle(&cx.env);
         self.track = cx.tokens.size.length.track;
         let rtl = cx.flow.is_rtl();
         let chevrons = self.chevrons(&cx.words::<TextWords>());
         self.leading = Self::before_text(cx, self.step_arrows);
         self.trailing = self.after_text(cx, &chevrons);
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        // A derived value is measured as it shows at rest, in parentheses with its unit, so its reading takes the
+        // padding it needs as a longer number does.
         self.value_width = cx.value().map_or(0.0, |value| {
-            let text = self.ruled(&cx.env.units(), false, names).format(value);
-            cx.field_text(&TextRun::new(&text).role(TypeRole::Mono)).x
+            let mut text = self.ruled(&cx.env, false, names).format(value);
+            if self.derives(Some(value)) {
+                text = self.derived_text(&text, &cx.env.units());
+            }
+            cx.field_text(&TextRun::new(&text).role(self.value_role())).x
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if let Some((_, slot)) = self.leading_at(&placed, false) {
@@ -643,10 +808,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             cx.part(key, half).sense(Sense::CLICK | Sense::KEEP_FOCUS).pointer_only("ArrowUp and ArrowDown step the value");
         }
         let text = placed.text;
-        // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room.
-        self.options.centred = !self.is_percent();
-        self.options.end_aligned = self.is_percent();
-        self.options.mono = true;
+        // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
+        // run starts at the field's start.
+        let centred = self.look == NumberLook::Centred;
+        self.options.centred = centred && !self.is_percent();
+        self.options.end_aligned = centred && self.is_percent();
+        self.options.mono = centred;
+        if !centred {
+            self.options.role = self.value_role();
+        }
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         let shown = cx.value();
         if self.options.placeholder.is_none() {
@@ -660,7 +830,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
-        cx.text(text_part::<V>(), text, &self.ruled(&cx.env.units(), shown.is_none(), names), shown.unwrap_or(&blank), &self.options);
+        let ruled = self.ruled(&cx.env, shown.is_none(), names);
+        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
+        // edit to start from.
+        self.options.resting = shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units()));
+        cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &self.options);
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
         let chevron_rects = &placed.trailing[placed.trailing.len() - chevrons.len()..];
@@ -691,21 +865,30 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
-        let drag = ValueDrag::relative(step, rule.bounds()).warp(true).hide_cursor(true).coarse(LARGE_STEPS).fine(1.0 / LARGE_STEPS);
-        // Rounded to the field's decimals, so a scrubbed value carries no float noise. The step is not a grid
-        // here: an Alt drag moves by a share of it.
-        let decimals = self.decimals();
+        let drag = ValueDrag::relative(step, rule.bounds())
+            .warp(true)
+            .hide_cursor(true)
+            .coarse(LARGE_STEPS)
+            .fine(1.0 / LARGE_STEPS)
+            .modifiers(self.pointer_modifiers);
+        // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
+        // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
+        // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
+        // moves by a share of it.
+        let decimals = self.decimals().max(decimals_for_step(step));
         let scale = self.scale;
-        let mut scrub =
-            Scrub::new(drag, move |value: &V| value.number().unwrap_or(0.0) * scale, move |number| V::of_number(round_to(number, decimals) / scale))
-                .on_field();
+        // The rounded value is kept in the range after the rounding: a drag that runs into a range end finer than the
+        // decimals it rounds to carries the value past it (0.005 to 0.01), and the range holds the write at its end,
+        // as a typed value does.
+        let kept = move |number: f64| V::of_number(rule.settle(round_to(number, decimals)) / scale);
+        let mut scrub = Scrub::new(drag, move |value: &V| value.number().unwrap_or(0.0) * scale, kept).on_field();
         if self.scrub {
             scrub = scrub.by_label();
         }
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let shown = range.start() * scale..=range.end() * scale;
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
-            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown));
+            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
         }
         Some(scrub)
     }
@@ -804,7 +987,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             Some(value) => Numeric::new(value, rule.bounds()),
             None => Numeric::empty(rule.bounds()),
         };
-        access.numeric(numeric.step(rule.step));
+        let access_step = self.scalar_access_step;
+        access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
@@ -837,7 +1021,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// The value as the field shows it: its ruled codec's text, in the shown unit, a name as its presets row's label.
     fn word_value(&self, value: &V, cx: &Cx<'_, Self>) -> Option<String> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        Some(self.ruled(&cx.env.units(), false, names).format(value))
+        Some(self.ruled(&cx.env, false, names).format(value))
     }
 
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it

@@ -3,9 +3,11 @@
 use super::DockSizes;
 use crate::contract::SizeLimits;
 use crate::primitives::IconSpec;
+use crate::rails::RailDensity;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use craft_host::target::WindowKind;
+use craft_theme::Srgba;
 use egui::Vec2;
 
 /// Body heights a panel asks for in a dock column while the user has not resized its group. Like [`SizeLimits`]
@@ -50,6 +52,19 @@ impl DockHeights {
     }
 }
 
+/// How tall the flyout of a panel in a column collapsed to icons opens while the user has not resized its group. Either
+/// way the flyout is at least as tall as its body measures, within the room below its top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FlyoutHeight {
+    /// At least the panel's [`DockHeights::default`], the height its group takes docked in a column.
+    #[default]
+    Docked,
+    /// As tall as the body measures, at least the dock's least group height: the panel's [`DockHeights`] size its
+    /// group docked in a column only.
+    Content,
+}
+
 /// How a panel that lays its content in a grid of equal columns (a toolbar) sizes its dock column. The column is a
 /// whole number of content columns wide, its steps ([`Column::steps`](craft_behavior::dock::Column::steps)), and as
 /// tall as the content measures at that width: docked from the top of the dock, floating under the title row. A drag
@@ -71,8 +86,8 @@ enum GridWidths {
     /// `first`: the content's width at one column, a cell and the content's own padding on both sides; `step`: the
     /// width each further column adds, a cell and the gap before it.
     Content { first: f32, step: f32 },
-    /// A tool rail's cells, sized by the dock's style.
-    Rail,
+    /// A tool rail's cells at a density, sized by the dock's style.
+    Rail(RailDensity),
 }
 
 impl DockGrid {
@@ -84,14 +99,25 @@ impl DockGrid {
     /// The grid of a tool rail of `cells` cells: a rail button and the control padding on both sides at one column,
     /// a button and the tight gap for each further column, in the style the dock shows it in.
     pub fn rail(cells: usize) -> Self {
-        DockGrid { widths: GridWidths::Rail, most: u16::try_from(cells).unwrap_or(u16::MAX).max(1) }
+        DockGrid { widths: GridWidths::Rail(RailDensity::Regular), most: u16::try_from(cells).unwrap_or(u16::MAX).max(1) }
+    }
+
+    /// A [`rail`](Self::rail) grid whose cells are the buttons of a rail at `density`, as the rail shows them
+    /// ([`ToolRail::density`](crate::rails::ToolRail::density)); a content grid is left as it is.
+    #[must_use]
+    pub fn density(mut self, density: RailDensity) -> Self {
+        if let GridWidths::Rail(at) = &mut self.widths {
+            *at = density;
+        }
+        self
     }
 
     /// The grid with its widths in points: a [`rail`](Self::rail) grid takes the rail widths of `sizes`.
     pub fn resolved(self, sizes: &DockSizes) -> Self {
         match self.widths {
             GridWidths::Content { .. } => self,
-            GridWidths::Rail => DockGrid::new(sizes.rail_first, sizes.rail_step, self.most),
+            GridWidths::Rail(RailDensity::Regular) => DockGrid::new(sizes.rail_first, sizes.rail_step, self.most),
+            GridWidths::Rail(RailDensity::Dense) => DockGrid::new(sizes.dense_rail_first, sizes.dense_rail_step, self.most),
         }
     }
 
@@ -100,7 +126,7 @@ impl DockGrid {
     fn first_step(self) -> (f32, f32) {
         match self.widths {
             GridWidths::Content { first, step } => (first, step),
-            GridWidths::Rail => (0.0, 0.0),
+            GridWidths::Rail(_) => (0.0, 0.0),
         }
     }
 
@@ -138,6 +164,54 @@ impl DockGrid {
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.
 const WIDTH_SLACK: f32 = 0.5;
 
+/// A document a panel shows (a composition in a Timeline): a tab of the panel's group after the group's panel tabs,
+/// whichever panel the group shows. Picking the tab shows the panel and reports
+/// [`DockEvent::DocumentPicked`](super::DockEvent::DocumentPicked); its close button and a middle click report
+/// [`DockEvent::DocumentClosed`](super::DockEvent::DocumentClosed). The host opens, shows and closes documents by editing
+/// the panel's spec; the dock never changes them. A document tab is not dragged and takes no tab drop.
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PanelDocument {
+    /// The document's id, unique among the panel's documents.
+    pub id: u64,
+    /// The tab's text.
+    pub label: Label,
+    /// The data colour shown before the label ([`PanelSpec::swatch`]).
+    pub swatch: Option<Option<Srgba>>,
+    /// The tab shows a close button, where the group's tabs close.
+    pub closable: bool,
+    /// The panel shows this document: its tab is the selected tab while the panel is the one its group shows.
+    pub shown: bool,
+}
+
+impl PanelDocument {
+    /// The document `id` titled `label`: no swatch, not closable, not shown.
+    pub fn new(id: u64, label: impl Into<Label>) -> Self {
+        PanelDocument { id, label: label.into(), swatch: None, closable: false, shown: false }
+    }
+
+    /// The data colour before the label; `None` is the theme's empty swatch.
+    #[must_use]
+    pub fn swatch(mut self, color: Option<Srgba>) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    /// Whether the tab shows a close button.
+    #[must_use]
+    pub fn closable(mut self, closable: bool) -> Self {
+        self.closable = closable;
+        self
+    }
+
+    /// Whether the panel shows this document.
+    #[must_use]
+    pub fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
+        self
+    }
+}
+
 /// What the dock reads of a panel: its name and icon, its size policy and how its floating window behaves. The
 /// permissions of a panel (movable, floatable, closable, takes tabs, takes splits) belong to the dock model, not
 /// to this spec.
@@ -150,15 +224,21 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
-    /// How the panel's group sizes itself in a dock column until the user resizes it. `None` shares the column's
-    /// free height with the column's last open group, which fills it, and with the other groups that have none.
+    /// How the panel's group sizes itself in a dock column until the user resizes it, and under
+    /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
+    /// column's last open group, which fills it, and with the other groups that have none.
     pub heights: Option<DockHeights>,
+    /// How tall the panel's flyout opens: at least its docked default height, or as tall as its body measures.
+    pub flyout_height: FlyoutHeight,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
     pub float_size: Option<Vec2>,
     /// Whether the panel's floating window may be an OS window of its own. A panel that disallows it keeps its
     /// window in the main window.
     pub allow_native: bool,
+    /// Whether the edge grips can resize a floating window containing this panel. A window is resizable
+    /// only when every panel in it allows resizing.
+    pub allow_float_resize: bool,
     /// What an OS window holding the panel is for. A window holding any `WindowKind::Document` panel is a document
     /// window; the rest are tool windows.
     pub window_kind: WindowKind,
@@ -179,6 +259,19 @@ pub struct PanelSpec {
     pub count: Option<usize>,
     /// A line of small faint text under the header row while the panel is the one its group shows ("2 replies").
     pub caption: Option<Label>,
+    /// A data colour shown as a swatch before the name on the panel's tab: what the panel shows is labelled with it
+    /// (a composition's label colour). `Some(None)` is the theme's empty swatch, for something without a colour; the
+    /// swatch is not part of the tab's accessible name.
+    pub swatch: Option<Option<Srgba>>,
+    /// The documents the panel shows, as tabs of its group after the panel tabs ([`PanelDocument`]).
+    pub documents: Vec<PanelDocument>,
+    /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
+    /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
+    /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
+    /// in the pass's real run (a measuring run takes the size they last took). Other bodies lay out with
+    /// the group's spacing, which framework components expect. An app moves onto the framework panel by panel by
+    /// clearing it on each panel it ports.
+    pub host_body: bool,
 }
 
 impl PanelSpec {
@@ -189,8 +282,10 @@ impl PanelSpec {
             icon: None,
             limits: SizeLimits::default(),
             heights: None,
+            flyout_height: FlyoutHeight::Docked,
             float_size: None,
             allow_native: true,
+            allow_float_resize: true,
             window_kind: WindowKind::Tool,
             canvas: false,
             grid: None,
@@ -198,6 +293,9 @@ impl PanelSpec {
             footer: false,
             count: None,
             caption: None,
+            swatch: None,
+            documents: Vec::new(),
+            host_body: false,
         }
     }
 
@@ -212,6 +310,20 @@ impl PanelSpec {
     #[must_use]
     pub fn caption(mut self, text: impl Into<Label>) -> Self {
         self.caption = Some(text.into());
+        self
+    }
+
+    /// Shows a swatch of `color` before the panel's name on its tab; `None` is the theme's empty swatch.
+    #[must_use]
+    pub fn swatch(mut self, color: Option<Srgba>) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    /// The documents the panel shows, as tabs of its group after the panel tabs.
+    #[must_use]
+    pub fn documents(mut self, documents: Vec<PanelDocument>) -> Self {
+        self.documents = documents;
         self
     }
 
@@ -236,6 +348,13 @@ impl PanelSpec {
         self
     }
 
+    /// Allows or disables edge resizing for a floating window containing this panel.
+    #[must_use]
+    pub fn allow_float_resize(mut self, allow: bool) -> Self {
+        self.allow_float_resize = allow;
+        self
+    }
+
     /// Body size limits.
     #[must_use]
     pub fn limits(mut self, limits: SizeLimits) -> Self {
@@ -247,6 +366,13 @@ impl PanelSpec {
     #[must_use]
     pub fn heights(mut self, heights: DockHeights) -> Self {
         self.heights = Some(heights);
+        self
+    }
+
+    /// How tall the panel's flyout opens.
+    #[must_use]
+    pub fn flyout_height(mut self, height: FlyoutHeight) -> Self {
+        self.flyout_height = height;
         self
     }
 
@@ -275,6 +401,13 @@ impl PanelSpec {
     #[must_use]
     pub fn canvas(mut self) -> Self {
         self.canvas = true;
+        self
+    }
+
+    /// The panel's body is the app's own egui code (`host_body`).
+    #[must_use]
+    pub fn host_body(mut self) -> Self {
+        self.host_body = true;
         self
     }
 

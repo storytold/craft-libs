@@ -197,10 +197,13 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceBackground => Anchored(pick(2, 3)),
         T::SurfaceCanvas => Same(T::SurfaceBackground),
         T::SurfaceCanvasPattern => Same(T::SurfaceCanvas),
+        T::SurfacePage => Same(T::SurfaceCanvas),
         T::SurfacePanel => Neutral(panel_step(mode)),
         T::SurfaceChrome => Same(T::SurfacePanel),
         T::SurfaceRaised => Anchored(pick(4, 1)),
         T::SurfaceSunken => Anchored(1),
+        // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
+        T::SurfaceControl => Same(T::StateHover),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A
         // knob face is not a background grey, so it stays on the curve.
         T::SurfaceKnob => Neutral(pick(12, 1)),
@@ -223,6 +226,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineDivider => Anchored(6),
         T::LineBorder => Anchored(7),
         T::LineControlEdge => Anchored(8),
+        T::LineOutline => Same(T::TextMuted),
         // A light knob needs an outline on a light panel (PhotoCraft's `text_dim`); on a dark one
         // its face is the edge. The Pro themes pin PhotoCraft's dark ring.
         T::LineKnobEdge => {
@@ -296,6 +300,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::StateMatchCurrent => Faded(T::StatusWarnSolid, 0x6e),
         T::StateStripe => Faded(T::StateHover, 0x40),
         T::OverlayStroke => Accent(9),
+        T::OverlayCursor => Same(T::OverlayStroke),
         T::OverlayLine => Same(T::AccentSolid),
         T::OverlayHalo => Fixed(Rgba::BLACK.with_alpha(alpha(0.6))),
         T::OverlayHandleFill => Fixed(Rgba::WHITE),
@@ -385,6 +390,7 @@ const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceChrome),
     Token(T::SurfaceRaised),
     Token(T::SurfaceSunken),
+    Token(T::SurfaceControl),
     Token(T::StateHover),
     Token(T::StatePressed),
 ];
@@ -452,7 +458,7 @@ pub(super) const RULES: &[PairRule] = &[
             TEXT_MIN.1,
         )
     },
-    rule(&[T::OverlayStroke], HALO_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    rule(&[T::OverlayStroke, T::OverlayCursor], HALO_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     // A selected anchor is a handle filled with its outline colour: the outline on the fill is the
     // only mark of the selection. Standard keeps the accent PhotoCraft outlines its handles in.
     rule(&[T::OverlayHandleStroke], &[Token(T::OverlayHandleFill)], STATE_CUE_MIN.0, STATE_CUE_MIN.1),

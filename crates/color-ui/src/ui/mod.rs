@@ -64,18 +64,18 @@ pub use hud::{ColorHud, ColorHudOutput};
 pub use info::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, InfoWords};
 pub use lut_picker::{LutChoice, LutPicker, LutPickerOutput, LutWords};
 pub use paint_chip::{
-    FillKind, GradientPreview, ImagePreview, Paint, PaintChip, PaintChipOutput, PaintEditor, PaintLink, PaintLinkKind, PaintList, PaintListEvent,
-    PaintListOptions, PaintListOutput, PaintRow, PaintWords,
+    FillKind, GradientPreview, ImagePreview, Paint, PaintChip, PaintChipOutput, PaintChipSize, PaintEditor, PaintLink, PaintLinkKind, PaintList,
+    PaintListEvent, PaintListOptions, PaintListOutput, PaintRow, PaintWords,
 };
 pub use pair::{DropAccepts, PairWell, SwatchPair, SwatchPairOutput, Well};
-pub use palette::{SwatchPalette, SwatchPaletteOutput};
+pub use palette::{PaletteCell, SwatchPalette, SwatchPaletteOutput};
 pub use panel::{
     ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelMode, ColorPanelOutput, ColorPanelRamp,
     ColorPanelShown, ColorPanelState, ColorPanelWords, PanelTarget, TintRow,
 };
 pub use picker::{
-    ChannelRow, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords, PickedColor,
-    ScreenPickGesture, TrackRamp,
+    ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords,
+    PickedColor, ScreenPickGesture, TrackRamp,
 };
 pub use picker_dialog::{
     ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickerLibrary,

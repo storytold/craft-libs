@@ -19,6 +19,8 @@ pub enum Emphasis {
     Outline,
     /// No fill or edge until a state fills it.
     Ghost,
+    /// A neutral tile (`surface.control`) with no edge at rest; the pointer and the press fill it by state and edge it.
+    Filled,
 }
 
 /// What a variant says about its subject. The one tone type of the component layer: messages, notices, badges and
@@ -142,7 +144,7 @@ impl ToneTokens {
                 soft_fill: T::SurfaceSunken,
                 on_soft: T::TextNormal,
                 fg: T::TextNormal,
-                edge: T::TextMuted,
+                edge: T::LineOutline,
                 solid: T::TextMuted,
                 solid_hover: T::TextMuted,
                 solid_pressed: T::TextNormal,
@@ -225,8 +227,30 @@ impl VariantLook {
             // A disabled solid button keeps its shape: its solid colour dimmed towards the disabled fill, which alone
             // would match the panel and leave only the label.
             Emphasis::Solid => {
-                let dimmed = crate::derive::mix(solid, c.state.disabled_fill, DISABLED_SOLID_DIM);
-                VariantLook::new(States::new(solid, solid_hover, solid_pressed, dimmed), text(on_solid)).radius(button)
+                // Dimmed towards the disabled fill until it differs from the enabled fill by
+                // `DISABLED_SOLID_SEPARATION`, so a dark theme's disabled button is not taken for an enabled one. A theme
+                // whose disabled fill is itself close to the solid colour dims towards black, then white, instead.
+                let dim = |to: Rgba| {
+                    let mut at = DISABLED_SOLID_DIM;
+                    let mut fill = crate::derive::mix(solid, to, at);
+                    while at < DISABLED_SOLID_DIM_MAX && crate::contrast::contrast_ratio(fill, solid) < DISABLED_SOLID_SEPARATION {
+                        at += 0.05;
+                        fill = crate::derive::mix(solid, to, at);
+                    }
+                    fill
+                };
+                let apart = |fill: Rgba| crate::contrast::contrast_ratio(fill, solid) >= DISABLED_SOLID_SEPARATION;
+                let dimmed = [c.state.disabled_fill, Rgba::BLACK, Rgba::WHITE]
+                    .into_iter()
+                    .map(dim)
+                    .find(|fill| apart(*fill))
+                    .unwrap_or_else(|| dim(c.state.disabled_fill));
+                // Its label is the disabled ink moved off the dimmed fill until it reads (4.5:1): the disabled grey alone
+                // is pale on a pale blue block and says nothing.
+                let label =
+                    crate::contrast::ensure_contrast(c.text.disabled, dimmed, crate::contrast::text_contrast_min(crate::theme::Contrast::Standard));
+                let text = States::new(on_solid, on_solid, on_solid, label);
+                VariantLook::new(States::new(solid, solid_hover, solid_pressed, dimmed), text).radius(button)
             }
             Emphasis::Soft => VariantLook::new(States::new(soft_fill, soft_fill, soft_fill, c.state.disabled_fill), text(fg))
                 .edge(States::new(edge, edge, edge, c.line.divider))
@@ -237,12 +261,27 @@ impl VariantLook {
                 VariantLook::new(state_fill, text(fg)).muted(muted).edge(States::new(edge, lit, lit, c.line.divider)).radius(button)
             }
             Emphasis::Ghost => VariantLook::new(state_fill, text(fg)).muted(muted).radius(button).edge(flat(clear)),
+            // A neutral tile takes the control edge under the pointer and the accent's under the press; a toned one keeps
+            // its edge. Disabled, it dims as a solid one does.
+            Emphasis::Filled => {
+                let (lit, pressed) = if tone == Tone::Neutral { (c.line.control_edge, c.accent.border) } else { (edge, edge) };
+                let dimmed = crate::derive::mix(c.surface.control, c.state.disabled_fill, DISABLED_SOLID_DIM);
+                VariantLook::new(States::new(c.surface.control, c.state.hover, c.state.pressed, dimmed), text(fg))
+                    .muted(muted)
+                    .edge(States::new(clear, lit, pressed, clear))
+                    .radius(button)
+            }
         }
     }
 }
 
 /// How far a disabled solid fill moves from its solid colour to the disabled fill.
 const DISABLED_SOLID_DIM: f64 = 0.5;
+
+/// The least contrast ratio between a disabled solid fill and the enabled one, and how far the fill may be dimmed to
+/// get it.
+const DISABLED_SOLID_SEPARATION: f64 = 1.5;
+const DISABLED_SOLID_DIM_MAX: f64 = 0.95;
 
 /// A look for one component's style key, built in a `const`. It describes itself; nothing registers it.
 #[derive(Clone, Copy)]

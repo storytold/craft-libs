@@ -287,6 +287,10 @@ pub struct Options {
     /// The window title [`ShortcutsDialog::show`] draws and the summary's heading, already translated.
     /// `None`: the dialog's own "Keyboard Shortcuts".
     pub title: Option<String>,
+    /// `None`: an editable dialog opens at the room the window gives it, and a read-only one at a moderate fixed size.
+    /// Otherwise the dialog opens at this size, in points, until the user resizes it; a size that is not finite is
+    /// ignored.
+    pub size: Option<egui::Vec2>,
     /// true; false shows the table read-only with Close and Summarize.
     pub editable: bool,
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
@@ -308,6 +312,10 @@ pub struct Options {
     pub area_tabs: bool,
     /// The app's own Show entries.
     pub areas: Vec<Area>,
+    /// false: Show lists All Commands, each menu, Tools, each panel and Other before the app's own
+    /// [`areas`](Self::areas); true: it lists only the app's own entries (and Fixed Keys), and the
+    /// dialog opens on the first of them.
+    pub own_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
     /// in conflicts.
@@ -333,6 +341,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             title: None,
+            size: None,
             editable: true,
             custom_set_name: None,
             conflicts: ConflictMode::Ask,
@@ -343,6 +352,7 @@ impl Default for Options {
             sort_by_label: false,
             area_tabs: false,
             areas: Vec::new(),
+            own_areas: false,
             visible: None,
             keyboard: false,
             fixed: Vec::new(),
@@ -434,10 +444,14 @@ impl<'a> ShortcutsDialog<'a> {
         self
     }
 
-    /// Sets the value `field` names in `state`, as the user editing that control would
-    /// (`search`, `area`, `command`, `pressed`; `assign` true presses Assign; `remove` takes the text
-    /// of one of the command's keys, as [`DialogSnapshot::keys`] reports it), for automation. It builds the words `Env` that `DialogState::set_field` needs. `Err` says why
-    /// the field was refused.
+    /// Sets a dialog field for automation, as the user editing `search`, `area`, `command` or `pressed` would.
+    /// `assign` true presses Assign.
+    /// `remove` takes one of the selected command's keys as reported by [`DialogSnapshot::keys`]. `replace` takes
+    /// an object with `old` in the same form and `new` as [`Trigger`] text. It preserves the old scope and keeps
+    /// hold shortcuts in the Hold column. In [`ConflictMode::Ask`], a conflict leaves the old binding in place
+    /// until the user confirms. Hosts can use [`ConflictMode::Steal`] or [`ConflictMode::Keep`] for immediate
+    /// handling. Replacing a shortcut with an equivalent trigger leaves it alone. A replacement that changes
+    /// the shortcut can be undone in one step. `Err` says why the field was refused.
     pub fn set_json_field(self, ui: &Ui, state: &mut DialogState, field: &str, value: &serde_json::Value) -> Result<(), String> {
         use craft_ui::dialog::FieldRefusal;
         let rejects = || FieldRefusal::Rejects(value).message(field);
@@ -466,6 +480,7 @@ impl<'a> ShortcutsDialog<'a> {
                             return Err(inactive());
                         }
                         state.assign_field(env);
+                        state.edit_result()?;
                     }
                     serde_json::Value::Bool(false) => {}
                     _ => return Err(rejects()),
@@ -477,6 +492,32 @@ impl<'a> ShortcutsDialog<'a> {
                         return Err(rejects());
                     }
                     state.remove(env, &command, &wanted);
+                    state.edit_result()?;
+                }
+                "replace" => {
+                    if !env.options.editable || !state.is_showing() || state.modal() || state.is_recording() || env.has_app_tab(state.tab) {
+                        return Err(inactive());
+                    }
+                    let command = state.selected.clone().ok_or_else(inactive)?;
+                    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str).ok_or_else(rejects);
+                    let old_text = text("old")?;
+                    let bindings = env.keymap.bindings(&command);
+                    let mut matches = bindings.iter().filter(|binding| binding.to_string() == old_text);
+                    let old = matches.next().ok_or_else(rejects)?;
+                    let trigger = Trigger::parse(text("new")?).map_err(|_| rejects())?;
+                    if matches.next().is_some() || trigger.is_hold() != old.trigger.is_hold() {
+                        return Err(rejects());
+                    }
+                    let platform = env.keymap.platform();
+                    let effective = trigger.effective(platform);
+                    if effective == old.trigger.effective(platform) {
+                        return Ok(());
+                    }
+                    if bindings.iter().any(|binding| binding.scope == old.scope && binding.trigger.effective(platform) == effective) {
+                        return Err(rejects());
+                    }
+                    let new = Binding { trigger, scope: old.scope.clone() };
+                    state.replace_for_automation(env, &command, old, new)?;
                 }
                 _ => return Err(FieldRefusal::Unknown.message(field)),
             }
@@ -618,10 +659,15 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
     // A read-only reference opens at a fixed, moderate height (production's key list scrolls inside it), not at the
     // window's; the user's own resize is still remembered.
     let reference = !env.options.editable;
+    let asked = env.options.size.filter(|size| size.is_finite());
+    let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT)));
     let session = RefCell::new(Session { env, state });
     let shown = Dialog::new(title)
         .resizable(true)
-        .overlay(|overlay| if reference { overlay.size(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT)) } else { overlay })
+        .overlay(|overlay| match size {
+            Some(size) => overlay.size(size),
+            None => overlay,
+        })
         .remember(SaveKey::new("craft_menu.shortcuts"))
         .outer_gesture(true)
         .collection_body()

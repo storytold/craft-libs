@@ -6,7 +6,7 @@ use super::words::RailWords;
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{Anchor, Dismiss, Overlay, Place};
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, ListDrag, NoValue, Outcome, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
+    ActivateOn, Bind, CollectionEvent, Gap, ListDrag, NoValue, Outcome, Pad, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _, Sizing, Trigger, clicked,
 };
 use crate::display::{Shade, TargetMark, Text};
@@ -383,7 +383,10 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                 let list_id = ui.scope_id().with("drawer-tools");
                 // The search field is the stack's header and the list its body; both read the query from the stack's
                 // memory, which lives while the drawer is open.
+                // The stack fills the drawer, so the footer stands at its foot and the list takes the room between. The
+                // header's text starts where the list's headings do.
                 Stack::new()
+                    .fill()
                     .gap(Gap::Row)
                     .header(|ui, stack| {
                         Row::new().show(ui, |ui, _| {
@@ -407,6 +410,8 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                         below(ui);
                         restore |= clicked(&Button::new(words.drawer_restore.clone()).show(ui));
                     })
+                    .footer_rule()
+                    .header_inset(Pad::Control)
                     .show(ui, |ui, stack| {
                         let query = stack.memory::<DrawerSearch>().query.clone();
                         let mut list = List::<DrawerKey>::new(words.drawer_tools.clone())
@@ -440,7 +445,9 @@ impl<T: Value + 'static> ToolbarDrawer<'_, T> {
                                 if let Some(run) = run_of(&groups[group].slots, tool) {
                                     row = row.run(run);
                                 }
-                                if let Some(icon) = &command.icon {
+                                if let Some(icon) = &groups[group].tools[tool].icon {
+                                    row = row.icon(icon.clone());
+                                } else if let Some(icon) = &command.icon {
                                     row = row.icon(IconSpec::svg(IconId::from(icon.clone())));
                                 }
                                 if on_toolbar(toolbar, &groups[group].tools[tool].id, grouped_tools_drag) {
