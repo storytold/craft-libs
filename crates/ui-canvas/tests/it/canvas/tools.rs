@@ -256,8 +256,8 @@ fn zoom_drag_keeps_the_press_point_and_fits_the_rectangle() {
 #[trial]
 fn a_zoom_rectangle_shows_its_size_in_document_pixels() {
     // The plain view shows 2 points per document pixel, the turned one half a point, a quarter turn round.
-    let views: [(fn(egui::Rect) -> CanvasView, [&str; 2]); 2] =
-        [(plain, ["150 px", "60 px"]), (|room| turned(room, 90.0, false), ["600 px", "240 px"])];
+    type Start = fn(egui::Rect) -> CanvasView;
+    let views: [(Start, [&str; 2]); 2] = [(plain, ["150 px", "60 px"]), (|room| turned(room, 90.0, false), ["600 px", "240 px"])];
     for (start, size) in views {
         let mut rig = Rig::new(ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (false, false))), start);
         let a = rig.centre() + egui::vec2(-150.0, -60.0);
