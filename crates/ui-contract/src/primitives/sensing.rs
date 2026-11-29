@@ -305,6 +305,9 @@ pub(crate) struct Arenas {
     swept: u64,
     /// The end sweep is registered; the runtime layer below cannot register it at install.
     sweep_registered: bool,
+    /// How many times the viewport's part reads searched an owner's parts of the last pass (`known_part_lookups`).
+    #[cfg(feature = "testing")]
+    known_lookups: u64,
 }
 
 fn with_arena<R>(ctx: &Context, arena: ArenaId, pass_nr: u64, f: impl FnOnce(&mut ArenaState) -> R) -> R {
@@ -710,10 +713,13 @@ pub(crate) fn part_press(ctx: &Context, owner: Id, part: PartRef) -> PartPress {
         (state.outcome.filter(|outcome| outcome.pass == read.pass_nr), known_in(state, owner))
     });
     let (mods, sample, at) = read.inputs(outcome.and_then(|outcome| outcome.phase));
-    match outcome {
+    let read_press = match outcome {
         Some(outcome) => part_press_in(&outcome, &known, (mods, sample, at), owner, part),
         None => PartPress { press: PressState::new(PressPhase::Idle).mods(mods).sample(sample), hovered: false, hover_pos: None },
-    }
+    };
+    #[cfg(feature = "testing")]
+    known.tally(ctx, read.viewport);
+    read_press
 }
 
 /// What a root registers and reads at step 8.
@@ -813,14 +819,10 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
         None => (false, None),
     };
     let inputs = read.inputs(outcome.phase);
-    RootResult {
-        response,
-        parts: part_results_in(&outcome, &known, inputs, spec.id, spec.own),
-        press: shape_press_in(&outcome, inputs.0, inputs.1, spec.id),
-        activation,
-        activated_member,
-        sense,
-    }
+    let parts = part_results_in(&outcome, &known, inputs, spec.id, spec.own);
+    #[cfg(feature = "testing")]
+    known.tally(ctx, read.viewport);
+    RootResult { response, parts, press: shape_press_in(&outcome, inputs.0, inputs.1, spec.id), activation, activated_member, sense }
 }
 
 /// The `over` parts that take a press: above the body's members and nested roots (8.3).
@@ -960,9 +962,12 @@ pub(crate) fn sense_members(ui: &Ui, arena: ArenaId, specs: &[MemberSpec<'_>]) -
         .zip(joined)
         .map(|(spec, (local, known))| {
             let view = member_view(&outcome, spec.id, local, pointer_pos);
+            let parts = part_results_in(&outcome, &known, (mods, sample, pointer_pos), spec.id, spec.parts);
+            #[cfg(feature = "testing")]
+            known.tally(ctx, pass::current_viewport(ctx));
             MemberResult {
                 response: response::member(ui, spec.id, spec.rect, spec.enabled, view),
-                parts: part_results_in(&outcome, &known, (mods, sample, pointer_pos), spec.id, spec.parts),
+                parts,
                 press: shape_press_in(&outcome, mods, sample, spec.id),
                 activated: view.press.clicked,
             }
@@ -1215,7 +1220,37 @@ fn in_owner_space(phase: PressPhase, target: &Hit, xf: Option<LayerMap>) -> Pres
     }
 }
 
-fn known_in(state: &ArenaState, owner: Id) -> Vec<(PartKey, Option<u64>)> {
+/// How many times the part reads of the current viewport of `ctx` searched an owner's parts of the last pass for a
+/// part they read (`part_press_in`).
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn known_part_lookups(ctx: &Context) -> u64 {
+    PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| arenas.known_lookups)
+}
+
+/// An owner's parts that last pass registered, which this pass's part results read.
+struct Known {
+    parts: Vec<(PartKey, Option<u64>)>,
+    /// How many times `has` searched `parts`.
+    #[cfg(feature = "testing")]
+    lookups: std::cell::Cell<u64>,
+}
+
+impl Known {
+    fn has(&self, part: PartRef) -> bool {
+        #[cfg(feature = "testing")]
+        self.lookups.set(self.lookups.get() + 1);
+        self.parts.contains(&(part.key, part.index))
+    }
+
+    /// Adds the searches of `has` to the viewport's count (`known_part_lookups`).
+    #[cfg(feature = "testing")]
+    fn tally(&self, ctx: &Context, viewport: ViewportId) {
+        PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.known_lookups += self.lookups.get());
+    }
+}
+
+fn known_in(state: &ArenaState, owner: Id) -> Known {
     let parts: &[PartDecl] = if state.root.is_some_and(|root| root.id == owner) {
         &state.previous_own
     } else {
@@ -1223,7 +1258,11 @@ fn known_in(state: &ArenaState, owner: Id) -> Vec<(PartKey, Option<u64>)> {
     };
     let handed =
         state.handed.filter(|(_, pass)| *pass == state.pass).map(|(part, _)| part).filter(|_| state.root.is_some_and(|root| root.id == owner));
-    parts.iter().map(|part| (part.key, part.index)).chain(handed.map(|part| (part.key, part.index))).collect()
+    Known {
+        parts: parts.iter().map(|part| (part.key, part.index)).chain(handed.map(|part| (part.key, part.index))).collect(),
+        #[cfg(feature = "testing")]
+        lookups: std::cell::Cell::new(0),
+    }
 }
 
 /// The part results of one owner: a part reads the press phase when it is the press winner, `Hover` when it is
@@ -1231,7 +1270,7 @@ fn known_in(state: &ArenaState, owner: Id) -> Vec<(PartKey, Option<u64>)> {
 /// registrations and reads idle.
 fn part_results_in(
     outcome: &Outcome,
-    known: &[(PartKey, Option<u64>)],
+    known: &Known,
     (mods, sample, at): (Mods, Option<PointerSample>, Option<Pos2>),
     owner: Id,
     decls: &[PartDecl],
@@ -1259,18 +1298,18 @@ fn part_results_in(
 }
 
 /// One part's press: the phase when it is the press winner, `Hover` when it is the topmost shape under the pointer,
-/// else idle. A part not in `known` reads idle.
+/// else idle. A part not in `known` reads idle. `known` is searched only for a part that a hit of the pass names, so
+/// an owner with many parts reads them in time linear in their count.
 fn part_press_in(
     outcome: &Outcome,
-    known: &[(PartKey, Option<u64>)],
+    known: &Known,
     (mods, sample, at): (Mods, Option<PointerSample>, Option<Pos2>),
     owner: Id,
     part: PartRef,
 ) -> PartPress {
-    let is_known = known.contains(&(part.key, part.index));
-    let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part);
-    let won = outcome.target.filter(|target| is_known && mine(target));
-    let hover = outcome.hover.find(|hit| is_known && mine(hit));
+    let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part) && known.has(part);
+    let won = outcome.target.filter(|target| mine(target));
+    let hover = outcome.hover.find(|hit| mine(hit));
     let hovered = hover.is_some();
     let hover_pos = hover.zip(at).map(|(hit, at)| if hit.local { outcome.xf.map_or(at, |map| map.to_layer(at)) } else { at });
     let phase = match (won, outcome.phase) {
@@ -1279,7 +1318,7 @@ fn part_press_in(
         _ => PressPhase::Idle,
     };
     let captured = won.is_some() && outcome.dragging && phase.is_drag();
-    let context = aside_at(outcome, |hit| is_known && mine(hit));
+    let context = aside_at(outcome, mine);
     let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context);
     PartPress { press, hovered, hover_pos }
 }
