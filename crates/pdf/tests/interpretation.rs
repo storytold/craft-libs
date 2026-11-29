@@ -287,6 +287,64 @@ mod zero_width_stand_in {
         assert!(!narrowed.is_empty() && narrowed.len() <= 9, "narrowed to its advance: {narrowed:?}");
         assert!(narrowed.len() < zero.len(), "{narrowed:?} vs {zero:?}");
     }
+
+    /// The columns holding dark pixels when `H` is shown at 24 pt in a Type 0 font over an
+    /// unembedded CIDFontType2 whose `/W` gives CID 1 (the `H`) `width`, or no width when `None`.
+    /// The font's name matches no standard font, so the resolver's OpenType stand-in draws it.
+    fn cid_dark_columns(width: Option<u32>) -> Vec<u32> {
+        use craft_pdf::interpret::InterpreterSettings;
+        use craft_pdf::interpret::font::FontQuery;
+        use std::sync::Arc;
+
+        let content = "BT /F1 24 Tf 4 6 Td <0001> Tj ET";
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Test def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <0048> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+        let w = width.map(|w| format!("/W [1 [{w}]]")).unwrap_or_default();
+        let bytes = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 60 30] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj
+4 0 obj << /Length {} >> stream
+{content}
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Drawing-Regular /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >> endobj
+6 0 obj << /Type /FontDescriptor /FontName /Drawing-Regular /Flags 32 /FontBBox [-600 -200 2000 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >> endobj
+7 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /Drawing-Regular /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R {w} /CIDToGIDMap /Identity >> endobj
+8 0 obj << /Length {} >> stream
+{cmap}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+            content.len(),
+            cmap.len()
+        );
+        let defaults = InterpreterSettings::default();
+        let standard = defaults.font_resolver.clone();
+        let settings = InterpreterSettings {
+            font_resolver: Arc::new(move |query: &FontQuery| match query {
+                FontQuery::Fallback(_) => Some((Arc::new(include_bytes!("../../font-subset/tests/data/abeezee/ABeeZee-Regular.ttf").as_slice()), 0)),
+                _ => standard(query),
+            }),
+            ..defaults
+        };
+        let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
+        let page = raster::render(&pdf.pages()[0], &RenderCache::new(), &settings, &Options { background: [255; 4], ..Default::default() }).unwrap();
+        let pixels = page.bytes().as_chunks::<4>().0;
+        let width = page.width as usize;
+        (0..width).filter(|&x| pixels.iter().skip(x).step_by(width).any(|p| p[0] < 128)).map(|x| x as u32).collect()
+    }
+
+    /// A CID font's stand-in is stretched to its `/W` width, and a `/W` of 0 scaled it to
+    /// nothing in the same way.
+    #[test]
+    fn a_zero_cid_width_keeps_the_stand_ins_glyph_shape() {
+        let natural = cid_dark_columns(None);
+        let zero = cid_dark_columns(Some(0));
+        assert!(!natural.is_empty(), "the H is drawn at the stand-in's own width");
+        assert_eq!(zero, natural, "the glyph is the stand-in's own, not scaled to nothing");
+        let narrowed = cid_dark_columns(Some(300));
+        assert!(!narrowed.is_empty() && narrowed.len() < natural.len(), "{narrowed:?} vs {natural:?}");
+    }
 }
 
 #[cfg(feature = "interpret")]
