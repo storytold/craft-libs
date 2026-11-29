@@ -1,11 +1,12 @@
 //! Slide transitions (`p:transition`) and animations (`p:timing`).
 
-use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
+use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, KeptSequence, TextBuild, Transition, build_filled, paragraph_build_roles};
 use crate::{Shape, ShapeKind, TextBody, find_shape, find_shape_mut};
 
 use super::shapes::IdCtx;
-use super::{Imp, Part, Src, dml};
+use super::{Imp, Part, Src, dml, has_rel_refs};
 use crate::maps;
+use crate::package::map_attr;
 use craft_xml::{El, Local, value};
 
 fn ms_attr(e: &El, name: &str) -> Option<u32> {
@@ -54,6 +55,55 @@ pub fn transition(imp: &mut Imp, part: &Part, t: &El) -> Option<Transition> {
     Some(tr)
 }
 
+/// Whether an interactive sequence starts at something other than a click on a shape.
+fn other_start(ctn: &El) -> bool {
+    ctn.child(Local("stCondLst")).is_some_and(|l| l.children(Local("cond")).any(|c| c.attr_local("evt").is_some_and(|evt| evt != "onClick")))
+}
+
+/// The slide's interactive sequences that start at something other than a click, such as a media
+/// bookmark (`onMediaBookmark`). The model has no trigger for them, so each is kept verbatim with
+/// its `p:bldLst` entries and its shape ids turned into model ids, for the writer to put back.
+/// One naming a shape the slide does not have is left out.
+pub fn kept_sequences(part: &Part, ctx: &IdCtx, timing: &El) -> Vec<KeptSequence> {
+    let Some(list) = timing.path(&[Local("tnLst"), Local("par"), Local("cTn"), Local("childTnLst")]) else { return vec![] };
+    let mut out = vec![];
+    for seq in list.children(Local("seq")).take(1000) {
+        if !seq.child(Local("cTn")).is_some_and(|c| c.attr_local("nodeType") == Some("interactiveSeq") && other_start(c)) {
+            continue;
+        }
+        let mut to_model = |id: u32| ctx.lookup(id).map(|s| s.0);
+        let mut el = seq.clone();
+        if !map_attr(&mut el, None, "spid", &mut to_model) {
+            log::warn!("pptx: an animation sequence naming a missing shape was left out");
+            continue;
+        }
+        // The build entries of its effects: the same shape and group (`grpId`) as one of them.
+        let groups: Vec<(u32, &str)> =
+            seq.find_all(Local("cTn")).filter_map(|c| Some((c.find(Local("spTgt"))?.attr_u32("spid")?, c.attr("grpId")?))).collect();
+        let builds: Vec<&El> = timing
+            .child(Local("bldLst"))
+            .into_iter()
+            .flat_map(|b| b.elements())
+            .filter(|b| b.attr_u32("spid").zip(b.attr("grpId")).is_some_and(|(s, g)| groups.contains(&(s, g))))
+            .collect();
+        // Written back verbatim, it cannot carry a relationship id (a sound's `r:embed`): the
+        // slide's relationships are rebuilt on save and would not hold it.
+        if has_rel_refs(seq) || builds.iter().any(|b| has_rel_refs(b)) {
+            log::warn!("pptx: an animation sequence with a sound or other linked part was left out");
+            continue;
+        }
+        let builds = builds
+            .into_iter()
+            .filter_map(|b| {
+                let mut b = b.clone();
+                map_attr(&mut b, None, "spid", &mut to_model).then(|| part.keep_inner(&b))
+            })
+            .collect();
+        out.push(KeptSequence { xml: part.keep_inner(&el), builds });
+    }
+    out
+}
+
 struct Found<'a> {
     ctn: &'a El,
     trigger: Option<u32>,
@@ -85,6 +135,12 @@ fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, 
             && let Some(ctn) = c.child(Local("cTn"))
             && ctn.attr_local("nodeType") == Some("interactiveSeq")
         {
+            // Only a click starts a button sequence the model has. A media bookmark
+            // (`onMediaBookmark`) or other start is kept verbatim instead ([`kept_sequences`]),
+            // not read as clicks on the media shape.
+            if other_start(ctn) {
+                continue;
+            }
             at.trigger = ctn
                 .path(&[Local("stCondLst"), Local("cond"), Local("tgtEl"), Local("spTgt")])
                 .and_then(|s| s.attr_local("spid").and_then(value::to_u32_lossy));
