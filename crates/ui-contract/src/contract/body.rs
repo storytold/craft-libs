@@ -160,7 +160,7 @@ pub(super) struct BodyHooks<'b> {
     /// The container is given both axes in a finite room and is not a share of a scrolling view
     /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
     takes_room: bool,
-    /// The height follows content up to a cap, without a settled row line.
+    /// The height follows content up to a cap. A settled row line is a minimum, so it does not fix the height.
     content_capped: bool,
     /// The body's last measuring run counted a child that fills the axis the body shares: the real run gives that child
     /// the share the record holds.
