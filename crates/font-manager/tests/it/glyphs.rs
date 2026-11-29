@@ -337,6 +337,41 @@ fn glyphs_panel_alternates() {
 }
 
 #[trial]
+fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    let room = egui::vec2(320.0, 420.0);
+    fx.room(room).settle();
+    for label in ["300 glyphs", "Zoom", "Edit text to insert glyphs"] {
+        let target = fx.by_label(label).unwrap_or_else(|| panic!("missing {label}"));
+        assert!(target.rect.bottom() <= room.y, "{label} ends at {} below the panel's bottom edge {}", target.rect.bottom(), room.y);
+        assert!(fx.visible(&target).is_some(), "{label} is in view");
+    }
+    let zoom = fx.by_label("Zoom").expect("the zoom slider");
+    let first = fx.by_label(&name(FIRST)).expect("the first cell");
+    assert!(first.rect.bottom() <= zoom.rect.top(), "the grid ends above the footer");
+}
+
+#[trial]
+fn the_zoom_slider_in_the_footer_writes_the_settings() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    let held = Rc::clone(&settings);
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings)).show(ui);
+    });
+    fx.room(egui::vec2(320.0, 420.0)).settle();
+    let before = settings.borrow().zoom;
+    let zoom = fx.by_label("Zoom").expect("the zoom slider");
+    fx.access(craft_ui::testing::focus::AccessActionKind::Increment, &zoom).settle();
+    let after = settings.borrow().zoom;
+    assert!(after > before, "a step on the footer's slider is written to the settings: {before} then {after}");
+}
+
+#[trial]
 fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     let expected_family = "A particularly long font family name";
     let families = ["Plain".to_owned(), expected_family.to_owned()];
