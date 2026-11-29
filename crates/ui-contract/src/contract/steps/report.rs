@@ -229,7 +229,9 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         // Shown as the owner's control: the owner's node is the one node, and stands for this root's key focus.
         access::hide(ctx, id);
         scope::leave(ctx, id);
-        let disabled = !resolved.enabled || text_facts.as_ref().is_some_and(|facts| facts.disabled);
+        // Disabled with its own inner component as well, so the state reaches every owner of a nested `inner`.
+        let disabled =
+            !resolved.enabled || folded.as_ref().is_some_and(|folded| folded.disabled) || text_facts.as_ref().is_some_and(|facts| facts.disabled);
         access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone(), disabled });
         if flags.contains(Flags::FOCUSED) {
             access::set_focus(ctx, owner);

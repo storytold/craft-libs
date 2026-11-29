@@ -356,7 +356,8 @@ fn a_disabled_text_part_disables_its_owners_node_for_requests_that_act_on_it() {
     assert_eq!(set(false), "Kept", "a disabled text part keeps its value");
 }
 
-/// An enabled component that shows the field as its own control (`PaintUi::inner`).
+/// An enabled component that shows the field as its own control (`PaintUi::inner`), recording the access requests
+/// that reach it.
 #[derive(craft_ui::contract::Component)]
 struct Wrapper {
     #[common]
@@ -383,6 +384,12 @@ impl Component for Wrapper {
         let mut text = self.value.borrow_mut();
         let field = Field { common: Common::new(), value: Bind::bound(&mut *text), text_enabled: self.text_enabled, requests: self.requests.clone() };
         ui.inner("field", cx.rect, field.label("Field"));
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        while let Some(request) = cx.intents().take_access() {
+            self.requests.borrow_mut().push(request.action);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
@@ -421,4 +428,66 @@ fn a_disabled_inner_text_part_disables_the_wrappers_node_for_requests_that_act_o
     let set = |enabled| send_to_wrapper(enabled, AccessAction::SetValue, AccessData::Value("Typed".into())).1;
     assert_eq!(set(true), "Typed", "an enabled inner text part takes the value");
     assert_eq!(set(false), "Kept", "a disabled inner text part keeps its value");
+}
+
+/// An enabled component that shows the wrapper as its own control (`PaintUi::inner`), so the field is nested two
+/// owners deep.
+#[derive(craft_ui::contract::Component)]
+struct Outer {
+    #[common]
+    common: Common,
+    value: Rc<RefCell<String>>,
+    text_enabled: bool,
+    requests: Rc<RefCell<Vec<AccessAction>>>,
+}
+
+impl Component for Outer {
+    const ROLE: Role = Role::TEXT_INPUT;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: OuterStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(120.0, 24.0)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let wrapper = Wrapper { common: Common::new(), value: self.value.clone(), text_enabled: self.text_enabled, requests: self.requests.clone() };
+        ui.inner("wrapper", cx.rect, wrapper.label("Wrapper"));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// Shows the outer component with the nested field's text part enabled or not, sends `action` to the outer node and
+/// returns the access requests that reached the wrapper or the field.
+fn send_to_outer(text_enabled: bool, action: AccessAction, data: AccessData) -> Vec<AccessAction> {
+    let value = Rc::new(RefCell::new(String::from("Kept")));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (taken, seen) = (requests.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let outer = Outer { common: Common::new(), value: value.clone(), text_enabled, requests: taken.clone() };
+        seen.set(outer.label("Outer").show(ui).id);
+    });
+    fixture.settle();
+    requests.borrow_mut().clear();
+    let request = ActionRequest { action, target_tree: TreeId::ROOT, target_node: id.get().accesskit_id(), data: Some(data) };
+    fixture.frame(vec![Event::AccessKitActionRequest(request)]).settle();
+    requests.borrow().clone()
+}
+
+/// A disabled text part two `PaintUi::inner` owners deep disables the outermost node too: the intermediate owner
+/// passes its inner component's disabled state on to its own owner, so a request that acts on the outer node reaches
+/// the wrapper only while the text part is enabled.
+#[trial]
+fn a_disabled_text_part_nested_two_owners_deep_disables_the_outer_node() {
+    let replace = |enabled| send_to_outer(enabled, AccessAction::ReplaceSelectedText, AccessData::Value("Typed".into()));
+    assert!(replace(true).contains(&AccessAction::ReplaceSelectedText), "an enabled nested text part takes ReplaceSelectedText");
+    assert!(replace(false).is_empty(), "a disabled nested text part takes no ReplaceSelectedText");
 }
