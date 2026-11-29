@@ -6,6 +6,7 @@ use egui::emath::TSTransform;
 use egui::epaint::{ClippedShape, PaintCallback};
 use egui::{Color32, FontId, Rect, Shape, Ui, Vec2, pos2, vec2};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 const FILL: Color32 = Color32::from_rgb(200, 40, 40);
@@ -890,6 +891,117 @@ fn mirrored_text_rows_have_ordered_rects_and_unchanged_tessellation() {
         );
         assert!(!expected.is_empty());
         assert_eq!(tessellated_with_options(ClippedShape::new(clip, Shape::Text(mirrored.clone())), options), expected);
+    }
+}
+
+#[trial]
+fn painted_text_origins_are_snapped_before_the_paint_transform() {
+    let origin = pos2(10.2, 30.2);
+    let pixels_per_point = 1.5;
+    for round_text_to_pixels in [false, true] {
+        for scale in [1.0, 2.0, -2.0] {
+            let transform = TSTransform::new(vec2(200.25, 150.25), scale);
+            let expected = Rc::new(Cell::new((Rect::NOTHING, 0.0)));
+            let recorded = expected.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let options = egui::epaint::TessellationOptions { coarse_tessellation_culling: false, round_text_to_pixels, ..Default::default() };
+                ui.ctx().tessellation_options_mut(|current| *current = options);
+                let galley = ui.painter().layout_no_wrap("snapped origin".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+                let pos = if round_text_to_pixels { egui::emath::GuiRounding::round_to_pixels(origin, pixels_per_point) } else { origin };
+                let moved = transform * galley.rect.translate(pos.to_vec2());
+                let row = &galley.rows[0];
+                let baseline = transform * pos2(0.0, pos.y + (row.pos.y + row.glyphs[0].pos.y));
+                recorded.set((Rect::from_two_pos(moved.min, moved.max), baseline.y));
+                let shape = Shape::galley(origin, galley.clone(), Color32::WHITE);
+                let member = ClippedShape { clip_rect: Rect::EVERYTHING, shape, transform_after_tessellation: transform };
+                let snapped = ClippedShape {
+                    clip_rect: Rect::EVERYTHING,
+                    shape: Shape::galley(pos, galley, Color32::WHITE),
+                    transform_after_tessellation: transform,
+                };
+                let vertices = |shape, options| {
+                    egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new())
+                        .tessellate_shapes(vec![shape])
+                        .into_iter()
+                        .flat_map(|primitive| match primitive.primitive {
+                            egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.into_iter().map(|vertex| vertex.pos).collect::<Vec<_>>(),
+                            egui::epaint::Primitive::Callback(_) => Vec::new(),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let actual = vertices(member.clone(), options);
+                assert!(!actual.is_empty());
+                assert_eq!(actual, vertices(snapped, egui::epaint::TessellationOptions { round_text_to_pixels: false, ..options }));
+                ui.painter().add(Shape::PaintChunk(Arc::from([member])));
+            });
+            fixture.pixels_per_point(pixels_per_point);
+            fixture.settle();
+            let text = fixture.texts().iter().find(|text| text.text == "snapped origin").expect("the text is painted");
+            let (rect, baseline) = expected.get();
+            assert_eq!(text.rect, rect, "rounding {round_text_to_pixels}, scale {scale}");
+            assert_eq!(text.baseline, baseline, "rounding {round_text_to_pixels}, scale {scale}");
+        }
+    }
+}
+
+#[trial]
+fn mirrored_text_underlines_match_egui_vertices() {
+    let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+    for scale in [-1.0, -2.0] {
+        for angle in [0.0, 0.35] {
+            let transform = TSTransform::new(vec2(300.0, 250.0), scale);
+            let options = egui::epaint::TessellationOptions {
+                coarse_tessellation_culling: false,
+                feathering: scale == -1.0,
+                round_line_segments_to_pixels: scale == -1.0,
+                ..Default::default()
+            };
+            let underline_vertices = |shapes| {
+                egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new())
+                    .tessellate_shapes(shapes)
+                    .into_iter()
+                    .flat_map(|primitive| match primitive.primitive {
+                        egui::epaint::Primitive::Mesh(mesh) => {
+                            mesh.vertices.into_iter().filter(|vertex| vertex.color == FILL).map(|vertex| vertex.pos).collect::<Vec<_>>()
+                        }
+                        egui::epaint::Primitive::Callback(_) => Vec::new(),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let source = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let recorded = source.clone();
+            let paint = move |ui: &mut Ui| {
+                ui.ctx().tessellation_options_mut(|current| *current = options);
+                let galley = ui.painter().layout_no_wrap("first\n\nsecond".to_owned(), FontId::proportional(14.0), Color32::WHITE);
+                let mut text = egui::epaint::TextShape::new(TEXT_AT, galley, Color32::WHITE).with_underline(egui::Stroke::new(2.0, FILL));
+                text.angle = angle;
+                let member = ClippedShape { clip_rect: clip, shape: Shape::Text(text), transform_after_tessellation: transform };
+                *recorded.borrow_mut() = vec![member.clone()];
+                ui.painter().add(Shape::PaintChunk(Arc::from([member])));
+            };
+            let mut fixture = Fixture::new(paint.clone());
+            fixture.settle();
+            let expected = underline_vertices(source.borrow().clone());
+            assert!(!expected.is_empty());
+            let clipped = fixture.frame_clipped_shapes();
+            let text_index = clipped.iter().position(|(_, shape)| matches!(shape, Shape::Text(_))).expect("the text is returned");
+            assert!(matches!(&clipped[text_index].1, Shape::Text(text) if text.underline == egui::Stroke::NONE));
+            for (line_clip, line) in &clipped[text_index + 1..text_index + 3] {
+                assert_eq!(*line_clip, clipped[text_index].0);
+                assert!(matches!(line, Shape::LineSegment { stroke, .. } if stroke.color == FILL));
+            }
+            for shapes in [
+                fixture.frame_shapes().into_iter().map(|shape| ClippedShape::new(clip, shape)).collect(),
+                clipped.into_iter().map(|(clip, shape)| ClippedShape::new(clip, shape)).collect(),
+                Frames::new().frame_shapes(paint).into_iter().map(|shape| ClippedShape::new(clip, shape)).collect(),
+            ] {
+                let actual = underline_vertices(shapes);
+                assert_eq!(actual.len(), expected.len());
+                for vertex in &expected {
+                    assert!(actual.iter().any(|actual| actual.distance(*vertex) < 0.001), "missing underline vertex {vertex:?}");
+                }
+            }
+        }
     }
 }
 
