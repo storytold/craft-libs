@@ -2,13 +2,14 @@
 
 use craft_behavior::IconId;
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Bind, BodyCx, Commands as _, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use craft_ui::contract::{Bind, BodyCx, Commands as _, Entry, Gap, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::Menu;
 use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::env::{Env, Units};
 use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::runtime::overlay;
 use craft_ui::text::TextField;
 use egui::{Response, Ui};
 
@@ -34,8 +35,7 @@ pub enum FindStep {
 pub struct FindBarOutput {
     /// The query or an option changed: search again ([`FindMatches::new`] from the current page).
     pub search: bool,
-    /// Enter, Shift+Enter, the arrows or the [`FindStep`] chords: step through the matches (the bar already called
-    /// [`FindMatches::step`]); the app shows the current match.
+    /// The bar moved to a match, using [`FindMatches::step`] or [`FindMatches::pick`]. The app shows the current match.
     pub stepped: bool,
     /// Esc in the field or the close button.
     pub closed: bool,
@@ -124,12 +124,13 @@ pub struct FindBar<'a> {
     progress: Option<(usize, usize)>,
     state: Option<&'a mut FindBarState>,
     replace: Option<(&'a mut String, &'a mut bool)>,
+    editable_match_number: bool,
 }
 
 impl<'a> FindBar<'a> {
     /// A find bar over the app's `query` and `options`, listing `matches`.
     pub fn new(query: &'a mut String, options: &'a mut FindOptions, matches: &'a mut FindMatches) -> Self {
-        FindBar { query, options, matches, progress: None, state: None, replace: None }
+        FindBar { query, options, matches, progress: None, state: None, replace: None, editable_match_number: false }
     }
 
     /// A replace row under the find field over the app's `with` text, shown while `open`.
@@ -146,6 +147,14 @@ impl<'a> FindBar<'a> {
         self
     }
 
+    /// Lets the current match number in the counter be edited. Enter picks a valid one-based result and reports
+    /// [`FindBarOutput::stepped`]; Escape cancels the edit. Off by default.
+    #[must_use]
+    pub fn editable_match_number(mut self, on: bool) -> Self {
+        self.editable_match_number = on;
+        self
+    }
+
     /// Pages searched so far and the page count, while the search runs.
     #[must_use]
     pub fn progress(mut self, searched: usize, pages: usize) -> Self {
@@ -155,7 +164,7 @@ impl<'a> FindBar<'a> {
 
     /// Paints the bar and returns what the user asked for.
     pub fn show(self, ui: &mut Ui) -> FindBarOutput {
-        let FindBar { query, options, matches, progress, mut state, replace } = self;
+        let FindBar { query, options, matches, progress, mut state, replace, editable_match_number } = self;
         let (mut with, mut open) = match replace {
             Some((with, open)) => (Some(with), Some(open)),
             None => (None, None),
@@ -172,6 +181,12 @@ impl<'a> FindBar<'a> {
         let to_query = opened && !to_with;
         let mut out = FindBarOutput { search: false, stepped: false, closed: false, request: None, response: ui.response() };
         let mut step: Option<bool> = None;
+        let mut jump = None;
+        // A popup or modal over the bar owns Escape. A bar inside that layer still handles its own field.
+        let handles_escape = !editable_match_number
+            || overlay::top(ui.ctx())
+                .is_none_or(|top| overlay::drawing_parent(ui.ctx()).is_some_and(|parent| overlay::family(ui.ctx(), top).contains(&parent)));
+        let editable_count = editable_match_number && words.count.as_str().matches("{c}").count() == 1;
         let bar = Stack::new().show(ui, |ui, cx: &mut BodyCx<'_>| {
             while let Some((command, _)) = cx.take_command::<FindStep>() {
                 step = Some(command == FindStep::Previous);
@@ -201,8 +216,33 @@ impl<'a> FindBar<'a> {
                 if edit.submitted {
                     step = Some(edit.submit_mods.shift);
                 }
-                let text = count_text(&words, &units, query.trim().is_empty(), matches, progress);
-                if !text.is_empty() {
+                let text = count_text(&words, &units, query.trim().is_empty(), matches, progress, editable_count);
+                if editable_count
+                    && !matches.is_empty()
+                    && let Some((before, after)) = text.split_once("{c}")
+                {
+                    Row::new().gap(Gap::None).show(ui, |ui, number_row| {
+                        if !before.is_empty() {
+                            Text::new(before.to_owned()).show(ui);
+                        }
+                        let current = units.number_ungrouped(matches.current().map_or(0, |at| at + 1) as f64, 0..=0);
+                        let width = u16::try_from(matches.len().to_string().len()).unwrap_or(1);
+                        let number =
+                            TextField::new(words.match_number.clone(), Bind::given(current)).width_chars(width).submits().select_on_focus().show(ui);
+                        // TextField carries its own unsubmitted text. Only a submission can pick a result.
+                        if number.submitted {
+                            jump = number.value().and_then(|value| match_index(value, &units, matches.len()));
+                        }
+                        let focused = focus::is_focused(ui.ctx(), number.response.id);
+                        let cancelled = handles_escape && (number.escaped || (focused && number_row.take_cancel()));
+                        if number.submitted || cancelled || (focused && step.is_some()) {
+                            focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                        }
+                        if !after.is_empty() {
+                            Text::new(after.to_owned()).show(ui);
+                        }
+                    });
+                } else if !text.is_empty() {
                     Text::new(text).show(ui);
                 }
                 if clicked(&IconButton::command(IconId::new("chevron_up"), FindStep::Previous).show(ui)) {
@@ -263,12 +303,15 @@ impl<'a> FindBar<'a> {
                 });
             }
             // The query field takes the Esc that clears it; an Esc a field passes on closes the bar.
-            if cx.take_cancel() {
+            if handles_escape && cx.take_cancel() {
                 out.closed = true;
             }
         });
         out.response = bar.output.response().clone();
-        if let Some(back) = step {
+        if let Some(index) = jump {
+            matches.pick(index);
+            out.stepped = true;
+        } else if let Some(back) = step {
             out.stepped = matches.step(back).is_some();
         }
         out
@@ -278,7 +321,14 @@ impl<'a> FindBar<'a> {
 /// The bar's count: nothing for an empty query, "Searching… s/p" while pages are being read and nothing is found yet,
 /// "No matches", else "c of n" with a "+" while pages are still being read or a page hit its match limit. The numbers
 /// are in the user's digits and groups.
-fn count_text(words: &FindLabels, units: &Units, empty_query: bool, matches: &FindMatches, progress: Option<(usize, usize)>) -> String {
+fn count_text(
+    words: &FindLabels,
+    units: &Units,
+    empty_query: bool,
+    matches: &FindMatches,
+    progress: Option<(usize, usize)>,
+    editable_count: bool,
+) -> String {
     if empty_query {
         return String::new();
     }
@@ -292,5 +342,19 @@ fn count_text(words: &FindLabels, units: &Units, empty_query: bool, matches: &Fi
     }
     let current = matches.current().map_or(0, |c| c + 1);
     let more = if reading.is_some() || matches.limit_reached() { "+" } else { "" };
-    words.count.fill(&[("c", &number(current)), ("n", &number(matches.len())), ("more", more)])
+    let total = number(matches.len());
+    if editable_count {
+        // Leave {c} unfilled so the field goes where the translation puts the current number.
+        words.count.fill(&[("n", &total), ("more", more)])
+    } else {
+        words.count.fill(&[("c", &number(current)), ("n", &total), ("more", more)])
+    }
+}
+
+fn match_index(text: &str, units: &Units, total: usize) -> Option<usize> {
+    if !text.chars().all(char::is_numeric) {
+        return None;
+    }
+    let number = units.reader(None).read(text, None).ok()?;
+    (number.fract() == 0.0 && number >= 1.0 && number <= total as f64).then(|| number as usize - 1)
 }
