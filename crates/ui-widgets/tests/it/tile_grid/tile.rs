@@ -1,7 +1,7 @@
 //! A tile's badge bar never draws one part over another: at every width the stars, the flag and the colour dot it
 //! shows are apart and inside the tile, and a part that does not fit is left out.
 
-use craft_theme::Srgba;
+use craft_theme::{Opacity, Srgba};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, trial};
@@ -413,8 +413,8 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
     }
 }
 
-/// A `PageTile` card paints a veil of the scrim over the whole card at rest, and a `Page` card paints no fill of its
-/// own.
+/// A `PageTile` card paints a veil of the scrim at the theme's tint opacity over the whole card at rest, and a `Page`
+/// card paints no fill of its own.
 #[trial]
 fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
     use craft_ui::runtime::env::Env;
@@ -442,8 +442,9 @@ fn a_page_tile_card_rests_on_a_tile_and_a_page_card_does_not() {
         (scrim, covering)
     };
     let (scrim, covering) = shown(CardText::PageTile);
-    let veil = |fill: &Color32| fill.a() > 0 && fill.a() < scrim.a() && fill.to_opaque() == scrim.to_opaque();
-    assert!(covering.iter().any(veil), "a page tile card rests on a veil of the scrim {scrim:?}: {covering:?}");
+    let tint = (f32::from(scrim.a()) * Opacity::TINT + 0.5) as u8;
+    let veil = |fill: &Color32| fill.a() == tint && fill.to_opaque() == scrim.to_opaque();
+    assert!(covering.iter().any(veil), "a page tile card rests on a veil of the scrim {scrim:?} at alpha {tint}: {covering:?}");
     let (_, covering) = shown(CardText::Page);
     assert!(covering.iter().all(|fill| *fill == Color32::TRANSPARENT), "a page card lies flat, with no fill of its own: {covering:?}");
 }

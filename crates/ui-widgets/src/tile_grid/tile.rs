@@ -27,15 +27,13 @@ use crate::style::{
 use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
 const STARS: u8 = 5;
 /// The share of the scrim's opacity that veils a dimmed, rejected or hidden tile's picture.
 const DIM_VEIL: f32 = 0.45;
-/// The share of the scrim's opacity that a page card on a tile (`CardText::PageTile`) lays over the surface at rest.
-const PAGE_TILE_VEIL: f32 = 0.2;
 
 /// What a tile's own parts report, besides what the collection reads from the pointer.
 #[derive(Clone, Debug, PartialEq)]
@@ -847,7 +845,7 @@ impl Component for Tile<'_> {
             Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
         } else if key.card && key.card_text == CardText::PageTile {
             // A page card on a tile: a veil of the scrim darkens the surface under it at rest.
-            let (rest, hover, pressed) = (c(colors.surface.scrim.faded(PAGE_TILE_VEIL)), c(state.hover), c(state.pressed));
+            let (rest, hover, pressed) = (c(colors.surface.scrim.faded(Opacity::TINT)), c(state.hover), c(state.pressed));
             Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
         } else if key.card {
             let raised = colors.surface.raised;
