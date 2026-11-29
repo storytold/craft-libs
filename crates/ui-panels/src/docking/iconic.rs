@@ -7,7 +7,8 @@ use super::dock_column::{
 };
 use super::group::GripMarks;
 use super::{
-    CardInset, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter, start_icon_drag,
+    CardInset, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter, start_group_drag,
+    start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::Anchor;
@@ -633,6 +634,9 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let dragging =
             |phase: PressPhase| matches!(phase, PressPhase::DragStart { start, .. } if start.button == craft_behavior::PointerButton::Primary);
         let mut began = false;
+        // All of the column floats collapsed with its strip under the pointer; part of it floats expanded, as the
+        // layout makes it.
+        let panels = self.column.panels().count();
         for (group, extent) in &plan.groups {
             if dragging(cx.part(GRIP.at(*group as u64)).press.phase)
                 && let Some(lead) = self.column.groups.get(*group)
@@ -640,7 +644,12 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             {
                 let shown = lead.active_panel().unwrap_or(anchor);
                 let label = Label::from((self.spec)(shown).label.as_str().to_owned());
-                start_icon_drag(cx, DragUnit::Group(anchor.clone()), PanelKey::of(shown), extent.size(), label);
+                let unit = DragUnit::Group(anchor.clone());
+                if lead.panels.len() == panels {
+                    start_icon_drag(cx, unit, PanelKey::of(shown), extent.size(), label);
+                } else {
+                    start_group_drag(cx, unit, PanelKey::of(shown), None, Some(label));
+                }
                 began = true;
             }
         }
@@ -650,13 +659,17 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 && let Some(panel) = self.panel(*group, *panel)
             {
                 let label = Label::from((self.spec)(panel).label.as_str().to_owned());
-                start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), cell.size(), label);
+                if panels == 1 {
+                    start_icon_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), cell.size(), label);
+                } else {
+                    start_group_drag(cx, DragUnit::Panel(panel.clone()), PanelKey::of(panel), None, Some(label));
+                }
                 began = true;
             }
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(rect, &sizes.column);
-            if let Some(Drag::To(coord)) = divider::pointer(cx, EDGE, 0, &edge) {
+            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
                 self.move_edge(rect, &edge, coord);
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.column.step, sizes.column.jump) {

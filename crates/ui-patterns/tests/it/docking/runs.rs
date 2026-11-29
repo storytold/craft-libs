@@ -2,15 +2,16 @@
 //! group's header controls and its tabs add none. The dock's chrome (each group's tab row, each column's bar) and the
 //! host's memoized bodies are memoized views: at rest they replay, and a change runs only the views it reaches.
 
-use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Floating, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_behavior::dock::{Column, DockEdge, Group};
+use craft_behavior::{Axis, Proposal};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, MemoProps, MemoView, PlainData, Role, Show as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, PanelDrag, PanelSpec, PanelSpecs};
+use craft_ui::contract::{Bind, BodyCx, MemoProps, MemoView, PlainData, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::docking::{DockConfig, DockPanels, GroupAt, PanelDrag, PanelSpec, PanelSpecs};
 use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag;
+use craft_ui::sections::Panel;
 use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{
     Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_derived_builds, last_pass_memo_key_bytes, last_pass_memo_runs,
@@ -295,6 +296,73 @@ fn the_pointer_over_a_body_runs_only_that_body() {
     fixture.frame(vec![moved(body)]);
     assert_eq!(body_runs(), vec![2], "only panel 2's body ran");
     assert_eq!(memo_of(&fixture, "TabRow").0, 0, "no tab row ran: {:?}", memo_runs(&fixture));
+}
+
+/// An open flyout of an iconic column measures its group before it shows it, and the measure takes the shown run's
+/// memoized views: at rest the flyout's tab row and body replay in every call of the frame, its measure included, and
+/// the body keeps its place.
+#[trial]
+fn an_idle_open_flyout_replays_its_group_in_its_measure() {
+    let MemoDock { mut fixture, .. } = memo_dock(full(1), None);
+    let icon = fixture.by_label("Panel 21").expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    fixture.frame(vec![moved(Pos2::new(10.0, 590.0))]).idle(SETTLE);
+    let shown = fixture.by_label("Body 21").expect("the flyout shows panel 21's body").rect;
+    body_runs();
+    for frame in 0..3 {
+        fixture.frame(Vec::new());
+        let ran: Vec<_> = frame_memo_runs(&fixture).into_iter().filter(|(_, ran, _)| *ran > 0).collect();
+        assert_eq!(ran, Vec::new(), "frame {frame}: memoized views ran");
+        assert_eq!(body_runs(), Vec::<usize>::new(), "frame {frame}: no body ran");
+        let now = fixture.by_label("Body 21").expect("the flyout still shows panel 21's body").rect;
+        assert_eq!(now, shown, "frame {frame}: the body keeps its place");
+    }
+}
+
+/// Panels whose group of panel 21 is the host's view: a panel around a memoized body, measured at the flyout's width
+/// and shown in its rect.
+struct HostedView;
+
+impl DockPanels<usize> for HostedView {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&21) {
+            return None;
+        }
+        let body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            let _ = MemoView::new("hosted", BodyProps { panel: 21 }, panel_body).show(ui);
+        };
+        match at {
+            GroupAt::Measure(width) => Some(Panel::new("Hosted").measure_in(ui, Proposal::Width(width), body).y),
+            GroupAt::Show(rect) => {
+                Panel::new("Hosted").show_at(ui, rect, body);
+                Some(rect.height())
+            }
+        }
+    }
+}
+
+/// A flyout whose group is the host's view measures that view under the ids it shows it with: at rest the view's
+/// memoized body replays in the measure as in the show.
+#[trial]
+fn an_idle_open_flyout_replays_the_hosts_view_in_its_measure() {
+    let labels = Tracked::new(Labels((0..32).map(|panel| format!("Panel {panel}")).collect()));
+    let mut workspace = Arc::new(Workspace::new(full(1)));
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &labels, &mut HostedView, DockConfig::default()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let icon = fixture.by_label("Panel 21").expect("the iconic column's icon").rect.center();
+    fixture.click_at(icon).settle();
+    fixture.frame(vec![moved(Pos2::new(10.0, 590.0))]).idle(SETTLE);
+    assert!(fixture.by_label("Body 21").is_some(), "the flyout shows the host's view");
+    body_runs();
+    for frame in 0..3 {
+        fixture.frame(Vec::new());
+        assert_eq!(frame_ran_ids(&fixture, "BodyProps"), Vec::new(), "frame {frame}: the host's view ran");
+        assert_eq!(body_runs(), Vec::<usize>::new(), "frame {frame}: no body ran");
+    }
 }
 
 /// Picking a tab from outside the dock runs that group's tab row and the body it now shows; every other view replays,
