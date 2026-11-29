@@ -269,8 +269,11 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
     let uploads = RefCell::new(Vec::new());
     let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
     let enabled = paint(ORDERED_NAME, DataMode::Full);
-    // design: allow[raw-colour/const](a white tint preserves the fixed square's colour)
-    assert_eq!(enabled.iter().map(|(_, tint)| *tint).collect::<Vec<_>>(), [ink, Color32::WHITE, ink]);
+    let tints = enabled.iter().map(|(_, tint)| *tint).collect::<Vec<_>>();
+    assert_eq!(tints.len(), 3, "the ordered icon paints three runs, got {tints:?}");
+    let [first, fixed, last] = tints[..] else { return };
+    assert_eq!([first, last], [ink, ink], "the ink runs take the ink");
+    assert!(keeps_colours(fixed, ink), "the fixed run's tint keeps the colours it is drawn in: {fixed:?}");
     let disabled = paint(ORDERED_NAME, DataMode::Dimmed);
     assert_eq!(disabled.len(), 1);
     assert!(enabled.iter().all(|(texture, _)| *texture != disabled[0].0));
@@ -302,7 +305,8 @@ fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their
     assert!(features.is_some(), "the feature icon must register");
     let Some(features) = features else { return };
     let silhouette = features.layer(24.0, 1.0, Layer::Silhouette);
-    assert_eq!(features.layer(24.0, 1.0, Layer::Run { run: 0, class: Class::Ink }), silhouette, "every feature survives splitting");
+    let run = features.layer(24.0, 1.0, Layer::Run { run: 0, class: Class::Ink });
+    assert_eq!(run, silhouette, "every feature survives splitting");
     assert!(texel(&silhouette, 1, 3).a() > texel(&silhouette, 0, 3).a(), "round caps extend the segment");
     assert!(texel(&silhouette, 7, 1).a() > texel(&silhouette, 6, 0).a(), "round joins trim the outer corner");
     assert!(texel(&silhouette, 15, 3).a() > texel(&silhouette, 18, 3).a(), "dashes leave gaps");
@@ -364,9 +368,18 @@ fn encoded_app_icons_paint_through_draw_and_invalid_siblings_stay_out_of_the_ind
         let encoded = icon(name);
         assert!(encoded.is_some(), "a valid encoded sibling must register");
         let Some(encoded) = encoded else { return };
-        assert!(encoded.layer(24.0, 1.0, Layer::Silhouette).pixels.iter().any(|pixel| pixel.a() > 0));
+        let silhouette = encoded.layer(24.0, 1.0, Layer::Silhouette);
+        assert!(silhouette.pixels.iter().any(|pixel| pixel.a() > 0));
     }
     assert_eq!(mask(UTF16_NAME), mask(LATIN1_NAME), "encodings preserve the same geometry");
+}
+
+/// Whether `tint` leaves every colour it multiplies as it is (`ink` and a red, a green and a blue), as a fixed part's
+/// tint must for the part to keep the colours it is drawn in.
+fn keeps_colours(tint: Color32, ink: Color32) -> bool {
+    [ink, Color32::from_rgb(208, 32, 32), Color32::from_rgb(10, 200, 30), Color32::from_rgb(30, 60, 220)]
+        .into_iter()
+        .all(|drawn| tint * drawn == drawn)
 }
 
 /// The textured quads `name` paints in `mode` under `ink`, first to last; the images they upload go to `uploads`.
