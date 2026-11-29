@@ -398,7 +398,9 @@ impl WgpuContext {
         #[cfg(feature = "adapter-probe")]
         if let Backing::Device(d) = &mut self.backing
             && (d.health.polling_fault().is_some()
-                || d.pending.iter().find(|p| p.request == request).is_some_and(|p| !d.health.wait(&d.device, p.submission.clone())))
+                || d.pending.iter().find(|p| p.request == request).is_some_and(|p| {
+                    !d.health.wait_with_check(&d.device, p.submission.clone(), || !matches!(d.check_device_valid(), Err(GpuFault::DeviceLost(_))))
+                }))
         {
             d.health.probe(&d.device);
             if d.health.device_status().is_err() {
@@ -555,10 +557,14 @@ impl GpuContext for WgpuContext {
                 .get(handle.0 as usize)
                 .and_then(Option::as_ref)
                 .ok_or_else(|| d.prefer_device_loss(GpuFault::InvalidJob("bad handle".into())))?;
-            d.check_device_valid()?;
+            let validity = d.check_device_valid();
+            if let Err(loss @ GpuFault::DeviceLost(_)) = validity {
+                return Err(loss);
+            }
             if let Some(fault) = self.take_work_fault() {
                 return Err(fault);
             }
+            validity?;
         }
         match &mut self.backing {
             Backing::Staging(buffers) => {
@@ -672,7 +678,9 @@ impl GpuContext for WgpuContext {
             // A non-blocking poll that also runs after an error other than a loss was recorded,
             // and records a loss instead of panicking when the device is gone.
             d.health.probe(&d.device);
-            let fault = d.health.polling_fault().map(GpuFault::from);
+            let validity =
+                if d.pending.iter().any(|p| p.state.lock().map(|state| state.is_none()).unwrap_or(true)) { d.check_device_valid() } else { Ok(()) };
+            let fault = d.health.polling_fault().map(GpuFault::from).or_else(|| validity.err());
             if let Some(fault) = fault {
                 let fault = d.prefer_device_loss(fault);
                 outcomes.extend(d.pending.drain(..).map(|p| ReadOutcome { request: p.request, handle: p.handle, result: Err(fault.clone()) }));

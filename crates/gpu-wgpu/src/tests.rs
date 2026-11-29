@@ -650,6 +650,30 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_read_preserves_out_of_memory_precedence_after_the_validity_probe() {
+        for oom_first in [true, false] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("before", b"abcd").expect("upload");
+            let health = opened.health.clone();
+            opened.queue.on_submitted_work_done(move || {
+                let faults = [Fault::Error(craft_gpu_device::OUT_OF_MEMORY.into()), Fault::Error("Validation Error".into())];
+                for index in if oom_first { [0, 1] } else { [1, 0] } {
+                    health.mark(faults[index].clone());
+                }
+            });
+            assert_eq!(opened.health.fault(), None);
+            let next_request = ctx.next_request;
+
+            assert_eq!(ctx.request_read(handle), Err(GpuFault::Operation(craft_gpu_device::OUT_OF_MEMORY.into())));
+            assert_eq!(ctx.next_request, next_request);
+            assert!(ctx.ready.is_empty());
+            let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+            assert!(d.pending.is_empty());
+        }
+    }
+
+    #[test]
     fn new_work_preserves_out_of_memory_precedence_over_validation_errors() {
         for oom_first in [true, false] {
             let opened = opened();
@@ -812,6 +836,39 @@ mod device_from_craft_gpu_device {
             assert_eq!(outcomes.len(), 1);
             assert_eq!(outcomes[0].request, request);
             assert_eq!(outcomes[0].result, Err(GpuFault::Operation("Validation Error".into())));
+            assert!(ctx.poll_reads().is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_reads_detect_destruction_without_map_or_loss_callbacks() {
+        for wait in [false, true] {
+            let opened = opened();
+            let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+            let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+            let first = ctx.request_read(handle).expect("first read");
+            let second = ctx.request_read(handle).expect("second read");
+            let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+            for pending in &mut d.pending {
+                pending.state = std::sync::Arc::new(std::sync::Mutex::new(None));
+            }
+            opened.device.set_device_lost_callback(|_, _| {});
+            opened.device.destroy();
+            assert_eq!(opened.health.fault(), None);
+
+            if wait {
+                assert_eq!(ctx.wait_between_reads(first), None);
+                assert!(opened.health.device_lost());
+            }
+            let outcomes = ctx.poll_reads();
+            assert_eq!(outcomes.len(), 2);
+            assert!(outcomes.iter().any(|outcome| outcome.request == first));
+            assert!(outcomes.iter().any(|outcome| outcome.request == second));
+            for outcome in outcomes {
+                assert_eq!(outcome.handle, handle);
+                assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+            }
+            assert!(opened.health.device_lost());
             assert!(ctx.poll_reads().is_empty());
         }
     }
