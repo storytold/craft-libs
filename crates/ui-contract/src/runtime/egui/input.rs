@@ -307,6 +307,10 @@ impl Action {
         )
     }
 
+    pub(crate) fn selects_text(&self) -> bool {
+        matches!((self.0.action, &self.0.data), (accesskit::Action::SetTextSelection, Some(accesskit::ActionData::SetTextSelection(_))))
+    }
+
     /// Whether the request asks a node to scroll or to be scrolled into view: it moves no focus.
     pub(crate) fn scrolls(&self) -> bool {
         use accesskit::Action as A;

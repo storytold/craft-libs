@@ -521,18 +521,28 @@ impl Strip<'_> {
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request after key input, or
     /// a Tab or pane key after key input or a text-editing request. AccessKit requests to another node after a text
     /// edit wait unless they only scroll.
-    fn ends_pass(&self, ctx: &Context, batch: &Batch, event: &KeyEvent) -> bool {
+    fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed =
             !batch.texts.is_empty() || !batch.presses.is_empty() || !batch.clips.is_empty() || !batch.claimed.is_empty() || !batch.escapes.is_empty();
         let edited = batch.access.iter().any(|(request, _)| request.edits_text());
         match event {
-            KeyEvent::Press { key, input, .. } => (typed || edited) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)),
+            KeyEvent::Press { key, input, .. } => {
+                (typed || edited || batch.access.iter().any(|(request, _)| request.selects_text()))
+                    && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))
+            }
             KeyEvent::Access(request) => {
                 let owner = |request: &raw_input::Action| {
                     request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
                 };
-                (typed && request.edits_text())
-                    || (!request.scrolls() && batch.access.iter().any(|(before, _)| before.edits_text() && owner(before) != owner(request)))
+                (typed && (request.edits_text() || request.selects_text()))
+                    || (request.selects_text()
+                        && request.1.as_ref().is_some_and(|report| report.editor)
+                        && (edited || crate::runtime::ime::queued_before(ctx, viewport, batch.place)))
+                    || (!request.scrolls()
+                        && batch.access.iter().any(|(before, _)| {
+                            (before.edits_text() || (before.selects_text() && before.1.as_ref().is_some_and(|report| report.editor)))
+                                && owner(before) != owner(request)
+                        }))
             }
             _ => false,
         }
@@ -757,7 +767,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             // otherwise Escape would cancel a gesture that the user had already released.
             let escape_after_release =
                 released && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape));
-            if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, &batch, &read) {
+            if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, viewport, &batch, &read) {
                 split.get_or_insert(batch.place);
                 later.push(arrived.clone());
                 return false;

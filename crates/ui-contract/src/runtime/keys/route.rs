@@ -250,8 +250,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             }
         }
     }
-    for (request, place) in &batch.access {
-        route_access_at(ctx, request, *place, &nodes, &mut routed, &mut activated, &scalar_rows, press_captured);
+    for request in &batch.access {
+        route_access_at(ctx, request, &nodes, &mut routed, &mut activated, &scalar_rows, press_captured);
     }
     current(ctx, |stage| {
         stage.scalar_rows = scalar_rows;
@@ -1067,13 +1067,23 @@ fn route_access(
     scalar_rows: &[scalar::ScalarRow],
     press_captured: bool,
 ) {
-    let Some(node) = nodes.get(&request.node()).copied() else { return };
+    let node = nodes.get(&request.node()).or_else(|| {
+        if request.edits_text() || request.selects_text() {
+            request.1.as_ref().and_then(|report| {
+                let live = crate::runtime::access::text::reported(ctx, report.owner)?;
+                if live.edit_target == report.edit_target { nodes.get(&report.owner) } else { None }
+            })
+        } else {
+            None
+        }
+    });
+    let Some(node) = node.copied() else { return };
     if !node.enabled && request.acts() {
         return;
     }
     let owner = Some(node.owner);
     // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is.
-    if node.focusable && !request.scrolls() {
+    if node.focusable && nodes.contains_key(&request.node()) && !request.scrolls() {
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
         focus::request_now(ctx, target);
     }
@@ -1127,11 +1137,9 @@ fn route_access(
 
 /// `route_access`, with the intents the request routes given its place `place` among the frame's events, so an editor
 /// reads them in order with its keys and text. Intents routed before it keep their sources.
-#[allow(clippy::too_many_arguments, reason = "`route_access`'s arguments beside the request's place")]
 fn route_access_at(
     ctx: &Context,
-    request: &Action,
-    place: usize,
+    (request, place): &(Action, usize),
     nodes: &HashMap<u64, Node>,
     routed: &mut HashMap<Option<Id>, Routed>,
     activated: &mut IdMap<Id>,
@@ -1142,7 +1150,7 @@ fn route_access_at(
     route_access(ctx, request, nodes, routed, activated, scalar_rows, press_captured);
     for (owner, routed) in routed.iter_mut() {
         for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
-            item.source = Some(Source { place, shift: false });
+            item.source = Some(Source { place: *place, shift: false });
             item.reported.clone_from(&request.1);
         }
     }

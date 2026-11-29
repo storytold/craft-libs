@@ -416,6 +416,11 @@ pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput
     take_placed(ctx, owner, read_only).into_iter().map(|(edit, _)| edit).collect()
 }
 
+/// Whether any edit is queued from before `place` among the frame's events.
+pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
+    with(ctx, viewport, |engine| engine.queue.iter().any(|(_, at)| *at <= place))
+}
+
 /// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.
 /// A later composition update is dropped; later committed text stays queued.
 pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {

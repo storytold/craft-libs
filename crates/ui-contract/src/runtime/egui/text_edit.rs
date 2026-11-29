@@ -66,6 +66,7 @@ pub(crate) struct Edit<'a> {
 
 /// What the widget did in one pass.
 pub(crate) struct Shown {
+    pub edits: Vec<(usize, usize, usize)>,
     pub changed: bool,
     pub focused: bool,
     pub lost_focus: bool,
@@ -205,6 +206,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // A scrolled multi-line text runs moved up by its offset and shows only inside `rect` (the clip below), so the
     // widget's own hit test, caret and selection follow the text where it is drawn.
     let placed = if multiline && galley.is_none() && scroll > 0.0 { rect.translate(egui::vec2(0.0, -scroll)) } else { rect };
+    let mut edits = Vec::new();
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
         super::style::set_text_edit_unfloored(ui);
@@ -269,7 +271,12 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                 edit.show(ui)
             }};
         }
-        let shown = if read_only { build!(&mut read) } else { build!(&mut *text) };
+        let shown = if read_only {
+            build!(&mut read)
+        } else {
+            let mut tracked = TrackedText { text, edits: &mut edits };
+            build!(&mut tracked)
+        };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
         // interactive; a disabled part whose reason shows on focus, and a part that leaves the pointer to its
         // component, keep both (as `response::widget` does for a root).
@@ -300,6 +307,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         at.translate(output.galley_pos.to_vec2())
     });
     Shown {
+        edits,
         changed: output.response.changed(),
         focused,
         lost_focus: output.response.lost_focus() || (had_focus && !focused),
@@ -309,6 +317,43 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         content: output.response.rect.height(),
         galley: output.galley,
         galley_pos: output.galley_pos,
+    }
+}
+
+/// A text buffer that records each insertion and deletion as `(start, removed, inserted)` in characters.
+struct TrackedText<'a> {
+    text: &'a mut String,
+    edits: &'a mut Vec<(usize, usize, usize)>,
+}
+
+impl egui::TextBuffer for TrackedText<'_> {
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<TrackedText<'static>>()
+    }
+
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
+        let inserted = egui::TextBuffer::insert_text(self.text, text, at);
+        if inserted != 0 {
+            self.edits.push((at.0, 0, inserted));
+        }
+        inserted
+    }
+
+    fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
+        let len = self.text.chars().count();
+        let (start, end) = (range.start.0.min(len), range.end.0.min(len));
+        egui::TextBuffer::delete_char_range(self.text, range);
+        if end > start {
+            self.edits.push((start, end - start, 0));
+        }
     }
 }
 
