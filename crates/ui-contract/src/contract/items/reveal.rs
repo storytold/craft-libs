@@ -83,7 +83,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 let (state, flags) = self.known_row(row, known, odd);
                 let measure = RowMeasure { at: row, rect, cells, state, flags, tree };
                 let (size, fits) = crate::contract::steps::measuring(&ctx, || {
-                    self.measure_row(comp, ui, (id, view_env, installed), &mut memory, measure, |measure, _, fits, _| {
+                    self.measure_row(comp, ui, (id, view_env, installed), &mut memory, measure, |measure, _, fits| {
                         (measure(Proposal::Width(rect.width())).0, fits)
                     })
                 });

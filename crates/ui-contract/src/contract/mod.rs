@@ -451,6 +451,7 @@ pub trait Component: Meta + Sized {
     }
 
     /// Whether the component takes no space and skips painting, accessibility and interaction, including at an explicit rect.
+    /// A collection's members (`Collection::MEMBERS`) do not read it.
     fn inert(&self) -> bool {
         false
     }

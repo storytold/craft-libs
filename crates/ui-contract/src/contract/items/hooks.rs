@@ -1288,7 +1288,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if self.header.has_columns() {
             layout.set_columns(&self.header.columns(width));
         }
-        self.check_members(comp, measuring, id, &layout);
         let ctx = ui.ctx();
         rows::measured_heights(ctx, id, |height| layout.measured(&|at| height(rows::measured_id(id, &self.source.key(at)))));
         rows::restore_fits(ctx, id, &mut layout, self.source.len(), |at| key_hash(&self.source.key(at)));

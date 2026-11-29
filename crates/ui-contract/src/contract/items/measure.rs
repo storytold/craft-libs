@@ -6,7 +6,7 @@ use super::{header, rows};
 use crate::contract::body::EnvFacts;
 use crate::contract::collection::RowState;
 use crate::contract::run::{Measuring, ShowAt};
-use crate::contract::{Collection, Component as _, Internal, ItemCx, Props, Show as _};
+use crate::contract::{Collection, Internal, ItemCx, Props, Show as _};
 use crate::runtime::access::SetPosition;
 use crate::runtime::env::ArenaId;
 use crate::runtime::env::{Env, EnvView, ItemFacts, ScrollOwner};
@@ -151,7 +151,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 continue;
             }
             let row = RowMeasure::new(at, Rect::ZERO, cells.clone());
-            let (size, cells) = self.measure_row(comp, ui, (id, env.view(), env), &mut memory, row, |measure, _, _, _| measure(Proposal::Ideal));
+            let (size, cells) = self.measure_row(comp, ui, (id, env.view(), env), &mut memory, row, |measure, _, _| measure(Proposal::Ideal));
             largest = largest.max(size);
             run += size.x;
             for (column, width) in cells {
@@ -176,7 +176,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         (id, view, installed): (Id, EnvView<'_>, &Env),
         memory: &mut MemoryStage,
         row: RowMeasure,
-        measure: impl FnOnce(&mut dyn FnMut(Proposal) -> (Vec2, Vec<(craft_behavior::ColumnKey, f32)>), bool, bool, bool) -> R,
+        measure: impl FnOnce(&mut dyn FnMut(Proposal) -> (Vec2, Vec<(craft_behavior::ColumnKey, f32)>), bool, bool) -> R,
     ) -> R {
         let ctx = ui.ctx().clone();
         let RowMeasure { at, rect, cells, state, flags, tree } = row;
@@ -212,7 +212,6 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let detail = icx.detail.is_some();
         let mut item = Props::id(comp.dress(item, &state), item_id);
         let fits = rows::fits(&item);
-        let inert = item.inert();
         let facts = ItemFacts {
             item: item_id,
             flags,
@@ -230,10 +229,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             installed.derive_local(|scoped| {
                 scoped.item = Some(item_id);
                 scoped.row = Some(rows::row_group(item_id));
+                scoped.member = C::MEMBERS;
                 scoped.item_facts = Some(std::sync::Arc::new(facts));
             }),
         );
-        let measured = measure(&mut |proposal| crate::runtime::measure::cell_widths(&ctx, || item.measure_in(ui, proposal)), detail, fits, inert);
+        let measured = measure(&mut |proposal| crate::runtime::measure::cell_widths(&ctx, || item.measure_in(ui, proposal)), detail, fits);
         Env::restore(&ctx, env);
         measured
     }
@@ -313,7 +313,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 let row_width = layout.rect(at, ScrollPos::default()).width();
                 let (widths, height, detail) = layout_memory::boundary(&ctx, true, || {
                     crate::contract::steps::measuring(&ctx, || {
-                        self.measure_row(comp, measuring.ui, installed, memory, row_measure, |measure, detail, fits, _| {
+                        self.measure_row(comp, measuring.ui, installed, memory, row_measure, |measure, detail, fits| {
                             // A row of auto widths takes its ideal width unless the fit over every row's widths shrinks it:
                             // its height is measured there, and again only where the fit settles on another width. A row
                             // with a detail body is as high as its leaf and its body, which the shown row records. A row

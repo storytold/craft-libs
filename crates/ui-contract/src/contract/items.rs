@@ -196,104 +196,16 @@ impl<S: Default> Default for Held<S> {
 enum Source<'s, K> {
     Given(&'s dyn ItemSource<K>),
     Filtered(Box<dyn ItemSource<K> + 's>),
-    Members(MembersSource<'s, K>),
 }
 
-impl<'s, K: 's> std::ops::Deref for Source<'s, K> {
+impl<'s, K> std::ops::Deref for Source<'s, K> {
     type Target = dyn ItemSource<K> + 's;
 
     fn deref(&self) -> &(dyn ItemSource<K> + 's) {
         match self {
             Source::Given(given) => *given,
             Source::Filtered(view) => &**view,
-            Source::Members(view) => view,
         }
-    }
-}
-
-impl<K> Source<'_, K> {
-    fn inert(&self, at: usize) -> bool {
-        matches!(self, Self::Members(view) if view.inert.contains(&at))
-    }
-}
-
-struct MembersSource<'s, K> {
-    source: Box<Source<'s, K>>,
-    inert: std::collections::HashSet<usize>,
-}
-
-impl<'s, K: 's> craft_behavior::DisplayOrder<K> for MembersSource<'s, K> {
-    fn len(&self) -> usize {
-        self.source.len()
-    }
-
-    fn key(&self, at: usize) -> K {
-        self.source.key(at)
-    }
-
-    fn index_of(&self, key: &K) -> Option<usize>
-    where
-        K: PartialEq,
-    {
-        self.source.index_of(key).filter(|at| !self.inert.contains(at))
-    }
-
-    fn depth(&self, at: usize) -> usize {
-        self.source.depth(at)
-    }
-
-    fn has_children(&self, at: usize) -> bool {
-        self.source.has_children(at)
-    }
-
-    fn open(&self, at: usize) -> bool {
-        self.source.open(at)
-    }
-
-    fn is_section(&self, at: usize) -> bool {
-        self.source.is_section(at)
-    }
-
-    fn section_stop(&self, at: usize) -> bool {
-        self.source.section_stop(at)
-    }
-
-    fn selectable_section(&self, at: usize) -> bool {
-        self.source.selectable_section(at)
-    }
-
-    fn section_stops_before(&self, at: usize) -> usize {
-        self.source.section_stops_before(at)
-    }
-
-    fn enabled(&self, at: usize) -> bool {
-        !self.inert.contains(&at) && self.source.enabled(at)
-    }
-
-    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        self.source.text(at)
-    }
-
-    fn revision(&self) -> Option<u64> {
-        self.source.revision()
-    }
-}
-
-impl<'s, K: 's> ItemSource<K> for MembersSource<'s, K> {
-    fn size_hint(&self, at: usize) -> craft_behavior::SizeHint {
-        self.source.size_hint(at)
-    }
-
-    fn toggled(&self, at: usize, column: &craft_behavior::ColumnKey) -> bool {
-        self.source.toggled(at, column)
-    }
-
-    fn toggle_enabled(&self, at: usize, column: &craft_behavior::ColumnKey) -> bool {
-        !self.inert.contains(&at) && self.source.toggle_enabled(at, column)
-    }
-
-    fn sub_row(&self, at: usize) -> Option<usize> {
-        self.source.sub_row(at)
     }
 }
 

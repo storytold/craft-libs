@@ -1973,12 +1973,12 @@ pub(super) fn measure_shape(
     under: Option<&super::cx::Under>,
     purpose: MeasureFor,
 ) -> Vec2 {
-    if t.inert() {
+    // The one walk of a measure: what follows reads the place from it.
+    let place = Env::of(ui);
+    if t.inert() && !place.member {
         return Vec2::ZERO;
     }
     let facts = t.facts();
-    // The one walk of a measure: what follows reads the place from it.
-    let place = Env::of(ui);
     let env = match under {
         Some(under) => super::cx::child_env(&place, under),
         None => place.clone(),

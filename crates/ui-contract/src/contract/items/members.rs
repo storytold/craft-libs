@@ -1,8 +1,7 @@
 //! Items that are members of the collection's run (`Collection::MEMBERS`): sensed with their parts in the collection's
 //! arena, updated, painted and finished at their rows, reported as sub-nodes of the collection.
 
-use super::measure::RowMeasure;
-use super::{ITEM_NODE, ItemsHooks, MembersSource, Source, key_hash};
+use super::{ITEM_NODE, ItemsHooks, key_hash};
 use crate::contract::collection::ShownRow;
 use crate::contract::run;
 use crate::contract::{Collection, Component as _, Cx, Internal, ItemOpener, ItemOutput as _, Meta as _};
@@ -10,7 +9,7 @@ use crate::primitives::sensing::{self, MemberSpec};
 use crate::runtime::access::{self, SetPosition};
 use crate::runtime::env::{ArenaId, Env};
 use crate::style::Flags;
-use craft_behavior::{ItemLayout as _, ScrollPos, Sense};
+use craft_behavior::Sense;
 use egui::{Context, Id, Rect, Ui};
 
 /// A member with its id, whether it is enabled, its sense and what its run prepared.
@@ -34,37 +33,6 @@ pub(super) struct Member<K, I> {
 }
 
 impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
-    pub(super) fn check_members(&mut self, comp: &C, measuring: &run::Measuring<'_, '_>, id: Id, layout: &C::ItemLayout) {
-        if !C::MEMBERS {
-            return;
-        }
-        let mut memory = crate::runtime::memory::MemoryStage::open_peek(measuring.ui.ctx(), id);
-        let env = Self::rows_env(comp, measuring.env, id, measuring.resolved.size, comp.props(Internal::new()).surface);
-        let known = self.known(comp, true);
-        let mut inert = std::collections::HashSet::new();
-        crate::contract::steps::measuring(measuring.ui.ctx(), || {
-            for at in 0..self.source.len() {
-                if self.source.section_stop(at) {
-                    continue;
-                }
-                let mut cells = Vec::new();
-                layout.cells(at, ScrollPos::default(), &mut cells);
-                let (state, flags) = self.known_row(at, &known, false);
-                let row = RowMeasure { at, rect: layout.rect(at, ScrollPos::default()), cells, state, flags, tree: false };
-                let is_inert = self.measure_row(comp, measuring.ui, (id, env.view(), &env), &mut memory, row, |_, _, _, inert| inert);
-                if is_inert {
-                    inert.insert(at);
-                }
-            }
-        });
-        let source = std::mem::replace(&mut self.source, Source::Filtered(Box::new(craft_behavior::keyed(&[] as &[C::Key], Clone::clone))));
-        let source = match source {
-            Source::Members(view) => view.source,
-            source => Box::new(source),
-        };
-        self.source = Source::Members(MembersSource { source, inert });
-    }
-
     /// Runs each member's parts step, joins the members to the collection's arena in one read, then runs each member's
     /// update, paint, report and finish at its row; leaves the hovered member's tooltip for step 16 and reports its
     /// output as the collection's item events.
@@ -83,7 +51,6 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let hover = sensing::read_outcome(ctx, ArenaId::new(id)).hover;
         let mut prepared: Vec<Prepared<C::Key, C::Item<'r>>> = members
             .into_iter()
-            .filter(|member| !member.item.inert())
             .map(|member| {
                 let Member { at, key, mut item, row, clip, flags, position, renaming, openers, shown } = member;
                 let member_id = item_id(id, &key);
