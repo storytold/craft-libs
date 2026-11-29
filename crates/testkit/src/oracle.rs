@@ -608,12 +608,12 @@ fn exe_sibling(p: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
 fn execute_permission(result: rustix::io::Result<()>) -> bool {
     !matches!(result, Err(rustix::io::Errno::ACCESS | rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR))
 }
@@ -628,7 +628,7 @@ fn retry_denied_probe(_: &io::Error) -> bool {
     false
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita")))))]
 fn executable(_: &Path) -> bool {
     true
 }
@@ -750,7 +750,7 @@ mod tests {
         assert_eq!(cached_probe(key, || {}, || Err(OracleError::Missing { program: "tool".into() })).unwrap(), expected);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
     #[test]
     fn an_unavailable_permission_query_does_not_report_a_missing_program() {
         use rustix::io::Errno;
@@ -767,10 +767,11 @@ mod tests {
     fn a_probe_permission_denial_continues_the_path_search() {
         let first = Scratch::new("denied-probe");
         let second = Scratch::new("usable-probe");
-        let denied = first.file("tool");
-        let usable = second.file("tool");
+        let name = "tool";
+        let denied = first.file(name);
+        let usable = second.file(name);
         let path = std::env::join_paths([first.path(), second.path()]).unwrap();
-        let input = search("tool", None, Some(&path), &[]);
+        let input = search(name, None, Some(&path), &[]);
         let probe = |path: &Path| {
             if path == denied {
                 Err(OracleError::Start { path: path.to_owned(), source: io::Error::from(io::ErrorKind::PermissionDenied) })
@@ -779,7 +780,7 @@ mod tests {
             }
         };
         assert_eq!(lookup_with_probe(&input, "--version", ProbeLimits::VERSION, probe).unwrap().path(), usable);
-        let explicit = search("tool", Some(denied.as_os_str()), None, &[]);
+        let explicit = search(name, Some(denied.as_os_str()), None, &[]);
         assert!(matches!(lookup_with_probe(&explicit, "--version", ProbeLimits::VERSION, probe), Err(OracleError::InvalidExplicitPath { .. })));
         let other = lookup_with_probe(&input, "--other", ProbeLimits::VERSION, |path| {
             Err(OracleError::Start { path: path.to_owned(), source: io::Error::other("not a permission denial") })
@@ -1055,7 +1056,7 @@ mod tests {
     }
 
     /// A file without an execute bit is skipped on the search path and refused as an explicit path.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
     #[test]
     fn a_file_without_an_execute_bit_is_skipped() {
         use std::os::unix::fs::PermissionsExt;
@@ -1070,7 +1071,7 @@ mod tests {
         assert!(matches!(found, Err(OracleError::InvalidExplicitPath { .. })), "{found:?}");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "redox", target_os = "espidf", target_os = "horizon", target_os = "vita"))))]
     #[test]
     fn path_lookup_uses_the_current_process_execute_permission() {
         use std::os::unix::fs::PermissionsExt;

@@ -841,6 +841,8 @@ $output.Flush()
     const TREE_LOCK: &str = "CRAFT_TESTKIT_PROCESS_TREE_LOCK";
     /// The loopback port the grandchild connects to once its test body runs.
     const TREE_READY: &str = "CRAFT_TESTKIT_PROCESS_TREE_READY";
+    /// The loopback port whose connection the grandchild holds until it ends.
+    const TREE_EXIT: &str = "CRAFT_TESTKIT_PROCESS_TREE_EXIT";
 
     /// This test binary run on `process::tests::tree_member` alone, with its output inherited.
     fn tree_member_command(role: &str, marker: &std::path::Path, lock: &std::path::Path) -> Command {
@@ -857,7 +859,7 @@ $output.Flush()
     /// listener, writes the grandchild's process id to the marker and then writes to standard output
     /// until a write fails. As `grandchild` it connects, so the test harness has written its own
     /// lines by then, and waits to take the lock on the lock file, which the test holds until it
-    /// ends, so a grandchild that outlives a killed test ends when the OS releases the test's lock.
+    /// ends. It holds a second connection until it ends and writes a byte if it takes the lock.
     #[test]
     fn tree_member() {
         let (Some(role), Some(marker), Some(lock)) = (std::env::var_os(TREE_ROLE), std::env::var_os(TREE_MARKER), std::env::var_os(TREE_LOCK)) else {
@@ -865,15 +867,21 @@ $output.Flush()
         };
         let (marker, lock) = (std::path::PathBuf::from(marker), std::path::PathBuf::from(lock));
         if role == "grandchild" {
+            let exit_port: u16 = std::env::var(TREE_EXIT).unwrap().parse().unwrap();
+            let mut ended = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, exit_port)).unwrap();
+            // The test writes a byte once it has accepted this connection.
+            io::Read::read_exact(&mut ended, &mut [0]).unwrap();
             let port: u16 = std::env::var(TREE_READY).unwrap().parse().unwrap();
             drop(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap());
-            std::fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap().lock().unwrap();
+            let lock = std::fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
+            lock.lock().unwrap();
+            io::Write::write_all(&mut ended, &[1]).unwrap();
             return;
         }
         let ready = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = ready.local_addr().unwrap().port();
         let mut grandchild = tree_member_command("grandchild", &marker, &lock).env(TREE_READY, port.to_string()).spawn().unwrap();
-        // A grandchild that never connects leaves the parent here until the run's timeout kills it.
+        // The parent waits until the grandchild has connected to both listeners.
         drop(ready.accept().unwrap());
         let partial = marker.with_extension("partial");
         std::fs::write(&partial, grandchild.id().to_string()).unwrap();
@@ -881,24 +889,6 @@ $output.Flush()
         let mut out = io::stdout().lock();
         while io::Write::write_all(&mut out, &[b'x'; 8192]).is_ok() {}
         let _ = grandchild.wait();
-    }
-
-    /// Whether a process with this id is running. A process that has exited but was not yet reaped
-    /// does not count.
-    #[cfg(unix)]
-    fn process_running(pid: u32) -> bool {
-        let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
-        let stat = String::from_utf8_lossy(&out.stdout);
-        let stat = stat.trim();
-        !stat.is_empty() && !stat.starts_with('Z')
-    }
-
-    /// Whether a process with this id is running.
-    #[cfg(windows)]
-    fn process_running(pid: u32) -> bool {
-        let filter = format!("PID eq {pid}");
-        let out = Command::new("tasklist").args(["/FI", &filter, "/FO", "CSV", "/NH"]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).contains(&format!(",\"{pid}\","))
     }
 
     /// Kills the process with this id when it is dropped while the test is failing, so a grandchild
@@ -919,12 +909,10 @@ $output.Flush()
     }
 
     /// A process the child started holds both pipes when the run fails. Killing the child's process
-    /// group (Unix) or job (Windows) ends it too, so both pipe readers finish and the process is
-    /// gone. The child passes the output limit only after the grandchild has connected back to it
-    /// and the marker is written, so the result does not depend on how fast the processes start,
-    /// and the grandchild writes nothing more to the pipes before it ends. The grandchild waits on a
-    /// lock the test holds, so it needs no timer. A grandchild that survived is killed when the test
-    /// fails, and it also ends when the test's lock is released.
+    /// group (Unix) or job (Windows) closes its connection to the test. The child passes the output
+    /// limit after the grandchild connects to both listeners and the marker is written. After the
+    /// run, the test releases the lock. A surviving grandchild writes a byte before it closes its
+    /// connection, and the test fails. A killed grandchild closes the connection without a byte.
     #[cfg(any(unix, windows))]
     #[test]
     fn descendant_holding_the_pipes_ends_when_the_probe_fails() {
@@ -938,23 +926,35 @@ $output.Flush()
         let other = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
         assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "a second handle took the held lock");
         drop(other);
+        let ended = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = ended.local_addr().unwrap().port();
+        // The connection is accepted, and the grandchild told so, before the run can fail.
+        let accepted = std::thread::spawn(move || {
+            let (mut stream, _) = ended.accept().unwrap();
+            io::Write::write_all(&mut stream, &[1]).unwrap();
+            stream
+        });
         let mut seen = Observed::default();
         // The timeout only bounds a broken run; the output limit ends a working one.
         let limits = RunLimits { max_output_bytes: 64 * 1024, timeout: Some(Duration::from_secs(60)) };
-        let got = run(tree_member_command("parent", &marker, &lock_path), limits, &mut seen);
+        let command = {
+            let mut command = tree_member_command("parent", &marker, &lock_path);
+            command.env(TREE_EXIT, port.to_string());
+            command
+        };
+        let got = run(command, limits, &mut seen);
         assert!(matches!(got, Err(RunError::OutputLimit { .. })), "{got:?}");
         let pid: u32 = std::fs::read_to_string(&marker).expect("the parent wrote no marker").trim().parse().unwrap();
         let _end = EndOnDrop(pid);
         assert!(seen.pipes_closed, "a pipe reader was left blocked on a pipe the grandchild holds");
-        // On Linux a killed process closes its pipes before it becomes a zombie, so `ps` may still
-        // list it as running for a moment after the readers finish.
-        let gone = (0..500).any(|_| {
-            let running = process_running(pid);
-            if running {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            !running
+        let mut ended = accepted.join().unwrap();
+        lock.unlock().unwrap();
+        let mut byte = [0];
+        // A killed grandchild's connection ends, or on Windows may be reset, without a byte.
+        let read = ended.read(&mut byte).or_else(|e| match e.kind() {
+            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => Ok(0),
+            _ => Err(e),
         });
-        assert!(gone, "grandchild {pid} is still running");
+        assert_eq!(read.unwrap(), 0, "grandchild {pid} survived the probe failure");
     }
 }
