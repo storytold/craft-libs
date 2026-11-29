@@ -280,6 +280,15 @@ impl<'a> Stack<'a> {
         self
     }
 
+    /// A divider rule between the body and the footer, in a band of its own. Set it after [`footer`](Stack::footer).
+    #[must_use]
+    pub fn footer_rule(mut self) -> Self {
+        if let Some(footer) = self.props.footer {
+            self.props = self.props.footer(footer.rule(true));
+        }
+        self
+    }
+
     /// The least width of the stack's content from the size role `least`: a stack sized from its content is at least
     /// that wide (a page's side menu, `LeastWidth::SideMenu`), and wider content still widens it.
     #[must_use]

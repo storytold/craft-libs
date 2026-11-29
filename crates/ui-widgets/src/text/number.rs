@@ -26,7 +26,6 @@ use craft_behavior::{
 };
 use craft_theme::{Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
-use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 
@@ -170,6 +169,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// ladder); the step is ignored for them. The range still holds the result.
     #[prop(func = "Fn(f64, i32, f64) -> f64")]
     stepper: Option<NumberStepper<'a>>,
+    /// A composite may route AX increment/decrement in separate model units; editing/typing/wheel still use step.
+    /// Zero (or a non-finite amount) leaves the rule's step.
+    #[prop(quantity = "step", vis = "pub(crate)")]
+    scalar_access_step: f64,
+    /// Pointer-only fine/coarse bindings for the field, label and popup-slider scrubs.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
     /// A unit shown after the number.
     #[prop(into)]
     unit: Option<Label>,
@@ -224,6 +230,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
     #[prop]
     fixed_decimals: Option<usize>,
+    /// A positive value is written with its `+` and a value that rounds to zero unsigned (`NumberCodec::explicit_plus`),
+    /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
+    #[prop(flag)]
+    explicit_plus: bool,
     /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
     /// place of the name's label; the presets row keeps the label.
     #[prop(quantity = "field value")]
@@ -303,6 +313,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step: None,
             scrub_step: None,
             stepper: None,
+            scalar_access_step: 0.0,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
             unit: None,
             floor_text: None,
             unit_placement: UnitPlacement::Inside,
@@ -318,6 +330,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             commit_decimals: None,
             fixed_decimals: None,
+            explicit_plus: false,
             name_number: None,
             max_decimals: None,
             lengths: None,
@@ -558,6 +571,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The field's codec: the one set, else the env's locale and the spellings of the unit kind (a length field
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
+        let codec = self.own_codec(units);
+        if self.explicit_plus { codec.explicit_plus() } else { codec }
+    }
+
+    /// [`number_codec`](Self::number_codec) before the field's sign rule.
+    fn own_codec(&self, units: &Units) -> NumberCodec {
         self.codec.clone().unwrap_or_else(|| {
             let reader = match self.lengths {
                 Some(lengths) => units.length_reader(lengths),
@@ -772,34 +791,44 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.settle(&cx.env);
         let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
-        // The value area holds the widest value the field shows (the range's ends at the codec's precision, or at the
-        // places it commits when it rounds what it commits, or the value when the range is open) with the caret and the unit, at most one number cell; a longer value scrolls
-        // inside it. The inside label and the chevrons take their own room beside it, each as `place` gives it. The
-        // field is never narrower than a cell, so a column of short fields ends at one edge. A content-sized field
-        // takes its whole value and has no floor; in a column group its value area is the group's widest.
+        // The value area holds the widest value the field shows, shaped in the face it paints (the range's ends at the
+        // codec's precision, or at the places it commits when it rounds what it commits, or the value when the range is
+        // open) with the caret and the unit, at most one number cell; a longer value scrolls inside it. The inside
+        // label and the chevrons take their own room beside it, each as `place` gives it. The field is never narrower
+        // than a cell, so a column of short fields ends at one edge. A content-sized field (and an inline one) takes
+        // its whole value and has no floor; in a column group its value area is the group's widest.
         let content = content_sized(cx) || self.field_look == super::FieldLook::Inline;
         // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let shown = cx.value();
         let no_zoom_value = self.status_zoom && self.shows_blank(shown);
-        let (sample, role) = if no_zoom_value {
+        let mut text = if no_zoom_value {
             // Text editors draw their hint in the proportional face.
-            (Cow::Borrowed(BLANK), self.options.role)
-        } else if self.derives(shown) {
-            // A derived value is sized as it shows at rest, in parentheses with its unit.
-            (Cow::Owned(self.derived_text(&codec.sample(shown.unwrap_or(&blank)), &cx.env.units())), self.value_role())
+            cx.field_text(&TextRun::new(BLANK).role(self.options.role))
         } else {
-            (codec.sample(shown.unwrap_or(&blank)), self.value_role())
+            // Every value the field is sized for, shaped in the face it paints: a proportional face sets a shorter
+            // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
+            // value is sized as it shows at rest, in parentheses with its unit.
+            let derived = self.derives(shown);
+            let role = self.value_role();
+            let units = cx.env.units();
+            codec
+                .samples(shown.unwrap_or(&blank))
+                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| {
+                    let span = Span::new(sample.as_str());
+                    let span = if self.options.tabular { span.tabular() } else { span };
+                    cx.field_text(&TextRun::spans(vec![span]).role(role))
+                })
+                .fold(Vec2::ZERO, Vec2::max)
         };
-        let span = Span::new(sample.as_ref());
-        let span = if self.options.tabular { span.tabular() } else { span };
-        let mut text = cx.field_text(&TextRun::spans(vec![span]).role(role));
+        // A floor text (`-inf` at the range's floor) is a value the field shows too.
         if let Some(floor) = self.range.as_ref().map(|range| V::of_number((*range.start()).min(*range.end())))
             && let Some(word) = self.floor_value_text(Some(&floor), &cx.env)
         {
             let span = Span::new(word.as_str());
             let span = if self.options.tabular { span.tabular() } else { span };
-            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(role)));
+            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(self.value_role())));
         }
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
@@ -901,21 +930,30 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
-        let drag = ValueDrag::relative(step, rule.bounds()).warp(true).hide_cursor(true).coarse(LARGE_STEPS).fine(1.0 / LARGE_STEPS);
-        // Rounded to the field's decimals, so a scrubbed value carries no float noise. The step is not a grid
-        // here: an Alt drag moves by a share of it.
-        let decimals = self.decimals();
+        let drag = ValueDrag::relative(step, rule.bounds())
+            .warp(true)
+            .hide_cursor(true)
+            .coarse(LARGE_STEPS)
+            .fine(1.0 / LARGE_STEPS)
+            .modifiers(self.pointer_modifiers);
+        // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
+        // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
+        // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
+        // moves by a share of it.
+        let decimals = self.decimals().max(decimals_for_step(step));
         let scale = self.scale;
-        let mut scrub =
-            Scrub::new(drag, move |value: &V| value.number().unwrap_or(0.0) * scale, move |number| V::of_number(round_to(number, decimals) / scale))
-                .on_field();
+        // The rounded value is kept in the range after the rounding: a drag that runs into a range end finer than the
+        // decimals it rounds to carries the value past it (0.005 to 0.01), and the range holds the write at its end,
+        // as a typed value does.
+        let kept = move |number: f64| V::of_number(rule.settle(round_to(number, decimals)) / scale);
+        let mut scrub = Scrub::new(drag, move |value: &V| value.number().unwrap_or(0.0) * scale, kept).on_field();
         if self.scrub {
             scrub = scrub.by_label();
         }
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let shown = range.start() * scale..=range.end() * scale;
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
-            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown));
+            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
         }
         Some(scrub)
     }
@@ -1017,7 +1055,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             Some(value) => Numeric::new(value, rule.bounds()),
             None => Numeric::empty(rule.bounds()),
         };
-        access.numeric(numeric.step(rule.step));
+        let access_step = self.scalar_access_step;
+        access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }

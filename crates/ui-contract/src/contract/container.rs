@@ -163,8 +163,12 @@ pub enum PadEdges {
     Inline,
 }
 
-/// The padding of every popup surface around its content.
+/// The padding of a menu's or a list's popup surface around its rows, which carry their own inset.
 pub const POPUP_PAD: Pad = Pad::Control;
+
+/// The padding of a popover's surface around its content: `space.pad.regular`, as a panel's, so controls stand clear of
+/// its edge.
+pub const POPOVER_PAD: Pad = Pad::Regular;
 
 /// How a container's size follows its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -221,6 +225,9 @@ pub enum LeastWidth {
     DockColumn,
     /// `size.length.strip`: a mixer's channel strip.
     Strip,
+    /// `size.dialog.wrap`: a command palette's box, as wide as a dialog paragraph's line, so it keeps one width
+    /// while its results change instead of following its widest row.
+    Palette,
 }
 
 impl LeastWidth {
@@ -236,6 +243,7 @@ impl LeastWidth {
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,
+            LeastWidth::Palette => tokens.size.dialog.wrap,
         }
     }
 }

@@ -334,6 +334,30 @@ fn a_radio_row_in_a_row_stands_its_options_side_by_side_without_a_caption() {
     assert_eq!(values.borrow().text("layout"), Some("horizontal"));
 }
 
+// In a form whose rows share a label column, the options of a radio row start where the label of a check box row
+// starts, past the label column, in each of the row's layouts.
+#[trial]
+fn a_radio_rows_options_start_in_the_control_column() {
+    let pages = || ParamKind::radio(vec![("all".into(), "All".into()), ("range".into(), "Range".into())], Some("all".into()));
+    let layouts = [
+        ("captioned", Param::new("pages", "Pages", pages())),
+        ("stacked", Param::new("pages", "Pages", pages()).stacked_options()),
+        ("in a row", Param::new("pages", "Pages", pages()).options_in_row()),
+    ];
+    for (layout, radio) in layouts {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let params = vec![Param::new("title", "A long caption", ParamKind::text("")), Param::new("keep", "Keep", ParamKind::bool(false)), radio];
+        let fixture = rows(params, &values);
+        let left = |text: &str| {
+            let painted = fixture.texts().iter().find(|painted| painted.text == text).unwrap_or_else(|| panic!("{layout}: the text {text}"));
+            painted.rect.left()
+        };
+        let (caption, check, option) = (left("A long caption"), left("Keep"), left("All"));
+        assert!(check > caption + 1.0, "{layout}: the check box row starts past the label column: {check} against {caption}");
+        assert!((option - check).abs() < 0.5, "{layout}: the first option starts where the check box row starts: {option} against {check}");
+    }
+}
+
 // A text row with `field_chars` asks for that many characters instead of the field length: a wide row's field is wider
 // than a plain row's, and `0` keeps the field length.
 #[trial]
@@ -1201,6 +1225,63 @@ fn a_length_row_reads_with_its_codec() {
     }
     let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
+}
+
+/// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
+/// with a popup one; a bare typed number is in the shown unit.
+#[trial]
+fn a_range_row_shows_a_length_in_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 72.0, SliderScale::Linear)).length(lengths);
+    for popup in [false, true] {
+        let row = if popup { depth.clone().popup_slider() } else { depth.clone() };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(72.0));
+        let mut fixture = rows(vec![row], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let texts = fixture.texts();
+        assert!(texts.iter().any(|run| run.text == "in"), "the shown unit's symbol, popup {popup}");
+        assert!(!texts.iter().any(|run| run.text == "pt" || run.text.starts_with("72")), "no stored-unit text, popup {popup}");
+        let tree = fixture.tree();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some("Depth")).expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2").key(Key::Enter, Modifiers::NONE).settle();
+        let stored = values.borrow().number("depth");
+        assert!(stored.is_some_and(|points| (points - 144.0).abs() < 1e-6), "2 in is 144 pt, popup {popup}: {stored:?}");
+    }
+    // A set step is in the stored unit: Up on a popup row's field moves 72 pt, one inch.
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(72.0));
+    let mut fixture = rows(vec![depth.popup_slider().step(72.0)], &values);
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let stepped = values.borrow().number("depth");
+    assert!(stepped.is_some_and(|points| (points - 144.0).abs() < 1e-6), "one step of 72 pt: {stepped:?}");
+}
+
+/// A range row with lengths and a set step, with a permanent slider and with a popup one: the step is in the stored
+/// unit, so Up on the field moves by it, and a typed value goes to its nearest multiple.
+#[trial]
+fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).step(144.0);
+    for popup in [false, true] {
+        let row = if popup { depth.clone().popup_slider() } else { depth.clone() };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![row], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let tree = fixture.tree();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|target| tree.name_of(target.node) == Some("Depth")).expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let stepped = values.borrow().number("depth");
+        assert!(stepped.is_some_and(|points| (points - 288.0).abs() < 1e-6), "one step of 144 pt, popup {popup}: {stepped:?}");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.4").key(Key::Enter, Modifiers::NONE).settle();
+        let typed = values.borrow().number("depth");
+        assert!(typed.is_some_and(|points| (points - 144.0).abs() < 1e-6), "1.4 in snaps to 2 in, 144 pt, popup {popup}: {typed:?}");
+    }
 }
 
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.

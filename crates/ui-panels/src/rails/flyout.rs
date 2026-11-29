@@ -6,7 +6,7 @@ use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
     Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Trigger, WordSetCx as _,
+    Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
 use crate::display::TargetMark;
 use crate::layout_components::Row;
@@ -18,6 +18,7 @@ use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
 use egui::{Pos2, Rect, Response, Vec2};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -102,9 +103,9 @@ struct Held(bool);
 
 /// What the parts step resolved for the tools this pass.
 struct Laid {
-    resolved: Vec<Option<std::sync::Arc<ResolvedCommand>>>,
+    resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
-    click: Option<std::sync::Arc<ResolvedCommand>>,
+    click: Option<Arc<ResolvedCommand>>,
     shown: usize,
 }
 
@@ -159,6 +160,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// The index of the tool among `tools` whose row wears the target mark while the flyout is open.
     #[prop(vis = "pub(crate)")]
     marked_row: Option<usize>,
+    /// The tools' commands as the rail resolved them in this pass, one per tool in order: the button shows these in
+    /// place of resolving each command again.
+    #[prop(vis = "pub(crate)")]
+    resolved: Option<&'a [Option<Arc<ResolvedCommand>>]>,
     laid: Option<Laid>,
     picked: Option<T>,
     open: bool,
@@ -185,6 +190,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             reveal_row: None,
             row_keys: None,
             marked_row: None,
+            resolved: None,
             laid: None,
             picked: None,
             open: false,
@@ -226,11 +232,11 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
     }
 
     fn resolve(&self, cx: &MeasureCx<'_, Self>) -> Laid {
-        Laid {
-            resolved: self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
-            click: self.click.clone().and_then(|command| cx.resolve_command(command)),
-            shown: self.shown_at(),
-        }
+        let resolved = match self.resolved.filter(|resolved| resolved.len() == self.tools.len()) {
+            Some(resolved) => resolved.to_vec(),
+            None => self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
+        };
+        Laid { resolved, click: self.click.clone().and_then(|command| cx.resolve_command(command)), shown: self.shown_at() }
     }
 
     /// The command the face stands for: the click command when there is one, else the shown tool's.
@@ -422,8 +428,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                         }
                         ran
                     });
-                    let height = rows.output.response.rect.height();
-                    let bar = tear_off.then(|| TearOffBar::new(height).label(bar_name.clone()).show(ui));
+                    let bar = tear_off.then(|| TearOffBar::new().label(bar_name.clone()).show(ui));
                     (rows.inner.flatten(), bar)
                 })
                 .inner
@@ -517,18 +522,17 @@ impl Outcome for TearOffOutput {
 struct TearOffBar {
     #[common]
     common: Common,
-    height: f32,
     torn: Option<Pos2>,
 }
 
 impl TearOffBar {
-    /// A bar `height` tall.
-    fn new(height: f32) -> Self {
-        TearOffBar { common: Common::new(), height, torn: None }
+    /// A bar as tall as the row it stands in, and never shorter than its grip.
+    fn new() -> Self {
+        TearOffBar { common: Common::new(), torn: None }.sizing(Sizing::Fill)
     }
 
     fn sample() -> Self {
-        TearOffBar::new(96.0).label("Tear Off Group")
+        TearOffBar::new().label("Tear Off Group")
     }
 }
 
@@ -550,8 +554,10 @@ impl Component for TearOffBar {
         }
     }
 
+    /// The bar's width and its grip's height, in the measuring run and the real run alike: the row it fills gives it the
+    /// height of the rows beside it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.width, self.height)
+        Vec2::new(cx.style.width, cx.style.grip)
     }
 
     fn sense(&self) -> Sense {

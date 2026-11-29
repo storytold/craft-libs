@@ -23,7 +23,7 @@ pub(crate) use row::RowThumb;
 pub use row::{
     CellStatus, CommandHighlight, HueTarget, LabelUnderline, LeadColumn, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput,
     RowProgress, RowRun, RowStyleCx, ThumbAspect, ThumbPaint, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets, TrailingFace, TrailingPart,
-    TreeLeaves, label_color_label, tree_steps,
+    TreeIndent, TreeLeaves, label_color_label, tree_steps,
 };
 pub use toggle::{ToggleCell, ToggleFace, ToggleState};
 pub use tree::OpenSet;

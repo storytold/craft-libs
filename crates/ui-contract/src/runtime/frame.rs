@@ -198,6 +198,8 @@ pub(crate) struct FrameState {
     root_passes_hooked: u64,
     /// What drops the records of closed viewports as a frame begins.
     prunes: HashMap<TypeId, fn(&Context, &[ViewportId])>,
+    /// What drops the pass-stamped records of a viewport whose pass count egui started again.
+    restarts: HashMap<TypeId, fn(&Context, ViewportId)>,
     sweeps: HashMap<TypeId, fn(&Context)>,
     /// What a layer above the runtime reads at the begin hook, after the pointer snapshot and before any component runs.
     begins: HashMap<TypeId, fn(&Context)>,
@@ -291,11 +293,19 @@ pub trait Stored: Default + Send + 'static {
     fn stamped<R>(ctx: &Context, f: impl FnOnce(&mut PerViewport<Stamped<Self>>) -> R) -> R {
         pass_state::with_records::<Stamped<Self>, R>(ctx, f)
     }
+
+    /// Drops the record of `viewport` when this type's records carry the viewport's pass number ([`Stamped`]): egui
+    /// counts the passes of that viewport from zero again, which the begin hook finds. Other records stay.
+    fn forget_restarted(_ctx: &Context, _viewport: ViewportId) {}
 }
 
 impl<T: Stored> Stored for Stamped<T> {
     fn records<R>(ctx: &Context, f: impl FnOnce(&mut PerViewport<Self>) -> R) -> R {
         T::stamped(ctx, f)
+    }
+
+    fn forget_restarted(ctx: &Context, viewport: ViewportId) {
+        Self::records(ctx, |records| records.records.retain(|(id, _)| *id != viewport));
     }
 }
 
@@ -340,6 +350,9 @@ impl<T: Stored> PerViewport<T> {
             T::records(ctx, |records| records.records.retain(|(viewport, _)| live.contains(viewport)));
         }
         register_prune(ctx, TypeId::of::<T>(), prune::<T>);
+        pass_state::with::<FrameState, _>(ctx, |state| {
+            state.restarts.entry(TypeId::of::<T>()).or_insert(T::forget_restarted);
+        });
     }
 }
 
@@ -397,6 +410,14 @@ fn prune_closed(ctx: &Context) {
     let prunes: Vec<fn(&Context, &[ViewportId])> = pass_state::with::<FrameState, _>(ctx, |state| state.prunes.values().copied().collect());
     for prune in prunes {
         prune(ctx, &live);
+    }
+}
+
+/// Drops the pass-stamped records of `viewport`, whose passes egui counts from zero again.
+fn forget_restarted(ctx: &Context, viewport: ViewportId) {
+    let restarts: Vec<fn(&Context, ViewportId)> = pass_state::with::<FrameState, _>(ctx, |state| state.restarts.values().copied().collect());
+    for restart in restarts {
+        restart(ctx, viewport);
     }
 }
 
@@ -698,6 +719,8 @@ struct ViewportRecord {
     press_cancelled: bool,
     /// `None` until the viewport's first pass begins.
     now: Option<f64>,
+    /// The pass number of the viewport's latest pass the begin hook ran for.
+    began: Option<u64>,
 }
 
 impl Stored for ViewportRecord {}
@@ -818,7 +841,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
     Arrived::into_input(events, input);
-    // H3b: a press outside the top menu family goes no further than the menu's dismissal.
+    // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
@@ -843,6 +866,13 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // H5: read the clock once; the runtime cancelled a captured press since this viewport's last pass.
     let now = pass::now(&ctx);
     let (pass_nr, frame_nr) = (pass::pass_nr(&ctx, viewport), ctx.cumulative_frame_nr_for(viewport));
+    // egui drops a child viewport that a pass of its parent leaves out, and counts the passes of the viewport it opens
+    // again under that id from zero. Its window stays open, and so do its records: a stamp from before the restart can
+    // equal the number of a later pass.
+    let restarted = PerViewport::<ViewportRecord>::with(&ctx, viewport, |record| record.began.replace(pass_nr).is_some_and(|began| pass_nr <= began));
+    if restarted {
+        forget_restarted(&ctx, viewport);
+    }
     let (elapsed, cancelled) = PerViewport::<ViewportRecord>::with(&ctx, viewport, |record| {
         // The events this frame's input hook held arrived at the frame's input time.
         record.held.stamp(now);

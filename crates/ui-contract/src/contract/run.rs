@@ -811,7 +811,10 @@ fn declared_with(parts: &PartsStep, has: impl Fn(&super::cx::PartExtras) -> bool
 }
 
 /// The activation this pass: none for a component that takes none; a key or AccessKit activation of a member
-/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row.
+/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row. A pointer
+/// activation carries the modifiers of the release that ended the primary press (`PointerFrame::click_mods`), not the
+/// ones still held when the pass runs: an Alt-click whose Alt goes up in the same frame is an Alt-click, and another
+/// button's release later in that pass does not take its modifiers.
 fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, keyed: bool, root_sense: Sense, clicked: bool) -> Option<Activation> {
     if !steps::takes_activation(resolved) {
         return None;
@@ -827,7 +830,7 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
         );
     (clicked || released).then(|| Activation {
         by_key: false,
-        mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.mods)),
+        mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.click_mods)),
     })
 }
 
@@ -881,7 +884,9 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         if rtl { Rect::from_min_size(Pos2::new(flowed.max.x - across.x, flowed.min.y), across) } else { Rect::from_min_size(flowed.min, across) }
     } else {
         let fill = p.p.fills_width() && !p.p.fills_width_only();
-        let size = if inert { Vec2::ZERO } else { size };
+        // An inert leaf that measured zero on one side still takes its other side, so the body it sits in counts it
+        // as well as the gap before it. A size the guard rejects for any shape takes no room.
+        let size = if inert && !steps::guard(size, ShapeKind::Body) { Vec2::ZERO } else { size };
         let placed = steps::place(ui, place, at, size, InFlow { fill, first: first(size.y), line: p.p.first_is_row_line() });
         // A picture its measure held (`MeasureCx::picture_size`) reports its placed width, padding included.
         if let Some(ColumnSweep::Count(column)) = env.column
@@ -1053,11 +1058,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     };
     if !inert && registers {
         let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
-        // A bound component the wheel never steps (`WHEEL_STEPS` false) and that senses no wheel itself registers no
-        // fallback taker: the wheel over it goes to the scroll region around it.
-        if sensed.is_some() || facts.wheel_steps {
-            steps::register_wheel(&ctx, id, rect, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
-        }
+        steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
     }
     // 8 sense
     p.trace.mark(Step::Sense);

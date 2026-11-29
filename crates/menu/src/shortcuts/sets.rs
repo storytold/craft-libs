@@ -131,7 +131,7 @@ fn publish(cx: &mut BodyCx<'_>, env: &Env<'_>, idle: bool, builtin: bool, modifi
 fn items(env: &Env<'_>, formats: bool) -> Vec<BarItem> {
     // The file and delete items are keyed under the dialog by what they do (`<key>.import`), as the apps name them.
     let item = |command: SetCommand| {
-        let item = BarItem::new(command).display(ItemDisplay::Text);
+        let item = BarItem::new(command).display(ItemDisplay::Button);
         let part = match command {
             SetCommand::Delete => Some("delete"),
             SetCommand::Export => Some("export"),

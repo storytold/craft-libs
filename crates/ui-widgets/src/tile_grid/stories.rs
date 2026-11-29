@@ -114,6 +114,12 @@ fn tile_page(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Social Square Post 1080×1080").card().card_text(CardText::Page).detail("1080 × 1080 px").page(1080.0, 1080.0).show(ui).into()
 }
 
+/// A page card on a resting tile (`CardText::PageTile`): the same page and name on a light veil of the scrim.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_page_on_a_tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Social Square Post 1080×1080").card().card_text(CardText::PageTile).detail("1080 × 1080 px").page(1080.0, 1080.0).show(ui).into()
+}
+
 /// A compact action card: icon and name, a description, and the action that activates the whole card.
 #[story(Tile<'static>, covers = [], drive = Drive::Activate)]
 fn tile_summary_card(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
