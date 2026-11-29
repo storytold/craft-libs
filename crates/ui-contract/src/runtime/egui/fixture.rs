@@ -322,12 +322,13 @@ pub(crate) fn run_frame(
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
                 });
+                let pos = if options.round_text_to_pixels { egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point) } else { text.pos };
                 Some(PaintedText {
                     rect: {
-                        let moved = *transform * text.galley.rect.translate(text.pos.to_vec2());
+                        let moved = *transform * text.galley.rect.translate(pos.to_vec2());
                         Rect::from_two_pos(moved.min, moved.max)
                     },
-                    baseline: transform.scaling * (text.pos.y + baseline) + transform.translation.y,
+                    baseline: transform.scaling * (pos.y + baseline) + transform.translation.y,
                     elided: full.is_some(),
                     text: full.unwrap_or_else(|| text.galley.job.text.clone()),
                     clip: *clip,
@@ -474,6 +475,7 @@ pub(crate) fn reordered_fonts() -> egui::FontDefinitions {
 }
 
 /// Runs one frame like `run_frame` and returns the shapes it painted, nested shapes flattened.
+/// Mirrored text returns its visible underlines as separate line segments immediately after the text, whose underline is `Stroke::NONE`.
 pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
     let screen = Rect::from_min_size(Pos2::ZERO, screen);
     let children = open_children(ctx, egui::ViewportId::ROOT);
@@ -612,6 +614,7 @@ fn flatten_ref<'a>(shape: &'a Shape, transform: TSTransform, clip: Rect, in_chun
 
 /// Pushes each shape in `clipped`, nested shapes flattened as [`flatten_ref`] lists them, moved by its transform, with
 /// the clip rect it shows inside.
+/// Mirrored text with a visible underline uses `Stroke::NONE`. Its transformed underlines follow it as separate line segments under the same clip.
 pub(crate) fn flatten(clipped: ClippedShape, pixels_per_point: f32, options: egui::epaint::TessellationOptions, out: &mut Vec<(Shape, Rect)>) {
     flatten_owned(clipped.shape, clipped.transform_after_tessellation, clipped.clip_rect, false, pixels_per_point, options, out);
 }
@@ -638,6 +641,34 @@ fn flatten_owned(
         mut other => {
             if !fixture_draws(&other, transform, clip, in_chunk, pixels_per_point, options) {
                 return;
+            }
+            let mut underlines = Vec::new();
+            if transform.scaling < 0.0
+                && let Shape::Text(text) = &mut other
+                && !text.underline.is_empty()
+                && !text.galley.is_empty()
+                && text.opacity_factor > 0.0
+            {
+                let pos = if options.round_text_to_pixels { egui::emath::GuiRounding::round_to_pixels(text.pos, pixels_per_point) } else { text.pos };
+                let rotation = egui::emath::Rot2::from_angle(text.angle);
+                let source_clip = transform.inverse() * clip;
+                for row in &text.galley.rows {
+                    if row.visuals.mesh.is_empty() {
+                        continue;
+                    }
+                    let mut rect = row.visuals.mesh_bounds;
+                    if text.angle != 0.0 {
+                        rect = rect.rotate_bb(rotation);
+                    }
+                    rect = rect.translate((pos + rotation * row.pos.to_vec2()).to_vec2());
+                    if options.coarse_tessellation_culling && !source_clip.intersects(rect) {
+                        continue;
+                    }
+                    let points = [transform * rect.left_bottom(), transform * rect.right_bottom()];
+                    let stroke = egui::Stroke { width: text.underline.width * transform.scaling.abs(), color: text.underline.color };
+                    underlines.push(Shape::LineSegment { points, stroke });
+                }
+                text.underline = egui::Stroke::NONE;
             }
             if transform != TSTransform::IDENTITY {
                 transform_fixture_shape(&mut other, transform);
@@ -673,6 +704,7 @@ fn flatten_owned(
                 }
             }
             out.push((other, clip));
+            out.extend(underlines.into_iter().map(|shape| (shape, clip)));
         }
     }
 }
