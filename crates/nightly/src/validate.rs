@@ -14,6 +14,19 @@ use crate::protocol::nightly_flatpak_id;
 const MAX_WALK_DEPTH: usize = 64;
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Additional portable storage conventions retained by an application during migration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortableLayoutPolicy {
+    /// Reserved portable-data directory names, independent of marker presence.
+    pub data_dir_names: &'static [&'static str],
+    /// Marker in the selected directory is sufficient to identify a portable layout.
+    pub marker_at_root: bool,
+    /// Marker in any ancestor is sufficient, without an executable beside it.
+    pub marker_in_ancestors: bool,
+    /// Named portable-data directories recognized by a marker in their parent.
+    pub marker_parent_data_dirs: &'static [&'static str],
+}
+
 /// Application-specific isolation specification used to validate a nightly profile root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppProfileSpec {
@@ -33,6 +46,8 @@ pub struct AppProfileSpec {
     pub forbidden_env_vars: &'static [&'static str],
     /// Filenames that indicate portable mode beside an executable or app bundle (disallowed in nightly).
     pub portable_markers: &'static [&'static str],
+    /// Additional application-specific portable storage conventions.
+    pub portable_layout: PortableLayoutPolicy,
     /// Top-level entries inside the profile root that, if present, must be directories.
     pub folder_only_entries: &'static [&'static str],
     /// Additional directories that the profile root must not overlap.
@@ -133,14 +148,36 @@ fn check_portable_markers(spec: &AppProfileSpec, exe_path: Option<&Path>) -> Res
 
 /// Recognize portable installations using the same application identity as the stable storage fence.
 fn check_portable_copy_ancestors(root: &Path, spec: &AppProfileSpec) -> Result<(), ProfileError> {
+    let policy = spec.portable_layout;
     for dir in root.ancestors() {
+        if dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| policy.data_dir_names.iter().any(|reserved| name.eq_ignore_ascii_case(reserved)))
+        {
+            return Err(ProfileError::ForbiddenRootOverlap { profile_root: root.to_path_buf(), forbidden_root: dir.to_path_buf() });
+        }
         for &marker in spec.portable_markers {
             if marker.is_empty() {
                 continue;
             }
+            if dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| policy.marker_parent_data_dirs.iter().any(|reserved| name.eq_ignore_ascii_case(reserved)))
+                && let Some(parent) = dir.parent()
+            {
+                let path = parent.join(marker);
+                if path.is_file() {
+                    return Err(ProfileError::PortableModeUnsupported { marker, path });
+                }
+            }
             let path = dir.join(marker);
             if !path.is_file() {
                 continue;
+            }
+            if policy.marker_in_ancestors || (policy.marker_at_root && dir == root) {
+                return Err(ProfileError::PortableModeUnsupported { marker, path });
             }
             let names = std::iter::once(spec.app_id).chain(std::iter::once(spec.display_name)).chain(spec.stable_dir_names.iter().copied());
             if names
@@ -580,7 +617,7 @@ mod tests {
 
     use crate::env::TestEnv;
     use crate::error::ProfileError;
-    use crate::validate::{AppProfileSpec, validate_and_prepare_root_with};
+    use crate::validate::{AppProfileSpec, PortableLayoutPolicy, validate_and_prepare_root_with};
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -628,6 +665,7 @@ mod tests {
             profile_root_env: Some("PHOTOCRAFT_PROFILE_ROOT"),
             forbidden_env_vars: &["PHOTOCRAFT_CONFIG_DIR"],
             portable_markers: &["portable.marker"],
+            portable_layout: PortableLayoutPolicy::default(),
             folder_only_entries: &["config"],
             extra_forbidden_roots: extra_forbidden,
         }

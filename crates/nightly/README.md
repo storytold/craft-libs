@@ -19,6 +19,7 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
   its own XDG data scope, not a host filesystem path passed blindly into the sandbox.
 - Portable layouts identified by an app's marker and stable executable or bundle names retain their existing storage policy; unrelated marker files alone do not identify a portable installation.
 - Validate each app's actual stable paths and environment overrides, not just its package ID.
+  Set `AppProfileSpec::portable_layout` to the former app-specific storage conventions, or `PortableLayoutPolicy::default()` when no additional policy is required.
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
   literal arguments, and platform-specific storage behavior before rollout.
 
