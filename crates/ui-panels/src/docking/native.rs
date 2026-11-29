@@ -129,7 +129,7 @@ pub fn waited(ctx: &Context, opening: &Opening, output: &FloatingGroupOutput) {
 /// app window's is recorded, with the rect `kept` gives for the rect the OS shows the window at (outer top-left corner
 /// and inner size, in desktop points), so a collapsed window keeps its expanded rect
 /// ([`WindowColumn::kept`](super::WindowColumn::kept)). `None` while the model already holds what the OS reports, so a
-/// window at rest costs no action.
+/// window at rest costs no action. A caller skips it while the window's move runs ([`FloatingGroupOutput::moving`]).
 #[doc(hidden)]
 pub fn reported<P: Clone>(ctx: &Context, window: &Floating<P>, viewport: ViewportId, kept: impl FnOnce(Rect) -> Rect) -> Option<Action<P>> {
     let panel = window.panels().next()?;
