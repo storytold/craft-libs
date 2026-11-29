@@ -15,7 +15,7 @@ use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::windows::{FilesOver, Windows};
 use egui::{Pos2, Rect, Response, Shape, Ui, Vec2, ViewportBuilder, ViewportId, ViewportInfo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 const GRIP: PartKey = PartKey::new("grip");
@@ -257,6 +257,53 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop once");
     let ops: Vec<_> = seen.ended.iter().map(|(op, _)| *op).collect();
     assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
+}
+
+/// A release over a target in another window holds the session for that window's pass; when the target is gone by
+/// then and the pointer has moved on, the source still reads the end at the point the button went up.
+#[trial]
+fn a_drag_held_for_another_windows_target_that_does_not_take_it_ends_at_the_release_point() {
+    let seen = RefCell::new(Seen::default());
+    let slot_shown = Cell::new(true);
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                if slot_shown.get() {
+                    Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                }
+            });
+        });
+    };
+    let over = Pos2::new(350.0, 135.0);
+    let from = CHIP.center();
+    for _ in 0..2 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    frame(vec![release(over)]);
+    slot_shown.set(false);
+    let away = Pos2::new(600.0, 500.0);
+    frame(vec![moved(away)]);
+    for _ in 0..3 {
+        frame(vec![moved(away + Vec2::new(10.0, 10.0))]);
+    }
+    let seen = seen.borrow();
+    assert!(seen.dropped.is_empty(), "the target was gone before it could take the drop");
+    assert_eq!(seen.ended.len(), 1, "the source saw the end once: {:?}", seen.ended);
+    let (op, at) = seen.ended[0];
+    assert_eq!(op, None, "no taker means no operation");
+    assert!((at - over).length() < 0.5, "the end is where the button went up, not where the pointer moved on: {at:?}");
 }
 
 /// The chip and the slot, the chip dragged from its centre to `to` over four frames.
