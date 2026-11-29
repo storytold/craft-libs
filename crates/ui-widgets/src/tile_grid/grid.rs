@@ -875,8 +875,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             let Some(group) = self.groups.get(placed.group) else { continue };
             let rect = placed.rect;
             if self.group_heads == GroupHeads::Rule {
+                // The divider runs through the middle of its row, as a list's rule head draws it, so the rows above
+                // and below it sit the same distance away.
                 if placed.group > 0 {
-                    ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Top);
+                    let y = rect.center().y;
+                    ui.draw().rule(RuleKind::Divider, pos2(rect.left(), y), pos2(rect.right(), y));
                 }
                 continue;
             }
