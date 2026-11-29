@@ -184,6 +184,16 @@ fn tile_start_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A long name under the picture wraps onto a second line before it is cut.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_wrapped_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Sample deck: Northern Lights over the harbour")
+        .caption(CaptionPlace::BelowWrapped)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .show(ui)
+        .into()
+}
+
 /// A disabled tile: its picture, badge, stars and label colour fade with it.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_disabled(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

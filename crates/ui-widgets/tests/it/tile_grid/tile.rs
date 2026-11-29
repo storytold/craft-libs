@@ -3,9 +3,10 @@
 
 use craft_theme::Srgba;
 use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::list::ThumbAspect;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Frames, trial};
-use craft_ui::tile_grid::{BadgeVisibility, CardText, Tile, TileFlag};
+use craft_ui::tile_grid::{BadgeVisibility, CaptionPlace, CardText, Tile, TileFlag};
 use egui::{Color32, Rect, Shape, pos2, vec2};
 
 /// The tile's rect and the bounds of the glyphs (stars and flag) and colour dots it paints in a region `width` wide.
@@ -504,6 +505,35 @@ fn a_page_card_wraps_its_name_and_sets_the_detail_under_it() {
         );
         assert!(tile.contains_rect(detail), "the detail is inside the card: {detail:?} in {tile:?}");
     }
+}
+
+/// A wrapped caption shows a name too long for one line whole on two, centred under the picture and inside the tile,
+/// where the one-line caption cuts it; a short name keeps one line and the tile the same height.
+#[trial]
+fn a_wrapped_caption_sets_a_long_name_on_two_lines() {
+    let shown = |name: &'static str, place: CaptionPlace| {
+        let mut frames = Frames::new();
+        let mut tile = Rect::NOTHING;
+        for _ in 0..3 {
+            frames.frame(Vec::new(), |ui| {
+                let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 300.0));
+                tile = in_region(ui, region, |ui| Tile::new(name).caption(place).thumb(ThumbAspect::new(16, 9), |_, _| {}).show(ui).response.rect);
+            });
+        }
+        let texts = frames.texts();
+        let line = texts.iter().find(|line| line.text == name).expect("the name is painted");
+        (tile, line.elided, line.rect)
+    };
+    let long_name = "Sample deck: Northern Lights over the harbour";
+    let (_, cut, _) = shown(long_name, CaptionPlace::Below);
+    assert!(cut, "the one-line caption cuts the long name");
+    let (short_tile, _, short) = shown("Slate", CaptionPlace::BelowWrapped);
+    let (tile, elided, long) = shown(long_name, CaptionPlace::BelowWrapped);
+    assert!(!elided, "the wrapped caption shows the whole name");
+    assert!(long.height() > short.height() * 1.5, "the long name takes a second line: {long:?} against {short:?}");
+    assert!((long.center().x - tile.center().x).abs() <= 1.0, "the name is centred: {long:?} in {tile:?}");
+    assert!(tile.contains_rect(long), "the name is inside the tile: {long:?} in {tile:?}");
+    assert_eq!(short_tile.height(), tile.height(), "the band keeps both lines whatever the name");
 }
 
 /// Rich item content stays out of the grid until the pointer rests long enough to open its tooltip layer.
