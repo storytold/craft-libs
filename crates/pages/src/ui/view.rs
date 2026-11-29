@@ -1176,6 +1176,9 @@ fn run_pass(
     let tool_view = before(ui, &PageBody { rect: inputs.body_rect(cx.rect), pages: &preliminary, view: shown, pass: pass.as_ref() })
         .filter(|view| Some(*view) != pass.as_ref().and_then(|p| p.view));
     let pre_shapes = slot.take_after(ui.ctx());
+    if ui.ctx().will_discard() {
+        return None;
+    }
     if let Some(view) = tool_view {
         space.set_view(view);
         shown = space.view;

@@ -2988,3 +2988,88 @@ fn full_screen_shows_no_scroll_bars() {
     assert!(bars(false), "the view shows its scroll bars by default");
     assert!(!bars(true), "full screen shows none");
 }
+
+#[trial]
+fn pre_draw_discard_skips_page_pictures_and_overlay_body() {
+    struct CountingPages {
+        inner: DemoPages,
+        renders: Rc<Cell<usize>>,
+        renders_in_discarded_pass: Rc<Cell<usize>>,
+        in_discarded_pass: Rc<Cell<bool>>,
+    }
+    impl ThumbSource<usize> for CountingPages {
+        fn revision(&self, page: &usize, request: &ThumbRequest) -> Revision {
+            self.inner.revision(page, request)
+        }
+        fn render(&self, page: &usize, request: &ThumbRequest) -> ThumbRender {
+            self.renders.set(self.renders.get() + 1);
+            if self.in_discarded_pass.get() {
+                self.renders_in_discarded_pass.set(self.renders_in_discarded_pass.get() + 1);
+            }
+            self.inner.render(page, request)
+        }
+    }
+    impl PageSource for CountingPages {
+        fn page_count(&self) -> usize {
+            self.inner.page_count()
+        }
+        fn page_size(&self, page: usize) -> craft_behavior::kurbo::Size {
+            self.inner.page_size(page)
+        }
+    }
+
+    let renders = Rc::new(Cell::new(0));
+    let renders_in_discarded_pass = Rc::new(Cell::new(0));
+    let in_discarded_pass = Rc::new(Cell::new(false));
+    let before_real_calls = Rc::new(Cell::new(0));
+    let body_real_calls = Rc::new(Cell::new(0));
+    let discarded_once = Rc::new(Cell::new(false));
+    let pages = CountingPages {
+        inner: DemoPages::new(2),
+        renders: Rc::clone(&renders),
+        renders_in_discarded_pass: Rc::clone(&renders_in_discarded_pass),
+        in_discarded_pass: Rc::clone(&in_discarded_pass),
+    };
+    let state = Rc::new(RefCell::new(PageViewState::default()));
+    let mut fixture = Fixture::new({
+        let state = Rc::clone(&state);
+        let discarded_once = Rc::clone(&discarded_once);
+        let before_real_calls = Rc::clone(&before_real_calls);
+        let body_real_calls = Rc::clone(&body_real_calls);
+        let in_discarded_pass = Rc::clone(&in_discarded_pass);
+        move |ui| {
+            let mut now = state.borrow().clone();
+            let mut hand = ();
+            let _ = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show_with(
+                ui,
+                &mut hand,
+                |ui, body, _| {
+                    if body.pass.is_some() {
+                        before_real_calls.set(before_real_calls.get() + 1);
+                        if !discarded_once.get() {
+                            discarded_once.set(true);
+                            in_discarded_pass.set(true);
+                            ui.ctx().request_discard("test pre-draw discard");
+                        } else {
+                            in_discarded_pass.set(false);
+                        }
+                    }
+                    None
+                },
+                |ui, body, _| {
+                    assert!(!ui.ctx().will_discard(), "body callback must not run on discarded passes");
+                    if body.pass.is_some() {
+                        body_real_calls.set(body_real_calls.get() + 1);
+                    }
+                },
+            );
+            *state.borrow_mut() = now;
+        }
+    });
+    fixture.room(vec2(800.0, 600.0));
+    fixture.settle();
+    assert!(discarded_once.get(), "discard must have been requested once");
+    assert_eq!(renders_in_discarded_pass.get(), 0, "PagePictures must not submit renders on the discarded pass");
+    assert_eq!(body_real_calls.get() + 1, before_real_calls.get(), "body callback must be skipped on the discarded pass");
+    assert!(renders.get() > 0, "second non-discarded pass still renders visible pages");
+}
