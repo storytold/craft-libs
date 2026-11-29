@@ -49,6 +49,8 @@ pub(crate) struct EmbedWriter<'d> {
     pub drop_glossary: bool,
     /// Kept parts written with these bytes instead of their own (see [`Self::scrub_glossary`]).
     scrubbed: HashMap<String, Vec<u8>>,
+    /// Indices in `parts` where each kept original path has already been copied.
+    copied: HashMap<String, Vec<usize>>,
     /// A chart past the chart limits has been written (and the loss logged, once per save).
     chart_cut: bool,
 }
@@ -97,6 +99,7 @@ impl<'d> EmbedWriter<'d> {
             parts: Vec::new(),
             drop_glossary: false,
             scrubbed: HashMap::new(),
+            copied: HashMap::new(),
             chart_cut: false,
         }
     }
@@ -239,6 +242,13 @@ impl<'d> EmbedWriter<'d> {
 
     /// Replace the bytes written for a kept part (`orig` package part path) on this save.
     pub fn override_part(&mut self, orig: String, bytes: Vec<u8>) {
+        if let Some(indices) = self.copied.get(&orig) {
+            for &idx in indices {
+                if let Some(entry) = self.parts.get_mut(idx) {
+                    entry.1 = bytes.clone();
+                }
+            }
+        }
         self.scrubbed.insert(orig, bytes);
     }
 
@@ -339,7 +349,9 @@ impl<'d> EmbedWriter<'d> {
             }
             let ct = if info.content_type.is_empty() { "application/octet-stream".to_string() } else { info.content_type };
             let bytes = self.scrubbed.get(&orig).cloned().unwrap_or_else(|| bytes.to_vec());
-            written.push(self.parts.len());
+            let idx = self.parts.len();
+            self.copied.entry(orig).or_default().push(idx);
+            written.push(idx);
             self.parts.push((new, bytes, ct, rels));
         }
         Some(name)
