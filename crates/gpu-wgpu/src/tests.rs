@@ -962,6 +962,45 @@ mod device_from_craft_gpu_device {
     }
 
     #[test]
+    fn a_completed_read_survives_destruction_by_a_queue_callback_while_another_read_waits() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let opened = opened();
+        let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);
+        let handle = ctx.upload_buffer("pending", b"abcd").expect("upload");
+        let completed = ctx.request_read(handle).expect("completed read");
+        let waiting = ctx.request_read(handle).expect("waiting read");
+        assert_eq!(ctx.wait_between_reads(waiting), None);
+        let Backing::Device(d) = &mut ctx.backing else { panic!("a device backing") };
+        d.pending[0].state = Arc::new(std::sync::Mutex::new(Some(Ok(()))));
+        d.pending[1].state = Arc::new(std::sync::Mutex::new(None));
+        opened.device.set_device_lost_callback(|_, _| {});
+        let destroyed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&destroyed);
+        let device = opened.device.clone();
+        opened.queue.on_submitted_work_done(move || {
+            device.destroy();
+            flag.store(true, Ordering::Release);
+        });
+        assert!(!destroyed.load(Ordering::Acquire));
+
+        let outcomes = ctx.poll_reads();
+        assert!(destroyed.load(Ordering::Acquire));
+        assert_eq!(outcomes.len(), 2);
+        let outcome = outcomes.iter().find(|outcome| outcome.request == completed).expect("completed outcome");
+        assert_eq!(outcome.handle, handle);
+        assert_eq!(outcome.result, Ok(b"abcd".to_vec()));
+        let outcome = outcomes.iter().find(|outcome| outcome.request == waiting).expect("waiting outcome");
+        assert_eq!(outcome.handle, handle);
+        assert!(matches!(outcome.result, Err(GpuFault::DeviceLost(_))));
+        assert!(opened.health.device_lost());
+        let Backing::Device(d) = &ctx.backing else { panic!("a device backing") };
+        assert!(d.pending.is_empty());
+        assert!(ctx.poll_reads().is_empty());
+    }
+
+    #[test]
     fn polling_pending_reads_prefers_loss_before_callback_delivery() {
         let opened = opened();
         let mut ctx = WgpuContext::from_opened(WorkerKind::Main, &opened);

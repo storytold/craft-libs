@@ -679,46 +679,47 @@ impl GpuContext for WgpuContext {
         let mut outcomes = std::mem::take(&mut self.ready);
         #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
         if let Backing::Device(d) = &mut self.backing {
-            // The idle validity check includes the poll.
-            let validity = if d.pending.is_empty() {
-                d.check_device_valid()
-            } else {
-                d.health.probe(&d.device);
-                if d.pending.iter().any(|p| p.state.lock().map(|state| state.is_none()).unwrap_or(true)) {
-                    // Waiting reads need a validity check, which polls again.
+            // The first pass polls and collects completed reads. A validity check runs on the
+            // first pass when nothing is pending, and on a second pass for reads still waiting.
+            for check_validity in [d.pending.is_empty(), true] {
+                let validity = if check_validity {
                     d.check_device_valid()
                 } else {
+                    d.health.probe(&d.device);
                     Ok(())
+                };
+                let fault = d.health.polling_fault().map(GpuFault::from).or_else(|| validity.err());
+                if let Some(fault) = fault {
+                    let fault = d.prefer_device_loss(fault);
+                    outcomes.extend(d.pending.drain(..).map(|p| ReadOutcome { request: p.request, handle: p.handle, result: Err(fault.clone()) }));
+                    return outcomes;
                 }
-            };
-            let fault = d.health.polling_fault().map(GpuFault::from).or_else(|| validity.err());
-            if let Some(fault) = fault {
-                let fault = d.prefer_device_loss(fault);
-                outcomes.extend(d.pending.drain(..).map(|p| ReadOutcome { request: p.request, handle: p.handle, result: Err(fault.clone()) }));
-                return outcomes;
-            }
-            let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
-            let mut pending_reads = std::mem::take(&mut d.pending).into_iter();
-            while let Some(pending) = pending_reads.next() {
-                let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
-                if is_ready {
-                    let mut outcome = resolve_pending(pending);
-                    outcome.result = outcome.result.map_err(|fault| d.prefer_device_loss(fault));
-                    if let Err(fault @ GpuFault::DeviceLost(_)) = &outcome.result {
-                        outcomes.extend(remaining.into_iter().chain(pending_reads).map(|p| ReadOutcome {
-                            request: p.request,
-                            handle: p.handle,
-                            result: Err(fault.clone()),
-                        }));
+                let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
+                let mut pending_reads = std::mem::take(&mut d.pending).into_iter();
+                while let Some(pending) = pending_reads.next() {
+                    let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
+                    if is_ready {
+                        let mut outcome = resolve_pending(pending);
+                        outcome.result = outcome.result.map_err(|fault| d.prefer_device_loss(fault));
+                        if let Err(fault @ GpuFault::DeviceLost(_)) = &outcome.result {
+                            outcomes.extend(remaining.into_iter().chain(pending_reads).map(|p| ReadOutcome {
+                                request: p.request,
+                                handle: p.handle,
+                                result: Err(fault.clone()),
+                            }));
+                            outcomes.push(outcome);
+                            return outcomes;
+                        }
                         outcomes.push(outcome);
-                        return outcomes;
+                    } else {
+                        remaining.push(pending);
                     }
-                    outcomes.push(outcome);
-                } else {
-                    remaining.push(pending);
+                }
+                d.pending = remaining;
+                if d.pending.is_empty() {
+                    break;
                 }
             }
-            d.pending = remaining;
         }
         outcomes
     }
