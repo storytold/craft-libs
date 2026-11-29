@@ -88,7 +88,8 @@ fn a_slider_field_keeps_typed_values_inside_its_typed_range() {
 /// Limits imported high end first: the field neither panics nor refuses a value typed between them.
 #[trial]
 fn a_slider_field_with_reversed_limits_takes_typed_values_between_them() {
-    let mut rig = Rig::new(0.5, 1.0..=0.0, None, None);
+    // Reversed on purpose: imported limits can arrive high end first.
+    let mut rig = Rig::new(0.5, std::ops::RangeInclusive::new(1.0, 0.0), None, None);
     rig.type_in("0.25");
     assert_eq!(rig.value.get(), 0.25, "a value between reversed limits was not taken");
     assert!(!rig.alerted.get(), "a value between reversed limits raised a range alert");
