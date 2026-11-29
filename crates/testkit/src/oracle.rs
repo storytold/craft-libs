@@ -598,9 +598,20 @@ fn startable(p: &Path, windows: bool) -> bool {
     executable(p)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn executable(p: &Path) -> bool {
     execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::EACCESS))
+}
+
+/// rustix does not offer `AT_EACCESS` on Android, so the check uses the real ids. When they differ
+/// from the effective ids, the file is accepted and the launch probe decides.
+#[cfg(target_os = "android")]
+fn executable(p: &Path) -> bool {
+    use rustix::process::{getegid, geteuid, getgid, getuid};
+    if getuid() != geteuid() || getgid() != getegid() {
+        return true;
+    }
+    execute_permission(rustix::fs::accessat(rustix::fs::CWD, p, rustix::fs::Access::EXEC_OK, rustix::fs::AtFlags::empty()))
 }
 
 #[cfg(unix)]

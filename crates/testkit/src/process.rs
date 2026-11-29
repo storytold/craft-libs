@@ -403,14 +403,19 @@ fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
 /// Wait for a child whose pipes have closed. Past `deadline` it is killed and reaped, and the
 /// error is `None`; a failed wait kills and reaps it too and returns the error.
 fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitStatus, Option<io::Error>> {
-    wait_for_exit_with_clock(child, deadline, Instant::now)
+    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit)
 }
 
 /// The deadline is checked before each look at the child, so the child is never signaled after it
 /// was reaped. An exit seen after a clock sample that was still before the deadline is a success,
 /// even when the deadline passes between that sample and the look; an exit first looked for after
 /// a sample past the deadline is a timeout.
-fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut now: impl FnMut() -> Instant) -> Result<ExitStatus, Option<io::Error>> {
+fn wait_for_exit_with_clock(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    mut now: impl FnMut() -> Instant,
+    mut exit: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+) -> Result<ExitStatus, Option<io::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
         let left = deadline.map(|deadline| deadline.checked_duration_since(now()));
@@ -418,7 +423,7 @@ fn wait_for_exit_with_clock(child: &mut Child, deadline: Option<Instant>, mut no
             kill_and_reap(child);
             return Err(None);
         }
-        match child_exit(child) {
+        match exit(child) {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
             Err(e) => {
@@ -452,12 +457,18 @@ mod tests {
     }
 
     /// A child of `sh -c 'exit 0'` that has exited and is not reaped yet.
-    #[cfg(unix)]
-    fn exited_child() -> Child {
+    #[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox", target_os = "wasi"))))]
+    fn child_for_exit_observation() -> Child {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
         let child = spawn(sh("exit 0")).unwrap();
         waitid(WaitId::Pid(Pid::from_child(&child)), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT).unwrap();
         child
+    }
+
+    /// A child whose exit the test observes through a blocking wait.
+    #[cfg(all(unix, any(target_os = "openbsd", target_os = "redox", target_os = "wasi")))]
+    fn child_for_exit_observation() -> Child {
+        spawn(sh("exit 0")).unwrap()
     }
 
     #[cfg(unix)]
@@ -465,9 +476,13 @@ mod tests {
     fn an_exit_observed_after_the_deadline_is_a_timeout() {
         let deadline = Instant::now();
         let observed = deadline + Duration::from_secs(1);
-        let result = wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || observed);
+        #[cfg(not(any(target_os = "openbsd", target_os = "redox", target_os = "wasi")))]
+        let exit = child_exit;
+        #[cfg(any(target_os = "openbsd", target_os = "redox", target_os = "wasi"))]
+        let exit = |child: &mut Child| child.wait().map(Some);
+        let result = wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || observed, exit);
         assert!(matches!(result, Err(None)), "{result:?}");
-        assert!(wait_for_exit_with_clock(&mut exited_child(), Some(deadline), || deadline).is_ok());
+        assert!(wait_for_exit_with_clock(&mut child_for_exit_observation(), Some(deadline), || deadline, exit).is_ok());
     }
 
     #[test]
@@ -625,20 +640,28 @@ $started.Id
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let script = r#"
 $child = @'
+$ErrorActionPreference = 'Stop'
+try {
 $client = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CRAFT_TEST_ORACLE_PORT)
 $stream = $client.GetStream()
 $stream.WriteByte(1)
 $null = $stream.ReadByte()
 [IO.File]::WriteAllText($env:CRAFT_TEST_ORACLE_READY, 'ready')
 $null = $stream.ReadByte()
+} catch {
+    exit 1
+}
 '@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
 $info = [Diagnostics.ProcessStartInfo]::new()
 $info.FileName = $env:CRAFT_TEST_ORACLE_POWERSHELL
 $info.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encoded
 $info.UseShellExecute = $false
-$null = [Diagnostics.Process]::Start($info)
-while (-not [IO.File]::Exists($env:CRAFT_TEST_ORACLE_READY)) { [Threading.Thread]::Yield() | Out-Null }
+try { $descendant = [Diagnostics.Process]::Start($info) } catch { exit 4 }
+while (-not [IO.File]::Exists($env:CRAFT_TEST_ORACLE_READY)) {
+    if ($descendant.HasExited) { exit 3 }
+    [Threading.Thread]::Yield() | Out-Null
+}
 $output = [Console]::OpenStandardOutput()
 $bytes = [byte[]]::new(8192)
 $output.Write($bytes, 0, $bytes.Length)
@@ -650,8 +673,9 @@ $output.Flush()
         command.env("CRAFT_TEST_ORACLE_READY", &ready);
         command.env("CRAFT_TEST_ORACLE_POWERSHELL", &powershell);
         let mut seen = Observed::default();
-        let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(5)) };
-        let got = run(command, limits, &mut seen);
+        // The handshake and the output overflow drive the test. The timeout only ends a run that
+        // stopped enforcing the output limit, which would otherwise wait on the held pipes.
+        let got = run(command, LIMITS, &mut seen);
         let mut held = rx.try_recv().expect("the descendant connected before the output limit");
         let _ = held.write_all(&[1]);
         drop(held);
