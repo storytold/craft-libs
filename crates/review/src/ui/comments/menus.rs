@@ -229,7 +229,9 @@ pub(crate) fn card_menu<H>(
     host_rows: &[Entry<H>],
 ) -> Option<CardMenu> {
     let ran = std::cell::Cell::new(None);
-    Menu::new(words.more.clone()).id_salt(index).opened_by(button, Trigger::Click).show(ui, |ui, _| {
+    // The balloons show one menu per thread on the same outer Ui: salt with the thread as well as
+    // the message index, or two threads' replies at the same index would share one open state.
+    Menu::new(words.more.clone()).id_salt((thread.id, index)).opened_by(button, Trigger::Click).show(ui, |ui, _| {
         let row = |ui: &mut Ui, label: &Label, action: CardMenu, enabled: bool| {
             if MenuItem::new(label.as_str().to_owned()).enabled(enabled).show(ui).ran {
                 ran.set(Some(action));

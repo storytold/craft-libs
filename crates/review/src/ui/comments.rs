@@ -633,6 +633,9 @@ impl<H: Value> CommentsPanel<'_, H> {
         // A reveal is a request for one pass: this one unfolds the thread's page and scrolls its card in, so later
         // passes leave the list where the user puts it.
         let revealing = state.revealing.take();
+        // Reply from a card's kebab menu sets this after the list was built: consume it here too,
+        // not only in the balloons, so the panel's reply field takes the keyboard on the next pass.
+        let reply_focus = std::mem::take(&mut state.reply_focus);
         if let Some(page) = revealing.and_then(|id| threads.iter().find(|thread| thread.id == id)).and_then(|thread| thread.anchor.page()) {
             state.collapsed_pages.retain(|&folded| folded != page);
         }
@@ -721,7 +724,7 @@ impl<H: Value> CommentsPanel<'_, H> {
                     CommentRow::card(thread, name)
                         .state(chosen.contains(&thread.id), !read_only && !thread.locked, now)
                         .lead(is_lead)
-                        .focus_reply(is_lead && item.row.activated_by_key)
+                        .focus_reply(is_lead && (item.row.activated_by_key || reply_focus))
                         .submit_key(reply_submit)
                         .drafts(editing, if is_lead { reply } else { "" })
                 }
