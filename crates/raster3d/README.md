@@ -30,6 +30,8 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   Each is shaded per fragment, depth-tested against the opaque surfaces and blended over them. A
   triangle whose material is shadows-only belongs in the transparent range; `try_render` returns an
   error for one in the opaque range unless its material's `visible` is false.
+  Other visible materials for which `Material::transparent()` is true also belong in the
+  transparent range; `try_render` returns `BadMaterial` for one in the opaque range.
 - **Facing.** A triangle whose screen-space winding is negative with y down
   (counterclockwise on the screen) faces the camera. A material with `double_sided` false does not
   draw back faces; a double-sided material shades a back face with its normal reversed.
@@ -104,10 +106,10 @@ Building a scene from an app's document (layers, cameras, models, text) stays in
   strength, a shadow darkness or an environment
   light's key outside 0 to 1, a negative shadow diffusion or shadow-map radius, a parallel or spot light direction or an environment light direction
   (other than zero) whose length differs from 1 by more than 0.001, a spot light whose inner cone
-  cosine is below its outer one, a light kind
+  cosine is below its outer one, a light kind or falloff mode
   or alpha mode other than 0 to 2, or a clip-space position past `f32`. `try_render` also returns
   `ShadowsOnlyOpaque` for a triangle in the opaque range whose material is shadows-only and
-  visible, and
+  visible, `BadMaterial` for any other visible transparent material in the opaque range, and
   `BadPixel` when a rendered color or depth overflows `f32` (finite inputs near the top of its
   range). `try_shadow_maps` also returns an error when a map's view or a caster's
   light-space corners would not fit `f32` (vertices far from the origin).

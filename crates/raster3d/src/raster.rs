@@ -418,6 +418,13 @@ struct Pass<'a> {
 /// covers it.
 type Visibility = Vec<(u32, f32, [f32; 3])>;
 
+#[derive(Clone, Copy)]
+struct FallbackFragment {
+    ndc_z: f32,
+    color: [f32; 4],
+    camera_depth: f32,
+}
+
 /// The visibility depth of a pixel with no opaque surface: below the far plane's 0, so a
 /// fragment on the far plane is drawn.
 const EMPTY: f32 = -1.0;
@@ -486,10 +493,10 @@ impl Band<'_> {
                 continue;
             }
             match best {
-                Some((z, c, d)) => {
-                    crow[i] = c;
-                    drow[i] = d;
-                    vis[i].1 = z;
+                Some(f) => {
+                    crow[i] = f.color;
+                    drow[i] = f.camera_depth;
+                    vis[i].1 = f.ndc_z;
                 }
                 None => vis[i].1 = EMPTY,
             }
@@ -499,13 +506,12 @@ impl Band<'_> {
 
     /// For each discarded pixel of the band, the nearest surviving opaque fragment of a screen
     /// triangle other than the pixel's visible one, inside the depth range as in
-    /// [`Band::visibility`]: (ndc z, color, camera depth). Triangles are
+    /// [`Band::visibility`]. Triangles are
     /// visited in index order over their bounding boxes, and among fragments at equal depth the
     /// first triangle's is kept. Coverage tests count toward [`Limits::max_work`].
-    #[allow(clippy::type_complexity)]
-    fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<(f32, [f32; 4], f32)>>, RenderError> {
+    fn fallback(&self, opaque: Pass, vis: &Visibility, discarded: &[bool]) -> Result<Vec<Option<FallbackFragment>>, RenderError> {
         let (s, w, y0, rows) = (self.s, self.w, self.y0, self.rows);
-        let mut best: Vec<Option<(f32, [f32; 4], f32)>> = vec![None; rows * w];
+        let mut best: Vec<Option<FallbackFragment>> = vec![None; rows * w];
         for &tj in opaque.bins {
             let t2 = &opaque.tris[tj as usize];
             let mut tests = 0u64;
@@ -518,11 +524,11 @@ impl Band<'_> {
                     }
                     tests += 1;
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
-                        && nearer(z, best[i].map_or(EMPTY, |b| b.0))
+                        && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
                     {
                         let f2 = frag(s, t2, l2);
                         if let Some(c) = shade(s, &f2) {
-                            best[i] = Some((z, c, self.cam_z(f2.pos)));
+                            best[i] = Some(FallbackFragment { ndc_z: z, color: c, camera_depth: self.cam_z(f2.pos) });
                         }
                     }
                 }

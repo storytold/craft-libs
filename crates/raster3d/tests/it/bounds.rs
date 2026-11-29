@@ -77,6 +77,35 @@ fn a_shadows_only_triangle_in_the_opaque_range_is_rejected() {
 }
 
 #[test]
+fn visible_transparent_materials_in_the_opaque_range_are_rejected() {
+    for material in [Material { alpha_mode: 2, ..Material::default() }, Material { opacity: 0.5, ..Material::default() }] {
+        let mut s = quad_scene(8, 8, &[([1.0, 1.0, 7.0, 7.0], 100.0, WHITE), ([0.0, 0.0, 8.0, 8.0], 50.0, WHITE)]);
+        s.materials[1] = material;
+        assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::BadMaterial(1)));
+        assert!(matches!(try_render_cpu(&s, &Limits::default()), Err(RenderError::BadMaterial(1))));
+        s.materials[1].visible = false;
+        assert!(try_render(&s, &Limits::default()).is_ok());
+        s.materials[1].visible = true;
+        s.opaque_count = 6;
+        assert!(try_render(&s, &Limits::default()).is_ok());
+    }
+}
+
+#[test]
+fn unknown_light_falloff_modes_are_rejected() {
+    for kind in 0..=2 {
+        for falloff in [3, u32::MAX] {
+            let mut s = one_quad();
+            s.lights = vec![Light { falloff, shadow: -1, ..shadow_light(kind) }];
+            assert_eq!(try_render(&s, &Limits::default()), Err(RenderError::BadLight(0)));
+            assert_eq!(try_shadow_maps(&mut s, false, &Limits::default()), Err(RenderError::BadLight(0)));
+            assert!(matches!(try_render_cpu(&s, &Limits::default()), Err(RenderError::BadLight(0))));
+            assert!(RenderError::BadLight(0).to_string().contains("unknown kind or falloff mode"));
+        }
+    }
+}
+
+#[test]
 fn vertices_naming_missing_materials_are_rejected() {
     let mut s = one_quad();
     s.vertices[2].material = 7;
