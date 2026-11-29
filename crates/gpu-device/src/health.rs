@@ -243,6 +243,11 @@ impl DeviceHealth {
         self.0.lost.get().map(|text| Fault::Lost(text.clone())).or_else(|| self.0.error.get().map(|text| Fault::Error(text.clone())))
     }
 
+    /// Whether an error other than out of memory was recorded, even if a device loss was also recorded.
+    pub fn has_non_oom_error(&self) -> bool {
+        self.0.error.get().is_some()
+    }
+
     /// The device loss in the form of `craft_gpu::GpuContext::device_status`:
     /// [`GpuFault::DeviceLost`](craft_gpu::GpuFault::DeviceLost) once a loss is recorded,
     /// otherwise `Ok`. Other errors are reported by [`fault`](Self::fault). wgpu keeps one
@@ -741,6 +746,31 @@ mod tests {
         h.mark(Fault::Error(OUT_OF_MEMORY.into()));
         assert!(h.fault().is_some_and(|f| f.is_lost()));
         assert!(!Fault::Lost("out of memory".into()).is_out_of_memory());
+    }
+
+    #[test]
+    fn non_oom_errors_remain_visible_regardless_of_fault_precedence() {
+        for loss_first in [false, true] {
+            let health = DeviceHealth::new();
+            assert!(!health.has_non_oom_error());
+            health.mark(Fault::Error(OUT_OF_MEMORY.into()));
+            assert!(!health.has_non_oom_error());
+            if loss_first {
+                health.mark(Fault::Lost("reset".into()));
+                assert!(!health.has_non_oom_error());
+            }
+            health.mark(Fault::Error("Validation Error".into()));
+            assert!(health.has_non_oom_error());
+            health.mark(Fault::Error(OUT_OF_MEMORY.into()));
+            assert!(health.has_non_oom_error());
+            if !loss_first {
+                health.mark(Fault::Lost("reset".into()));
+            }
+            assert_eq!(health.polling_fault(), Some(Fault::Lost("reset".into())));
+            assert!(health.has_non_oom_error());
+            health.clear_out_of_memory(health.out_of_memory_count());
+            assert!(health.has_non_oom_error());
+        }
     }
 
     #[test]

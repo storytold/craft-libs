@@ -185,6 +185,19 @@ struct DeviceBacking {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 impl DeviceBacking {
+    fn collect_mapped_reads(&mut self, outcomes: &mut Vec<ReadOutcome>) {
+        let mut remaining = Vec::with_capacity(self.pending.len());
+        for pending in std::mem::take(&mut self.pending) {
+            let mapped = pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
+            if mapped {
+                outcomes.push(resolve_pending(pending));
+            } else {
+                remaining.push(pending);
+            }
+        }
+        self.pending = remaining;
+    }
+
     fn allocation_fault(&self, error: wgpu::Error, operation: &str) -> GpuFault {
         self.health.caught(&self.device, &error);
         if let Err(fault) = self.health.device_status() {
@@ -397,31 +410,36 @@ impl WgpuContext {
     fn wait_between_reads(&mut self, request: ReadRequest) -> Option<GpuFault> {
         #[cfg(feature = "adapter-probe")]
         if let Backing::Device(d) = &mut self.backing {
+            let ready_start = self.ready.len();
+            let mut waited = false;
             let failed = d.health.polling_fault().is_some()
                 || d.pending.iter().find(|p| p.request == request).map(|p| p.submission.clone()).is_some_and(|submission| {
                     let health = d.health.clone();
                     let device = d.device.clone();
                     !health.wait_with_check(&device, submission, || {
-                        let valid = !matches!(d.check_device_valid(), Err(GpuFault::DeviceLost(_)));
-                        let ready_start = self.ready.len();
-                        let mut remaining = Vec::with_capacity(d.pending.len());
-                        for pending in std::mem::take(&mut d.pending) {
-                            let mapped = valid && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
-                            if mapped {
-                                self.ready.push(resolve_pending(pending));
-                            } else {
-                                remaining.push(pending);
-                            }
+                        if waited {
+                            d.collect_mapped_reads(&mut self.ready);
                         }
-                        d.pending = remaining;
-                        for outcome in &mut self.ready[ready_start..] {
-                            if let Err(fault) = &mut outcome.result {
-                                *fault = d.prefer_device_loss(fault.clone());
-                            }
+                        waited = false;
+                        if !d.pending.iter().any(|p| p.request == request) {
+                            return false;
                         }
-                        valid && d.pending.iter().any(|p| p.request == request)
+                        let valid = d.check_device_valid().is_ok();
+                        if valid {
+                            d.collect_mapped_reads(&mut self.ready);
+                        }
+                        waited = valid && d.pending.iter().any(|p| p.request == request);
+                        waited
                     })
                 });
+            if waited && !d.health.has_non_oom_error() {
+                d.collect_mapped_reads(&mut self.ready);
+            }
+            for outcome in &mut self.ready[ready_start..] {
+                if let Err(fault) = &mut outcome.result {
+                    *fault = d.prefer_device_loss(fault.clone());
+                }
+            }
             if self.ready.iter().any(|outcome| outcome.request == request) || !failed {
                 return None;
             }
@@ -702,6 +720,7 @@ impl GpuContext for WgpuContext {
         let mut outcomes = std::mem::take(&mut self.ready);
         #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
         if let Backing::Device(d) = &mut self.backing {
+            let mut disqualified = false;
             // The first pass polls and collects completed reads. A validity check runs on the
             // first pass when nothing is pending, and on a second pass for reads still waiting.
             for check_validity in [d.pending.is_empty(), true] {
@@ -711,11 +730,14 @@ impl GpuContext for WgpuContext {
                     d.health.probe(&d.device);
                     Ok(())
                 };
-                let fault = d.health.polling_fault().map(GpuFault::from).or_else(|| validity.err());
+                let polling_fault = d.health.polling_fault();
+                disqualified |= d.health.has_non_oom_error();
+                let fault = polling_fault.map(GpuFault::from).or_else(|| validity.err());
                 if let Some(fault) = fault {
                     let fault = d.prefer_device_loss(fault);
                     for pending in d.pending.drain(..) {
                         let completed = check_validity
+                            && !disqualified
                             && matches!(&fault, GpuFault::DeviceLost(_))
                             && pending.state.lock().map(|state| matches!(*state, Some(Ok(())))).unwrap_or(false);
                         if completed {
@@ -728,28 +750,49 @@ impl GpuContext for WgpuContext {
                     }
                     return outcomes;
                 }
-                let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
-                let mut pending_reads = std::mem::take(&mut d.pending).into_iter();
-                while let Some(pending) = pending_reads.next() {
-                    let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
-                    if is_ready {
-                        let mut outcome = resolve_pending(pending);
-                        outcome.result = outcome.result.map_err(|fault| d.prefer_device_loss(fault));
-                        if let Err(fault @ GpuFault::DeviceLost(_)) = &outcome.result {
-                            outcomes.extend(remaining.into_iter().chain(pending_reads).map(|p| ReadOutcome {
-                                request: p.request,
-                                handle: p.handle,
-                                result: Err(fault.clone()),
-                            }));
-                            outcomes.push(outcome);
-                            return outcomes;
+                loop {
+                    let mut remaining: Vec<PendingRead> = Vec::with_capacity(d.pending.len());
+                    let outcomes_start = outcomes.len();
+                    for pending in std::mem::take(&mut d.pending) {
+                        let is_ready = pending.state.lock().map(|g| g.is_some()).unwrap_or(false);
+                        if is_ready {
+                            outcomes.push(resolve_pending(pending));
+                        } else {
+                            remaining.push(pending);
                         }
-                        outcomes.push(outcome);
-                    } else {
-                        remaining.push(pending);
+                    }
+                    d.pending = remaining;
+                    let mut probed = false;
+                    let mut outcome_index = outcomes_start;
+                    while outcome_index < outcomes.len() {
+                        if let Err(fault) = &mut outcomes[outcome_index].result {
+                            probed = true;
+                            *fault = d.prefer_device_loss(fault.clone());
+                            let loss = matches!(fault, GpuFault::DeviceLost(_)).then(|| fault.clone());
+                            disqualified |= d.health.has_non_oom_error();
+                            if !disqualified {
+                                d.collect_mapped_reads(&mut outcomes);
+                            }
+                            if let Some(fault) = loss {
+                                for outcome in outcomes.iter_mut().skip(outcome_index + 1) {
+                                    if outcome.result.is_err() {
+                                        outcome.result = Err(fault.clone());
+                                    }
+                                }
+                                outcomes.extend(d.pending.drain(..).map(|pending| ReadOutcome {
+                                    request: pending.request,
+                                    handle: pending.handle,
+                                    result: Err(fault.clone()),
+                                }));
+                                return outcomes;
+                            }
+                        }
+                        outcome_index += 1;
+                    }
+                    if !probed || d.pending.is_empty() || d.health.polling_fault().is_some() {
+                        break;
                     }
                 }
-                d.pending = remaining;
                 if d.pending.is_empty() {
                     break;
                 }
