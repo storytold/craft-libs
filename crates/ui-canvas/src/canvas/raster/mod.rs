@@ -59,8 +59,9 @@ pub enum Extent {
     /// the region; the edge stays at the document's edge.
     Region(PixelRect),
     /// Copies of the document a whole document size apart, filling the canvas around it (Pattern Preview), at most
-    /// 31 along each axis, centred on the view, or the whole view with [`uncapped`](RasterDisplay::uncapped). A [mapped](RasterDisplay::mapped) picture repeats its area instead, a
-    /// whole area apart. A source picture draws its textures again for each copy; a painted picture is
+    /// 31 along each axis, centred on the view, or the whole view with [`uncapped`](RasterDisplay::uncapped) where the
+    /// document can wrap (see there). A [mapped](RasterDisplay::mapped) picture repeats its area instead, a whole area
+    /// apart. A source picture draws its textures again for each copy; a painted picture is
     /// called once per copy with the view shifted by the copy's offset. The checkerboard covers the copies; the edge
     /// stays at the document's edge.
     Tiled,
@@ -295,7 +296,9 @@ pub struct RasterDisplay<'a> {
     mapping: Option<Mapping>,
     /// With `uncapped` and [`Extent::Tiled`] the display tiles the whole view by texture wrap, with no limit on copies:
     /// the document's texture is drawn once over the whole view, repeating, so the cost does not grow with the copies.
-    /// By default the copies per axis stay capped at 31. A painted or [mapped](Self::mapped) picture keeps the cap: each
+    /// The texture repeats at its texel extent, so this needs a read factor of at least the one the texture side asks
+    /// that divides both document sides; a document with none (one pixel wide and taller than the side, say) keeps the
+    /// cap. By default the copies per axis stay capped at 31. A painted or [mapped](Self::mapped) picture keeps the cap: each
     /// of its copies is a paint or a mesh of its own.
     #[prop]
     uncapped: bool,
