@@ -36,7 +36,7 @@ mod pcx;
 mod png_jpeg;
 #[cfg(feature = "pnm")]
 mod pnm_headers;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "pnm"))]
 mod pnm_peak_memory;
 mod resolution;
 mod roundtrip;

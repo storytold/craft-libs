@@ -471,10 +471,21 @@ pub fn webp_is_animated(bytes: &[u8]) -> bool {
 /// A format whose codec this build leaves out is refused with [`CodecError::Unsupported`].
 pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
     let detected = detect(bytes);
-    if let Some(format) = detected
-        && let Some(feature) = format::missing_feature(format)
-    {
-        return Err(CodecError::feature_missing(format, feature));
+    if let Some(format) = detected {
+        // Encoder-only builds cannot establish whether decoding would discard source data.
+        // Keep this separate from missing_feature, which also controls write capabilities.
+        let missing = match format {
+            Format::Jxl if !cfg!(feature = "jxl") => Some("jxl"),
+            Format::Heif if !cfg!(feature = "heif") => Some("heif"),
+            Format::Avif if !cfg!(feature = "avif-decode") => Some("avif-decode"),
+            Format::Avif if cfg!(target_arch = "wasm32") => {
+                return Err(CodecError::unsupported(format, "AVIF decoding requires the avif-decode feature on a native target"));
+            }
+            _ => format::missing_feature(format),
+        };
+        if let Some(feature) = missing {
+            return Err(CodecError::feature_missing(format, feature));
+        }
     }
     match detected {
         Some(Format::Gif) => via_image::gif_has_more_frames(bytes).ok_or_else(|| CodecError::malformed(Format::Gif, "cannot inspect every frame")),
