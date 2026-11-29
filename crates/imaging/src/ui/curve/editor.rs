@@ -1,7 +1,7 @@
 //! `CurveEditor`: a tone curve's graph with its points, the host's rows, the Input and Output fields of the selected
 //! point, the Corner check box and a hint line.
 
-use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler};
+use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, PointHandles};
 use super::model::{Curve, CurveRules};
 use super::words::CurveWords;
 use crate::ui::histogram::HistogramData;
@@ -133,6 +133,9 @@ pub struct CurveEditor<'a> {
     /// Points can be corner points.
     #[prop(flag)]
     corners: bool,
+    /// How the points' handles are drawn.
+    #[prop]
+    handles: PointHandles,
     /// The active channel's histogram, drawn behind the curve.
     #[prop]
     histogram: Option<&'a HistogramData>,
@@ -164,6 +167,7 @@ impl<'a> CurveEditor<'a> {
             hint: None,
             pencil: false,
             corners: false,
+            handles: PointHandles::Square,
             histogram: None,
             overlays: &[],
             selection: None,
@@ -193,6 +197,7 @@ impl<'a> CurveEditor<'a> {
             hint,
             pencil,
             corners,
+            handles,
             histogram,
             overlays,
             selection: host_selection,
@@ -220,6 +225,7 @@ impl<'a> CurveEditor<'a> {
                 .levels(levels)
                 .max_points(max_points)
                 .bars(bars)
+                .handles(handles)
                 .overlays(overlays);
             if let Some(data) = histogram {
                 graph = graph.histogram(data);
