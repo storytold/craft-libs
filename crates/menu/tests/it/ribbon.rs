@@ -9,11 +9,14 @@ use std::sync::Arc;
 use craft_behavior::{IconId, MotionMode};
 use craft_keymap::CommandRef;
 use craft_menu::ribbon::{GroupWords, RibbonFit, RibbonLook, RibbonWords};
-use craft_menu::{GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan};
+use craft_menu::{
+    Gallery, GalleryFace, GalleryItem, GalleryMore, GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan,
+};
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
+use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::access::Declared;
@@ -184,6 +187,41 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
         assert!(run.rect.right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
         assert!(run.rect.right() <= run.clip.right() + 0.5, "{} shows whole, not cut by the row's edge", run.text);
     }
+}
+
+/// A gallery's More list hangs below the ribbon row, clear of a taller control beside the gallery, not from the
+/// gallery's own shorter rect.
+#[trial]
+fn a_gallerys_more_list_hangs_below_the_whole_ribbon_row() {
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().row(22).fit(RibbonFit::Scroll);
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            row.group(RibbonGroup::new("styles", "Styles", IconId::new("list").into()), |ui| {
+                let paint = |_: &ContentPainterCx, _: egui::Rect| {};
+                let items: Vec<GalleryItem<'_, usize>> =
+                    (0..6).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
+                let mut body = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                    Button::new("Inside").show(ui);
+                };
+                Gallery::new("Styles", &items, None).tiles(3, 3).more(GalleryMore::Body(&mut body)).show(ui);
+            });
+            row.group(RibbonGroup::new("tall", "Tall", IconId::new("list").into()), |ui| {
+                Stack::new().show(ui, |ui, _| {
+                    for label in ["First", "Second", "Third", "Fourth"] {
+                        Button::new(label).show(ui);
+                    }
+                });
+            });
+        });
+    });
+    fixture.room(vec2(800.0, 400.0));
+    fixture.settle();
+    let more = fixture.by_label("More").expect("the gallery shows its More button");
+    fixture.click(&more).settle();
+    let inside = fixture.by_label("Inside").expect("More opens the list").rect;
+    let fourth = fixture.by_label("Fourth").expect("the tall group shows").rect;
+    assert!(inside.top() >= fourth.bottom(), "the list starts below the tallest control in the row");
 }
 
 /// A row wider than its room stands as high as the same row in a room it fits: its overflow shows as the edge

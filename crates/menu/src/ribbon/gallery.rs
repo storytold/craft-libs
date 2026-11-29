@@ -9,6 +9,7 @@ use std::hash::Hash;
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, NavShape, PartKey, Roving, Selection, SelectionChange, Sense};
 use craft_keymap::{Chord, CommandRef, Key};
 use craft_ui::buttons::IconButton;
+use craft_ui::contract::overlay::Anchor;
 use craft_ui::contract::{
     Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome,
     Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
@@ -25,6 +26,7 @@ use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
 use super::GroupLevel;
+use super::group::RowBottom;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -88,6 +90,8 @@ pub struct Gallery<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     laid: Vec<Rect>,
     /// The column of stepper buttons, if shown.
     column: Rect,
+    /// The gallery's own rect, as `parts` laid it out.
+    rect: Rect,
     picked: Option<K>,
     menu: Option<ContextMenuRequest<K>>,
 }
@@ -122,6 +126,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Gallery<'a, K> {
             caption: CaptionPlace::None,
             laid: Vec::new(),
             column: Rect::NOTHING,
+            rect: Rect::NOTHING,
             picked: None,
             menu: None,
         }
@@ -594,6 +599,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let level = cx.env.get::<GroupLevel>();
         let shown = self.visible(level).min(self.items.len());
         let buttons = self.buttons(level);
+        self.rect = rect;
         let rect = rect.shrink2(Vec2::new(self.inset(cx.style), 0.0));
         let (column, rest) = Flow::new(rect, cx.flow.is_rtl()).take_end(if buttons { sizes.button.x } else { 0.0 });
         self.column = if buttons { column } else { Rect::NOTHING };
@@ -663,8 +669,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let popup = cx.popup("more");
         let name = cx.label();
         let (items, current, aspect, size) = (self.items, self.current_at(), self.aspect, self.thumb_size);
+        // In a ribbon row the list hangs below the row, clear of the captions of the taller controls beside the gallery.
+        let overlay = match cx.env.get::<RowBottom>().0 {
+            Some(bottom) if self.rect.is_positive() => Overlay::popover().anchor(Anchor::Rect(self.rect.with_max_y(self.rect.max.y.max(bottom)))),
+            _ => Overlay::popover(),
+        };
         let more = &mut self.more;
-        let shown = ui.show(popup, Overlay::popover(), |ui, body_cx| match more {
+        let shown = ui.show(popup, overlay, |ui, body_cx| match more {
             GalleryMore::Body(body) => {
                 (**body)(ui, body_cx);
                 GridResult::default()
