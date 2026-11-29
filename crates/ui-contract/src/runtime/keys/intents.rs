@@ -227,10 +227,15 @@ impl Intents {
     /// Takes the next `Intent::Access` request that `wanted` accepts.
     #[doc(hidden)]
     pub fn take_access_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<AccessRequest> {
+        self.take_access_placed_where(wanted).map(|(request, _)| request)
+    }
+
+    /// Takes the next matching AccessKit request with its place among the frame's events, if it has one.
+    pub(crate) fn take_access_placed_where(&mut self, wanted: impl Fn(&AccessRequest) -> bool) -> Option<(AccessRequest, Option<usize>)> {
         let at = self.items.iter().position(|(item, taken)| !taken && matches!(item, Intent::Access(request) if wanted(request)))?;
         self.items[at].1 = true;
         match &self.items[at].0 {
-            Intent::Access(request) => Some(request.clone()),
+            Intent::Access(request) => Some((request.clone(), self.sources.get(at).copied().flatten().map(|source| source.place))),
             _ => None,
         }
     }

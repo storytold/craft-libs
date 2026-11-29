@@ -366,6 +366,26 @@ pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput
     take_placed(ctx, owner, read_only).into_iter().map(|(edit, _)| edit).collect()
 }
 
+/// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.
+/// A later composition update is dropped; later committed text stays queued.
+pub(crate) fn take_before_replacement(ctx: &Context, owner: Id, place: usize) -> Vec<EditorInput> {
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return Vec::new();
+        }
+        let mut before = Vec::new();
+        engine.edits.retain(|(edit, at)| {
+            if *at <= place {
+                before.push(edit.clone());
+                false
+            } else {
+                !matches!(edit, EditorInput::Preedit { .. })
+            }
+        });
+        before
+    })
+}
+
 /// `take`, each edit with its place among the frame's other events: the key stage's event places (`keys::Typed`)
 /// count the same events, so an editor part reads the edits and the keys in the order they arrived.
 pub(crate) fn take_placed(ctx: &Context, owner: Id, read_only: bool) -> Vec<(EditorInput, usize)> {

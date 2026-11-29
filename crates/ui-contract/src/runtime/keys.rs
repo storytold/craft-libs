@@ -188,7 +188,7 @@ struct Batch {
     /// may have taken some of them since. Each event egui still holds takes its own entry, counted from the end, so equal
     /// events keep their places apart.
     passed: Vec<Event>,
-    access: Vec<Action>,
+    access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
     nav: NavKeys,

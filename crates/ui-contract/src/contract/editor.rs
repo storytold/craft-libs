@@ -22,7 +22,7 @@ pub(crate) struct EditorDecl {
 }
 
 /// Where an editor input or a command goes among the pass's events: the event's place, then its kind (IME edits, an
-/// AccessKit selection, then keys, texts and the commands keys fired). An input or command of no one event goes last.
+/// AccessKit selection or text, then keys, texts and the commands keys fired). An input or command of no one event goes last.
 pub(crate) type Order = (usize, u8);
 
 /// One step of an editor's pass, in the order of the events it came from ([`Cx::editor_steps`]).
@@ -61,8 +61,8 @@ pub(crate) fn keys_of(base: KeyUse, purpose: EditorPurpose) -> KeyUse {
     }
 }
 
-/// Step 8b for an editor part: its focus widget, then the pass's inputs in order (IME edits, AccessKit selection,
-/// then keys, text and edit commands). A read-only editor receives only inputs that change no text; undo and redo
+/// Step 8b for an editor part: its focus widget, then the pass's inputs in order (IME edits, AccessKit selection and
+/// text, then keys, text and edit commands). A read-only editor receives only inputs that change no text; undo and redo
 /// the editor cannot do go to the app command.
 pub(crate) fn run<C: Component>(cx: &mut Cx<'_, C>, ui: &mut Ui, step: &mut super::text::TextStep, keys: KeyUse) {
     if step.editor.is_none() {
@@ -88,13 +88,17 @@ fn run_core(core: &mut CxCore<'_>, ui: &mut Ui, step: &mut super::text::TextStep
     let mut inputs: Vec<(Order, EditorInput)> = Vec::new();
     if focused {
         // Each input goes where its event arrived among the frame's events: an IME edit before the press or text that
-        // came after it, and keys and texts in their own order. An AccessKit selection comes after the IME edits that
-        // came before any key, and an intent of no one event (an Escape, a queued edit command) last, as routed.
+        // came after it, and keys, texts and AccessKit requests in their own order. An intent of no one event (an
+        // Escape, a queued edit command) goes last, as routed.
         let mut placed: Vec<(Order, EditorInput)> = Vec::new();
         placed.extend(ime::take_placed(&ctx, widget, read_only).into_iter().map(|(input, place)| ((place, 0), input)));
-        while let Some(request) = core.intents.take_access_where(text_access::is_text_request) {
+        while let Some((request, place)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+            let order = (place.unwrap_or(usize::MAX), 1);
             if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request) {
-                placed.push(((0, 1), EditorInput::select(anchor, focus)));
+                placed.push((order, EditorInput::select(anchor, focus)));
+            } else if let Some(text) = text_access::requested_insert(&request) {
+                // `ReplaceSelectedText` is typed text: it goes over the editor's selection.
+                placed.push((order, EditorInput::Text(text.into())));
             }
         }
         while let Some((input, place)) = core.intents.take_editor_input(keys.keep) {

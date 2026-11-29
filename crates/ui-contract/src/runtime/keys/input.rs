@@ -285,7 +285,7 @@ impl Strip<'_> {
                 true
             }
             KeyEvent::Access(request) => {
-                batch.access.push(request);
+                batch.access.push((request, batch.place));
                 true
             }
             _ => true,
