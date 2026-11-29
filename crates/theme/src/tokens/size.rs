@@ -426,6 +426,8 @@ pub struct LengthSizes {
     pub short: f32,
     /// The width of a number field over a slider, one per control size.
     pub number: ControlSizes,
+    /// The width of a mixer's channel strip.
+    pub strip: f32,
 }
 
 impl LengthSizes {
