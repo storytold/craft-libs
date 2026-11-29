@@ -2,7 +2,8 @@
 //! inside the category, and the category outlives a pass.
 
 use craft_ui::contract::{Bind, ContainerProps, Props as _, Scroll, ShowContainer as _};
-use craft_ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem};
+use craft_ui::layout_components::Row;
+use craft_ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
 use craft_ui::testing::{Fixture, Room, trial};
 use craft_ui_test_kit::body::Slab;
 
@@ -95,6 +96,29 @@ fn a_natural_height_picker_shows_whole_in_a_scrolling_body() {
     });
     fixture.in_room(Room::Dialog).settle();
     assert!(shows(&fixture, "Move") && shows(&fixture, "Eraser"), "every group's cells show in the scrolling body");
+}
+
+/// DeckCraft's Bullets: a picker that takes its width from its content asks for the columns it names, so its cells
+/// share a row where it would otherwise stand them one per row.
+#[trial]
+fn a_content_sized_picker_asks_for_its_columns() {
+    let rows = |columns: usize| {
+        let mut fixture = Fixture::new(move |ui| {
+            let groups = [IconPickerGroup::new("", (1..=4u8).map(|key| IconPickerItem::new(key, format!("Cell {key}"))).collect())];
+            let mut value = None;
+            Row::new().show(ui, |ui, _| {
+                IconPicker::new("Bullets", Bind::bound(&mut value), &groups).search(IconPickerSearch::None).columns(columns).show(ui);
+            });
+        });
+        fixture.in_room(Room::Dialog).settle();
+        let top = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name}")).rect.center().y;
+        (top("Cell 1"), top("Cell 3"), top("Cell 4"))
+    };
+    let (first, third, fourth) = rows(3);
+    assert!((third - first).abs() < 1.0, "three columns hold the third cell on the first row");
+    assert!(fourth > first + 1.0, "the fourth cell starts the next row");
+    let (first, third, _) = rows(0);
+    assert!(third > first + 1.0, "without columns the content-sized picker is one cell wide");
 }
 
 /// Escape with a query typed in the search field of a picker in a popover: the default field clears the query and the
