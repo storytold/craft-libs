@@ -226,7 +226,9 @@ enum Title {
 ///   its `ScreenPick` and answers with [`set_color`](Self::set_color).
 /// - **Buttons:** Enter is OK and Esc is Cancel (not while a popup is open or a gesture runs). Alt turns Cancel into
 ///   Reset: the colour from when the dialog opened, and the dialog stays open. Add to Swatches keeps the dialog open;
-///   the app takes the colour with [`take_add_to_swatches`](Self::take_add_to_swatches).
+///   the app takes the colour with [`take_add_to_swatches`](Self::take_add_to_swatches). An Enter or OK that commits a
+///   field's input held to its range does not confirm: the dialog stays open on the closest value and holds the
+///   alert for [`take_range_alert`](Self::take_range_alert); the next Enter or OK confirms.
 /// - **Preview:** [`current`](Self::current) follows every edit, so an app that previews reads it each pass through
 ///   `DialogHost::get_by_id` and shows it live; Cancel is the app's cue to put the old colour back.
 #[derive(craft_ui::contract::Pattern)]
@@ -859,6 +861,9 @@ impl StackDialog for ColorPickerDialog {
         let (sampled, busy, compare_with) = (sample.take(), *screen_busy, compare.then(|| opening.map_or(Mixed::Mixed, Mixed::Same)));
         let color = current.map(|current| current.color);
         let web_only = memory.web_colors;
+        // A field that held its input to the range in this pass raises the alert; the Enter that committed it then does
+        // not confirm, so the dialog stays on the host's stack for the host to take the alert. The next Enter confirms.
+        let held_now = std::cell::Cell::new(false);
         let shown = Dialog::new(title.clone())
             .opened(Bind::bound(open))
             .buttons(buttons)
@@ -866,6 +871,7 @@ impl StackDialog for ColorPickerDialog {
             .close_on_enter(true)
             .initial_focus(Initial::Keep)
             .roomy(true)
+            .close_guard(|button, _| button.role() != DialogRole::Accept || !held_now.get())
             .show(ui, |ui, cx| {
                 if let Some(canvas) = keep_open {
                     cx.keep_view_open(canvas);
@@ -927,6 +933,7 @@ impl StackDialog for ColorPickerDialog {
                 }
                 if let Some(held) = out.held {
                     *pending_alert = Some((title.clone(), held, Env::of(ui)));
+                    held_now.set(true);
                 }
             });
         self.current = held.same().copied();
@@ -936,7 +943,10 @@ impl StackDialog for ColorPickerDialog {
             self.memory.swatches = !self.memory.swatches;
             return None;
         }
-        let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some();
+        let ok = (picked == Some(0) || closed == Some(CloseReason::Enter)) && self.current.is_some() && !held_now.get();
+        if picked == Some(0) && held_now.get() {
+            return None;
+        }
         if !ok && picked == Some(1) && footer.resetting() {
             self.current = self.opening;
             return None;

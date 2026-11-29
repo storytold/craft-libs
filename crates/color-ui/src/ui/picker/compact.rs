@@ -133,7 +133,7 @@ impl<'a> Body<'a> {
     /// layout (the tabbed Colors dialog) Enter in it commits the typed digits and does not reach the dialog's OK, as in
     /// the production Colors dialog. In the Full layout Enter commits the digits and confirms the dialog, as in the
     /// reference image editor's Color Picker, whose field shows lower-case digits (`ff8000`), reads short input (`12` is `000012`) and holds more
-    /// than six digits to `ffffff`, which the output reports as [`HeldInput::Hex`].
+    /// than six digits to `ffffff`, which the output reports as [`HeldInput::Hex`]; the dialog then stays open for the alert.
     pub(super) fn hex_field(&self, ui: &mut Ui, pass: &Pass<'a>, words: &ColorPickerWords, sizing: Option<Sizing>, got: &mut Collected) {
         let full = self.layout == ColorPickerLayout::Full;
         let mut held = None;

@@ -72,6 +72,31 @@ impl Rig {
         self.fixture.settle();
     }
 
+    /// Types `text` over field `name` and presses Enter, which commits it and, in range, confirms the dialog.
+    pub fn type_enter(&mut self, name: &str, text: &str) {
+        let field = self.field(name);
+        self.fixture.click(&field);
+        self.fixture.key(Key::A, Modifiers::COMMAND);
+        self.fixture.type_text(text);
+        self.enter();
+    }
+
+    /// Presses Enter where the focus is.
+    pub fn enter(&mut self) {
+        self.fixture.key(Key::Enter, Modifiers::NONE);
+        self.fixture.settle();
+    }
+
+    /// Whether the dialog is still open.
+    pub fn is_open(&self) -> bool {
+        self.dialogs.borrow().is_open::<ColorPickerDialog>()
+    }
+
+    /// The colour the dialog answered with OK, as `#rrggbb`, once; `None` while it is open or after Cancel.
+    pub fn answered(&mut self) -> Option<String> {
+        self.dialogs.borrow_mut().take::<ColorPickerDialog>()?.ok().map(|answer| answer.picked.color.to_hex())
+    }
+
     /// Sets Only Web Colors as its check box would.
     pub fn web_colors(&mut self, on: bool) {
         let ctx = self.fixture.ctx().clone();

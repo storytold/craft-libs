@@ -61,3 +61,29 @@ fn in_range_numbers_and_refused_characters_give_no_alert() {
         assert_eq!(rig.take_alert(), None, "{typed:?} is no number out of range: no alert");
     }
 }
+
+/// Enter after an out-of-range number inserts the closest value and gives the alert without confirming in the same
+/// press; the next Enter answers the colour with the inserted value.
+#[trial]
+fn an_out_of_range_number_then_enter_keeps_the_dialog_open_with_the_alert_and_the_next_enter_answers() {
+    let mut rig = Rig::open("#336699");
+    rig.type_enter("Red", "300");
+    assert!(rig.is_open(), "the Enter that inserted the closest value does not close the dialog");
+    assert_eq!(rig.answered(), None, "nor answer it");
+    assert_eq!(rig.text("Red"), "255");
+    assert_eq!(rig.color(), "#ff6699");
+    assert_eq!(rig.take_alert(), alert("0", "255"), "the dialog holds the alert for the host");
+    rig.enter();
+    assert!(!rig.is_open(), "the next Enter confirms");
+    assert_eq!(rig.answered().as_deref(), Some("#ff6699"));
+}
+
+/// In range, Enter commits the number and confirms at once.
+#[trial]
+fn an_in_range_number_then_enter_answers_at_once() {
+    let mut rig = Rig::open("#336699");
+    rig.type_enter("Red", "128");
+    assert!(!rig.is_open());
+    assert_eq!(rig.answered().as_deref(), Some("#806699"));
+    assert_eq!(rig.take_alert(), None);
+}
