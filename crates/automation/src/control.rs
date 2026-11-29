@@ -199,18 +199,15 @@ pub struct ControlChannel {
 impl ControlChannel {
     /// Attach a transport's receiver (TCP, stdin, tests).
     pub fn new(rx: Receiver<ControlRequest>) -> Self {
-<<<<<<< HEAD
-        Self { rx, held: None, input_waiters: Vec::new(), job_waiters: Vec::new(), tree_waiters: Vec::new(), captures: Captures::default() }
-=======
         Self {
             rx,
+            held: None,
             input_waiters: Vec::new(),
             job_waiters: Vec::new(),
             tree_waiters: Vec::new(),
             held_waiters: Vec::new(),
             captures: Captures::default(),
         }
->>>>>>> 07a8c471ed
     }
 
     /// The next request to run, claimed through [`Dispatch::start`]. Expired or abandoned
