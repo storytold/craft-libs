@@ -803,18 +803,23 @@ fn audio_track(kinds: impl Iterator<Item = bool>, n: Option<usize>) -> Option<Re
 
 /// Count primary syncframes from their headers. Dependent E-AC-3 streams add channels at
 /// the same time. If a packet cannot be timed, keep the existing container fallback.
-fn ac3_mp4_timing(src: &Src<'_>, track: &isobmff::Track, rate: u32) -> Result<Option<(Vec<u64>, u64)>> {
+fn ac3_mp4_timing(src: &Src<'_>, samples: &[isobmff::Sample], timescale: u32, rate: u32) -> Result<Option<(Vec<u64>, u64)>> {
     use craft_media::ByteSource;
-    let Some(last) = track.samples.last() else { return Ok(None) };
+    let Some(last) = samples.last() else { return Ok(None) };
     let mut starts = Vec::new();
-    starts.try_reserve_exact(track.samples.len()).map_err(|_| AudioError::TooLarge("AC-3 packet index".into()))?;
+    starts.try_reserve_exact(samples.len()).map_err(|_| AudioError::TooLarge("AC-3 packet index".into()))?;
     let mut frames = 0;
     let mut ticks = 0;
-    for sample in &track.samples {
+    let mut remaining = src.size();
+    for sample in samples {
+        // Charge each reference, even when two samples cover the same bytes.
+        let size = u64::from(sample.size);
+        let Some(rest) = remaining.checked_sub(size) else { return Ok(None) };
+        remaining = rest;
         starts.push(frames);
         ticks += u64::from(sample.duration);
         let mut offset = sample.offset;
-        let end = offset + u64::from(sample.size); // checked against the source length in open_mp4
+        let end = offset + size; // checked against the source length in open_mp4
         let mut headers = 0;
         while offset < end {
             // Bound the work per packet even for a chain of dependent-only syncframes.
@@ -836,7 +841,7 @@ fn ac3_mp4_timing(src: &Src<'_>, track: &isobmff::Track, rate: u32) -> Result<Op
     }
     // A shorter final sample may trim encoder padding. Trust that end only if the sample
     // table also places the start of the final packet correctly, within one timescale tick.
-    let scale = u64::from(track.timescale);
+    let scale = u64::from(timescale);
     let rate = u64::from(rate);
     let last_start = starts.last().copied().unwrap_or(0);
     let timed_start = rescale(ticks - u64::from(last.duration), scale, rate);
@@ -917,7 +922,7 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
     let mut length_known = true;
     let mut ac3_starts = None;
     let ac3_timing = if matches!(params.codec, CodecId::Ac3 | CodecId::Eac3) {
-        match ac3_mp4_timing(src, t, rate) {
+        match ac3_mp4_timing(src, &t.samples, timescale, rate) {
             Ok(timing) => timing,
             Err(e) => return Some(Err(e)),
         }
@@ -1542,6 +1547,20 @@ mod adts_tests {
 mod ac3_tests {
     use crate::ac3::tests::single_block_eac3;
     use crate::{DecodeOptions, Decoder};
+
+    #[test]
+    fn mp4_ac3_timing_falls_back_when_samples_exceed_the_source_size() {
+        let packet = single_block_eac3(true);
+        let header = crate::ac3::parse_header(&packet).unwrap();
+        let sample = craft_media::isobmff::Sample { size: packet.len() as u32, duration: header.samples() as u32, ..Default::default() };
+        let src = super::Src::Slice(&packet);
+        let rate = header.sample_rate;
+
+        // One sample uses the entire budget. A second reference to the same bytes exceeds it.
+        let exact = super::ac3_mp4_timing(&src, &[sample], rate, rate).unwrap();
+        assert_eq!(exact, Some((vec![0], u64::from(sample.duration))));
+        assert!(super::ac3_mp4_timing(&src, &[sample, sample], rate, rate).unwrap().is_none());
+    }
 
     #[cfg(all(feature = "ac3-encode", feature = "eac3-encode"))]
     #[test]
