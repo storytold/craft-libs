@@ -441,10 +441,11 @@ impl Encoder {
     fn write_texture(&self, out: &mut Vec<u8>, t: &Texture) {
         let nibble = t.format.nibble();
         if self.chunks <= 1 {
-            if self.snappy {
-                write_section(out, 0xB0 | nibble, &craft_snappy::compress(&t.data));
-            } else {
-                write_section(out, 0xA0 | nibble, &t.data);
+            // Snappy refuses 4 GiB or more, which a texture of at most 1 GiB never is; the data
+            // would then be stored as it is.
+            match if self.snappy { craft_snappy::compress(&t.data).ok() } else { None } {
+                Some(packed) => write_section(out, 0xB0 | nibble, &packed),
+                None => write_section(out, 0xA0 | nibble, &t.data),
             }
             return;
         }
@@ -456,7 +457,7 @@ impl Encoder {
         for c in 0..n {
             let (from, to) = (c * total_blocks / n * bb, (c + 1) * total_blocks / n * bb);
             let raw = &t.data[from..to];
-            let packed = if self.snappy { Some(craft_snappy::compress(raw)).filter(|p| p.len() < raw.len()) } else { None };
+            let packed = if self.snappy { craft_snappy::compress(raw).ok().filter(|p| p.len() < raw.len()) } else { None };
             let (kind, body) = packed.as_deref().map_or((CHUNK_NONE, raw), |p| (CHUNK_SNAPPY, p));
             compressors.push(kind);
             sizes.extend_from_slice(&(body.len() as u32).to_le_bytes());

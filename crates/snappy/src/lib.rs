@@ -5,9 +5,10 @@
 //! - [`decompress`] expands a stream to the length the caller expects, checked before anything
 //!   is allocated; a damaged stream is an error, never a panic.
 //! - [`uncompressed_len`] reads the length a stream declares.
-//! - [`compress`] writes a stream: greedy matching over a hash of four bytes.
+//! - [`compress`] writes a stream: greedy matching over a hash of four bytes. The format's length
+//!   holds at most 4 GiB less one byte, so longer input is an error.
 
-/// Why a stream couldn't be expanded.
+/// Why a stream couldn't be expanded or written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// The stream is cut short, or an element in it is out of range.
@@ -19,6 +20,9 @@ pub enum Error {
     /// There isn't room in memory for the `expected` bytes.
     #[error("Snappy data expands to {expected} bytes, more than there is memory for")]
     TooLarge { expected: usize },
+    /// The input to [`compress`] is longer than a stream's length can say.
+    #[error("{len} bytes are more than a Snappy stream holds (4 GiB less one byte)")]
+    TooLong { len: usize },
 }
 
 /// Decompress `src`, which must expand to exactly `expected` bytes. The length in the preamble is
@@ -158,8 +162,12 @@ fn push_copy(out: &mut Vec<u8>, offset: usize, mut len: usize) {
 }
 
 /// Compress `src` into a Snappy stream: greedy matching over a hash of four bytes, offsets up to
-/// 64 KiB.
-pub fn compress(src: &[u8]) -> Vec<u8> {
+/// 64 KiB. Input of 4 GiB or more is [`Error::TooLong`]: the format's length can't say it, and
+/// other decoders refuse such a stream.
+pub fn compress(src: &[u8]) -> Result<Vec<u8>, Error> {
+    if u32::try_from(src.len()).is_err() {
+        return Err(Error::TooLong { len: src.len() });
+    }
     let mut out = Vec::with_capacity(src.len() / 2 + 16);
     let mut n = src.len();
     loop {
@@ -196,7 +204,7 @@ pub fn compress(src: &[u8]) -> Vec<u8> {
         }
     }
     push_literal(&mut out, &src[lit_start..]);
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -224,14 +232,14 @@ mod tests {
             b"abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc".repeat(20),
         ];
         for data in cases {
-            let packed = compress(&data);
+            let packed = compress(&data).expect("compress");
             assert_eq!(decompress(&packed, data.len()).expect("decompress"), data, "len {}", data.len());
         }
     }
 
     #[test]
     fn repetitive_data_gets_smaller() {
-        assert!(compress(&vec![5u8; 50_000]).len() < 3_000);
+        assert!(compress(&vec![5u8; 50_000]).expect("compress").len() < 3_000);
     }
 
     #[test]
