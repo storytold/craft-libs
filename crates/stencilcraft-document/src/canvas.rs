@@ -513,10 +513,14 @@ impl Document {
         if empty_len > max_bytes {
             return String::new();
         }
+        let mut shapes = std::collections::HashMap::with_capacity(self.shapes.len());
+        for shape in &self.shapes {
+            shapes.entry(shape.id).or_insert(shape);
+        }
         let mut remaining = max_bytes - empty_len;
         'layers: for op in self.operations.iter().filter(|o| o.is_output()) {
             for id in &op.members {
-                let Some(shape) = self.get_shape(*id).filter(|s| !s.hidden) else {
+                let Some(shape) = shapes.get(id).copied().filter(|s| !s.hidden) else {
                     continue;
                 };
                 let mut element = craft_svg::write::SvgWriter::fragment();
