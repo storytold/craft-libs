@@ -2,6 +2,7 @@ use glam::DVec2;
 
 use super::Chart;
 use crate::Mesh;
+use crate::gbuffer::{orientation, triangles_intersect as intersects};
 
 #[cfg(test)]
 thread_local! {
@@ -69,6 +70,7 @@ fn cone(order: &[usize], triangles: &[[DVec2; 3]]) -> Option<Cone> {
     // can put a vertex just past the chosen ray.
     let low_bound = order.iter().flat_map(|i| triangles[*i]).map(|p| low.1.perp_dot(p - center)).fold(0.0, f64::min);
     let high_bound = order.iter().flat_map(|i| triangles[*i]).map(|p| high.1.perp_dot(p - center)).fold(0.0, f64::max);
+    let (low_bound, high_bound) = (widen(order, triangles, center, low.1, low_bound, -1.0), widen(order, triangles, center, high.1, high_bound, 1.0));
     Some(Cone { center, low: low.1, high: high.1, low_bound, high_bound })
 }
 
@@ -103,6 +105,7 @@ fn supported_cone(order: &[usize], triangles: &[[DVec2; 3]], center: DVec2) -> O
     }
     let low_bound = order.iter().flat_map(|i| triangles[*i]).map(|p| low.1.perp_dot(p - center)).fold(f64::MAX, f64::min);
     let high_bound = order.iter().flat_map(|i| triangles[*i]).map(|p| high.1.perp_dot(p - center)).fold(f64::MIN, f64::max);
+    let (low_bound, high_bound) = (widen(order, triangles, center, low.1, low_bound, -1.0), widen(order, triangles, center, high.1, high_bound, 1.0));
     Some(Cone { center, low: low.1, high: high.1, low_bound, high_bound })
 }
 
@@ -157,30 +160,52 @@ fn build(order: &mut [usize], offset: usize, triangles: &[[DVec2; 3]], nodes: &m
     index
 }
 
-fn intersects(a: &[DVec2; 3], b: &[DVec2; 3]) -> bool {
-    let area = |t: &[DVec2; 3]| (t[1] - t[0]).perp_dot(t[2] - t[0]);
-    if area(a) == 0.0 || area(b) == 0.0 {
-        return false;
-    }
-    for (triangle, other) in [(a, b), (b, a)] {
-        let positive = area(triangle) > 0.0;
-        for edge in 0..3 {
-            let d = triangle[(edge + 1) % 3] - triangle[edge];
-            if other.iter().all(|p| {
-                let side = d.perp_dot(*p - triangle[edge]);
-                if positive { side <= 0.0 } else { side >= 0.0 }
-            }) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Node visits and triangle pair tests allowed for one chart of `faces` triangles: 64 n (log2 n + 1).
+/// Node visits and triangle pair tests allowed for one chart of `faces` triangles:
+/// 64 n (floor(log2 n) + 2), and 0 for no faces.
 pub(super) fn work_budget(faces: usize) -> usize {
     let log = (usize::BITS - faces.leading_zeros()) as usize;
     faces.saturating_mul(log + 1).saturating_mul(64)
+}
+
+/// Whether every corner of `triangle` lies on the far side of the line `ray.perp_dot(p - center)
+/// = bound` (below it for `side` -1.0, above it for 1.0), or on it, and at least one corner lies
+/// strictly beyond. A corner within rounding of the line is placed by an exact test, so a face
+/// that only rounds onto the line is not pruned.
+fn beyond(triangle: &[DVec2; 3], center: DVec2, ray: DVec2, bound: f64, side: f64) -> bool {
+    let mut strictly = false;
+    for p in triangle {
+        let sign = line_side(*p, center, ray, bound);
+        if sign.is_nan() || sign * side < 0.0 {
+            return false;
+        }
+        strictly |= sign != 0.0;
+    }
+    strictly
+}
+
+/// The rounding allowance of `ray.perp_dot(p - center) - bound`.
+fn line_margin(p: DVec2, center: DVec2, ray: DVec2, bound: f64) -> f64 {
+    1e-14 * (ray.x.abs() * (p.y.abs() + center.y.abs()) + ray.y.abs() * (p.x.abs() + center.x.abs()) + bound.abs())
+}
+
+/// The exact sign of `ray.perp_dot(p - center) - bound`, NaN for non-finite input.
+fn line_side(p: DVec2, center: DVec2, ray: DVec2, bound: f64) -> f64 {
+    let value = ray.perp_dot(p - center) - bound;
+    if value.is_nan() {
+        f64::NAN
+    } else if value.abs() > line_margin(p, center, ray, bound) {
+        value.signum()
+    } else {
+        crate::gbuffer::exact_sign(&[(ray.x, p.y), (-ray.x, center.y), (-ray.y, p.x), (ray.y, center.x)], -bound)
+    }
+}
+
+/// `bound` moved outward (down for `side` -1.0, up for 1.0) by the rounding allowance when a
+/// vertex of `order` lies beyond it by the exact test, so every vertex stays within it.
+fn widen(order: &[usize], triangles: &[[DVec2; 3]], center: DVec2, ray: DVec2, bound: f64, side: f64) -> f64 {
+    let points = || order.iter().flat_map(|i| triangles[*i]);
+    let outside = points().filter(|p| line_side(*p, center, ray, bound) * side > 0.0).map(|p| line_margin(p, center, ray, bound)).fold(0.0, f64::max);
+    if outside > 0.0 { bound + side * 2.0 * outside } else { bound }
 }
 
 /// Reports whether `face` overlaps a later face. Each node visit and each pair test spends one unit
@@ -205,8 +230,8 @@ fn query(node: usize, face: usize, triangles: &[[DVec2; 3]], order: &[usize], no
         return false;
     }
     if let Some(c) = &n.cone {
-        let outside_low = triangles[face].iter().all(|p| c.low.perp_dot(*p - c.center) <= c.low_bound);
-        let outside_high = triangles[face].iter().all(|p| c.high.perp_dot(*p - c.center) >= c.high_bound);
+        let outside_low = beyond(&triangles[face], c.center, c.low, c.low_bound, -1.0);
+        let outside_high = beyond(&triangles[face], c.center, c.high, c.high_bound, 1.0);
         if outside_low || outside_high {
             return false;
         }
@@ -250,7 +275,7 @@ fn overlapping_faces_impl(mesh: &Mesh, chart: &Chart, faces: &[usize], budget: O
         .iter()
         .filter_map(|f| {
             let t = mesh.tri(*f).unwrap_or([0; 3]).map(|i| chart.local(mesh.positions[i]));
-            ((t[1] - t[0]).perp_dot(t[2] - t[0]) != 0.0).then_some((*f, t))
+            (orientation(t[0], t[1], t[2]) != 0.0).then_some((*f, t))
         })
         .unzip();
     if triangles.len() < 2 {
@@ -325,7 +350,31 @@ mod tests {
             if budget_left > 0 {
                 assert!(flagged.is_empty(), "faces {flagged:?} reported without an overlap");
             }
+            // Pruning alone, with no budget to run out: the two fans do not overlap.
+            let (flagged, _) = overlapping(&triangles, unlimited());
+            assert!(flagged.is_empty(), "{count}: faces {:?} reported without an overlap", &flagged[..flagged.len().min(8)]);
         }
+    }
+
+    #[test]
+    fn overlap_of_a_triangle_with_a_nearly_collinear_edge_is_found() {
+        // The edge from the second corner to the third rounds to (2, -2), along the line through
+        // the first corner, when its difference is taken first.
+        let t = [DVec2::ZERO, DVec2::new(-1.0, 1.0 - 2.0f64.powi(-53)), DVec2::new(1.0, -1.0)];
+        assert!(intersects(&t, &t));
+        // The same in the projected XY plane, listed twice in one material, through the tree.
+        let t = [DVec2::ONE, DVec2::new(2.0f64.powi(-53), 0.0), DVec2::splat(2.0)];
+        assert!(intersects(&t, &t));
+        let (flagged, _) = overlapping(&[t, t], unlimited());
+        assert_eq!(flagged, vec![0]);
+        agrees_with_all_pairs(&[t, t]);
+        // Two corners of the query round onto the node's lower ray and the third lies beyond it.
+        let node = [DVec2::ONE, DVec2::ZERO, DVec2::new(1.0, -2.0)];
+        let query = [DVec2::ONE, DVec2::new(2.0f64.powi(-54), 0.0), DVec2::new(1.0, 2.0)];
+        let faces = [query, node, node, node];
+        assert!(intersects(&query, &node));
+        agrees_with_all_pairs(&faces);
+        assert_eq!(overlapping(&faces, unlimited()).0.first(), Some(&0));
     }
 
     #[test]

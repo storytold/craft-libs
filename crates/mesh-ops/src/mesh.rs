@@ -6,6 +6,13 @@ use crate::{GeomError, Result};
 
 /// An edge by the bits of its two end positions, the lower one first
 type EdgePositions = ([u32; 3], [u32; 3]);
+/// A vertex's position, normal and UV bits, or its index (second field) when one is missing.
+type VertexKey = ([u32; 8], u32);
+
+#[cfg(test)]
+thread_local! {
+    static WIRE_CORNER_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// A contiguous index range drawn with one material.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,13 +90,41 @@ impl Mesh {
 
     /// The edges wireframes draw: each vertex pair once (smaller index first), leaving out
     /// polygon diagonals ([`Mesh::diagonals`]) unless only one triangle has the edge (a UV seam
-    /// split it from its twin), per material in `0..materials.len().max(1)`.
+    /// split it from its twin), per material in `0..materials.len().max(1)`. A unique pair of
+    /// vertices with matching position, normal and UV and opposite tangent signs counts as one.
     pub fn wire_edges(&self) -> Vec<Vec<(u32, u32)>> {
+        let any_hidden = self.diagonals.iter().any(|d| *d != 0);
+        let mut paired = std::collections::HashMap::new();
+        if any_hidden {
+            let mut groups: std::collections::HashMap<VertexKey, Vec<u32>> = std::collections::HashMap::new();
+            let mut visited = std::collections::HashSet::new();
+            for &v in &self.indices {
+                if visited.insert(v) {
+                    let group = groups.entry(self.vertex_key(v)).or_default();
+                    if group.len() < 3 {
+                        group.push(v);
+                    }
+                }
+            }
+            for group in groups.into_values() {
+                if let [a, b] = group.as_slice()
+                    && let (Some(ta), Some(tb)) = (self.tangents.get(*a as usize), self.tangents.get(*b as usize))
+                    && ((ta.w == 1.0 && tb.w == -1.0) || (ta.w == -1.0 && tb.w == 1.0))
+                {
+                    paired.insert(*b, *a);
+                }
+            }
+        }
+        let vertex = |v: u32| paired.get(&v).copied().unwrap_or(v);
         (0..self.materials.len().max(1))
             .map(|m| {
-                // Edge → (real in some triangle, triangles using it), in first-seen order.
-                let mut edges: Vec<((u32, u32), bool, u8)> = Vec::new();
+                // Edge → (real in some triangle, use counter of its edge with tangent-split copies
+                // mapped to their pair), in first-seen order.
+                let mut edges: Vec<((u32, u32), bool, usize)> = Vec::new();
                 let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+                // Each edge stores its first triangle index and a distinct-triangle count capped at two.
+                let mut uses: Vec<(usize, u8)> = Vec::new();
+                let mut same: std::collections::HashMap<[u32; 2], usize> = std::collections::HashMap::new();
                 for t in self.triangles_of(m) {
                     let Some(v) = self.indices.get(t * 3..t * 3 + 3) else { continue };
                     let hidden = self.diagonals.get(t).copied().unwrap_or(0);
@@ -97,18 +132,49 @@ impl Mesh {
                         let key = (a.min(b), a.max(b));
                         let real = hidden >> i & 1 == 0;
                         let e = *at.entry(key).or_insert_with(|| {
-                            edges.push((key, false, 0));
+                            // Without hidden edges every edge is drawn; skip the attribute keys.
+                            if !any_hidden {
+                                edges.push((key, false, 0));
+                                return edges.len() - 1;
+                            }
+                            let (ka, kb) = (vertex(key.0), vertex(key.1));
+                            let attributes = if ka <= kb { [ka, kb] } else { [kb, ka] };
+                            let u = *same.entry(attributes).or_insert_with(|| {
+                                uses.push((t, 0));
+                                uses.len() - 1
+                            });
+                            edges.push((key, false, u));
                             edges.len() - 1
                         });
-                        if let Some((_, r, n)) = edges.get_mut(e) {
+                        if let Some((_, r, u)) = edges.get_mut(e) {
                             *r |= real;
-                            *n = n.saturating_add(1);
+                            if let Some((first, count)) = uses.get_mut(*u).filter(|(_, count)| *count < 2) {
+                                #[cfg(test)]
+                                WIRE_CORNER_WORK.with(|work| work.set(work.get() + usize::from(*count)));
+                                if *count == 0 || *first != t {
+                                    *count += 1;
+                                }
+                            }
                         }
                     }
                 }
-                edges.into_iter().filter(|(_, real, n)| *real || *n == 1).map(|(k, ..)| k).collect()
+                edges.into_iter().filter(|(_, real, u)| *real || uses.get(*u).is_some_and(|(_, count)| *count == 1)).map(|(k, ..)| k).collect()
             })
             .collect()
+    }
+
+    /// The bit patterns of vertex `v`'s position, normal and UV (signed zeros as `+0`), or `v`
+    /// itself when one of them is missing.
+    fn vertex_key(&self, v: u32) -> VertexKey {
+        let i = v as usize;
+        match (self.positions.get(i), self.normals.get(i), self.uvs.get(i)) {
+            (Some(p), Some(n), Some(uv)) => {
+                let (p, n, uv) = (*p + Vec3::ZERO, *n + Vec3::ZERO, *uv + Vec2::ZERO);
+                let bits = [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y].map(f32::to_bits);
+                (bits, u32::MAX)
+            }
+            _ => ([0; 8], v),
+        }
     }
 
     /// Edges where the UV layout splits: two triangles meet there in 3D but not in UV space, per material in `0..materials.len().max(1)`.
@@ -310,7 +376,14 @@ impl Mesh {
         }
 
         for (vertex, sign, sum) in variants.into_values().flatten() {
-            let n = self.normals.get(vertex as usize).copied().unwrap_or(Vec3::Y);
+            // A zero or non-finite normal projects against +Y instead. Scaling by the largest
+            // component first keeps a tiny or huge finite normal's direction.
+            let n = self
+                .normals
+                .get(vertex as usize)
+                .filter(|n| n.is_finite())
+                .and_then(|n| (*n / n.abs().max_element()).try_normalize())
+                .unwrap_or(Vec3::Y);
             // Orthonormalize against the normal; repair degenerate results.
             let o = (sum - n * n.dot(sum)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
             if let Some(t) = self.tangents.get_mut(vertex as usize) {
@@ -484,12 +557,13 @@ impl Mesh {
     /// belongs to: piecewise maps (UV tiles of different sizes) then place a corner on a tile
     /// border with its own triangle's tile. A vertex whose corners map to different UVs is split.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) {
-        let material_triangles: Vec<usize> = self.triangles_of(m).collect();
+        // Two submeshes of one material may list the same triangle; each triangle is mapped once,
+        // in first-seen order.
         let mut in_material = vec![false; self.triangle_count()];
-        for t in &material_triangles {
-            if let Some(x) = in_material.get_mut(*t) {
-                *x = true;
-            }
+        let material_triangles: Vec<usize> =
+            self.triangles_of(m).filter(|t| in_material.get_mut(*t).is_some_and(|seen| !std::mem::replace(seen, true))).collect();
+        if material_triangles.is_empty() {
+            return;
         }
 
         let mut shared = vec![false; self.positions.len()];
@@ -1113,6 +1187,155 @@ mod tests {
         assert_eq!(MIKK_FACES.with(|seen| seen.get()), 1);
         m.validate().unwrap();
         assert_eq!(m.tangents[3..6], other[..]);
+    }
+
+    #[test]
+    fn material_uv_remap_of_a_material_without_triangles_changes_nothing() {
+        let mut m = quad();
+        m.materials.push("empty".into());
+        let before = m.clone();
+        MIKK_FACES.with(|seen| seen.set(0));
+        m.map_material_uvs_with(1, |_, uv| uv * 0.5);
+        assert_eq!(MIKK_FACES.with(|seen| seen.get()), 0, "MikkTSpace ran for an empty selection");
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn material_uv_remap_maps_a_triangle_listed_twice_once() {
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, vec![Vec2::ZERO, Vec2::X, Vec2::Y], vec![0, 1, 2], "a").unwrap();
+        let again = m.submeshes[0].clone();
+        m.submeshes.push(again);
+        m.validate().unwrap();
+        let calls = std::cell::Cell::new(0);
+        m.map_material_uvs_with(0, |_, uv| {
+            calls.set(calls.get() + 1);
+            uv * 0.5
+        });
+        assert_eq!(calls.get(), 3, "one call per corner of the one triangle");
+        assert_eq!(m.positions.len(), 3, "no unused vertex copies");
+        assert_eq!(m.uvs, vec![Vec2::ZERO, Vec2::X * 0.5, Vec2::Y * 0.5]);
+        m.validate().unwrap();
+    }
+
+    #[test]
+    fn tangent_handedness_split_keeps_polygon_diagonals_hidden() {
+        // The second triangle's UVs are mirrored, so vertices 0 and 2 on the diagonal split by
+        // handedness while keeping their position, normal and UV.
+        let p = vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+        let uvs = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::X];
+        let mut m = Mesh::from_parts(p, None, uvs, vec![0, 1, 2, 0, 2, 3], "a").unwrap();
+        assert!(m.positions.len() > 4, "the mirrored join splits vertices");
+        m.diagonals = vec![0b100, 0b001];
+        let edges = &m.wire_edges()[0];
+        assert_eq!(edges.len(), 4, "diagonal drawn after the split: {edges:?}");
+    }
+
+    #[test]
+    fn tangents_stay_finite_with_non_finite_or_zero_normals() {
+        for bad in [Vec3::NAN, Vec3::ZERO, Vec3::INFINITY] {
+            let normals = vec![bad, Vec3::Z, Vec3::Z];
+            let m =
+                Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], Some(normals), vec![Vec2::ZERO, Vec2::X, Vec2::Y], vec![0, 1, 2], "a").unwrap();
+            for t in &m.tangents {
+                assert!(t.is_finite() && (t.truncate().length() - 1.0).abs() < 1e-5, "normal {bad}: tangent {t}");
+            }
+        }
+        // A tiny normal keeps its direction: u runs along +Y, and the tangent stays perpendicular to +Z.
+        let normals = vec![Vec3::Z * 1e-30, Vec3::Z, Vec3::Z];
+        let uvs = vec![Vec2::ZERO, Vec2::Y, Vec2::X];
+        let m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], Some(normals), uvs, vec![0, 1, 2], "a").unwrap();
+        assert!(m.tangents[0].z.abs() < 1e-4, "tangent {}", m.tangents[0]);
+    }
+
+    #[test]
+    fn stacked_seam_cut_diagonals_stay_drawn() {
+        // A quad whose diagonal a UV seam splits (vertex 4 copies vertex 0 with another UV),
+        // stacked on an exact copy of itself in the same material.
+        let mut m = quad();
+        m.positions.push(m.positions[0]);
+        m.normals.push(m.normals[0]);
+        m.tangents.push(m.tangents[0]);
+        m.uvs.push(Vec2::new(0.9, 0.9));
+        m.indices[3] = 4;
+        m.diagonals = vec![0b100, 0b001];
+        assert_eq!(m.wire_edges()[0].len(), 6);
+        let base = m.positions.len() as u32;
+        let copy = m.clone();
+        m.positions.extend_from_slice(&copy.positions);
+        m.normals.extend_from_slice(&copy.normals);
+        m.tangents.extend_from_slice(&copy.tangents);
+        m.uvs.extend_from_slice(&copy.uvs);
+        m.indices.extend(copy.indices.iter().map(|i| i + base));
+        m.diagonals.extend_from_slice(&copy.diagonals);
+        m.submeshes[0].count *= 2;
+        m.validate().unwrap();
+        assert_eq!(m.wire_edges()[0].len(), 12);
+    }
+
+    #[test]
+    fn seam_diagonals_stay_drawn_under_an_intact_stacked_quad() {
+        let intact = quad();
+        let mut m = intact.clone();
+        let seam = m.duplicate_vertex(0);
+        m.uvs[seam as usize] = Vec2::new(0.9, 0.9);
+        m.indices[3] = seam;
+        m.diagonals = vec![0b100, 0b001];
+        let base = m.positions.len() as u32;
+        m.positions.extend_from_slice(&intact.positions);
+        m.normals.extend_from_slice(&intact.normals);
+        m.tangents.extend_from_slice(&intact.tangents);
+        m.uvs.extend_from_slice(&intact.uvs);
+        m.indices.extend(intact.indices.iter().map(|i| i + base));
+        m.diagonals.extend([0b100, 0b001]);
+        m.submeshes[0].count *= 2;
+        m.validate().unwrap();
+        let edges = &m.wire_edges()[0];
+        assert!(edges.contains(&(0, 2)));
+        assert!(edges.contains(&(2, seam)));
+        assert!(!edges.contains(&(base, base + 2)));
+        assert_eq!(edges.len(), 10);
+    }
+
+    #[test]
+    fn index_identical_triangle_records_hide_their_shared_diagonal() {
+        let mut m = quad();
+        m.indices = vec![0, 1, 2, 0, 1, 2];
+        m.diagonals = vec![0b100, 0b100];
+        m.validate().unwrap();
+        assert_eq!(m.wire_edges()[0], vec![(0, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn repeated_submesh_references_leave_a_single_triangle_diagonal_drawn() {
+        let mut m = quad();
+        m.indices.truncate(3);
+        m.diagonals = vec![0b100];
+        m.submeshes[0].count = 3;
+        m.submeshes.push(m.submeshes[0].clone());
+        m.validate().unwrap();
+        assert!(m.wire_edges()[0].contains(&(0, 2)));
+    }
+
+    #[test]
+    fn non_manifold_wire_edge_use_counting_is_linear() {
+        let count = 512u32;
+        let mut m = Mesh { positions: vec![Vec3::ZERO, Vec3::X], ..Mesh::default() };
+        for i in 0..count {
+            m.positions.push(Vec3::new(0.5, i as f32 + 1.0, 0.0));
+            m.indices.extend([0, 1, i + 2]);
+            m.diagonals.push(1);
+        }
+        m.normals = vec![Vec3::Z; m.positions.len()];
+        m.uvs = vec![Vec2::ZERO; m.positions.len()];
+        m.tangents = vec![Vec4::X; m.positions.len()];
+        m.submeshes.push(SubMesh { name: "m".into(), material: 0, start: 0, count: count * 3 });
+        m.validate().unwrap();
+        WIRE_CORNER_WORK.with(|work| work.set(0));
+        let edges = &m.wire_edges()[0];
+        assert!(!edges.contains(&(0, 1)));
+        assert_eq!(edges.len(), count as usize * 2);
+        let work = WIRE_CORNER_WORK.with(|work| work.get());
+        assert!(work <= count as usize * 6, "{work} corner comparisons for {count} triangles");
     }
 
     #[test]
