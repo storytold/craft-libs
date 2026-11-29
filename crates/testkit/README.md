@@ -272,6 +272,8 @@ The program found is run once with `version_arg` and standard input closed. `Ora
 
 On Windows, drive-relative paths such as `C:tools\qpdf.exe` use the captured current directory on the same drive, or that drive's current directory otherwise. Returned executable paths are absolute. The resolved executable path is part of the cache key.
 
+On Windows, the search skips a non-`.exe` path with an appended `.exe` sibling, such as `tool.cmd` beside `tool.cmd.exe`. An explicit path with that ambiguity returns `OracleError::InvalidExplicitPath`. `Oracle::command()` returns `Result<Command, OracleError>` and checks for the sibling again, returning `OracleError::AmbiguousPath` if it exists.
+
 After one version probe succeeds, concurrent and later lookups with the same cache key reuse its
 result. A failed probe can be retried by a waiting or later lookup.
 If a Unix permission query is unavailable, the lookup attempts to start the candidate. An execution

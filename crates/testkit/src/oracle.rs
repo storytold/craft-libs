@@ -19,6 +19,8 @@
 //! A file the OS can start is, on Windows, one whose extension is `.com`, `.exe`, `.bat` or `.cmd`
 //! in any case, and on Unix one the current process has permission to execute. The search skips
 //! any other file and goes on.
+//! On Windows the search also skips a non-`.exe` path with an appended `.exe` sibling. An explicit
+//! path with that ambiguity returns [`OracleError::InvalidExplicitPath`].
 //! If a Unix permission query is unavailable, the lookup attempts to start the candidate. An
 //! execution permission denial continues the search, or rejects an explicit path. Other failures
 //! to start return [`OracleError::Start`].
@@ -109,8 +111,9 @@ impl Oracle {
     }
 
     /// A new [`Command`] for the program's path. The caller adds the arguments.
-    pub fn command(&self) -> Command {
-        Command::new(&self.path)
+    /// On Windows an ambiguous `.exe` sibling returns [`OracleError::AmbiguousPath`].
+    pub fn command(&self) -> Result<Command, OracleError> {
+        command_for_path(&self.path)
     }
 }
 
@@ -128,6 +131,8 @@ pub enum OracleError {
     Missing { program: String },
     /// The explicit-path variable is set, but its value is not a file the OS can start.
     InvalidExplicitPath { variable: String, path: PathBuf },
+    /// Windows would try an appended `.exe` sibling before the selected path.
+    AmbiguousPath { path: PathBuf },
     /// The program was found but could not be started.
     Start { path: PathBuf, source: io::Error },
     /// The program ran past the probe's timeout and was killed.
@@ -157,6 +162,7 @@ impl fmt::Display for OracleError {
                 write!(f, "`{program}` was not found on PATH or in the known install folders ({})", install_hint(program))
             }
             Self::InvalidExplicitPath { variable, path } => write!(f, "{variable} is set but `{}` is not a file the OS can start", path.display()),
+            Self::AmbiguousPath { path } => write!(f, "`{}` has an ambiguous .exe sibling", path.display()),
             Self::Start { path, source } => write!(f, "could not start `{}`: {source}", path.display()),
             Self::Timeout { path, timeout } => write!(f, "`{}` did not finish within {timeout:?} and was killed", path.display()),
             Self::OutputLimit { path, limit } => write!(f, "`{}` wrote more than {limit} bytes to one stream and was killed", path.display()),
@@ -266,7 +272,7 @@ pub fn ffprobe() -> Result<Oracle, OracleError> {
 /// comma-separated name such as `mov,mp4,m4a` matches each of its parts. A run that cannot start,
 /// passes `limits` or exits with a failure status is an error, not an unsupported format.
 pub fn ffmpeg_supports_format(ff: &Oracle, format_name: &str, limits: ProbeLimits) -> Result<bool, OracleError> {
-    let mut cmd = ff.command();
+    let mut cmd = ff.command()?;
     cmd.args(["-hide_banner", "-formats"]);
     let out = probe(cmd, ff.path(), limits)?;
     if !out.status.success() {
@@ -478,7 +484,7 @@ fn cache() -> &'static OracleCache {
 /// Find, probe and cache one program. The cache lock is not held while the program runs.
 fn lookup(s: &Search<'_>, version_arg: &str, limits: ProbeLimits) -> Result<Oracle, OracleError> {
     lookup_with_probe(s, version_arg, limits, |path| {
-        let mut cmd = Command::new(path);
+        let mut cmd = command_for_path(path)?;
         cmd.arg(version_arg);
         let out = probe(cmd, path, limits)?;
         Ok(Oracle { program: s.program.to_owned(), path: path.to_owned(), version: version_line(&out.stdout, &out.stderr) })
@@ -604,9 +610,25 @@ fn startable(p: &Path, windows: bool) -> bool {
     }
     if windows {
         let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()));
-        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str()));
+        return ext.is_some_and(|e| WINDOWS_SUFFIXES.contains(&e.as_str())) && !windows_path_ambiguous(p, Path::exists);
     }
     executable(p)
+}
+
+fn windows_path_ambiguous(path: &Path, exists: impl FnOnce(&Path) -> bool) -> bool {
+    if path.extension().is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("exe")) {
+        return false;
+    }
+    let mut sibling = path.as_os_str().to_os_string();
+    sibling.push(".exe");
+    exists(Path::new(&sibling))
+}
+
+fn command_for_path(path: &Path) -> Result<Command, OracleError> {
+    if cfg!(windows) && windows_path_ambiguous(path, Path::exists) {
+        return Err(OracleError::AmbiguousPath { path: path.to_path_buf() });
+    }
+    Ok(Command::new(path))
 }
 
 #[cfg(all(unix, not(any(target_os = "android", target_os = "espidf", target_os = "horizon", target_os = "redox", target_os = "vita"))))]
@@ -709,6 +731,40 @@ fn probe_error(path: &Path, e: RunError) -> OracleError {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn windows_paths_with_appended_exe_siblings_are_ambiguous() {
+        for name in ["tool", "tool.cmd", "tool.CMD", "tool.bat", "tool.com", "tool.v2"] {
+            let path = Path::new(name);
+            let sibling = PathBuf::from(format!("{name}.exe"));
+            assert!(windows_path_ambiguous(path, |candidate| candidate == sibling), "{name}");
+            assert!(!windows_path_ambiguous(path, |_| false), "{name}");
+        }
+        for name in ["tool.exe", "tool.EXE", "tool.ExE"] {
+            assert!(!windows_path_ambiguous(Path::new(name), |_| true), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_skips_ambiguous_paths_and_refuses_ambiguous_commands() {
+        let first = Scratch::new("ambiguous-path");
+        let second = Scratch::new("unambiguous-path");
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
+        for name in ["tool.cmd", "tool.bat", "tool.com"] {
+            let selected = first.file(name);
+            let usable = second.file(name);
+            let oracle = Oracle { program: name.into(), path: selected.clone(), version: String::new() };
+            assert_eq!(oracle.command().unwrap().get_program(), selected.as_os_str());
+            first.file(&format!("{name}.exe"));
+            assert!(matches!(oracle.command(), Err(OracleError::AmbiguousPath { path }) if path == selected));
+            let input = Search { windows: true, ..search(name, None, Some(&path), &[]) };
+            assert_eq!(locate(&input).unwrap(), usable);
+            let explicit = Search { windows: true, ..search(name, Some(selected.as_os_str()), None, &[]) };
+            assert!(matches!(lookup(&explicit, "--version", ProbeLimits::VERSION), Err(OracleError::InvalidExplicitPath { .. })));
+            assert!(matches!(command_for_path(&selected), Err(OracleError::AmbiguousPath { .. })));
+        }
+    }
 
     #[test]
     fn concurrent_cache_misses_share_one_successful_probe() {

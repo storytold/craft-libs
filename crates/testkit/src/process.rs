@@ -687,7 +687,12 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         command.env("CRAFT_TEST_PROCESS_READY", &ready);
         command.env("CRAFT_TEST_PROCESS_PORT", port.to_string());
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
-        let running = std::thread::spawn(move || run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut Observed::default()));
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let running = std::thread::spawn(move || {
+            let result = run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut Observed::default());
+            let _ = finished_tx.send(());
+            result
+        });
         let (mut held, _) = loop {
             match listener.accept() {
                 Ok(connection) => break connection,
@@ -714,9 +719,11 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         BufReader::new(watcher.stdout.take().unwrap()).read_line(&mut ready).unwrap();
         assert_eq!(ready.trim(), "ready");
         held.write_all(&[1]).unwrap();
-        let got = running.join().unwrap();
+        let finished = finished_rx.recv_timeout(Duration::from_secs(30));
         drop(held);
+        let got = running.join().unwrap();
         let gone = watcher.wait().unwrap();
+        assert!(finished.is_ok(), "run waited on the descendant: {finished:?}");
         let out = got.unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
