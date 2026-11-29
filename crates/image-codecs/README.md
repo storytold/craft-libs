@@ -67,9 +67,13 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 
 ### Leaving codecs out
 
-Each codec below sits behind a Cargo feature that is on by default, so the default build reads and
-writes everything in the matrix. A build that never handles some formats turns `default-features`
+Each codec below sits behind a Cargo feature that is on by default, preserving the default read
+and write capabilities shown in the matrix. A build that never handles some formats turns `default-features`
 off and lists the ones it needs; the codecs left out, and their dependencies, are not compiled in.
+
+For a minimal build, depend directly on `craft-image-codecs` with `default-features = false`.
+The `craft` facade's generated codec selectors are additive: its base `image-codecs` feature
+retains the default codec set for existing facade consumers.
 
 | Feature | Formats |
 |---|---|

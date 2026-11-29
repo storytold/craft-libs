@@ -708,3 +708,23 @@ fn formats_left_out_of_the_build_are_detected_and_refused_by_name() {
         }
     }
 }
+
+#[test]
+fn source_inspection_requires_the_decoder_even_when_encoding_is_enabled() {
+    // Original synthetic magic headers: inspection must reject a missing decoder before parsing.
+    let cases: &[(Format, &str, bool, &[u8])] = &[
+        (Format::Jxl, "jxl", cfg!(feature = "jxl"), &[0xFF, 0x0A, 0, 0]),
+        (Format::Heif, "heif", cfg!(feature = "heif"), b"\0\0\0\x14ftypheic\0\0\0\0heic"),
+        (Format::Avif, "avif-decode", cfg!(feature = "avif-decode"), b"\0\0\0\x14ftypavif\0\0\0\0avif"),
+    ];
+    for &(format, feature, enabled, bytes) in cases {
+        assert_eq!(detect(bytes), Some(format));
+        if !enabled {
+            assert!(
+                matches!(has_unretained_source_data(bytes), Err(CodecError::Unsupported { format: found, reason })
+                if found == format && reason.contains(feature)),
+                "{format:?}"
+            );
+        }
+    }
+}
