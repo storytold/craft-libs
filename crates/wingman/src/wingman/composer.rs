@@ -5,17 +5,22 @@ use egui::{Key, Ui};
 pub(super) struct CompletionPicker {
     query: Option<(usize, String)>,
     selected: usize,
+    count: usize,
     dismissed: bool,
     pub(super) row: Option<egui::Id>,
     rect: Option<egui::Rect>,
 }
 
 impl CompletionPicker {
+    pub(super) fn visible_rows(&self) -> usize {
+        if self.dismissed { 0 } else { self.count.min(4) }
+    }
     fn sync(&mut self, start: usize, prefix: &str, count: usize) {
         if !self.query.as_ref().is_some_and(|(s, p)| *s == start && p == prefix) {
             *self = Self { query: Some((start, prefix.into())), ..Default::default() };
         }
         self.selected = self.selected.min(count - 1);
+        self.count = count;
     }
 }
 
@@ -115,9 +120,12 @@ impl Wingman {
             .show(ui);
         ctx.accesskit_node_builder(output.response.id, |node| node.set_label("Wingman message"));
         let over_menu = self.picker.rect.is_some_and(|r| ui.rect_contains_pointer(r));
+        // Clicking Send transfers focus on pointer-down. Keep the suggestion layout
+        // until pointer-up so the same button receives both halves of the click.
+        let finishing_click = self.picker.rect.is_some() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
         let mut has_query = false;
         if let Some(range) = output.cursor_range.or_else(|| output.state.cursor.char_range()).filter(|r| r.is_empty())
-            && (output.response.has_focus() || over_menu || on_row)
+            && (output.response.has_focus() || over_menu || on_row || finishing_click)
         {
             let cursor = self.draft.char_indices().nth(range.primary.index.into()).map_or(self.draft.len(), |(b, _)| b);
             if let Some((start, choices)) = completions(&self.draft, cursor, refs) {

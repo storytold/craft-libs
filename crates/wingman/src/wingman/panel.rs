@@ -128,12 +128,33 @@ impl Wingman {
             return true;
         }
         ui.separator();
-        // Reserve the composer first. A long endpoint, expanded guide or a small
-        // window can scroll; it must never push Send or an approval below the dock.
+        // A scroll area's contents can extend past its viewport. Anchor Send to
+        // the dock, not to the last (possibly clipped) row of the scroll area.
         let height = ui.available_height();
-        egui::Panel::bottom("wingman_input").frame(egui::Frame::NONE).max_size((height * 0.65).max(90.)).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("wingman_input_scroll").auto_shrink([false, true]).show(ui, |ui| self.input(ui, host, idle));
+        let row = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body));
+        let mut send = false;
+        if idle {
+            egui::Panel::bottom("wingman_send").frame(egui::Frame::NONE).exact_size(row + 4.).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    send = ui.add_enabled(!self.draft.trim().is_empty(), egui::Button::new("Send")).clicked();
+                    ui.add(egui::Label::new(RichText::new("Shift+Enter for a new line").weak()).truncate());
+                });
+            });
+        }
+        let input_height = if idle {
+            row * (3 + self.picker.visible_rows()) as f32
+        } else if self.turn.as_ref().is_some_and(|t| !t.queue.is_empty()) {
+            row * 7.0
+        } else {
+            row + 4.
+        };
+        egui::Panel::bottom("wingman_input").frame(egui::Frame::NONE).exact_size(input_height.min(height * 0.60)).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("wingman_input_scroll").auto_shrink([false, true]).show(ui, |ui| send |= self.input(ui, host, idle));
         });
+        if send && let Err(e) = self.submit(host, &ctx) {
+            self.note = e;
+            self.focus_draft = true;
+        }
         egui::ScrollArea::vertical().id_salt("wingman_settings_scroll").max_height((ui.available_height() * 0.70).max(72.)).show(ui, |ui| {
             self.settings(ui, host);
             if !self.note.is_empty() {
@@ -361,7 +382,7 @@ impl Wingman {
         });
     }
 
-    fn input(&mut self, ui: &mut Ui, host: &mut impl Host, idle: bool) {
+    fn input(&mut self, ui: &mut Ui, host: &mut impl Host, idle: bool) -> bool {
         let ctx = ui.ctx().clone();
         let refs = host.references();
         if let Some(c) = self.pending() {
@@ -392,22 +413,9 @@ impl Wingman {
                     self.stop();
                 }
             });
-            return;
+            return false;
         }
-        let mut send = self.composer(ui, refs);
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(idle && !self.draft.trim().is_empty(), egui::Button::new("Send")).clicked() {
-                send = true;
-            }
-            if ui.add_enabled(!idle, egui::Button::new("Stop")).clicked() {
-                self.stop();
-            }
-            ui.weak("Shift+Enter for a new line");
-        });
-        if send && let Err(e) = self.submit(host, &ctx) {
-            self.note = e;
-            self.focus_draft = true;
-        }
+        self.composer(ui, refs)
     }
 }
 fn picker(ui: &mut Ui, label: &str, selected: &str, contents: impl FnOnce(&mut Ui)) {

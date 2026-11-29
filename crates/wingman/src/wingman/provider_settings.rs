@@ -658,6 +658,7 @@ mod tests {
         let mut pane = Wingman { loaded: true, ..Wingman::default() };
         pane.catalog(build_catalog(serde_json::from_value(config).unwrap()).unwrap().declared);
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let mut doc = Document;
         let mut frame = |pane: &mut Wingman, events| {
             let raw = egui::RawInput {
@@ -669,9 +670,30 @@ mod tests {
                 egui::Panel::right("wingman").default_size(330.).show(ui, |ui| assert!(!pane.show(ui, &mut doc)));
             });
             output.textures_delta.clear();
+            output.platform_output.accesskit_update.and_then(|tree| {
+                tree.nodes.into_iter().find_map(|(_, n)| {
+                    let b = n.bounds()?;
+                    (n.label() == Some("Send") && !n.is_disabled()).then(|| egui::pos2(((b.x0 + b.x1) / 2.) as f32, ((b.y0 + b.y1) / 2.) as f32))
+                })
+            })
         };
         frame(&mut pane, vec![]);
         assert!(pane.composer_focused(&ctx));
+        frame(&mut pane, vec![egui::Event::Text("/help".into())]);
+        // Let both the scroll area and its suggestions settle before a normal mouse click.
+        let _ = frame(&mut pane, vec![]);
+        let pos = frame(&mut pane, vec![]).expect("enabled Send button");
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let down = frame(&mut pane, vec![egui::Event::PointerMoved(pos), click(true)]);
+        let up = frame(&mut pane, vec![click(false)]);
+        assert!(
+            pane.draft.is_empty() && pane.thread.log.iter().any(|l| l.text.starts_with("References:")),
+            "clicking Send must run /help; at {pos:?}, down {down:?}, up {up:?}, draft={}, note={}",
+            pane.draft,
+            pane.note
+        );
+        pane.focus_draft = true;
+        frame(&mut pane, vec![]);
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
         frame(&mut pane, vec![egui::Event::Text("@".into())]);
         frame(&mut pane, vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)]);
