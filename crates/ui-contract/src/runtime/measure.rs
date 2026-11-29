@@ -420,6 +420,18 @@ pub fn last_pass_resolves(ctx: &Context, what: Resolve) -> u32 {
     last_totals(ctx, |log| log.resolves[what as usize], 0)
 }
 
+/// Counts a reader's read of a command's state in this pass, kept or resolved.
+#[cfg(feature = "testing")]
+pub(crate) fn count_command_read(ctx: &Context) {
+    totals(ctx, |log| log.command_reads += 1);
+}
+
+/// The reads of command states the readers of the last pass made, kept or resolved.
+#[cfg(feature = "testing")]
+pub fn last_pass_command_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.command_reads, 0)
+}
+
 /// Counts a kept resolution a wake walked to compare its key.
 #[cfg(feature = "testing")]
 pub(crate) fn count_wake_walk(ctx: &Context) {
@@ -535,6 +547,7 @@ pub(crate) struct Totals {
     access_builds: u32,
     tip_texts: u32,
     resolves: [u32; 3],
+    command_reads: u32,
     wake_walks: u32,
     asks: Vec<(&'static str, u32)>,
 }

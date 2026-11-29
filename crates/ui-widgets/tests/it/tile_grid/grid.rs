@@ -58,6 +58,87 @@ fn a_leading_group_header_sits_at_the_top_edge_and_ungrouped_tiles_keep_the_inse
     assert!((loose.rows[0].top - INSET).abs() < EPS, "tiles that open the grid keep the inset above them");
 }
 
+/// A divider header that opens the grid takes no height: the first tiles sit the inset below the top edge. A divider
+/// between two groups keeps the header height.
+#[craft_ui::testing::trial]
+fn a_leading_divider_header_takes_no_height() {
+    let aspects = [1.0; 6];
+    let groups = [TileGroup::new(0usize, 0, 3, "Alpha"), TileGroup::new(1usize, 3, 3, "Beta")];
+    let laid = arrange(&aspects, &groups, WIDTH, Tiling::justified(ROW), spacing().ruled(true), Around::default());
+    assert!(laid.headers[0].height().abs() < EPS, "the leading divider takes no height: {:?}", laid.headers[0]);
+    assert!((laid.rows[0].top - INSET).abs() < EPS, "the first tiles keep the inset above them: {:?}", laid.rows[0]);
+    assert!((laid.headers[1].height() - HEADER).abs() < EPS, "a divider between groups keeps its height: {:?}", laid.headers[1]);
+}
+
+/// In a grid with `GroupHeads::Rule`, the first tile sits as close to the grid's top as in a grid with no groups.
+#[craft_ui::testing::trial]
+fn a_rule_grid_starts_its_tiles_at_the_top() {
+    let top = |ruled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..6).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100usize, 0, 3, "Alpha"), TileGroup::new(101usize, 3, 3, "Beta")];
+            let grid = TileGrid::new("Library");
+            let grid = if ruled { grid.groups(&groups).group_heads(GroupHeads::Rule) } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {}", key + 1)));
+        });
+        fixture.room(Vec2::new(600.0, 600.0));
+        fixture.settle();
+        fixture.by_label("Tile 1").expect("the first tile").rect.top()
+    };
+    let (ruled, plain) = (top(true), top(false));
+    assert!((ruled - plain).abs() < 0.5, "the first tile of a rule grid sits at {ruled}, of a plain grid at {plain}");
+}
+
+/// A divider between two groups has the gap below it as well as above it.
+#[craft_ui::testing::trial]
+fn a_divider_between_groups_has_the_gap_on_both_sides() {
+    let aspects = [1.0; 6];
+    let groups = [TileGroup::new(0usize, 0, 3, "Alpha"), TileGroup::new(1usize, 3, 3, "Beta")];
+    let laid = arrange(&aspects, &groups, WIDTH, Tiling::justified(ROW), spacing().ruled(true), Around::default());
+    let (above, divider, below) = (&laid.rows[0], laid.headers[1], &laid.rows[1]);
+    let over = divider.top() - (above.top + above.height);
+    let under = below.top - divider.bottom();
+    assert!((over - GAP).abs() < EPS, "the gap above the divider: {over}");
+    assert!((under - GAP).abs() < EPS, "the gap below the divider: {under}");
+}
+
+/// In a grid with `GroupHeads::Rule`, each divider is drawn midway between the last tiles of one group and the first
+/// tiles of the next, for bare tiles and for framed cards.
+#[craft_ui::testing::trial]
+fn a_rule_divider_sits_midway_between_the_groups() {
+    for card in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let keys: Vec<usize> = (0..6).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let groups = [TileGroup::new(100usize, 0, 3, "Alpha"), TileGroup::new(101usize, 3, 3, "Beta")];
+            let grid = TileGrid::new("Library").groups(&groups).group_heads(GroupHeads::Rule);
+            let grid = if card { grid.card() } else { grid };
+            let _ = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {}", key + 1)));
+        });
+        fixture.room(Vec2::new(600.0, 600.0));
+        fixture.settle();
+        let last = fixture.by_label("Tile 3").expect("the last tile of the first group").rect;
+        let next = fixture.by_label("Tile 4").expect("the first tile of the second group").rect;
+        let rules: Vec<f32> = fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [from, to], .. }
+                    if (from.y - to.y).abs() < EPS && (to.x - from.x).abs() > last.width() && from.y > last.bottom() && from.y < next.top() =>
+                {
+                    Some(from.y)
+                }
+                _ => None,
+            })
+            .collect();
+        let [y] = rules[..] else { panic!("one divider between the groups (card {card}): {rules:?}") };
+        let (over, under) = (y - last.bottom(), next.top() - y);
+        // The line is snapped to whole physical pixels, which can put it up to one pixel off the middle.
+        assert!((over - under).abs() <= 1.0 + EPS, "the divider sits {over} under the first group and {under} over the second (card {card})");
+    }
+}
+
 /// Under `GroupHeads::Rule` a head is a divider: it paints no title, a click on it reports no group event, and a group
 /// declared closed still shows its tiles; the group's title stays the heading's name.
 #[craft_ui::testing::trial]

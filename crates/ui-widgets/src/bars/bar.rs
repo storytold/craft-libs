@@ -153,7 +153,9 @@ impl<'a> Bar<'a> {
     }
 
     /// Lays out the members as a row that wraps instead of scrolling under an overlay bar: no horizontal scroll, no row
-    /// cap; a member wider than the bar narrows and elides by the shared rules.
+    /// cap. A row too long for the bar first narrows its selects and elidable text to fit one line, the last first, and
+    /// continues on a new line only when they do not fit it even at their least; a member wider than the bar narrows
+    /// and elides by the shared rules.
     #[must_use]
     pub fn wrap(mut self) -> Self {
         self.props.layout = self.props.layout.clone().wrap(true);
