@@ -20,6 +20,7 @@ use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
+use jxl_oxide::color::TransferFunction;
 use jxl_oxide::{EnumColourEncoding, ExtraChannelType, JxlImage, PixelFormat, RenderingIntent};
 
 /// The signature box every JPEG XL container starts with. A bare codestream does not.
@@ -58,15 +59,22 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
     // The samples go on as `DeviceGray` or `DeviceRGB`, which are sRGB-like, so the codestream's own
     // encoding (linear, a wide gamut, HDR transfer) is converted to sRGB first; jxl-oxide would
     // otherwise hand out native samples. An indexed image keeps its raw samples (they are indices).
+    //
+    // Premultiplied colour is a different case: the divide by alpha must happen where colour is still
+    // linear in light, because sRGB(c * a) is not a * sRGB(c). Such an image is rendered as linear
+    // light with the sRGB primaries (a linear transform, so premultiplication survives it), divided by
+    // alpha, and only then given the sRGB transfer curve here.
+    let associated = has_alpha && image.image_header().metadata.ec_info.iter().any(|info| info.alpha_associated() == Some(true));
     if !image_params.is_indexed {
         let intent = RenderingIntent::Relative;
-        image.request_color_encoding(if matches!(color_space, ImageColorSpace::Gray) {
-            EnumColourEncoding::gray_srgb(intent)
-        } else {
-            EnumColourEncoding::srgb(intent)
+        let gray = matches!(color_space, ImageColorSpace::Gray);
+        image.request_color_encoding(match (gray, associated) {
+            (true, false) => EnumColourEncoding::gray_srgb(intent),
+            (false, false) => EnumColourEncoding::srgb(intent),
+            (true, true) => EnumColourEncoding { tf: TransferFunction::Linear, ..EnumColourEncoding::gray_srgb(intent) },
+            (false, true) => EnumColourEncoding::srgb_linear(intent),
         });
     }
-    let associated = image.image_header().metadata.ec_info.iter().any(|info| info.alpha_associated() == Some(true));
     let render = image.render_frame(0).ok()?;
     let mut stream = render.stream();
     if stream.channels() as usize != channels {
@@ -81,7 +89,7 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
     if indexed && depth > 8 {
         return None;
     }
-    if (associated && has_alpha) || indexed {
+    if associated || indexed {
         // Premultiplied colour is divided by alpha while it is still a float, then quantised: the
         // interpreter composites straight colour with the alpha it is given, so leaving it
         // premultiplied would attenuate it twice.
@@ -90,8 +98,10 @@ pub(crate) fn decode(data: &[u8], image_params: &ImageDecodeParams, limit: usize
             return None;
         }
         for (px, out) in floats.chunks_exact_mut(channels).zip(buf.chunks_exact_mut(channels)) {
-            if associated && has_alpha {
+            // An indexed image's colour samples are indices: nothing to divide or encode.
+            if associated && !indexed {
                 unpremultiply(px);
+                srgb_encode_colours(px);
             }
             for (i, (v, o)) in px.iter().zip(out.iter_mut()).enumerate() {
                 let is_alpha = has_alpha && i + 1 == channels;
@@ -129,6 +139,21 @@ fn quantise(v: f32) -> u8 {
 fn sample_to_index(v: f32, depth: u32) -> u8 {
     let max = ((1u32 << depth) - 1) as f32;
     (v.clamp(0.0, 1.0) * max + 0.5) as u8
+}
+
+/// The sRGB transfer curve (linear light to encoded), clamped to 0..=1 first.
+fn srgb_encode(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Gives the colour samples of one straight, linear-light pixel (alpha last) the sRGB transfer curve.
+fn srgb_encode_colours(px: &mut [f32]) {
+    if let Some((_alpha, colors)) = px.split_last_mut() {
+        for c in colors {
+            *c = srgb_encode(*c);
+        }
+    }
 }
 
 /// Turns one premultiplied pixel (colour samples, then alpha last) into straight colour. A zero
@@ -262,6 +287,18 @@ mod tests {
         let mut opaque = [0.2, 0.4, 0.6, 1.0];
         unpremultiply(&mut opaque);
         assert_eq!(opaque, [0.2, 0.4, 0.6, 1.0]);
+    }
+
+    #[test]
+    fn premultiplied_linear_colour_is_divided_by_alpha_before_it_gets_the_srgb_curve() {
+        // Linear 0.25 at alpha 0.5 is a straight 0.5 in linear light, which is 0.7354 in sRGB (188 of 255);
+        // encoding first (0.537) and dividing after would clip at 255.
+        let mut px = [0.25, 0.25, 0.25, 0.5];
+        unpremultiply(&mut px);
+        srgb_encode_colours(&mut px);
+        assert_eq!([quantise(px[0]), quantise(px[1]), quantise(px[2]), quantise(px[3])], [188, 188, 188, 128]);
+        assert_eq!([srgb_encode(0.0), srgb_encode(-1.0)], [0.0, 0.0]);
+        assert!((srgb_encode(1.0) - 1.0).abs() < 1e-6 && (srgb_encode(2.0) - 1.0).abs() < 1e-6);
     }
 
     #[test]
