@@ -1024,7 +1024,9 @@ mod tests {
         });
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let script = r#"
+$ErrorActionPreference = 'Stop'
 $descendant = @'
+$ErrorActionPreference = 'Stop'
 $client = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CRAFT_TEST_PROCESS_PORT)
 $stream = $client.GetStream()
 $stream.WriteByte(1)
@@ -1035,8 +1037,11 @@ $stream.WriteByte(1)
 $client.Dispose()
 '@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($descendant))
-$null = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded -WindowStyle Hidden -PassThru
-while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) { [Threading.Thread]::Yield() | Out-Null }
+$started = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded -WindowStyle Hidden -PassThru
+while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
+    if ($started.HasExited) { exit 2 }
+    [Threading.Thread]::Yield() | Out-Null
+}
 "#;
         let mut command = Command::new(&powershell);
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
@@ -1077,7 +1082,9 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) { [Threading.Threa
         });
         let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let script = r#"
+$ErrorActionPreference = 'Stop'
 $child = @'
+$ErrorActionPreference = 'Stop'
 $client = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$env:CRAFT_TEST_ORACLE_PORT)
 $stream = $client.GetStream()
 $stream.WriteByte(1)
@@ -1090,8 +1097,11 @@ $info = [Diagnostics.ProcessStartInfo]::new()
 $info.FileName = $env:CRAFT_TEST_ORACLE_POWERSHELL
 $info.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $encoded
 $info.UseShellExecute = $false
-$null = [Diagnostics.Process]::Start($info)
-while (-not [IO.File]::Exists($env:CRAFT_TEST_ORACLE_READY)) { [Threading.Thread]::Yield() | Out-Null }
+$started = [Diagnostics.Process]::Start($info)
+while (-not [IO.File]::Exists($env:CRAFT_TEST_ORACLE_READY)) {
+    if ($started.HasExited) { exit 2 }
+    [Threading.Thread]::Yield() | Out-Null
+}
 $output = [Console]::OpenStandardOutput()
 $bytes = [byte[]]::new(8192)
 $output.Write($bytes, 0, $bytes.Length)
