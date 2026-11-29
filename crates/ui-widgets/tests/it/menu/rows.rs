@@ -386,6 +386,30 @@ fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
     assert!(fills_in(&shapes, fit).is_empty(), "another row paints no fill");
 }
 
+/// A button whose menu is open shows it: it paints the pressed plate while the menu shows, with the pointer away, and
+/// none once the menu has closed.
+#[trial]
+fn a_button_shows_open_while_the_menu_it_opened_shows() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Effects").show(ui);
+        Menu::new("Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Glow").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Effects").expect("the opener").rect;
+    let away = opener.right_bottom() + egui::vec2(200.0, 200.0);
+    let rest = fills_in(&fixture.frame_shapes_with(vec![pointer::moved(away)]), opener);
+    fixture.click_at(opener.center()).settle();
+    fixture.frame(vec![pointer::moved(fixture.by_label("Glow").expect("the menu is open").rect.center())]);
+    fixture.settle();
+    let open = fills_in(&fixture.frame_shapes(), opener);
+    assert!(open.len() > rest.len(), "the opener paints a plate while its menu is open: {open:?} against {rest:?}");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    let closed = fills_in(&fixture.frame_shapes_with(vec![pointer::moved(away)]), opener);
+    assert_eq!(closed, rest, "the plate goes with the menu");
+}
+
 /// A label long enough that a menu of it is wider than a popup's least width, so a sample column shows in the width.
 const LONG: &str = "Neue Grotesk Display Condensed Extra Light Italic";
 

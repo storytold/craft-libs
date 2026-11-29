@@ -1257,7 +1257,8 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     e.register_reset();
     // 12 state
     p.trace.mark(Step::State);
-    let open = facts.overlays && overlay::popup_shown(&h.ctx, h.id);
+    // A control shows open while one of its own popups shows, or while a container hung from it is open.
+    let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
     steps::state(e, style, open, expanded, env.ink);
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
