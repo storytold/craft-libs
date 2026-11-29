@@ -105,6 +105,8 @@ pub(crate) struct Observed {
     /// Whether every pending pipe reader had stopped when a failed run returned, including readers
     /// stopped after the grace period.
     pub(crate) readers_stopped: bool,
+    #[cfg(all(test, windows))]
+    before_wait_for_exit: Option<fn(&mut Child)>,
 }
 
 /// How long a failed run waits for its pipe readers to finish after the child is killed.
@@ -195,6 +197,10 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
                 return abort(&mut child, &readers, 0, seen, RunError::Read(source));
             }
         }
+    }
+    #[cfg(all(test, windows))]
+    if let Some(before_wait) = seen.before_wait_for_exit {
+        before_wait(&mut child);
     }
     let status = wait_for_exit(&mut child, deadline).map_err(|e| e.map_or_else(timeout, RunError::Read))?;
     Ok(Output { status, stdout, stderr })
@@ -687,11 +693,16 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         command.env("CRAFT_TEST_PROCESS_READY", &ready);
         command.env("CRAFT_TEST_PROCESS_PORT", port.to_string());
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
-        let (finished_tx, finished_rx) = mpsc::channel();
         let running = std::thread::spawn(move || {
-            let result = run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut Observed::default());
-            let _ = finished_tx.send(());
-            result
+            let mut seen = Observed {
+                before_wait_for_exit: Some(|child| {
+                    // The descendant stays blocked on the socket while the direct child exits.
+                    child.inner_mut().wait().unwrap();
+                    assert!(child_exit(child).unwrap().is_some(), "run waited on the descendant");
+                }),
+                ..Observed::default()
+            };
+            run(command, RunLimits { max_output_bytes: 1024, timeout: None }, &mut seen)
         });
         let (mut held, _) = loop {
             match listener.accept() {
@@ -719,12 +730,10 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         BufReader::new(watcher.stdout.take().unwrap()).read_line(&mut ready).unwrap();
         assert_eq!(ready.trim(), "ready");
         held.write_all(&[1]).unwrap();
-        let finished = finished_rx.recv_timeout(Duration::from_secs(30));
+        let got = running.join();
         drop(held);
-        let got = running.join().unwrap();
         let gone = watcher.wait().unwrap();
-        assert!(finished.is_ok(), "run waited on the descendant: {finished:?}");
-        let out = got.unwrap();
+        let out = got.unwrap().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
         assert!(gone.success(), "descendant {pid} was still running after the successful run returned");
