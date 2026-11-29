@@ -2,9 +2,9 @@
 //! focused editor as typed text in its place among the frame's keys and text. A replacement through AccessKit ends a
 //! field's composition. A `SetTextSelection` request selects in a field that did not have the focus.
 
-use craft_behavior::{AccessAction, AccessData, EditorInput, MoveMods, NavMove, PartKey, PlainText, Sense, TextPos};
+use craft_behavior::{AccessAction, AccessData, Codec, EditorInput, MoveMods, NavMove, NotAValue, PartKey, PlainText, Sense, TextPos};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, PaintUi, PartsCx, Props as _, Role, Show as _,
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, PaintUi, PartsCx, Props as _, Role, Show as _,
 };
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, TextKey, TextOptions};
 use craft_ui::runtime::focus::KeyUse;
@@ -21,6 +21,44 @@ const TEXT: PartKey = PartKey::new("text");
 const EDITOR: PartKey = PartKey::new("editor");
 const LINE: &str = "fn main";
 
+#[derive(Clone, Default)]
+struct FieldCodec {
+    reject_bang: bool,
+    numeric: bool,
+}
+
+impl Codec for FieldCodec {
+    type Value = String;
+    const DRAFTS_ARE_VALUES: bool = true;
+
+    fn format(&self, value: &String) -> String {
+        PlainText.format(value)
+    }
+
+    fn parse(&self, text: &str, start: &String) -> Result<String, NotAValue> {
+        if self.numeric && text.parse::<u32>().is_err() {
+            return Err(NotAValue);
+        }
+        PlainText.parse(text, start)
+    }
+
+    fn filter(&self, c: char) -> bool {
+        !self.reject_bang || c != '!'
+    }
+
+    fn applies_as_typed(&self, text: &str) -> bool {
+        PlainText.applies_as_typed(text)
+    }
+
+    fn caret_on_focus(&self, text: &str) -> craft_behavior::Caret {
+        PlainText.caret_on_focus(text)
+    }
+
+    fn sample(&self, current: &String) -> std::borrow::Cow<'_, str> {
+        PlainText.sample(current)
+    }
+}
+
 /// One text part over a string, with `options`.
 #[derive(craft_ui::contract::Component)]
 struct Field<'a> {
@@ -28,6 +66,8 @@ struct Field<'a> {
     common: Common,
     value: Bind<'a, String>,
     options: TextOptions,
+    codec: FieldCodec,
+    debug: Option<Rc<RefCell<String>>>,
 }
 
 impl Component for Field<'_> {
@@ -50,7 +90,13 @@ impl Component for Field<'_> {
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (shown, rect) = (cx.value().cloned().unwrap_or_default(), cx.content_rect);
-        cx.text(TextKey::<String>::new(TEXT), rect, &PlainText, &shown, &self.options);
+        cx.text(TextKey::<String>::new(TEXT), rect, &self.codec, &shown, &self.options);
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(debug) = &self.debug {
+            debug.borrow_mut().push_str(&format!("{:?}", cx.intents()));
+        }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, String>> {
@@ -68,12 +114,13 @@ struct Editor {
     #[common]
     common: Common,
     inputs: Rc<RefCell<Vec<EditorInput>>>,
+    value: Option<Rc<RefCell<String>>>,
 }
 
 impl Component for Editor {
     const ROLE: Role = Role::MULTILINE_TEXT_INPUT;
     const INPUT: Input = Input::Editor;
-    const KEYS: KeyUse = KeyUse::CODE;
+    const KEYS: KeyUse = KeyUse::of(Input::Editor);
     type Style = PlainStyle;
     type Output = Response;
 
@@ -90,19 +137,29 @@ impl Component for Editor {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.editor(EDITOR, rect, EditorPurpose::Code);
+        cx.editor(EDITOR, rect, if self.value.is_some() { EditorPurpose::Text } else { EditorPurpose::Code });
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.inputs.borrow_mut().extend(cx.editor_input());
+        let inputs: Vec<_> = cx.editor_input().collect();
+        if let Some(value) = &self.value {
+            for input in &inputs {
+                if let EditorInput::Text(text) = input {
+                    value.borrow_mut().insert_str(0, text);
+                }
+            }
+        }
+        self.inputs.borrow_mut().extend(inputs);
     }
 
     fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let positions: Vec<f32> = (0..LINE.len()).map(|at| at as f32 * 8.0).collect();
-        let widths = vec![8.0; LINE.len()];
-        let runs = [EditorRun::new(0..LINE.len(), false, &positions, &widths)];
+        let value = self.value.as_ref().map(|value| value.borrow());
+        let text = value.as_deref().map_or(LINE, String::as_str);
+        let positions: Vec<f32> = (0..text.chars().count()).map(|at| at as f32 * 8.0).collect();
+        let widths = vec![8.0; text.chars().count()];
+        let runs = [EditorRun::new(0..text.len(), false, &positions, &widths)];
         let line = Rect::from_min_size(cx.content_rect.min, egui::vec2(cx.content_rect.width(), 16.0));
-        let lines = [EditorLine::new(LINE, line, line.bottom(), &runs)];
+        let lines = [EditorLine::new(text, line, line.bottom(), &runs)];
         let caret = Rect::from_min_size(line.min, egui::vec2(0.0, 16.0));
         cx.editor_state(EditorState::new(caret, &lines, TextPos::new(0, 0)));
     }
@@ -148,17 +205,32 @@ fn select(fixture: &Fixture, id: Id, anchor: usize, focus: usize) -> Vec<Event> 
 
 /// A text field over `"Before"` with `options`, enabled or read-only, with its value and the id of its response.
 fn field(options: TextOptions, read_only: bool) -> (Fixture, Rc<RefCell<String>>, Id) {
+    let (fixture, value, id, _) = inspected_field(options, read_only, false);
+    (fixture, value, id)
+}
+
+fn inspected_field(options: TextOptions, read_only: bool, reject_bang: bool) -> (Fixture, Rc<RefCell<String>>, Id, Rc<RefCell<String>>) {
     let value = Rc::new(RefCell::new(String::from("Before")));
     let id = Rc::new(Cell::new(Id::NULL));
+    let debug = Rc::new(RefCell::new(String::new()));
+    let observed = debug.clone();
     let (held, seen) = (value.clone(), id.clone());
     let mut fixture = Fixture::new(move |ui| {
         let mut text = held.borrow_mut();
-        let out =
-            Field { common: Common::new(), value: Bind::bound(&mut *text), options: options.clone() }.label("Name").read_only(read_only).show(ui);
+        let out = Field {
+            common: Common::new(),
+            value: Bind::bound(&mut *text),
+            options: options.clone(),
+            codec: FieldCodec { reject_bang, ..FieldCodec::default() },
+            debug: Some(observed.clone()),
+        }
+        .label("Name")
+        .read_only(read_only)
+        .show(ui);
         seen.set(out.response.id);
     });
     fixture.settle();
-    (fixture, value, id.get())
+    (fixture, value, id.get(), debug)
 }
 
 /// An editor, enabled or read-only, with the inputs that reach it and the id of its response.
@@ -167,7 +239,7 @@ fn editor(read_only: bool) -> (Fixture, Rc<RefCell<Vec<EditorInput>>>, Id) {
     let id = Rc::new(Cell::new(Id::NULL));
     let (kept, at) = (inputs.clone(), id.clone());
     let mut fixture = Fixture::new(move |ui| {
-        let response = Editor { common: Common::new(), inputs: kept.clone() }.label("Source").read_only(read_only).show(ui);
+        let response = Editor { common: Common::new(), inputs: kept.clone(), value: None }.label("Source").read_only(read_only).show(ui);
         at.set(response.id);
     });
     fixture.settle();
@@ -175,10 +247,39 @@ fn editor(read_only: bool) -> (Fixture, Rc<RefCell<Vec<EditorInput>>>, Id) {
 }
 
 #[trial]
+fn a_masked_fields_text_is_absent_from_intents_debug() {
+    for masked in [false, true] {
+        let (mut fixture, _, id, debug) = inspected_field(TextOptions { mask: masked, ..TextOptions::default() }, false, false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        debug.borrow_mut().clear();
+        fixture.frame(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+        let debug = debug.borrow();
+        if masked {
+            assert!(!debug.contains("Before"), "masked: {debug}");
+            assert!(!debug.contains("Report {"), "a masked field has no saved report: {debug}");
+        } else {
+            assert!(debug.contains("Report {"), "an unmasked field saves the report of a selection request: {debug}");
+        }
+    }
+}
+
+#[trial]
+fn a_replacement_filters_rejected_characters_before_using_the_remaining_room() {
+    let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(7), ..TextOptions::default() }, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = select(&fixture, id, 0, 0);
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("!A")));
+    events.extend(select(&fixture, id, 2, 3));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("!Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "ABeYore", "A uses the remaining room, and the next replacement selects the original f");
+}
+
+#[trial]
 fn replace_selected_text_replaces_an_enabled_fields_selection_as_typing_does() {
     let cases = [
         ("plain", TextOptions::default(), "XY", "BXYore"),
-        ("past the limit", TextOptions { limit: Some(7), ..TextOptions::default() }, "XYZW", "BXYZWor"),
+        ("past the limit", TextOptions { limit: Some(7), ..TextOptions::default() }, "XYZW", "BXYZore"),
         ("a line break in one line", TextOptions::default(), "X\nY", "BX Yore"),
     ];
     let mut wrong = Vec::new();
@@ -209,6 +310,271 @@ fn replace_selected_text_replaces_an_enabled_fields_selection_as_typing_does() {
         }
     }
     assert!(wrong.is_empty(), "ReplaceSelectedText replaces the field's selection: {wrong:#?}");
+}
+
+#[trial]
+fn owner_and_run_replacements_apply_in_the_same_frame() {
+    for run_first in [false, true] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 1, 3);
+        fixture.frame(events).settle();
+        let run = first_run(&fixture, id);
+        let (first, second) = if run_first { (run, id.accesskit_id()) } else { (id.accesskit_id(), run) };
+        let mut events = request(first, AccessAction::ReplaceSelectedText, text("XY"));
+        events.extend(request(second, AccessAction::ReplaceSelectedText, text("Z")));
+        fixture.frame(events);
+        assert_eq!(&*value.borrow(), "BXYZore", "both requests apply before the next frame, run first {run_first}");
+    }
+}
+
+#[trial]
+fn non_text_actions_do_not_capture_text_reports() {
+    let (mut fixture, _, id, debug) = inspected_field(TextOptions::default(), false, false);
+    debug.borrow_mut().clear();
+    fixture.frame(request(id.accesskit_id(), AccessAction::ScrollIntoView, None));
+    assert!(!debug.borrow().contains("Report {"), "a scroll request does not retain the text report: {:?}", debug.borrow());
+}
+
+#[trial]
+fn a_replacement_limits_an_earlier_set_value_draft_before_sizing_the_insert() {
+    let (mut fixture, value, id) = field(TextOptions { limit: Some(5), ..TextOptions::default() }, false);
+    *value.borrow_mut() = String::from("abcde");
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("abcdefghij"));
+    events.extend(select(&fixture, id, 0, 1));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "Xbcde");
+}
+
+#[trial]
+fn a_replacement_filters_an_earlier_set_value_draft_before_limiting_it() {
+    let (mut fixture, value, id, _) = inspected_field(TextOptions { limit: Some(3), ..TextOptions::default() }, false, true);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let mut events = request(id.accesskit_id(), AccessAction::SetValue, text("!abc"));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("!")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "abc", "the rejected ! takes no room in the limited draft");
+}
+
+#[trial]
+fn a_limited_replacement_preserves_the_suffix_and_maps_the_next_selection() {
+    for (insert, expected) in [("XYZW", "BXYZoYe"), ("\u{e9}\u{e9}\u{e9}\u{e9}", "B\u{e9}\u{e9}\u{e9}oYe")] {
+        let (mut fixture, value, id) = field(TextOptions { limit: Some(7), ..TextOptions::default() }, false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let mut events = select(&fixture, id, 1, 3);
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text(insert)));
+        events.extend(select(&fixture, id, 4, 5));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), expected, "the second replacement selects the reported r after truncating {insert:?}");
+    }
+}
+
+#[trial]
+fn typed_text_before_an_access_replacement_applies_first() {
+    for with_key in [false, true] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 1, 3);
+        fixture.frame(events).settle();
+        let mut events = Vec::new();
+        if with_key {
+            events.push(key_press(egui::Key::Z, egui::Modifiers::NONE));
+        }
+        events.push(Event::Text("Z".into()));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")));
+        fixture.frame(events).settle();
+        assert_eq!(&*value.borrow(), "BZXYore", "the typed Z precedes the replacement, with key {with_key}");
+    }
+}
+
+#[trial]
+fn an_editor_replacement_applies_before_a_later_access_focus_request() {
+    for read_only in [false, true] {
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+        let (kept, seen) = (inputs.clone(), ids.clone());
+        let mut value = String::from("Other");
+        let mut fixture = Fixture::new(move |ui| {
+            let out = Editor { common: Common::new(), inputs: kept.clone(), value: None }.label("Source").read_only(read_only).show(ui);
+            seen[0].set(out.id);
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut value),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label("Name")
+            .show(ui);
+            seen[1].set(out.response.id);
+        });
+        fixture.settle();
+        let (editor, field) = (ids[0].get(), ids[1].get());
+        fixture.frame(request(editor.accesskit_id(), AccessAction::Focus, None)).settle();
+        inputs.borrow_mut().clear();
+        let mut events = request(editor.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY"));
+        events.extend(request(field.accesskit_id(), AccessAction::Focus, None));
+        fixture.frame(events).settle();
+        let typed: Vec<_> = inputs
+            .borrow()
+            .iter()
+            .filter_map(|input| match input {
+                EditorInput::Text(text) => Some(text.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, if read_only { Vec::<String>::new() } else { vec![String::from("XY")] });
+        assert_eq!(fixture.tree().focused_key().raw(), field.accesskit_id().0, "the later request focuses the field");
+    }
+}
+
+#[trial]
+fn a_rejected_replacement_does_not_shift_a_selection_held_after_tab() {
+    let values = [Rc::new(RefCell::new(String::from("1234"))), Rc::new(RefCell::new(String::from("5678")))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec { numeric: true, ..FieldCodec::default() },
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let first = ids[0].get();
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, first, 0, 4);
+    fixture.frame(events).settle();
+    let mut events = request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("x"));
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.extend(select(&fixture, first, 1, 2));
+    events.extend(request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("9")));
+    fixture.frame(events);
+    assert_eq!(&*values[0].borrow(), "1234", "the invalid replacement restores the original value");
+    fixture.settle();
+    assert_eq!(&*values[0].borrow(), "1934", "the held selection replaces the original 2");
+    assert_eq!(&*values[1].borrow(), "5678");
+}
+
+#[trial]
+fn an_editor_selection_held_after_tab_uses_current_character_boundaries() {
+    let value = Rc::new(RefCell::new(LINE.to_owned()));
+    let inputs = Rc::new(RefCell::new(Vec::new()));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (held, kept, seen) = (value.clone(), inputs.clone(), id.clone());
+    let mut other = String::from("Other");
+    let mut fixture = Fixture::new(move |ui| {
+        let out = Editor { common: Common::new(), inputs: kept.clone(), value: Some(held.clone()) }.label("Source").show(ui);
+        seen.set(out.id);
+        Field { common: Common::new(), value: Bind::bound(&mut other), options: TextOptions::default(), codec: FieldCodec::default(), debug: None }
+            .label("Name")
+            .show(ui);
+    });
+    fixture.settle();
+    let id = id.get();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    inputs.borrow_mut().clear();
+    let mut events = request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{e9}"));
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.extend(select(&fixture, id, 1, 2));
+    fixture.frame(events);
+    assert_eq!(&*value.borrow(), "\u{e9}fn main");
+    assert!(inputs.borrow().iter().all(|input| !matches!(input, EditorInput::Select { .. })));
+    fixture.settle();
+    let expected = EditorInput::select(TextPos::new(0, 3), TextPos::new(0, 4));
+    assert!(inputs.borrow().contains(&expected), "the deferred selection uses byte boundaries in the current line: {:?}", inputs.borrow());
+    for input in inputs.borrow().iter() {
+        if let EditorInput::Select { anchor, focus, .. } = input {
+            let value = value.borrow();
+            assert!(value.is_char_boundary(anchor.byte) && value.is_char_boundary(focus.byte));
+        }
+    }
+}
+
+#[trial]
+fn a_held_selection_after_a_repeated_insertion_keeps_the_original_character() {
+    for initial in ["aaaa", "\u{e9}\u{e9}\u{e9}\u{e9}"] {
+        let values = [Rc::new(RefCell::new(initial.to_owned())), Rc::new(RefCell::new(String::from("Other")))];
+        let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+        let (held, seen) = (values.clone(), ids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+                let mut text = value.borrow_mut();
+                let out = Field {
+                    common: Common::new(),
+                    value: Bind::bound(&mut *text),
+                    options: TextOptions::default(),
+                    codec: FieldCodec::default(),
+                    debug: None,
+                }
+                .label(label)
+                .show(ui);
+                id.set(out.response.id);
+            }
+        });
+        fixture.settle();
+        let first = ids[0].get();
+        fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, first, 0, 0);
+        fixture.frame(events).settle();
+        let inserted: String = initial.chars().take(1).collect();
+        let mut events = request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text(&inserted));
+        events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+        events.extend(select(&fixture, first, 0, 1));
+        events.extend(request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+        fixture.frame(events);
+        assert_eq!(&*values[0].borrow(), &format!("{inserted}{initial}"), "the selection and second replacement wait for a later frame");
+        fixture.settle();
+        let expected = format!("{inserted}Y{}", initial.chars().skip(1).collect::<String>());
+        assert_eq!(&*values[0].borrow(), &expected, "the held selection excludes the inserted character");
+        assert_eq!(&*values[1].borrow(), "Other");
+    }
+}
+
+#[trial]
+fn a_selection_held_after_tab_uses_the_text_reported_when_it_arrived() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::from("Other")))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let first = ids[0].get();
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, first, 1, 3);
+    fixture.frame(events).settle();
+    let mut events = request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{e9}\u{e9}\u{e9}"));
+    events.push(key_press(egui::Key::Tab, egui::Modifiers::NONE));
+    events.extend(select(&fixture, first, 4, 5));
+    events.extend(request(first.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
+    fixture.frame(events).settle();
+    assert_eq!(&*values[0].borrow(), "B\u{e9}\u{e9}\u{e9}oYe", "the held selection still selects the r of Before");
+    assert_eq!(&*values[1].borrow(), "Other");
 }
 
 #[trial]
@@ -368,7 +734,15 @@ fn a_scroll_request_before_a_tab_does_not_hold_the_tab() {
     let mut fixture = Fixture::new(move |ui| {
         for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
             let mut text = value.borrow_mut();
-            let out = Field { common: Common::new(), value: Bind::bound(&mut *text), options: TextOptions::default() }.label(label).show(ui);
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
             id.set(out.response.id);
         }
     });
@@ -392,7 +766,15 @@ fn a_tab_after_a_replacement_in_one_frame_moves_focus_after_it() {
     let mut fixture = Fixture::new(move |ui| {
         for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
             let mut text = value.borrow_mut();
-            let out = Field { common: Common::new(), value: Bind::bound(&mut *text), options: TextOptions::default() }.label(label).show(ui);
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
             id.set(out.response.id);
         }
     });

@@ -111,6 +111,7 @@ pub(crate) struct TextPart {
     pub shown: String,
     pub options: TextOptions,
     caret: Caret,
+    filter: Box<dyn Fn(char) -> bool>,
 }
 
 /// The shown copy of a component's value, type-erased.
@@ -216,6 +217,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         match end {
             Some(End::Revert) => {
                 if let Escaped::Restore(_) = typing.escape(&mut run) {
+                    state.access_edits = None;
                     events.push(TextEvent::Cancel(CancelReason::Escape));
                 }
             }
@@ -235,7 +237,10 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     typing.open(&mut run, &start);
                 }
                 match typing.escape(&mut run) {
-                    Escaped::Restore(_) => events.push(TextEvent::Cancel(CancelReason::Escape)),
+                    Escaped::Restore(_) => {
+                        state.access_edits = None;
+                        events.push(TextEvent::Cancel(CancelReason::Escape));
+                    }
                     Escaped::Cleared(cleared) => {
                         state.normalised = Some(typing.codec().normalise("", &cleared));
                         events.push(TextEvent::Commit(cleared));
@@ -266,6 +271,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                 }
                 (Ended::Rejected, _) => {
                     typing.cancel(&mut run);
+                    state.access_edits = None;
                     events.push(TextEvent::Cancel(CancelReason::Blur));
                 }
                 _ => {}
@@ -300,6 +306,7 @@ impl<C: Component> PartsCx<'_, C> {
         debug_assert!(self.text.decl.is_none(), "a component registers one text part");
         let shown = if options.mixed { String::new() } else { codec.format(value) };
         let reads = codec.clone();
+        let filters = codec.clone();
         let declared = TextOptions { whole_paste: Some(Arc::new(move |pasted: &str| reads.whole_paste(pasted))), ..options.clone() };
         let resolve = Box::new(resolver(codec.clone(), &declared, rect, value.clone()));
         self.text.decl = Some(TextDecl {
@@ -309,6 +316,7 @@ impl<C: Component> PartsCx<'_, C> {
                 caret: if options.select_on_focus { Caret::All } else { codec.caret_on_focus(&shown) },
                 shown,
                 options: declared,
+                filter: Box::new(move |c| filters.filter(c)),
             },
             resolve: Some(resolve),
             values: ValueOps::of::<K::Value>(),
@@ -329,17 +337,41 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
     // `edits` carry a character of the text AccessKit last read onto the text the part shows now, composing text
     // included. They start with any change between the two from before the first request.
     let mut edits: Option<Vec<Splice>> = None;
-    while let Some((request, place)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+    let mut reported = None;
+    let mut source_report: Option<Arc<text_access::Report>> = None;
+    while let Some((request, place, report)) = core.intents.take_access_placed_where(text_access::is_text_request) {
+        let before =
+            report.as_ref().map(|report| report.text.as_str()).or_else(|| state.rows.as_ref().map(|rows| rows.reported_text())).map(str::to_owned);
+        let same_report = match (&source_report, &report) {
+            (Some(previous), Some(report)) => Arc::ptr_eq(previous, report),
+            (None, None) => true,
+            _ => false,
+        };
+        if reported != before || !same_report {
+            edits = None;
+            reported = before.clone();
+            source_report = report.clone();
+        }
         let edits = edits.get_or_insert_with(|| {
             let now = displayed(state, &decl.shown);
-            state.rows.as_ref().map_or_else(Vec::new, |rows| Splice::diff(rows.reported_text(), &now))
+            if let Some(saved) = &state.access_edits
+                && saved.matches(report.as_ref(), before.as_deref())
+            {
+                let mut edits = saved.splices.clone();
+                edits.extend(Splice::diff(&saved.current, &now));
+                return edits;
+            }
+            before.as_deref().map_or_else(Vec::new, |before| Splice::diff(before, &now))
         });
-        if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request) {
+        if let Some((anchor, focus)) = text_access::requested_selection(&ctx, id, &request, report.as_deref()) {
             if !read_only {
                 apply_ime_before(&ctx, state, widget, &decl.shown, place, false, edits);
             }
-            if let Some(rows) = &state.rows {
-                let (anchor, focus) = (rows.reported_chars(anchor), rows.reported_chars(focus));
+            let chars = report
+                .as_ref()
+                .and_then(|report| report.selection_chars(&request))
+                .or_else(|| state.rows.as_ref().map(|rows| (rows.reported_chars(anchor), rows.reported_chars(focus))));
+            if let Some((anchor, focus)) = chars {
                 // A selection keeps out text inserted at either of its ends; a caret goes after it.
                 // The widget selects in the draft, as the input method's edits do (`adapter::apply_ime`).
                 let (anchor, focus) = Splice::selection(edits, anchor, focus);
@@ -359,16 +391,33 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         {
             end_composition(&ctx, state, widget, &decl.shown, place, edits);
             let insert = if decl.options.multiline() { text } else { text.replace(['\n', '\r'], " ") };
+            if let Some(limit) = decl.options.limit {
+                // The resolver drops the characters the codec rejects, so they take no room under the limit.
+                let base = state.draft.as_deref().unwrap_or(&decl.shown);
+                if base.chars().nth(limit).is_some() {
+                    let limited: String = base.chars().filter(|c| (decl.filter)(*c)).take(limit).collect();
+                    edits.extend(Splice::diff(base, &limited));
+                    state.draft = Some(limited);
+                }
+            }
             let base = state.draft.as_deref().unwrap_or(&decl.shown);
             let end = base.chars().count();
             let (caret, anchor) = adapter::selection(&ctx, widget).unwrap_or((end, end));
             let (lo, hi) = (caret.min(anchor).min(end), caret.max(anchor).min(end));
+            let room = decl.options.limit.map_or(usize::MAX, |limit| limit.saturating_sub(end - (hi - lo)));
+            let filtered: String = insert.chars().filter(|c| (decl.filter)(*c)).collect();
+            if filtered != insert {
+                crate::runtime::frame::refuse(&ctx);
+            }
+            let insert: String = filtered.chars().take(room).collect();
             edits.push(Splice { start: lo, removed: hi - lo, inserted: insert.chars().count() });
             state.draft = Some(adapter::replace_selected(&ctx, widget, base, &insert));
             state.dirty = true;
             state.end = Some(End::Blur);
             selected = true;
         }
+        state.access_edits =
+            Some(AccessEdits { report: report.clone(), reported: before, current: displayed(state, &decl.shown), splices: edits.clone() });
     }
     selected
 }
@@ -392,16 +441,34 @@ fn displayed(state: &TextState, shown: &str) -> String {
 
 /// One change to a text, in characters: `removed` characters at `start` gave way to `inserted` characters.
 #[derive(Clone, Copy)]
-struct Splice {
+pub(crate) struct Splice {
     start: usize,
     removed: usize,
     inserted: usize,
 }
 
+#[derive(Clone)]
+pub(crate) struct AccessEdits {
+    report: Option<Arc<text_access::Report>>,
+    reported: Option<String>,
+    current: String,
+    splices: Vec<Splice>,
+}
+
+impl AccessEdits {
+    fn matches(&self, report: Option<&Arc<text_access::Report>>, text: Option<&str>) -> bool {
+        match (&self.report, report) {
+            (Some(saved), Some(report)) => Arc::ptr_eq(saved, report),
+            (None, None) => self.reported.as_deref() == text,
+            _ => false,
+        }
+    }
+}
+
 impl Splice {
     /// The changes that turn `before` into `after`, in order: characters both keep stay where they are, found by a
     /// longest common subsequence of the changed middle. A middle too large for that is removed and inserted whole.
-    fn diff(before: &str, after: &str) -> Vec<Splice> {
+    pub(crate) fn diff(before: &str, after: &str) -> Vec<Splice> {
         let Some(changed) = Self::between(before, after) else { return Vec::new() };
         let old: Vec<char> = before.chars().skip(changed.start).take(changed.removed).collect();
         let new: Vec<char> = after.chars().skip(changed.start).take(changed.inserted).collect();
@@ -469,7 +536,7 @@ impl Splice {
     }
 
     /// Maps a selection through `edits`, collapsing it when its endpoints cross.
-    fn selection(edits: &[Splice], anchor: usize, focus: usize) -> (usize, usize) {
+    pub(crate) fn selection(edits: &[Splice], anchor: usize, focus: usize) -> (usize, usize) {
         let a = Self::shift_all(edits, anchor, anchor > focus);
         let f = Self::shift_all(edits, focus, focus > anchor);
         if (anchor < focus && a > f) || (anchor > focus && a < f) { (a.max(f), a.max(f)) } else { (a, f) }

@@ -8,8 +8,10 @@ use crate::runtime::egui::memory::Service;
 use crate::runtime::keys;
 use crate::runtime::memory::sub;
 use craft_behavior::{AccessRequest, PartKey, PartRef, TextPos};
-use egui::{Context, Id, IdMap, Rect};
+use egui::{Context, Id, Rect};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// The part key of a run node, indexed in document order.
 const RUN: PartKey = PartKey::new("text_run");
@@ -51,15 +53,55 @@ pub(crate) struct TextFacts {
 }
 
 /// A run node as the last report laid it out, for mapping a request back to a position.
+#[derive(Debug)]
 struct Entry {
     node: u64,
     line: usize,
     bytes: Range<usize>,
     text: String,
+    chars: usize,
 }
 
 #[derive(Default)]
-struct Tables(IdMap<Vec<Entry>>);
+struct Tables {
+    reports: HashMap<u64, Arc<Report>>,
+    owners: HashMap<u64, u64>,
+}
+
+/// The text and run positions AccessKit read before an input event arrived.
+pub(crate) struct Report {
+    pub owner: u64,
+    pub text: String,
+    entries: Vec<Entry>,
+}
+
+impl std::fmt::Debug for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Report").field("text_len", &self.text.len()).field("entries_len", &self.entries.len()).finish()
+    }
+}
+
+impl Report {
+    pub(crate) fn selection_chars(&self, request: &AccessRequest) -> Option<(usize, usize)> {
+        let (anchor, focus) = adapter::requested_selection(request)?;
+        let at = |end: NodeEnd| {
+            let entry = self.entries.iter().find(|entry| entry.node == end.node)?;
+            Some(entry.chars + end.character.min(entry.text.chars().count()))
+        };
+        Some((at(anchor)?, at(focus)?))
+    }
+}
+
+pub(crate) fn reported(ctx: &Context, node: u64) -> Option<Arc<Report>> {
+    Service::<Tables>::run(ctx, |tables| {
+        let owner = tables.owners.get(&node).copied().unwrap_or(node);
+        tables.reports.get(&owner).cloned()
+    })
+}
+
+pub(crate) fn owner_node(ctx: &Context, node: u64) -> u64 {
+    Service::<Tables>::run(ctx, |tables| tables.owners.get(&node).copied().unwrap_or(node))
+}
 
 pub(crate) fn run_id(owner: Id, line: usize, run: usize) -> Id {
     sub(owner, ("text_run", line, run))
@@ -103,8 +145,11 @@ pub(crate) fn fold_editor(ctx: &Context, widget: Id, owner: Id) {
 pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Option<&str>, value_override: Option<&str>) {
     adapter::fold_widget(ctx, facts.widget, owner);
     let mut entries = Vec::new();
+    let mut line_start = 0;
+    let mut line_chars = 0;
     if !facts.masked {
         for (line_at, line) in facts.lines.iter().enumerate() {
+            let offsets: Vec<usize> = line.text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(line.text.len())).collect();
             for (run_at, run) in line.runs.iter().enumerate() {
                 let id = run_id(owner, line_at, run_at);
                 let text = line.text.get(run.bytes.clone()).unwrap_or_default();
@@ -117,7 +162,14 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
                 if facts.disabled {
                     keys::register_disabled(ctx, id);
                 }
-                entries.push(Entry { node: adapter::node_key(id), line: line_at, bytes: run.bytes.clone(), text: text.to_owned() });
+                let chars = line_chars + offsets.binary_search(&run.bytes.start).unwrap_or(0);
+                entries.push(Entry { node: adapter::node_key(id), line: line_at, bytes: run.bytes.clone(), text: text.to_owned(), chars });
+            }
+            line_start += line.text.len();
+            line_chars += offsets.len() - 1;
+            if facts.text.get(line_start..).is_some_and(|rest| rest.starts_with('\n')) {
+                line_start += 1;
+                line_chars += 1;
             }
         }
     }
@@ -141,7 +193,20 @@ pub(crate) fn report_text(ctx: &Context, owner: Id, facts: &TextFacts, unit: Opt
     if facts.disabled {
         keys::register_disabled(ctx, owner);
     }
-    Service::<Tables>::run(ctx, |tables| tables.0.insert(owner, entries));
+    Service::<Tables>::run(ctx, |tables| {
+        let owner = adapter::node_key(owner);
+        if let Some(previous) = tables.reports.remove(&owner) {
+            for entry in &previous.entries {
+                tables.owners.remove(&entry.node);
+            }
+        }
+        if !facts.masked {
+            for entry in &entries {
+                tables.owners.insert(entry.node, owner);
+            }
+            tables.reports.insert(owner, Arc::new(Report { owner, text: facts.text.clone(), entries }));
+        }
+    });
 }
 
 /// Whether `request` is a text request the text adapter serves: `SetValue` or `ReplaceSelectedText` with text, or
@@ -161,17 +226,17 @@ pub(crate) fn requested_insert(request: &AccessRequest) -> Option<String> {
 }
 
 /// The selection a `SetTextSelection` request names, as line and byte positions of the last report.
-pub(crate) fn requested_selection(ctx: &Context, owner: Id, request: &AccessRequest) -> Option<(TextPos, TextPos)> {
+pub(crate) fn requested_selection(ctx: &Context, owner: Id, request: &AccessRequest, report: Option<&Report>) -> Option<(TextPos, TextPos)> {
     let (anchor, focus) = adapter::requested_selection(request)?;
-    Service::<Tables>::run(ctx, |tables| {
-        let entries = tables.0.get(&owner)?;
-        let pos = |end: NodeEnd| {
-            let entry = entries.iter().find(|entry| entry.node == end.node)?;
-            let within = entry.text.char_indices().nth(end.character).map_or(entry.text.len(), |(byte, _)| byte);
-            Some(TextPos::new(entry.line, entry.bytes.start + within))
-        };
-        Some((pos(anchor)?, pos(focus)?))
-    })
+    let saved = report.map_or_else(|| reported(ctx, adapter::node_key(owner)), |_| None);
+    let report = report.or(saved.as_deref())?;
+    let entries = &report.entries;
+    let pos = |end: NodeEnd| {
+        let entry = entries.iter().find(|entry| entry.node == end.node)?;
+        let within = entry.text.char_indices().nth(end.character).map_or(entry.text.len(), |(byte, _)| byte);
+        Some(TextPos::new(entry.line, entry.bytes.start + within))
+    };
+    Some((pos(anchor)?, pos(focus)?))
 }
 
 /// The run and character index a position maps to among runs given as `(line, bytes, text)`, for trials.
@@ -180,7 +245,7 @@ pub(crate) fn end_of_runs(owner: Id, runs: &[(usize, Range<usize>, &str)], pos: 
     let entries: Vec<Entry> = runs
         .iter()
         .enumerate()
-        .map(|(at, (line, bytes, text))| Entry { node: at as u64, line: *line, bytes: bytes.clone(), text: (*text).to_owned() })
+        .map(|(at, (line, bytes, text))| Entry { node: at as u64, line: *line, bytes: bytes.clone(), text: (*text).to_owned(), chars: 0 })
         .collect();
     end_of(&entries, owner, pos)
 }
