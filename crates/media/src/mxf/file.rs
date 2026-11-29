@@ -308,6 +308,8 @@ pub struct MxfFile {
     pub tracks: Vec<EssenceTrack>,
     /// Start timecode of the material package (file package when the material package has none).
     pub timecode: Option<Timecode>,
+    /// UMID of the material package used to resolve the timeline, in ST 330 byte order.
+    pub material_package_uid: Option<[u8; 32]>,
     pub material_package_name: Option<String>,
     pub product_name: Option<String>,
     pub company_name: Option<String>,
@@ -988,6 +990,7 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         partitions: w.partitions.clone(),
         tracks,
         timecode,
+        material_package_uid: md.of_kind(st::MATERIAL_PACKAGE).next().and_then(|m| umid_of(m, tag::PACKAGE_UID)),
         material_package_name: material_name,
         product_name,
         company_name,
@@ -1295,6 +1298,16 @@ fn is_random_access(codec: Codec, head: &[u8]) -> bool {
 }
 
 impl MxfFile {
+    /// Identify the sole stored OP-Atom essence track by file-package UMID and kind.
+    /// An external AAF slot number can differ from the MXF track ID. For sound,
+    /// this single-channel lookup requires a mono descriptor.
+    pub fn op_atom_track_by_package(&self, uid: &[u8; 32], kind: TrackKind) -> Option<&EssenceTrack> {
+        let [track] = self.tracks.as_slice() else { return None };
+        let mono = kind != TrackKind::Sound || track.sound.as_ref().is_some_and(|s| s.channels == 1);
+        (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && track.file_package_uid.as_ref() == Some(uid) && mono)
+            .then_some(track)
+    }
+
     /// The first track of a kind.
     pub fn track_of_kind(&self, kind: TrackKind) -> Option<usize> {
         self.tracks.iter().position(|t| t.kind == kind && (!t.samples.is_empty() || !t.chunks.is_empty()))
@@ -1489,6 +1502,7 @@ mod aes3_read_tests {
             index_segments: Vec::new(),
             tracks: vec![track],
             timecode: None,
+            material_package_uid: None,
             material_package_name: None,
             product_name: None,
             company_name: None,
