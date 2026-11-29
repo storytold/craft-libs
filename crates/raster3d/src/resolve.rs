@@ -39,6 +39,12 @@ fn area(w: u32, h: u32) -> Option<usize> {
 /// [`RenderError::BadDataLength`] when the color or depth buffer does not hold width × height
 /// values.
 pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError> {
+    let (image, depth) = resolve(t, k, true)?;
+    Ok((image, depth.unwrap_or_default()))
+}
+
+/// Box-filter the color and optionally store the mean depth.
+fn resolve(t: &Target, k: u32, mean_depth: bool) -> Result<(Image, Option<Vec<f32>>), RenderError> {
     if k == 0 || !t.width.is_multiple_of(k) || !t.height.is_multiple_of(k) {
         return Err(RenderError::BadFactor { k, width: t.width, height: t.height });
     }
@@ -52,17 +58,21 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
     // Fits: at most `expected`.
     let out = area(w, h).unwrap_or(0);
     let mut img = Image { width: w, height: h, data: vec![[0.0; 4]; out] };
-    let mut depth = vec![f32::INFINITY; out];
+    let mut depth = mean_depth.then(|| vec![f32::INFINITY; out]);
     if out == 0 {
         return Ok((img, depth));
     }
     let n = (u64::from(k) * u64::from(k)) as f32;
     // An f32 count stops at 2^24, so a larger block is averaged in f64.
     let wide = u64::from(k) * u64::from(k) > 1 << 24;
-    img.data.par_chunks_mut(w as usize).zip(depth.par_chunks_mut(w as usize)).enumerate().for_each(|(y, (row, drow))| {
-        for x in 0..w as usize {
+    let resolve_row = |y: usize, row: &mut [[f32; 4]], mut drow: Option<&mut [f32]>| {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let mut d = f32::INFINITY;
             if wide {
-                (row[x], drow[x]) = mean_f64(t, k as usize, x, y);
+                (*pixel, d) = mean_f64(t, k as usize, x, y);
+                if let Some(drow) = &mut drow {
+                    drow[x] = d;
+                }
                 continue;
             }
             let mut acc = [0.0f32; 4];
@@ -80,16 +90,26 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
                     }
                 }
             }
-            row[x] = acc.map(|v| v / n);
+            *pixel = acc.map(|v| v / n);
             if dn > 0.0 {
-                drow[x] = dz / dn;
+                d = dz / dn;
             }
             // Large finite samples can overflow the f32 sums; such a pixel is averaged in f64.
-            if !row[x].iter().all(|v| v.is_finite()) || drow[x].is_nan() || (dn > 0.0 && drow[x].is_infinite()) {
-                (row[x], drow[x]) = mean_f64(t, k as usize, x, y);
+            if !pixel.iter().all(|v| v.is_finite()) || d.is_nan() || (dn > 0.0 && d.is_infinite()) {
+                (*pixel, d) = mean_f64(t, k as usize, x, y);
+            }
+            if let Some(drow) = &mut drow {
+                drow[x] = d;
             }
         }
-    });
+    };
+    if let Some(depth) = &mut depth {
+        img.data.par_chunks_mut(w as usize).zip(depth.par_chunks_mut(w as usize)).enumerate().for_each(|(y, (row, drow))| {
+            resolve_row(y, row, Some(drow));
+        });
+    } else {
+        img.data.par_chunks_mut(w as usize).enumerate().for_each(|(y, row)| resolve_row(y, row, None));
+    }
     Ok((img, depth))
 }
 
@@ -97,7 +117,8 @@ pub fn try_resolve(t: &Target, k: u32) -> Result<(Image, Vec<f32>), RenderError>
 /// [`try_resolve`]'s, bit for bit. Each output pixel's depth, normal and part ID are copied
 /// together from one subsample of its `k × k` block: the one with the smallest finite depth, the
 /// first in row-major order on ties. A block with no surface gives ∞, `[0, 0, 0]` and
-/// [`NO_PART`]; depths are not averaged and IDs are not mixed.
+/// [`NO_PART`]; depths are not averaged and IDs are not mixed. The resolve does not allocate a
+/// mean-depth buffer.
 ///
 /// Returns the errors of [`try_resolve`], and [`RenderError::BadDataLength`] when an auxiliary
 /// plane does not hold width × height values.
@@ -112,7 +133,7 @@ pub fn try_resolve_aux(t: &AuxTarget, k: u32) -> Result<AuxImage, RenderError> {
             return Err(RenderError::BadDataLength { expected, found });
         }
     }
-    let (image, _) = try_resolve(tt, k)?;
+    let (image, _) = resolve(tt, k, false)?;
     let (w, out) = (image.width as usize, image.data.len());
     let mut aux = AuxPlanes { depth: vec![f32::INFINITY; out], normal: vec![[0.0; 3]; out], part_id: vec![NO_PART; out] };
     if out == 0 {
@@ -229,7 +250,26 @@ pub fn try_render_cpu_with_aux(s: &Scene, limits: &Limits) -> Result<AuxImage, R
 
 #[cfg(test)]
 mod tests {
-    use super::{AuxPlanes, AuxTarget, NO_PART, Target, try_resolve, try_resolve_aux};
+    use super::{AuxPlanes, AuxTarget, NO_PART, Target, resolve, try_resolve, try_resolve_aux};
+
+    #[test]
+    fn a_color_only_resolve_does_not_allocate_mean_depth() {
+        for depths in [[0.5; 4], [f32::MAX; 4], [f32::INFINITY; 4]] {
+            let t = Target { width: 2, height: 2, color: vec![[1.0; 4], [2f32.powi(-24); 4], [2f32.powi(-24); 4], [0.0; 4]], depth: depths.to_vec() };
+            for k in [1, 2] {
+                let (image, depth) = resolve(&t, k, false).unwrap();
+                let (expected, _) = try_resolve(&t, k).unwrap();
+                assert!(depth.is_none());
+                assert_eq!((image.width, image.height), (expected.width, expected.height));
+                let bits = |pixels: Vec<[f32; 4]>| pixels.into_iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>();
+                assert_eq!(bits(image.data), bits(expected.data));
+            }
+        }
+        let empty = Target { width: 0, height: 2, color: vec![], depth: vec![] };
+        let (image, depth) = resolve(&empty, 2, false).unwrap();
+        assert!(image.data.is_empty());
+        assert!(depth.is_none());
+    }
 
     #[test]
     fn the_auxiliary_resolve_keeps_the_color_resolve() {

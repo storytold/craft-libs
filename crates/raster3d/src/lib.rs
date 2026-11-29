@@ -223,8 +223,9 @@ impl Limits {
     }
 
     /// [`Limits::check`] for a render with auxiliary outputs, which also holds
-    /// [`AUX_BYTES_PER_PIXEL`] more bytes per raster pixel and, when it is resolved by `k` per side
-    /// (`resolve` is `Some(k)`), [`AUX_BYTES_PER_OUTPUT`] per output pixel: the sum of all of them
+    /// [`AUX_BYTES_PER_PIXEL`] more bytes per raster pixel, including concurrent band buffers,
+    /// and, when it is resolved by `k` per side (`resolve` is `Some(k)`),
+    /// [`AUX_BYTES_PER_OUTPUT`] per output pixel: the sum of all of them
     /// must fit `isize::MAX`. Nothing is allocated.
     pub(crate) fn check_aux(&self, w: u32, h: u32, resolve: Option<u32>) -> Result<usize, RenderError> {
         let pixels = self.check(w, h)?;
@@ -241,9 +242,31 @@ impl Limits {
     }
 }
 
-/// Bytes the auxiliary outputs add per raster pixel: depth (4), normal (12) and part ID (4).
-const AUX_BYTES_PER_PIXEL: u64 = 20;
+/// Extra bytes reserved per raster pixel for auxiliary renders: depth (4), normal (12), part ID (4),
+/// band depth comparisons (8), and fallback triangle indices and weights (16).
+/// The band buffers are bounded by the full raster, including when bands run in parallel.
+const AUX_BYTES_PER_PIXEL: u64 = 44;
 
-/// Bytes a resolve with auxiliary outputs holds per output pixel: color (16), the mean depth that
-/// [`try_resolve`] computes (4), depth (4), normal (12) and part ID (4).
-const AUX_BYTES_PER_OUTPUT: u64 = 40;
+/// Bytes a resolve with auxiliary outputs holds per output pixel: color (16), depth (4),
+/// normal (12) and part ID (4).
+const AUX_BYTES_PER_OUTPUT: u64 = 36;
+
+#[cfg(test)]
+mod tests {
+    use super::{Limits, MAX_ALLOC_BYTES, RenderError};
+
+    #[test]
+    fn auxiliary_byte_check_counts_concurrent_band_buffers() {
+        let limits = Limits { max_pixels: u64::MAX, ..Limits::default() };
+        #[cfg(target_pointer_width = "64")]
+        let (w, h) = (1 << 30, 120_000_000);
+        #[cfg(target_pointer_width = "32")]
+        let (w, h) = (1 << 20, 30);
+        let pixels = u64::from(w) * u64::from(h);
+        assert!(limits.check(w, h).is_ok());
+        assert!(pixels * (40 + 20) <= MAX_ALLOC_BYTES);
+        assert!(pixels * (40 + 20 + 8 + 16) > MAX_ALLOC_BYTES);
+        assert_eq!(limits.check_aux(w, h, None), Err(RenderError::TooLarge(w, h)));
+        assert_eq!(limits.check_aux(w, h, Some(2)), Err(RenderError::TooLarge(w, h)));
+    }
+}

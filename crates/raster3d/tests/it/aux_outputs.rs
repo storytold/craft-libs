@@ -474,17 +474,17 @@ fn a_view_that_cannot_turn_normals_is_rejected() {
 
 #[test]
 fn the_byte_check_counts_the_auxiliary_planes() {
-    // The base target's 40 bytes per pixel fit `isize::MAX`, and 60 do not.
+    // The base target's 40 bytes per pixel fit `isize::MAX`, and the auxiliary render's 84 do not.
     let l = limits(|l| l.max_pixels = u64::MAX);
     #[cfg(target_pointer_width = "64")]
-    let (w, h, resolve_h) = (1 << 30, 150_000_000, 100_000_000);
+    let (w, h, resolve_h) = (1 << 30, 150_000_000, 80_000_000);
     #[cfg(target_pointer_width = "32")]
-    let (w, h, resolve_h) = (1 << 20, 40, 24);
+    let (w, h, resolve_h) = (1 << 20, 40, 20);
     assert!(l.check(w, h).is_ok());
     let s = Scene { width: w, height: h, ..Scene::default() };
     assert_eq!(try_render_with_aux(&s, &l), Err(RenderError::TooLarge(w, h)));
     assert_eq!(try_render_cpu_with_aux(&s, &l), Err(RenderError::TooLarge(w, h)));
-    // The smaller raster fits, and its resolve at 1 × 1 adds 40 bytes per pixel more.
+    // The smaller raster fits, and its resolve at 1 × 1 adds 36 bytes per output pixel.
     let s = Scene { width: w, height: resolve_h, ..Scene::default() };
     assert_eq!(try_render_cpu_with_aux(&s, &l), Err(RenderError::TooLarge(w, resolve_h)));
 }
