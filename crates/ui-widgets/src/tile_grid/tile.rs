@@ -1044,6 +1044,16 @@ impl Component for Tile<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let rtl = cx.flow.is_rtl();
+        if cx.ctx.input(|i| i.pointer.hover_pos()).is_some_and(|at| cx.rect.contains(at)) {
+            eprintln!(
+                "DIAG icon_view_hover_scrub_sets_in_and_out: tile {:?} rect {:?} picture {:?} hover_pos {:?} pointer {:?}",
+                cx.resolved.label,
+                cx.rect,
+                cx.part_if_declared(PICTURE).map(|part| (part.rect, part.hovered)),
+                cx.hover_pos(PICTURE),
+                cx.ctx.input(|i| i.pointer.hover_pos())
+            );
+        }
         if let (Some(pos), Some(result)) = (cx.hover_pos(PICTURE), cx.part_if_declared(PICTURE)) {
             let rect = result.rect;
             let along = if rtl { rect.right() - pos.x } else { pos.x - rect.left() };
