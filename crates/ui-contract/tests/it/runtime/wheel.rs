@@ -51,7 +51,7 @@ fn a_press_arms_a_gated_taker_until_the_pointer_leaves() {
     assert_eq!(read.get(), (scroll, None), "once the pointer leaves, the panel takes it again");
 }
 
-/// A leaf over a `u8` binding the wheel steps: a bound value control.
+/// A leaf over a `u8` binding the wheel steps: a bound value control that declares the focused wheel in its sense.
 #[derive(craft_ui::contract::Component)]
 struct Stepped<'a> {
     #[common]
@@ -68,6 +68,10 @@ impl Component for Stepped<'_> {
         PlainStyle::min(CONTROL_SIZE)
     }
 
+    fn sense(&self) -> Sense {
+        Sense::WHEEL_Y_FOCUSED
+    }
+
     fn bind(&mut self) -> Option<BindMut<'_, u8>> {
         Some(self.value.reborrow())
     }
@@ -77,7 +81,7 @@ impl Component for Stepped<'_> {
     }
 }
 
-/// A leaf over a `u8` binding that only drags edit: the wheel never steps it.
+/// A leaf over a `u8` binding that only drags edit: it senses no wheel, so the wheel never steps it.
 #[derive(craft_ui::contract::Component)]
 struct DragOnly<'a> {
     #[common]
@@ -87,7 +91,6 @@ struct DragOnly<'a> {
 
 impl Component for DragOnly<'_> {
     const ROLE: Role = Role::None;
-    const WHEEL_STEPS: bool = false;
     type Style = PlainStyle;
     type Output = EditResponse<u8>;
 
@@ -130,8 +133,8 @@ fn wheel_after_press(mut show: impl FnMut(&mut Ui, &mut u8) -> Response) -> (Opt
     read.get()
 }
 
-/// A bound component takes the wheel once a press arms it, to step its value; one whose value the wheel never steps
-/// (`WHEEL_STEPS` false) leaves it, pressed and bound as it is, to the scroll region around it.
+/// A bound component that senses the focused wheel takes it once a press arms it, to step its value; one that senses
+/// no wheel leaves it, pressed and bound as it is, to the scroll region around it.
 #[trial]
 fn a_bound_component_the_wheel_never_steps_leaves_the_wheel_to_the_region_around_it() {
     let stepped = wheel_after_press(|ui, value| Stepped { common: Common::new(), value: Bind::bound(value) }.id_salt("stepped").show(ui).response);

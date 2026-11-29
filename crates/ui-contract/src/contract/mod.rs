@@ -407,10 +407,6 @@ pub trait Component: Meta + Sized {
     /// canvas view), not a value the user edits. The wheel moves a view without focus, as it scrolls a scroll
     /// region; a bound value control takes it only while focused or armed.
     const BINDS_VIEW: bool = false;
-    /// Whether the wheel steps the bound value. A bound component that senses no wheel axis itself takes the vertical
-    /// wheel, while focused or armed, to step its value; a component whose binding the wheel never steps, such as an
-    /// edit made only by drags, sets this false, and the wheel over it reaches the scroll region around it.
-    const WHEEL_STEPS: bool = true;
     /// How a disabled instance looks: token states (the default), or its enabled look faded.
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line the bar draws it, as a

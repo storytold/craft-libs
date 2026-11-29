@@ -458,8 +458,6 @@ pub(crate) struct TypeFacts {
     pub canvas_control: bool,
     pub labelled_after: bool,
     pub binds_view: bool,
-    /// `WHEEL_STEPS`.
-    pub wheel_steps: bool,
     /// `DISABLED` is `Faded`.
     pub faded: bool,
     /// `RULE`.
@@ -481,7 +479,6 @@ impl TypeFacts {
             canvas_control: C::CANVAS_CONTROL,
             labelled_after: C::LABELLED_AFTER,
             binds_view: C::BINDS_VIEW,
-            wheel_steps: C::WHEEL_STEPS,
             faded: C::DISABLED == super::DisabledLook::Faded,
             rule: C::RULE,
             style_key: TypeId::of::<C::StyleKey>(),
@@ -886,7 +883,7 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         let fill = p.p.fills_width() && !p.p.fills_width_only();
         // An inert leaf that measured zero on one side still takes its other side, so the body it sits in counts it
         // as well as the gap before it. A size the guard rejects for any shape takes no room.
-        let size = if inert && !steps::guard(size, ShapeKind::Body) { Vec2::ZERO } else { size };
+        let size = if inert && !steps::guard(size, ShapeKind::Body, false) { Vec2::ZERO } else { size };
         let placed = steps::place(ui, place, at, size, InFlow { fill, first: first(size.y), line: p.p.first_is_row_line() });
         // A picture its measure held (`MeasureCx::picture_size`) reports its placed width, padding included.
         if let Some(ColumnSweep::Count(column)) = env.column
