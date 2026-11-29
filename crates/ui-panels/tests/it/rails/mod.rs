@@ -3,6 +3,7 @@
 
 pub(crate) mod drawer;
 pub(crate) mod locate;
+pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};

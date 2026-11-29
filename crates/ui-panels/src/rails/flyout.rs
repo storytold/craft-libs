@@ -18,6 +18,7 @@ use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
 use egui::{Pos2, Rect, Response, Vec2};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -102,9 +103,9 @@ struct Held(bool);
 
 /// What the parts step resolved for the tools this pass.
 struct Laid {
-    resolved: Vec<Option<std::sync::Arc<ResolvedCommand>>>,
+    resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
-    click: Option<std::sync::Arc<ResolvedCommand>>,
+    click: Option<Arc<ResolvedCommand>>,
     shown: usize,
 }
 
@@ -156,6 +157,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// The index of the tool among `tools` whose row wears the target mark while the flyout is open.
     #[prop(vis = "pub(crate)")]
     marked_row: Option<usize>,
+    /// The tools' commands as the rail resolved them in this pass, one per tool in order: the button shows these in
+    /// place of resolving each command again.
+    #[prop(vis = "pub(crate)")]
+    resolved: Option<&'a [Option<Arc<ResolvedCommand>>]>,
     laid: Option<Laid>,
     picked: Option<T>,
     open: bool,
@@ -181,6 +186,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             tips: None,
             reveal_row: None,
             marked_row: None,
+            resolved: None,
             laid: None,
             picked: None,
             open: false,
@@ -222,11 +228,11 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
     }
 
     fn resolve(&self, cx: &MeasureCx<'_, Self>) -> Laid {
-        Laid {
-            resolved: self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
-            click: self.click.clone().and_then(|command| cx.resolve_command(command)),
-            shown: self.shown_at(),
-        }
+        let resolved = match self.resolved.filter(|resolved| resolved.len() == self.tools.len()) {
+            Some(resolved) => resolved.to_vec(),
+            None => self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
+        };
+        Laid { resolved, click: self.click.clone().and_then(|command| cx.resolve_command(command)), shown: self.shown_at() }
     }
 
     /// The command the face stands for: the click command when there is one, else the shown tool's.
