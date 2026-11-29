@@ -1159,6 +1159,24 @@ fn an_editor_selection_after_a_replacement_applies_before_a_later_focus_request(
 }
 
 #[trial]
+fn cutting_repeated_text_preserves_a_deferred_selection_range() {
+    for initial in ["aaaa", "\u{e9}\u{e9}\u{e9}\u{e9}"] {
+        let (mut fixture, value, id) = field(TextOptions::default(), false);
+        *value.borrow_mut() = initial.to_owned();
+        fixture.settle();
+        fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+        let events = select(&fixture, id, 0, 1);
+        fixture.frame(events).settle();
+        let mut events = vec![Event::Cut];
+        events.extend(select(&fixture, id, 2, 3));
+        events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("X")));
+        fixture.frame(events).settle();
+        let repeated: String = initial.chars().take(1).collect();
+        assert_eq!(&*value.borrow(), &format!("{repeated}X{repeated}"));
+    }
+}
+
+#[trial]
 fn typing_a_repeated_character_preserves_a_deferred_selection_range() {
     for initial in ["aaaa", "\u{e9}\u{e9}\u{e9}\u{e9}"] {
         let (mut fixture, value, id) = field(TextOptions::default(), false);
@@ -1895,6 +1913,87 @@ fn a_replacement_through_access_drops_the_fields_composition() {
         }
     }
     assert!(wrong.is_empty(), "a replacement through access drops the composition: {wrong:#?}");
+}
+
+#[trial]
+fn an_ime_commit_applies_before_a_replacement_moves_focus_to_another_field() {
+    let values = [Rc::new(RefCell::new(String::from("Before"))), Rc::new(RefCell::new(String::new()))];
+    let ids = [Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL))];
+    let (held, seen) = (values.clone(), ids.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        for ((value, id), label) in held.iter().zip(&seen).zip(["First", "Second"]) {
+            let mut text = value.borrow_mut();
+            let out = Field {
+                common: Common::new(),
+                value: Bind::bound(&mut *text),
+                options: TextOptions::default(),
+                codec: FieldCodec::default(),
+                debug: None,
+            }
+            .label(label)
+            .show(ui);
+            id.set(out.response.id);
+        }
+    });
+    fixture.settle();
+    let (first, second) = (ids[0].get(), ids[1].get());
+    fixture.frame(request(first.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, first, 1, 3);
+    fixture.frame(events).settle();
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("ka".into()))];
+    events.extend(request(second.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")));
+    fixture.frame(events).settle();
+    assert_eq!(&*values[0].borrow(), "Bkaore");
+    assert_eq!(&*values[1].borrow(), "XY");
+    assert_eq!(fixture.tree().focused_key().raw(), second.accesskit_id().0);
+}
+
+#[trial]
+fn a_child_field_keeps_its_ime_commit_before_a_replacement_moves_focus() {
+    for action in [AccessAction::ReplaceSelectedText, AccessAction::SetValue] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        let child = egui::ViewportId::from_hash_of("selected_access_child_replacement");
+        windows.root_info(egui::ViewportInfo { focused: Some(false), ..egui::ViewportInfo::default() });
+        windows.focus(child);
+        let values = [RefCell::new(String::new()), RefCell::new(String::new())];
+        let ids = [Cell::new(Id::NULL), Cell::new(Id::NULL)];
+        let frame = |events| {
+            windows.frame(vec![], events, |ui| {
+                ui.ctx().show_viewport_immediate(child, egui::ViewportBuilder::default(), |ui, _| {
+                    for ((value, id), label) in values.iter().zip(&ids).zip(["First", "Second"]) {
+                        let mut text = value.borrow_mut();
+                        let out = Field {
+                            common: Common::new(),
+                            value: Bind::bound(&mut *text),
+                            options: TextOptions::default(),
+                            codec: FieldCodec::default(),
+                            debug: None,
+                        }
+                        .label(label)
+                        .show(ui);
+                        id.set(out.response.id);
+                    }
+                });
+            })
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let (first, second) = (ids[0].get(), ids[1].get());
+        frame(request(first.accesskit_id(), AccessAction::Focus, None));
+        frame(vec![]);
+        let mut events = vec![Event::Ime(egui::ImeEvent::Commit("ka".into()))];
+        events.extend(request(second.accesskit_id(), action, text("XY")));
+        frame(events);
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let out = frame(vec![]);
+        let tree = &out.trees.iter().rev().find(|(viewport, _)| *viewport == child).expect("the child tree").1;
+        assert_eq!(&*values[0].borrow(), "ka");
+        assert_eq!(&*values[1].borrow(), "XY");
+        assert_eq!(tree.focused_key().raw(), second.accesskit_id().0);
+    }
 }
 
 #[trial]
