@@ -391,12 +391,22 @@ fn frag(s: &Scene, t: &STri, l: [f32; 3]) -> Frag {
 
 const BAND: i32 = 16;
 
-/// The clip coordinates of every vertex, or the first vertex whose clip position is not finite.
+/// The clip coordinates of every vertex a triangle uses (zero for a vertex no triangle uses), or
+/// the first used vertex whose clip position is not finite.
 fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
+    let mut used = vec![false; s.vertices.len()];
+    for &i in &s.indices {
+        if let Some(u) = used.get_mut(i as usize) {
+            *u = true;
+        }
+    }
     s.vertices
         .iter()
         .enumerate()
         .map(|(i, v)| {
+            if !used[i] {
+                return Ok([0.0; 4]);
+            }
             let c = mat_mul(&s.clip, v.pos);
             if c.iter().all(|x| x.is_finite()) { Ok(c) } else { Err(RenderError::BadClipPosition(i)) }
         })
@@ -627,6 +637,31 @@ mod tests {
     use super::{cover, f32_crossing, fan, project, reserve_screen_triangles, setup, setup_with_reserve};
     use crate::scene::Scene;
     use crate::{Material, RenderError, Vertex};
+
+    #[test]
+    fn unused_vertices_with_overflowing_clip_positions_do_not_fail_rendering() {
+        let mut scene = Scene {
+            width: 4,
+            height: 4,
+            vertices: [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.0, 0.5, 0.5], [f32::MAX, 0.0, 0.5]]
+                .map(|pos| Vertex { pos, ..Vertex::default() })
+                .to_vec(),
+            materials: vec![Material { unlit: true, double_sided: true, ..Material::default() }],
+            indices: vec![0, 1, 2],
+            opaque_count: 3,
+            ..Scene::default()
+        };
+        scene.clip[0][0] = 2.0;
+        let target = super::try_render(&scene, &crate::Limits::default()).unwrap();
+        scene.vertices.pop();
+        assert_eq!(super::try_render(&scene, &crate::Limits::default()).unwrap(), target);
+        scene.vertices.push(Vertex { pos: [f32::MAX, 0.0, 0.5], ..Vertex::default() });
+        scene.indices[2] = 3;
+        assert_eq!(super::try_render(&scene, &crate::Limits::default()), Err(RenderError::BadClipPosition(3)));
+        scene.indices.clear();
+        scene.opaque_count = 0;
+        assert!(super::try_render(&scene, &crate::Limits::default()).is_ok());
+    }
 
     #[test]
     fn screen_triangle_reservation_failure_is_returned() {

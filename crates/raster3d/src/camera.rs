@@ -204,9 +204,10 @@ impl Camera {
             let q = p.map(|c| c as f32);
             let row32 = |r: [f32; 4]| r[0] * q[0] + r[1] * q[1] + r[2] * q[2] + r[3];
             let row64 = |r: [f64; 4]| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3];
+            let (w32, w64) = if perspective { (row32(transforms.clip[3]), row64(view_row(basis[2], camera.eye))) } else { (1.0, 1.0) };
             for i in 0..2 {
-                let x32 = row32(transforms.clip[i]);
-                let x64 = row64(lateral[i]);
+                let x32 = row32(transforms.clip[i]) / w32;
+                let x64 = row64(lateral[i]) / w64;
                 extent32[i] = (extent32[i].0.min(x32), extent32[i].1.max(x32));
                 extent64[i] = (extent64[i].0.min(x64), extent64[i].1.max(x64));
             }
@@ -458,6 +459,15 @@ impl Camera {
         if clip[..2].iter().any(|r| r[..3].iter().all(|&c| c == 0.0)) {
             return Err(CameraError::OutOfRange.into());
         }
+        if ortho {
+            let r = view[2];
+            for p in drawn(s).map(|p| p.map(|c| c as f32)) {
+                let depth = r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3];
+                if !depth.is_finite() {
+                    return Err(CameraError::OutOfRange.into());
+                }
+            }
+        }
         // In f32, as the rasterizer computes clip w: the target must stay past the near plane, or
         // an eye that rounds onto it clips the scene.
         if !ortho {
@@ -563,4 +573,70 @@ fn normalize(a: [f64; 3]) -> Option<[f64; 3]> {
     let a = a.map(|c| c / big);
     let l = dot(a, a).sqrt();
     (l.is_finite() && l > 0.0).then(|| scale(a, 1.0 / l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, Camera, CameraError, Projection, drawn, view_row};
+    use crate::{Material, RenderError, Scene, Vertex};
+
+    fn triangle(positions: [[f32; 3]; 3]) -> Scene {
+        Scene {
+            width: 8,
+            height: 8,
+            vertices: positions.map(|pos| Vertex { pos, ..Vertex::default() }).to_vec(),
+            materials: vec![Material { double_sided: true, ..Material::default() }],
+            indices: vec![0, 1, 2],
+            opaque_count: 3,
+            ..Scene::default()
+        }
+    }
+
+    #[test]
+    fn perspective_scene_extent_uses_the_perspective_divide() {
+        let direction = [1.0, 0.0, 2.0];
+        let up = [0.0, 1.0, 0.0];
+        for offset in 0..256 {
+            let origin = 100_000_000.0 + offset as f32 * 8.0;
+            for dz in [8.0, 16.0, 24.0, 56.0, 64.0, 72.0] {
+                let s = triangle([[origin, -128.0, origin], [origin + 32.0, -128.0, origin + dz], [origin, 128.0, origin]]);
+                let bounds = Bounds::of_scene(&s).unwrap();
+                let Ok(camera) = Camera::frame(&bounds, drawn(&s), direction, up, (true, 1.0), true) else {
+                    continue;
+                };
+                let transforms = camera.transforms(&s, 1.0).unwrap();
+                let basis = camera.basis().unwrap();
+                let lateral = camera.lateral(basis, 1.0).unwrap();
+                let row32 = |r: [f32; 4], p: [f32; 3]| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3];
+                let row64 = |r: [f64; 4], p: [f32; 3]| r[0] * f64::from(p[0]) + r[1] * f64::from(p[1]) + r[2] * f64::from(p[2]) + r[3];
+                let (a, b) = (&s.vertices[0], &s.vertices[1]);
+                let (x, y) = (row32(transforms.clip[0], a.pos), row32(transforms.clip[0], b.pos));
+                let (wa, wb) = (row32(transforms.clip[3], a.pos), row32(transforms.clip[3], b.pos));
+                let w64 = view_row(basis[2], camera.eye);
+                let (xa, xb) = (row64(lateral[0], a.pos), row64(lateral[0], b.pos));
+                if x == y && x / wa != y / wb && xa != xb && xa / row64(w64, a.pos) != xb / row64(w64, b.pos) {
+                    assert!(Camera::fit_scene(&s, direction, up, true, 1.0).is_ok(), "{origin} {dz}");
+                    return;
+                }
+            }
+        }
+        panic!("no scene had a constant clip x and a varying normalized device x");
+    }
+
+    #[test]
+    fn orthographic_eye_relative_depth_overflow_is_rejected() {
+        for distance in [1e30, 3e38] {
+            let mut s = triangle([[-1.0, -1.0, distance as f32], [1.0, -1.0, distance as f32], [0.0, 1.0, distance as f32]]);
+            let camera =
+                Camera { eye: [0.0, 0.0, -distance], target: [0.0; 3], up: [0.0, 1.0, 0.0], projection: Projection::Orthographic { height: 4.0 } };
+            if distance < 1e38 {
+                camera.apply(&mut s).unwrap();
+                assert!(s.vertices.iter().all(|v| (s.view[2][2] * v.pos[2] + s.view[2][3]).is_finite()));
+            } else {
+                let before = (s.clip, s.view, s.eye, s.cam_fwd, s.ortho);
+                assert_eq!(camera.apply(&mut s), Err(RenderError::BadCamera(CameraError::OutOfRange)));
+                assert_eq!((s.clip, s.view, s.eye, s.cam_fwd, s.ortho), before);
+            }
+        }
+    }
 }
