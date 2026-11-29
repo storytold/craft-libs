@@ -553,7 +553,7 @@ impl<'b> BodyHooks<'b> {
         } else {
             header
         };
-        let footer_rule = (self.rules.footer > 0.0).then(|| {
+        let footer_rule = (self.rules.footer > 0.0 && (sizes.footer.y > 0.0 || footer_in_body(props))).then(|| {
             // A footer across the container rules the whole width; one beside or in the end region rules its own.
             let x = if full { footer.x_range() } else { inner.x_range() };
             let w = self.rules.footer;
