@@ -94,10 +94,19 @@ pub enum ColumnRule {
     /// Exactly this many columns share the width; zero asks for one.
     Exactly(usize),
     /// Centre the largest pictures that fit the view; fixed headers and tails that exceed it scroll normally.
+    /// [`ColumnRule::fit_to_view`] makes one.
+    #[non_exhaustive]
     FitToView {
         /// The most columns allowed.
         most_columns: usize,
     },
+}
+
+impl ColumnRule {
+    /// The rule that centres the largest pictures that fit the view, in at most `most_columns` columns.
+    pub const fn fit_to_view(most_columns: usize) -> Self {
+        ColumnRule::FitToView { most_columns }
+    }
 }
 
 /// What the grid reports besides the collection's events.

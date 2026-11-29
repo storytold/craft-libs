@@ -9,7 +9,7 @@ use craft_drawingml::color::{ColorScheme, Rgba, SchemeSlot, variants_of};
 use craft_drawingml::theme::Theme;
 use craft_theme::Srgba;
 use craft_ui::buttons::SplitButton;
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::Show as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::requests::{EyedropperRequest, HostAnswer};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -149,7 +149,7 @@ fn a_cell_reports_its_slot_with_the_style_alias_and_its_variants_mods() {
         trial.rerun.set(true);
         trial.fixture.click(cell);
         trial.fixture.settle();
-        assert_eq!(trial.picks.borrow().as_slice(), &[ColorPick::Scheme { slot: alias, mods }], "the cell reports its slot and row once");
+        assert_eq!(trial.picks.borrow().as_slice(), &[ColorPick::scheme(alias, mods)], "the cell reports its slot and row once");
         assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false), "a cell pick closes the menu");
     }
 }

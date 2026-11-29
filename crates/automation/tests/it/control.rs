@@ -146,7 +146,7 @@ fn an_unauthenticated_connection_is_closed_at_the_deadline_whatever_it_sends() {
         let _ = read.send(());
         now
     });
-    let options = ServeOptions { limits: ServerLimits::default().auth_deadline(Duration::from_secs(10)), clock, ended: Some(ended) };
+    let options = ServeOptions::from(ServerLimits::default().auth_deadline(Duration::from_secs(10))).clock(clock).ended(ended);
     let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
     let mut stream = TcpStream::connect(server.addr).expect("connected");
     stream.set_read_timeout(Some(HANG)).expect("timeout");
@@ -199,8 +199,7 @@ fn a_reset_connection_counts_as_closed() {
 fn serve_counting_ends() -> (Receiver<ControlRequest>, server::Listening, Receiver<()>) {
     let (ended, connection_ended) = channel();
     let start = motion::now();
-    let options =
-        ServeOptions { limits: ServerLimits::default().auth_deadline(Duration::from_secs(60)), clock: Arc::new(move || start), ended: Some(ended) };
+    let options = ServeOptions::from(ServerLimits::default().auth_deadline(Duration::from_secs(60))).clock(Arc::new(move || start)).ended(ended);
     let (rx, server) = server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), options).expect("started");
     (rx, server, connection_ended)
 }

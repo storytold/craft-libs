@@ -139,7 +139,7 @@ fn mark_segments(shapes: &[Shape], ink: Color32) -> Vec<[Pos2; 2]> {
                 segments.extend(path.points.windows(2).map(|pair| [pair[0], pair[1]]));
             }
             Shape::Mesh(mesh) => {
-                for triangle in mesh.indices.chunks_exact(3) {
+                for triangle in mesh.indices.as_chunks::<3>().0 {
                     for (a, b) in [(0, 1), (1, 2), (2, 0)] {
                         let (a, b) = (mesh.vertices[triangle[a] as usize], mesh.vertices[triangle[b] as usize]);
                         if a.color == ink && b.color == ink {

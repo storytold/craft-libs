@@ -11,7 +11,7 @@ use super::canvas_shell::slots as keys;
 use super::options_place::{FloatingBar, OptionsBarDrag, OptionsBarPlace, PlaceTarget};
 use super::regions::{Claim, SlotSize, layout};
 use super::reveal::{Aim, Reveal, Tracking};
-use super::screen_mode::{ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
+use super::screen_mode::{FollowBy, ScreenMode, ScreenModeCommands, ScreenModeFollow, ScreenModeSet};
 use super::title_bar::PageBand;
 use super::words::ShellWords;
 use crate::contract::overlay::{PopupRegion, Resize};
@@ -620,6 +620,8 @@ pub struct AppShell<'a, S> {
     body: Option<SlotBody<'a, S>>,
     /// The full-window page and its command scope, set while it shows.
     page: Option<(CommandScope, VersionFn<'a, S>, SlotBody<'a, S>)>,
+    /// The shown page's kind; a page below the title keeps its title slot and skips the page band.
+    #[prop]
     page_kind: PageKind,
 }
 
@@ -765,12 +767,6 @@ impl<'a, S> AppShell<'a, S> {
         self
     }
 
-    /// Sets the shown page's kind; a page below the title keeps its title slot and skips the page band.
-    pub fn page_kind(mut self, kind: PageKind) -> Self {
-        self.page_kind = kind;
-        self
-    }
-
     /// A slot at the reading end, inside the ones added before it.
     pub fn end(self, slot: Slot, version: impl Fn(&S) -> Option<u64> + 'a, add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a) -> Self {
         self.place(PaneEdge::End, slot, version, add)
@@ -860,7 +856,8 @@ impl<'a, S> AppShell<'a, S> {
 
             let name: Arc<str> = words.screen_mode.as_str().into();
             let held_mode = page.as_ref().filter(|_| page_kind == PageKind::Presentation).map(|_| ScreenMode::FullScreen);
-            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), !embedded, mode_set, held_mode);
+            let by = FollowBy { os: !embedded, set: mode_set, held: held_mode };
+            let (mode, changed) = kept.screen.follow(&ctx, cx, screen_mode.reborrow(), Arc::clone(&name), by);
             if changed {
                 kept.reveal.clear();
             }

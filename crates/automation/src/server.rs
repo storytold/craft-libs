@@ -59,6 +59,7 @@ impl ServerLimits {
 /// How [`serve_with`] runs a server: its [`ServerLimits`], the clock its authentication deadline is
 /// read against, and a signal for each ended connection. A [`ServerLimits`] converts into the
 /// options with the real clock and no signal.
+#[non_exhaustive]
 pub struct ServeOptions {
     /// The caps on lines and the time a connection has to authenticate.
     pub limits: ServerLimits,
@@ -67,6 +68,18 @@ pub struct ServeOptions {
     /// Sent `()` each time a connection has ended: its request sender is dropped and its place under
     /// [`MAX_CONNECTIONS`] is free again.
     pub ended: Option<Sender<()>>,
+}
+
+impl ServeOptions {
+    /// Sets the clock the authentication deadline is read against.
+    pub fn clock(self, clock: DeadlineClock) -> Self {
+        Self { clock, ..self }
+    }
+
+    /// Sets the sender that gets `()` each time a connection has ended.
+    pub fn ended(self, ended: Sender<()>) -> Self {
+        Self { ended: Some(ended), ..self }
+    }
 }
 
 impl Default for ServeOptions {

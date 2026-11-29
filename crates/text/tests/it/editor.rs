@@ -63,7 +63,7 @@ const LINE: usize = 4;
 
 impl Host {
     fn rows(&self) -> Vec<Range<usize>> {
-        let Some(columns) = self.columns else { return vec![0..self.text.chars().count()] };
+        let Some(columns) = self.columns else { return std::iter::once(0..self.text.chars().count()).collect() };
         let chars: Vec<char> = self.text.chars().collect();
         let mut rows = Vec::new();
         let mut start = 0;

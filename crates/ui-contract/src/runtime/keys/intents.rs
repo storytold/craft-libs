@@ -277,11 +277,9 @@ impl Intents {
 fn move_of(intent: &Intent, numeric_parts: &[PartRef]) -> Option<(NavMove, MoveMods)> {
     match intent {
         Intent::Move(mv, mods) => Some((*mv, *mods)),
-        Intent::Access(request) if request.target.is_some_and(|part| numeric_parts.contains(&part)) => match request.action {
-            accesskit::Action::Increment => Some((NavMove::Forward, MoveMods::PLAIN)),
-            accesskit::Action::Decrement => Some((NavMove::Back, MoveMods::PLAIN)),
-            _ => None,
-        },
+        Intent::Access(request) if request.target.is_some_and(|part| numeric_parts.contains(&part)) => {
+            crate::runtime::egui::access::step_move(request.action).map(|mv| (mv, MoveMods::PLAIN))
+        }
         _ => None,
     }
 }

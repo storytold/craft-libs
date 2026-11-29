@@ -365,7 +365,7 @@ fn fit_to_view_tiles_stay_in_view_and_fewer_tiles_are_larger() {
             .rows_stamp(1)
             .groups(&groups)
             .tail(&tails)
-            .column_rule(ColumnRule::FitToView { most_columns: most.get() })
+            .column_rule(ColumnRule::fit_to_view(most.get()))
             .selection(Bind::bound(&mut *picks.borrow_mut()))
             .show_items(ui, &source, &mut |key, cx| {
                 held.borrow_mut().tiles.insert(*key, cx.rect);

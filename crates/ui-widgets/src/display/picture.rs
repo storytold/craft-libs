@@ -233,7 +233,8 @@ impl Component for Picture<'_> {
             return;
         }
         // A centred picture's rect is its room; it draws at its aspect in the room's middle.
-        let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, Vec2::new(self.width(1.0), 1.0)) } else { cx.content_rect };
+        let aspect = Vec2::new(self.width(cx.style.height), cx.style.height);
+        let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
         match &self.source {
             Source::Image { key, image } => {
                 let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, *image);
