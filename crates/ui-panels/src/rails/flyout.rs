@@ -280,7 +280,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let tipped = self.tips.is_some_and(|tips| tips.has(self.shown));
         if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
             // "Label (chord)", and the command's hint (its description) as the second line.
-            face.tooltip(match (&resolved.chord_text, &resolved.hint) {
+            let hint = resolved.hint.as_deref().filter(|hint| !hint.is_empty());
+            face.tooltip(match (&resolved.chord_text, hint) {
                 (None, None) => Label::Shared(resolved.label.clone()),
                 (chord, hint) => {
                     let mut text = resolved.label.to_string();
