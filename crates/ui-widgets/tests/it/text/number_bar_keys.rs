@@ -149,3 +149,24 @@ fn a_field_sets_the_bar_keys_for_itself_and_a_plain_field_keeps_the_focus_after_
     key(&mut fixture, Key::ArrowUp);
     assert_eq!(*value.borrow(), 41.0, "and the next Up steps it");
 }
+
+/// A key going down (`pressed`) or up, with `modifiers`, for frames that hold more than one key.
+fn key_event(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers }
+}
+
+#[trial]
+fn a_visit_that_ends_with_tab_forgets_its_value_even_when_shift_tab_comes_back_at_once() {
+    let (mut fixture, value) = bar(10.0, Some(NumberKeys::Bar));
+    focus(&mut fixture, "Feather");
+    typed(&mut fixture, "40");
+    // Tab commits 40 and Shift+Tab comes back in the very next frame: the new visit started at 40.
+    fixture.frame(vec![key_event(Key::Tab, true, Modifiers::NONE)]);
+    fixture.frame(vec![key_event(Key::Tab, false, Modifiers::NONE), key_event(Key::Tab, true, Modifiers::SHIFT)]);
+    fixture.frame(vec![key_event(Key::Tab, false, Modifiers::SHIFT)]).settle();
+    assert_eq!(*value.borrow(), 40.0, "Tab commits");
+    key(&mut fixture, Key::ArrowUp);
+    assert_eq!(*value.borrow(), 41.0, "Shift+Tab is back on the field");
+    key(&mut fixture, Key::Escape);
+    assert_eq!(*value.borrow(), 40.0, "Escape puts back the value of this visit, not of the one before");
+}

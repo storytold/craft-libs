@@ -80,8 +80,12 @@ pub(crate) struct TextState {
     pub caret_moved: f64,
     pub focused: bool,
     /// The component's value when the part took the focus (a `K::Value`), kept while it has the focus for
-    /// `TextOptions::restore_on_escape`.
-    pub at_focus: Option<Arc<dyn Any + Send + Sync>>,
+    /// `TextOptions::restore_on_escape`: `None` until it is recorded, `Some(None)` when the part took the focus while
+    /// mixed (a value typed since is not one to put back).
+    pub at_focus: Option<Option<Arc<dyn Any + Send + Sync>>>,
+    /// Whether an Escape the adapter ended the edit with this pass puts back `at_focus`: off in a dialog that Escape
+    /// closes, on a disabled or read-only part, and with `clear_on_escape` or `keep_on_escape`.
+    pub escape_restores: bool,
     pub completions: completion::Completions,
     /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
     pub change: Option<DraftChange>,
@@ -538,6 +542,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && !in_closing_dialog
         && input.enabled
         && !input.read_only;
+    state.escape_restores = restores;
     let leaves = leaves || restores;
     let takes_escape = keep_on_escape
         || if input.options.clear_on_escape { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
