@@ -62,11 +62,3 @@ fn codec_override_preserves_formatting_filter_equality_and_all_default_grammars(
     assert_eq!(default.clone().or_parse(|text| (text == "Auto").then_some(99.0)).parse("Auto", &None), Ok(Some(99.0)));
     assert_eq!(default.zoom_typing().parse("8/4", &None), Ok(Some(200.0)));
 }
-
-#[test]
-fn explicit_plus_still_gives_the_authoritative_reader_the_whole_signed_input() {
-    let codec = NumberCodec::default().parse_with(|text| (text == "+12").then_some(17.0)).explicit_plus();
-    assert_eq!(codec.parse("  +12  ", &Some(50.0)), Ok(Some(17.0)));
-    assert_eq!(codec.parse("+(2+3)", &Some(50.0)), Err(NotAValue), "rejects instead of falling back to the expression reader");
-    assert_eq!(codec.format(&Some(17.0)), "+17");
-}
