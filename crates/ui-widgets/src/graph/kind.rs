@@ -236,7 +236,8 @@ pub trait NodeKind<E: 'static = ()> {
         None
     }
 
-    /// Paints the kind's body in `rect`. Colours come from `cx`, through a token or an app token group.
+    /// Paints the kind's body in `rect`: a Card's rect between its header band and its footer band, a Dot's circle's
+    /// rect. Colours come from `cx`, through a token or an app token group.
     fn paint_body(&self, _draw: &Draw<'_>, _rect: Rect, _cx: &StyleCx<'_>) {}
 
     /// Which way a wire may run through port `port`; any way by default.
