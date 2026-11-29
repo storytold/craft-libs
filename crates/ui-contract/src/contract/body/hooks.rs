@@ -1328,7 +1328,17 @@ impl BodyHooks<'_> {
         );
         let trailing = props.header.is_some_and(|header| header.trailing);
         let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
-        let header_env = (!plan.real).then(|| plan.region_env.derive_local(|scoped| scoped.first_line = Some(plan.first.0)));
+        // A container that takes its width from its content holds a fill-width child of its header at its measured
+        // width and shows it across the header's band in the real run too, as it does in its body.
+        let column = !self.wide();
+        let header_env = (!plan.real || column).then(|| {
+            plan.region_env.derive_local(|scoped| {
+                if !plan.real {
+                    scoped.first_line = Some(plan.first.0);
+                }
+                scoped.content_column |= column;
+            })
+        });
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: header_env.as_ref().unwrap_or(&plan.region_env), gap: plan.gap };
         let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
         plan.close = plan.close.or(closed);
@@ -1356,8 +1366,9 @@ impl BodyHooks<'_> {
         }
         // A footer in the end region is part of a column sized from its content: a fill-width child takes its
         // measured width there and shows across the column, so it never sets the column's width. A footer the body
-        // places shows across its slot the same way.
-        if footer_in_end(props) || footer_in_body(props) {
+        // places shows across its slot the same way, and so does a footer in its own band under a container that takes
+        // its width from its content.
+        if footer_in_end(props) || footer_in_body(props) || !self.wide() {
             plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
         }
         if plan.real {
