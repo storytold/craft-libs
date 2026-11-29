@@ -369,6 +369,85 @@ fn a_wheel_over_an_open_popup_goes_to_the_popup_and_not_to_the_region_under_it()
     );
 }
 
+/// A modal layer with an empty body.
+#[derive(craft_ui::contract::Component)]
+#[component(container, unregistered)]
+struct WheelModal {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for WheelModal {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: WheelModalStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for WheelModal {}
+
+#[trial]
+fn a_wheel_gesture_carries_the_keys_held_during_it_and_whether_it_began_under_a_modal() {
+    let canvas = Id::unique("held_canvas");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    let open = Cell::new(false);
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        if open.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            WheelModal { common: Common::new(), props }.id_salt("wheel_modal").show(ui, |_, _| {});
+        }
+        register(ui.ctx(), WheelTaker::new(canvas, rect).vertical(true).scrolls(true));
+        if let Some(share) = take_share(ui.ctx(), canvas) {
+            last.set(Some(share));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(390.0, 390.0))], &mut show_frame);
+    let turn = |frames: &mut Frames, show_frame: &mut dyn FnMut(&mut Ui)| {
+        last.set(None);
+        frames.frame(vec![pointer::wheel(-30.0)], &mut *show_frame);
+        last.take()
+    };
+
+    let first = turn(&mut frames, &mut show_frame).expect("the canvas takes the wheel");
+    assert_eq!((first.held, first.modal), (craft_keymap::Mods::NONE, false), "a plain turn: {first:?}");
+    // Shift tapped between two events of the turn counts for the rest of it.
+    frames.hold(Modifiers::SHIFT);
+    frames.frame(Vec::new(), &mut show_frame);
+    frames.hold(Modifiers::NONE);
+    let after = turn(&mut frames, &mut show_frame).expect("the turn goes on");
+    assert!(after.held.shift && !after.mods.shift, "the tapped key is held for the turn, not in this event: {after:?}");
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    let next = turn(&mut frames, &mut show_frame).expect("a new turn");
+    assert!(!next.held.shift, "a new turn starts with no keys held: {next:?}");
+
+    // A turn that begins under a modal stays marked once the modal closes, until the gap ends it.
+    frames.advance(GESTURE_GAP);
+    open.set(true);
+    frames.idle(2, &mut show_frame);
+    assert!(turn(&mut frames, &mut show_frame).is_none(), "the modal holds the wheel");
+    open.set(false);
+    frames.frame(Vec::new(), &mut show_frame);
+    let under = turn(&mut frames, &mut show_frame).expect("the canvas takes the rest of the turn");
+    assert!(under.modal, "the rest of a turn begun under the modal: {under:?}");
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    let fresh = turn(&mut frames, &mut show_frame).expect("a new turn");
+    assert!(!fresh.modal, "a turn begun after the gap: {fresh:?}");
+}
+
 /// What the view under the pointer took over one step: the summed scroll, the product of the zooms and the number of
 /// shares.
 #[derive(Clone, Copy, Debug, PartialEq)]
