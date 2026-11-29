@@ -663,6 +663,31 @@ fn a_spread_wrapping_row_wraps_a_direct_allocation_that_takes_a_second_line() {
     assert!(direct.top() >= first.bottom() - SLACK, "the direct allocation wraps onto a second line: {dump}");
 }
 
+/// A wrapping `SpaceBetween` row whose one line holds a direct egui allocation before its children places them in
+/// sequence: no child covers the allocation.
+#[trial]
+fn a_wrapping_space_between_row_keeps_its_children_clear_of_a_direct_allocation() {
+    let seen: Rc<[RefCell<Seen>; 2]> = Rc::new(Default::default());
+    let direct = Rc::new(Cell::new(Rect::NOTHING));
+    let (shown, shown_direct) = (Rc::clone(&seen), Rc::clone(&direct));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = BodyLayout::row().wrap(true).align(RowAlign::SpaceBetween);
+        Panel::new().layout(layout).sizing(Sizing::FillWidth).id_salt("spread").show(ui, |ui, _| {
+            shown_direct.set(ui.allocate_exact_size(Vec2::new(20.0, 10.0), egui::Sense::hover()).0);
+            for (i, seen) in shown.iter().enumerate() {
+                Probe::new(seen).size(Vec2::new(20.0, 10.0)).id_salt(i).show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(100.0, 400.0)).settle();
+    let direct = direct.get();
+    for (i, seen) in seen.iter().enumerate() {
+        let child = seen.borrow().rect;
+        let dump = format!("direct {direct:?}, child {i} {child:?}");
+        assert!(!child.shrink(SLACK).intersects(direct), "the child is clear of the direct allocation: {dump}");
+    }
+}
+
 /// A wrapping `SpaceBetween` row that spreads children of different heights on one line, in an unwrapped row beside a
 /// taller block, reports the line its children sit on as its first line: its children sit on the outer row's line.
 #[trial]
