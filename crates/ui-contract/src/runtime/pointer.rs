@@ -630,11 +630,6 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
 pub(crate) fn cancel_press(ctx: &Context, reason: PressCancel) {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    if std::thread::current().name().and_then(|name| name.rsplit("::").next())
-        == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
-    {
-        eprintln!("DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: cancel_press pass {pass_nr} reason {reason:?}");
-    }
     PerViewport::<Memory>::with(ctx, viewport, |memory| memory.requested = Some((pass_nr, reason)));
 }
 
