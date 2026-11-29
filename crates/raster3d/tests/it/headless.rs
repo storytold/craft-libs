@@ -15,7 +15,8 @@
 //! ```
 //!
 //! The ignored test checks the `headless_scene` example built as a wasm32 module: it is valid, has
-//! no imports, renders the scene in `wasmi` with hashes that match, and grows its memory to at
+//! no imports, renders the scene in `wasmi`, leaves hashes in its memory that this test reads
+//! and compares with the constants, and grows its memory to at
 //! most `MAX_PAGES`. The module must be at least as new as every file in `src`, craft-pbr's sources
 //! in `../pbr/src`, the example, `headless/scene.rs`, the workspace and crate `Cargo.toml` manifests,
 //! and the workspace `Cargo.lock`. Build the example, then run the test with
@@ -144,9 +145,23 @@ fn the_wasm32_example_has_no_imports_and_renders_the_scene() {
     let mut store = wasmi::Store::new(&engine, limits);
     store.limiter(|limits| limits);
     let instance = wasmi::Linker::<wasmi::StoreLimits>::new(&engine).instantiate_and_start(&mut store, &module).unwrap();
+    let memory = instance.get_memory(&store, "memory").unwrap();
+    // The example's `HASHES` starts with this word, and the hashes follow it once `main` returns.
+    let marker = 0x6372_6166_7468_6173u64.to_le_bytes();
+    let at: Vec<usize> = memory.data(&store).as_chunks::<8>().0.iter().enumerate().filter(|(_, w)| **w == marker).map(|(i, _)| i * 8).collect();
+    let [at] = at[..] else { panic!("the hashes marker is at {at:?} in the module's memory") };
     let main = instance.get_typed_func::<(i32, i32), i32>(&store, "main").unwrap();
-    // 0: both hashes match (see `examples/headless_scene.rs`).
-    assert_eq!(main.call(&mut store, (0, 0)).unwrap(), 0);
-    let pages = instance.get_memory(&store, "memory").unwrap().size(&store);
+    let status = main.call(&mut store, (0, 0)).unwrap();
+    let word = |i: usize| {
+        let start = at + 8 * i;
+        u64::from_le_bytes(memory.data(&store)[start..start + 8].try_into().unwrap())
+    };
+    assert_eq!(word(0), u64::from_le_bytes(marker));
+    let (shadow_hash, image_hash) = (word(1), word(2));
+    assert_eq!(shadow_hash, SHADOW_HASH, "shadow texels {shadow_hash:016x}");
+    assert_eq!(image_hash, IMAGE_HASH, "image {image_hash:016x}");
+    // 0: the module's own comparison agrees (see `examples/headless_scene.rs`).
+    assert_eq!(status, 0);
+    let pages = memory.size(&store);
     assert!(pages <= MAX_PAGES, "{pages} pages");
 }
