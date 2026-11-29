@@ -179,10 +179,12 @@ fn parse_nightly_flag_header(args: &[OsString]) -> Result<(PathBuf, Vec<OsString
     let mut saw_contract = false;
     let mut profile_root: Option<PathBuf> = None;
     let mut idx = 0;
+    let mut saw_separator = false;
 
     while let Some(arg) = args.get(idx) {
         if arg == "--" {
             idx += 1;
+            saw_separator = true;
             break;
         }
         if let Some(consumed) = try_consume_launch_profile(args, idx, &mut saw_contract)? {
@@ -200,8 +202,11 @@ fn parse_nightly_flag_header(args: &[OsString]) -> Result<(PathBuf, Vec<OsString
         return Err(ProfileError::IncompleteLaunchFlags(LAUNCH_PROFILE_FLAG));
     }
     let root = profile_root.ok_or(ProfileError::IncompleteLaunchFlags(PROFILE_ROOT_FLAG))?;
-    let passthrough = args.get(idx..).unwrap_or_default().to_vec();
-    Ok((root, passthrough))
+    let remaining = args.get(idx..).unwrap_or_default();
+    if !saw_separator && let Some(misplaced) = find_misplaced_nightly_flag(remaining) {
+        return Err(ProfileError::MisplacedNightlyFlag(misplaced));
+    }
+    Ok((root, remaining.to_vec()))
 }
 
 fn try_consume_launch_profile(args: &[OsString], idx: usize, saw_contract: &mut bool) -> Result<Option<usize>, ProfileError> {
@@ -463,5 +468,48 @@ mod tests {
             parse_startup_with_env(BuildFlavor::NightlyV1, &spec, via_launcher_args, &StartupOptions::default(), &env).expect("launcher --version");
         assert!(via_launcher.is_version_query());
         assert_eq!(via_launcher.passthrough_args, vec![OsString::from("--version")]);
+    }
+
+    #[test]
+    fn explicit_header_rejects_misplaced_protocol_flags_without_separator_and_preserves_after_separator() {
+        let spec = sample_spec();
+        let env = base_env();
+
+        let misplaced = parse_startup_with_env(
+            BuildFlavor::NightlyV1,
+            &spec,
+            [
+                OsString::from("--launch-profile"),
+                OsString::from("nightly-v1"),
+                OsString::from("--profile-root"),
+                OsString::from("/nightly"),
+                OsString::from("file.pcraft"),
+                OsString::from("--profile-root"),
+                OsString::from("/other"),
+            ],
+            &StartupOptions::default(),
+            &env,
+        );
+        assert!(matches!(misplaced, Err(ProfileError::MisplacedNightlyFlag(flag)) if flag == "--profile-root"));
+
+        let preserved = parse_startup_with_env(
+            BuildFlavor::NightlyV1,
+            &spec,
+            [
+                OsString::from("--launch-profile"),
+                OsString::from("nightly-v1"),
+                OsString::from("--profile-root"),
+                OsString::from("/nightly"),
+                OsString::from("--"),
+                OsString::from("file.pcraft"),
+                OsString::from("--profile-root"),
+                OsString::from("/other"),
+            ],
+            &StartupOptions::default(),
+            &env,
+        )
+        .expect("args after `--` should be preserved");
+        assert_eq!(preserved.profile, Profile::NightlyV1(PathBuf::from("/nightly")));
+        assert_eq!(preserved.passthrough_args, vec![OsString::from("file.pcraft"), OsString::from("--profile-root"), OsString::from("/other")]);
     }
 }

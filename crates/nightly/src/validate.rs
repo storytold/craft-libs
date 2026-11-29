@@ -391,7 +391,8 @@ fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), Pro
     let to_io = |error: winsafe::co::ERROR| ProfileError::Io { path: path.to_path_buf(), source: io::Error::other(error.to_string()) };
     let (handle, _) = HFILE::CreateFile(
         text,
-        co::GENERIC::READ,
+        // Zero desired access queries file metadata without requiring content read permission.
+        co::GENERIC::default(),
         Some(co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE),
         None,
         co::DISPOSITION::OPEN_EXISTING,
