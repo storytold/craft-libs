@@ -146,11 +146,14 @@ pub(crate) fn smooth_normals(mesh: &Mesh) -> Vec<Vec3> {
 
 /// The tangent-split pairs in the unwrapped index space: per chart, the new vertices of an
 /// original and its copy. `remap` maps (old vertex, chart) to the new vertex.
-fn remap_tangent_splits(splits: &[(u32, u32)], remap: &HashMap<(u32, u32), u32>) -> Vec<(u32, u32)> {
+fn remap_tangent_splits<'a>(splits: &[(u32, u32)], remap: impl IntoIterator<Item = (&'a (u32, u32), &'a u32)>) -> Vec<(u32, u32)> {
+    if splits.is_empty() {
+        return Vec::new();
+    }
     let groups = crate::mesh::tangent_split_groups(splits);
     let mut representatives = HashMap::new();
     let mut out = Vec::new();
-    let mut vertices: Vec<_> = remap.iter().collect();
+    let mut vertices: Vec<_> = remap.into_iter().filter(|((old, _), _)| groups.contains_key(old)).collect();
     vertices.sort_unstable_by_key(|(key, _)| **key);
     for (&(old, chart), &vertex) in vertices {
         if let Some(&group) = groups.get(&old) {
@@ -670,6 +673,13 @@ impl Mesh {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_tangent_splits_do_not_visit_remap_entries() {
+        let remap = HashMap::from([((0, 0), 10)]);
+        let entries = remap.iter().inspect(|_| panic!("empty splits must return before reading remap entries"));
+        assert!(remap_tangent_splits(&[], entries).is_empty());
+    }
+
     #[test]
     fn chart_remap_keeps_split_copies_without_the_original() {
         let remap = HashMap::from([((0, 0), 10), ((1, 1), 11), ((2, 1), 12), ((2, 2), 13), ((3, 2), 14), ((9, 1), 15)]);

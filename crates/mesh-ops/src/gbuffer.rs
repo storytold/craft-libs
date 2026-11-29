@@ -440,8 +440,10 @@ pub(crate) fn exact_sign(products: &[(f64, f64)], constant: f64) -> f64 {
 
 fn unique_triangles(mesh: &Mesh, material: usize) -> Vec<usize> {
     let mut triangles = std::collections::BTreeSet::new();
-    for triangle in mesh.triangles_of(material) {
-        triangles.insert(triangle);
+    let count = mesh.triangle_count();
+    for submesh in mesh.submeshes.iter().filter(|s| s.material == material) {
+        let end = ((u64::from(submesh.start) + u64::from(submesh.count)) / 3).min(count as u64) as usize;
+        triangles.extend((submesh.start / 3) as usize..end);
     }
     triangles.into_iter().collect()
 }
@@ -1082,6 +1084,17 @@ mod tests {
         let g = UvGBuffer::new(&m, 0, 8, 8).unwrap();
         assert!(g.covered_count() > 0);
         assert_eq!(g.overlaps, 0);
+    }
+
+    #[test]
+    fn submesh_ranges_are_clamped_to_existing_triangles() {
+        let mut m = Mesh::from_parts(vec![Vec3::ZERO, Vec3::X, Vec3::Y], None, vec![Vec2::ZERO; 3], vec![0, 1, 2], "m").unwrap();
+        m.submeshes[0].count = 30;
+        assert_eq!(unique_triangles(&m, 0), vec![0]);
+        m.submeshes[0].count = u32::MAX;
+        assert_eq!(unique_triangles(&m, 0), vec![0]);
+        m.submeshes[0].start = 3;
+        assert!(unique_triangles(&m, 0).is_empty());
     }
 
     #[test]
