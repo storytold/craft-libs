@@ -373,6 +373,11 @@ pub(crate) fn in_label(ctx: &Context) -> bool {
     pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().any(|scope| matches!(scope.kind, Kind::Label(_))))
 }
 
+/// The container of the innermost open label scope.
+pub(crate) fn label_container(ctx: &Context) -> Option<Id> {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().rev().find(|scope| matches!(scope.kind, Kind::Label(_))).map(|scope| scope.container))
+}
+
 /// Records the narrowest width of a control inside the innermost label scope. The first control to report wins.
 pub(crate) fn record_control_min(ctx: &Context, width: f32) {
     let container = pass_state::with::<Stack, _>(ctx, |stack| {

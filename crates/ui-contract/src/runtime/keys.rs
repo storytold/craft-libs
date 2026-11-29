@@ -15,6 +15,11 @@ mod input;
 mod intents;
 mod nodes;
 mod route;
+mod scalar;
+
+pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
+#[doc(hidden)]
+pub use scalar::{ScalarRow, register_scalar};
 
 #[doc(hidden)]
 pub use claims::capture;
@@ -46,7 +51,7 @@ pub(crate) use intents::{
     take_cancel, take_every_escape, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{redirect_node, register_expanded, register_node};
+pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
@@ -273,6 +278,8 @@ struct Source {
 #[derive(Clone, Default)]
 struct Routed {
     items: Vec<Item>,
+    /// Scalar-row moves selected by the canonical router, distinct from ordinary focused navigation.
+    scalar_moves: Vec<(NavMove, MoveMods)>,
     nudge: Option<Nudge>,
     /// The chords a recorder stop's presses spell this pass.
     chords: Vec<Chord>,
@@ -286,6 +293,8 @@ struct Node {
     owner: Id,
     part: Option<PartRef>,
     focusable: bool,
+    /// The node is enabled this pass: a request that acts on a disabled node reaches no one.
+    enabled: bool,
     /// The node's expanded state this pass, `None` when it has none.
     expanded: Option<bool>,
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
@@ -326,6 +335,8 @@ pub(crate) struct Stage {
     layout: Layout,
     nodes: HashMap<u64, Node>,
     last_nodes: HashMap<u64, Node>,
+    /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.
+    scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
     alt: AltTrack,
     /// The keys down now, as the input hook read them before it withheld any press.

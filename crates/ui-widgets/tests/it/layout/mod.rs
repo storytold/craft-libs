@@ -1,5 +1,6 @@
 pub(crate) mod app_measure;
 pub(crate) mod cross_fill;
+pub(crate) mod field_help;
 pub(crate) mod fill_column;
 pub(crate) mod fill_height;
 pub(crate) mod fill_share;
