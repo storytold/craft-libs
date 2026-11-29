@@ -652,8 +652,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let (hole, trimmed) = sampler::hook(ctx, input, events);
     // A modal layer in another viewport blocks this one (app-modal, 15.5): nothing below reaches the key stage.
     if overlay::modal_elsewhere(ctx, viewport) {
-        let pointer = ctx.input(|state| state.pointer.latest_pos());
-        let (removed, press) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
+        let (removed, press, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
+        // The wheel turn the modal holds here stays marked once it closes.
+        if wheel {
+            let now = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
+            crate::runtime::wheel::note_held_by_modal(ctx, viewport, now);
+        }
         if press {
             overlay::note_dropped_press(ctx, viewport);
         }
