@@ -103,12 +103,16 @@ fn light_poly(s: &Scene, m: &ShadowMap, ids: [usize; 3]) -> Vec<LightCorner> {
             if (da >= 0.0) != (db >= 0.0) {
                 let (from_b, k) = f32_crossing(da, db);
                 let (p, q) = if from_b { (b, a) } else { (a, b) };
+                // `y - x` can overflow f32 between far-apart finite corners; such a lerp is taken in
+                // f64, with the fraction also taken in f64.
+                let (dp, dq) = if from_b { (f64::from(db), f64::from(da)) } else { (f64::from(da), f64::from(db)) };
+                let k64 = dp / (dp - dq);
                 let lerp = |x: f32, y: f32| {
-                    let d = y - x;
-                    if d.is_finite() || !x.is_finite() || !y.is_finite() {
-                        x + d * k
+                    let fast = x + (y - x) * k;
+                    if fast.is_finite() || !(x.is_finite() && y.is_finite()) {
+                        fast
                     } else {
-                        (f64::from(x) + (f64::from(y) - f64::from(x)) * f64::from(k)) as f32
+                        (f64::from(x) + (f64::from(y) - f64::from(x)) * k64) as f32
                     }
                 };
                 // The crossing lies on the near plane; its depth is set to it, since the lerp of
@@ -213,6 +217,9 @@ fn raster_triangle(s: &Scene, m: &ShadowMap, tri: [MapCorner; 3], alpha: Option<
     let n = m.size as usize;
     let (a, b, cc) = (tri[0].0, tri[1].0, tri[2].0);
     let Some((area, [x0, x1, y0, y1])) = texel_bounds(m, &tri) else { return };
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let wide_depth = !m.ortho && tri.iter().any(|c| c.1.is_subnormal());
     for y in y0..y1 {
         for x in x0..x1 {
@@ -235,11 +242,11 @@ fn raster_triangle(s: &Scene, m: &ShadowMap, tri: [MapCorner; 3], alpha: Option<
             if z >= *px {
                 continue;
             }
-            let uv = [0, 1].map(|i| caster_uv(&tri, l, z, i, m.ortho));
-            if let Some(t) = alpha
-                && t.discards(sample(t.tex, &s.texels, uv[0], uv[1])[3] * t.factor)
-            {
-                continue;
+            if let Some(t) = alpha {
+                let uv = [0, 1].map(|i| caster_uv(&tri, l, z, i, m.ortho));
+                if t.discards(sample(t.tex, &s.texels, uv[0], uv[1])[3] * t.factor) {
+                    continue;
+                }
             }
             *px = z;
         }
@@ -658,5 +665,21 @@ mod tests {
             assert_eq!(covered(1e20, [0.0, 1.0], indices.clone()), 0);
             assert_eq!(covered(f32::MAX, [0.0, 1.0], indices), 0);
         }
+    }
+
+    #[test]
+    fn a_near_plane_crossing_whose_difference_overflows_f32_is_interpolated_in_f64() {
+        // 3e38 − (−3e38) overflows f32; the edge crosses the near plane near x = 0.
+        let v = |pos: [f32; 3]| Vertex { pos, ..Vertex::default() };
+        let s = Scene { vertices: vec![v([-3e38, 0.0, -1.0]), v([3e38, 0.0, 1.0]), v([0.0, 0.1, 1.0])], ..Scene::default() };
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 1.0, ortho: false, size: 8, offset: 0, bias: 0.0, radius: 0.0 };
+        let poly = light_poly(&s, &m, [0, 1, 2]);
+        assert!(!poly.is_empty());
+        for (p, uv) in &poly {
+            assert!(p.iter().chain(uv.iter()).all(|c| c.is_finite()), "{poly:?}");
+        }
+        // The near plane at 0.001 lies 1.001 / 2 of the way along the edge, at x = 3e35.
+        assert!(poly.iter().any(|(p, _)| (p[0] - 3e35).abs() < 1e31 && p[2] == 0.001), "{poly:?}");
     }
 }
