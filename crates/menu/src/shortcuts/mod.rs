@@ -83,7 +83,7 @@ use std::ops::RangeInclusive;
 use craft_behavior::edit_history::Step;
 use craft_keymap::{Binding, Builtins, CommandDef, CommandRef, ForeignSet, ImportOptions, Keymap, ProfileError, Profiles, Trigger};
 use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, SaveKey, ShowContainer as _};
-use craft_ui::dialog::{Dialog, DialogOutput};
+use craft_ui::dialog::{Dialog, DialogOutput, Prompt};
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -458,6 +458,9 @@ impl<'a> ShortcutsDialog<'a> {
         let inactive = || FieldRefusal::Inactive.message(field);
         self.with_env(&Say::of(ui), |env| -> Result<(), String> {
             state.begin(env);
+            if state.asking_to_switch() {
+                return Err(inactive());
+            }
             match field {
                 "search" => state.set_query(value.as_str().ok_or_else(rejects)?.to_owned()),
                 "area" => {
@@ -684,7 +687,7 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
                     Act::ResetAll => idle && !env.keymap.overrides().is_empty(),
                     Act::Ok | Act::Close => idle,
                     Act::Cancel => idle,
-                    Act::Summarize => true,
+                    Act::Summarize => !state.asking_to_switch(),
                 });
             }
         })
@@ -722,6 +725,20 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) -> ShortcutsOu
         Some(CloseReason::Escape) => state.escape(env),
         Some(CloseReason::Requested | CloseReason::Outside | CloseReason::FocusLeft(_)) => state.cancel(env),
         _ => {}
+    }
+    if state.asking_to_switch() {
+        let words = env.text.words();
+        let shown = Prompt::new(words.save_shortcut_changes.clone(), words.save_before_switching.clone())
+            .answers([
+                FooterButton::new(words.yes.clone(), DialogRole::Accept),
+                FooterButton::new(words.no.clone(), DialogRole::Alternate),
+                FooterButton::new(words.cancel.clone(), DialogRole::Cancel),
+            ])
+            .show(ui);
+        let answers = [state::Answer::Yes, state::Answer::No, state::Answer::Cancel];
+        if let Some(answer) = shown.picked.and_then(|at| answers.get(at)).copied() {
+            state.answer(env, answer);
+        }
     }
     state.sync_set(env);
     ShortcutsOutput { response, outcome: state.finish() }

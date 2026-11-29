@@ -25,6 +25,9 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: 
 
 /// The question being asked, with its answers: Save, Don't Save and Cancel, or the confirmation and Cancel.
 fn prompt(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    if state.asking_to_switch() {
+        return;
+    }
     let Some(p) = state.prompt.clone() else { return };
     let words = env.text.words();
     let (text, yes, no) = match &p {

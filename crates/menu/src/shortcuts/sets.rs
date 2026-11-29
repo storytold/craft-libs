@@ -158,7 +158,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     let name_label = words.name.as_str().to_owned();
     let (mut submit, mut cancel) = (false, false);
     let ok = match form.kind {
-        SetFormKind::New { .. } => words.create.as_str().to_owned(),
+        SetFormKind::New { .. } | SetFormKind::SaveCopyAndSwitch { .. } => words.create.as_str().to_owned(),
         SetFormKind::Rename => words.rename.as_str().to_owned(),
     };
     let current = words.current_shortcuts_heading.as_str().to_owned();
@@ -194,6 +194,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     match &form.kind {
         SetFormKind::New { based_on } => state.new_set(env, &form.name, based_on.as_deref()),
         SetFormKind::Rename => state.rename_set(env, &form.name),
+        SetFormKind::SaveCopyAndSwitch { target } => state.save_copy_and_switch(env, &form.name, target),
     }
     // A refused name keeps the form open for another try.
     let refused = state.message.as_ref().is_some_and(|m| m.refused);

@@ -153,6 +153,11 @@ craft_ui::words! {
         based_on: "keyboardShortcuts.basedOn" = "Based on:";
         current_shortcuts_heading: "keyboardShortcuts.currentShortcutsHeading" = "Current shortcuts";
         save_changes_to_set: template "keyboardShortcuts.saveChangesToSet" = "Save changes to “{set}”?";
+        save_shortcut_changes: "keyboardShortcuts.saveShortcutChanges" = "Save Shortcut Changes";
+        save_before_switching: "keyboardShortcuts.saveBeforeSwitching" = "Switching shortcut sets will discard your unsaved changes. Save a copy first?";
+        yes: "keyboardShortcuts.yes" = "Yes";
+        no: "keyboardShortcuts.no" = "No";
+        set_copy_name: template "keyboardShortcuts.setCopyName" = "{set} Copy";
         dont_save: "keyboardShortcuts.dontSave" = "Don't Save";
         delete_the_set_set: template "keyboardShortcuts.deleteTheSetSet" = "Delete the set “{set}”?";
         keyboard_shortcuts_json: "keyboardShortcuts.keyboardShortcutsJson" = "Keyboard Shortcuts (JSON)";
