@@ -198,15 +198,12 @@ impl Parse<'_> {
     /// A factor; `scaled` says it starts a term, where a number with no unit counts as the reader's bare factor.
     /// Otherwise it is a multiplier, which may be a percentage.
     fn factor(&mut self, scaled: bool) -> Result<f64, NotAValue> {
-        match self.peek() {
-            Some('-') => {
-                self.at += 1;
-                self.factor(scaled).map(|value| -value)
-            }
-            Some('+') => {
-                self.at += 1;
-                self.factor(scaled)
-            }
+        let mut negative = false;
+        while let Some(sign @ ('+' | '-')) = self.peek() {
+            negative ^= sign == '-';
+            self.at += 1;
+        }
+        let value = match self.peek() {
             Some('(') => {
                 self.at += 1;
                 let value = self.expr()?;
@@ -214,7 +211,8 @@ impl Parse<'_> {
                 Ok(value)
             }
             _ => self.quantity(scaled),
-        }
+        }?;
+        Ok(if negative { -value } else { value })
     }
 
     /// A number and the longest registered unit spelling at the start of the letters after it, or after a `/` when a

@@ -3,6 +3,7 @@
 
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::form::SliderField;
+use craft_ui::runtime::env::{LengthUnits, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers};
@@ -64,4 +65,26 @@ fn a_slider_field_writes_its_value_with_the_sign_it_is_given() {
     });
     fixture.settle();
     assert!(fixture.texts().iter().any(|painted| painted.text == "+2.5"), "the number shows its sign: {:?}", fixture.texts());
+}
+
+#[trial]
+fn a_length_slider_field_uses_its_sign_without_adding_the_starting_length() {
+    let value = Rc::new(Cell::new(144.0));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        SliderField::new("Depth", Bind::bound(&mut now), 0.0..=720.0)
+            .lengths(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
+            .step(18.0)
+            .explicit_plus()
+            .show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "+2"), "the positive length shows its sign in inches");
+    let field = fixture.by_label("Depth").expect("the length field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("+1.25");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), 90.0, "the typed length is 1.25 inches, not 2 + 1.25 inches");
 }

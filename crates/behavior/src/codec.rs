@@ -336,37 +336,22 @@ impl NumberCodec {
         self
     }
 
-    /// [`parse_tagged`](Self::parse_tagged), reading a share of the start value only when `share` and the codec both say
-    /// so: the number after an explicit `+` is absolute, so `+50%` in a share field is 50, not half the start again.
-    fn parse_tagged_with(&self, text: &str, start: &Option<f64>, share: bool) -> Result<(Option<f64>, ParseNote), NotAValue> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok((None, ParseNote::default()));
-        }
+    fn parse_builtin(&self, trimmed: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         if self.zoom {
             return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
         }
-        // The `+` an explicit-plus field writes is the number's sign when it is typed back, not a relative edit: what
-        // follows, a number ("+2.50", "+ 2.50", "+٣") or an expression ("+(2+3)"), is read on its own, so it re-enters
-        // neither the reader's relative `+` (which would add it to the start value) nor the share of the start value.
-        // A lone "+" is no number, so it falls through to the reader, which refuses it.
-        // Whatever the reader accepts after the sign is read on its own; text it does not read (a word the field's
-        // `or_parse` stands for) falls through with its `+`, which is the text a custom parser is given.
-        if self.plus
-            && let Some(rest) = trimmed.strip_prefix('+').map(str::trim_start)
-            && !rest.is_empty()
-            && let Ok(read) = self.parse_tagged_with(rest, &None, false)
+        // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
+        // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
+        let absolute_plus = self.plus && trimmed.starts_with('+');
+        if self.share
+            && !absolute_plus
+            && let Some(share_of_start) = self.reader.share(trimmed)
         {
-            return Ok(read);
-        }
-        if share && let Some(share_of_start) = self.reader.share(trimmed) {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        match self.reader.read_tagged(text, *start) {
+        match self.reader.read_tagged(trimmed, if absolute_plus { None } else { start }) {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
-            Err(rejected) => {
-                self.custom.as_ref().and_then(|parse| parse(text.trim())).map(|number| (Some(number), ParseNote::default())).ok_or(rejected)
-            }
+            Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
         }
     }
 
@@ -445,7 +430,7 @@ impl Codec for NumberCodec {
         if let Some(parse) = &self.primary {
             return parse(trimmed).filter(|number| number.is_finite()).map(|number| (Some(number), ParseNote::default())).ok_or(NotAValue);
         }
-        self.parse_tagged_with(text, start, self.share)
+        self.parse_builtin(trimmed, *start)
     }
 
     /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
@@ -533,5 +518,20 @@ mod review_tests {
         assert_eq!(share.parse("+50%", &Some(10.0)).ok(), Some(Some(50.0)), "a signed percentage is absolute");
         assert_eq!(share.parse("50%", &Some(10.0)).ok(), Some(Some(5.0)), "an unsigned one is the share of the start");
         assert_eq!(share.parse("+50", &Some(10.0)).ok(), Some(Some(50.0)), "and a signed number is absolute too");
+    }
+    #[test]
+    fn explicit_plus_still_gives_the_authoritative_reader_the_whole_signed_input() {
+        let codec = NumberCodec::default().parse_with(|text| (text == "+12").then_some(17.0)).explicit_plus();
+        assert_eq!(codec.parse("  +12  ", &Some(50.0)), Ok(Some(17.0)));
+        assert_eq!(codec.parse("+(2+3)", &Some(50.0)), Err(NotAValue), "rejects instead of falling back to the expression reader");
+        assert_eq!(codec.format(&Some(17.0)), "+17");
+    }
+
+    #[test]
+    fn an_explicit_plus_codec_reads_a_long_run_of_unary_signs_without_recursing() {
+        let codec = NumberCodec::default().explicit_plus();
+        let long = "+ ".repeat(32_768);
+        assert_eq!(codec.parse(&format!("{long}--(2+3)"), &Some(10.0)), Ok(Some(5.0)));
+        assert_eq!(codec.parse(&long, &Some(10.0)), Err(NotAValue));
     }
 }

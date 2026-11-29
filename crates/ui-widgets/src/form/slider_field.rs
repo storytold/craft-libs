@@ -440,7 +440,6 @@ impl Look {
             Some(decimals) => field.fixed_decimals(decimals.min(12)),
             None => field,
         };
-        let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = match self.unit_kind {
             Some(kind) => field.unit_kind(kind),
             None => field,
@@ -460,6 +459,7 @@ impl Look {
             None => field,
         };
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
+        let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = match self.field_sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,
