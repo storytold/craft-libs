@@ -129,10 +129,13 @@ impl Ord for Direction {
     }
 }
 
+type CornerWedges = std::collections::BTreeMap<Direction, Vec<BoundaryHit>>;
+
 #[derive(Default)]
 struct BoundaryHits {
     first: Option<BoundaryHit>,
-    corners: std::collections::HashMap<[u64; 2], std::collections::BTreeMap<Direction, BoundaryHit>>,
+    second: Option<BoundaryHit>,
+    corners: std::collections::HashMap<[u64; 2], CornerWedges>,
     edges: Vec<BoundaryHit>,
     spatial: Vec<Option<BoundaryTree>>,
     center: DVec2,
@@ -140,8 +143,23 @@ struct BoundaryHits {
 
 impl BoundaryHits {
     fn insert(&mut self, hit: BoundaryHit) -> bool {
-        if let Some(first) = self.first.take() {
+        if let Some(first) = self.first {
+            if first.overlaps(hit) {
+                return true;
+            }
+            let Some(second) = self.second else {
+                self.second = Some(hit);
+                return false;
+            };
+            if second.overlaps(hit) {
+                return true;
+            }
+            self.first = None;
+            self.second = None;
             self.store(first);
+            self.store(second);
+            self.store(hit);
+            return false;
         } else if self.corners.is_empty() && self.edges.is_empty() {
             self.first = Some(hit);
             return false;
@@ -151,7 +169,7 @@ impl BoundaryHits {
             let start = Direction(hit.wedge.0);
             let before = wedges.range(..=start).next_back().or_else(|| wedges.last_key_value());
             let after = wedges.range(start..).next().or_else(|| wedges.first_key_value());
-            if before.into_iter().chain(after).any(|(_, earlier)| earlier.overlaps(hit)) {
+            if before.into_iter().chain(after).flat_map(|(_, hits)| hits).any(|earlier| earlier.overlaps(hit)) {
                 return true;
             }
         }
@@ -166,7 +184,7 @@ impl BoundaryHits {
     fn store(&mut self, hit: BoundaryHit) {
         if hit.corner {
             let key = (hit.triangle[0] + DVec2::ZERO).to_array().map(f64::to_bits);
-            self.corners.entry(key).or_default().insert(Direction(hit.wedge.0), hit);
+            self.corners.entry(key).or_default().entry(Direction(hit.wedge.0)).or_default().push(hit);
         } else {
             self.edges.push(hit);
         }
@@ -744,7 +762,57 @@ mod tests {
             assert_eq!(hits.corners.capacity(), 0);
             assert_eq!(hits.edges.capacity(), 0);
             assert!(hits.insert(first));
-            assert!(hits.first.is_none());
+            assert!(hits.first.is_some());
+        }
+    }
+
+    #[test]
+    fn shared_edge_hits_stay_inline_until_a_third_disjoint_hit() {
+        let center = DVec2::splat(0.5);
+        let first = edge_wedge(DVec2::ZERO, DVec2::ONE, DVec2::Y);
+        let second = edge_wedge(DVec2::ZERO, DVec2::ONE, DVec2::X);
+        let mut hits = BoundaryHits { center, ..BoundaryHits::default() };
+        assert!(!hits.insert(first));
+        assert!(!hits.insert(second));
+        assert_eq!(hits.corners.capacity(), 0);
+        assert_eq!(hits.edges.capacity(), 0);
+        assert_eq!(hits.spatial.capacity(), 0);
+        assert!(hits.insert(first));
+        assert!(hits.insert(second));
+        assert_eq!(hits.spatial.capacity(), 0);
+
+        let mut hits = BoundaryHits { center, ..BoundaryHits::default() };
+        let corner = |a, b| corner_wedge(center, center + a, center + b);
+        let first = corner(DVec2::X, DVec2::Y);
+        let second = corner(DVec2::Y, -DVec2::X);
+        let third = corner(-DVec2::X, -DVec2::Y);
+        for hit in [first, second, third] {
+            assert!(!hits.insert(hit));
+        }
+        assert!(!hits.spatial.is_empty());
+        for hit in [first, second, third] {
+            assert!(hits.insert(hit));
+        }
+    }
+
+    #[test]
+    fn tied_wedge_starts_retain_every_boundary_hit() {
+        let center = DVec2::splat(0.5 * 1023.0);
+        let tiny = 2.0f64.powi(-58) * 1023.0;
+        let first = corner_wedge(center, DVec2::ZERO, DVec2::new(0.0, tiny));
+        let second = corner_wedge(center, DVec2::new(0.0, 2.0 * tiny), DVec2::new(0.0, 3.0 * tiny));
+        let third = corner_wedge(center, DVec2::new(1023.0, 0.0), DVec2::splat(1023.0));
+        assert!(Direction(first.wedge.0) == Direction(second.wedge.0));
+        for order in [[first, second], [second, first]] {
+            let mut hits = BoundaryHits { center, ..BoundaryHits::default() };
+            for hit in order {
+                assert!(!hits.insert(hit));
+            }
+            assert!(hits.insert(first));
+            assert!(hits.insert(second));
+            assert!(!hits.insert(third));
+            assert!(hits.insert(first));
+            assert!(hits.insert(second));
         }
     }
 
