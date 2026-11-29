@@ -13,7 +13,7 @@ use craft_menu::{
     Gallery, GalleryFace, GalleryItem, GalleryMore, GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan,
 };
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
-use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Entry, MemoProps, MemoView, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
 use craft_ui::primitives::ContentPainterCx;
@@ -21,7 +21,7 @@ use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, is_measuring, last_frame_memo_runs, last_pass_measuring_runs, trial};
 use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Ui, vec2};
 
@@ -830,6 +830,29 @@ fn a_ribbon_control_with_a_command_offers_its_context_menu() {
     assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the settled row keeps the offer");
 }
 
+/// A right click on the empty background of the ribbon's row opens the ribbon's menu with no command.
+#[trial]
+fn a_right_click_on_the_row_background_opens_the_menu_with_no_command() {
+    let menus: Rc<RefCell<Vec<Option<CommandRef>>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = menus.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let mut body = |ui: &mut Ui, request: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+            seen.borrow_mut().push(request.command.clone());
+            MenuItem::new(MENU_ROW).show(ui);
+        };
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).context_menu(&mut body).show(ui, |row, _| {
+            group(row, "clip", "Clipboard", &["Paste"]);
+        });
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    let paste = fixture.by_label("Paste").expect("the control");
+    right_click(&mut fixture, Pos2::new(500.0, paste.rect.center().y));
+    assert!(fixture.by_label(MENU_ROW).is_some(), "a right click on empty row space opens the menu");
+    assert!(menus.borrow().iter().all(Option::is_none) && !menus.borrow().is_empty(), "the row background carries no command: {:?}", menus.borrow());
+}
+
 /// What a ribbon of a one-button group, a group of three rows and a group of one stacked button shows in its first
 /// frame and once settled: the ribbon's rect, and each group's rect, whose foot its title sits at, from the first frame
 /// that shows the groups (the slide's layer shows nothing in its first frame).
@@ -908,4 +931,36 @@ fn group_titles_sit_at_the_foot_in_the_first_frame() {
         );
         assert!((settled.bottom() - foot).abs() < 0.5, "once settled the group {title} {settled:?} ends on the row's foot ({foot})");
     }
+}
+
+/// Props for the memoized ribbon replay test.
+#[derive(MemoProps)]
+struct MemoRibbon;
+
+fn show_memo_ribbon(_props: &mut MemoRibbon, ui: &mut Ui) {
+    let tabs = [RibbonTab::new(0_usize, "One"), RibbonTab::new(1, "Two")];
+    let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).show(ui, |row, tab| match tab {
+        0 => group(row, "a", "Alpha", &["First"]),
+        _ => group(row, "b", "Beta", &["Second"]),
+    });
+}
+
+/// A ribbon at rest (`lead == 0.0`) keeps its row on the enclosing layer instead of spawning an extra transform area, so
+/// a `MemoView` hosting it replays across idle frames rather than blocking replay.
+#[trial]
+fn settled_ribbon_replays_inside_a_memo_view() {
+    let ctx_slot = Rc::new(RefCell::new(None));
+    let capture = ctx_slot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        *capture.borrow_mut() = Some(ui.ctx().clone());
+        let _ = MemoView::new("ribbon", MemoRibbon, show_memo_ribbon).show(ui);
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    fixture.idle(2);
+
+    let ctx = ctx_slot.borrow().clone().expect("the fixture recorded its egui context");
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
+    assert_eq!(runs, vec![MemoRun::Replayed], "an idle settled ribbon should replay inside its MemoView: {runs:?}");
 }
