@@ -1,6 +1,14 @@
 use super::{AgentKey, Approval, Host, Mode, Wingman, compact, math_preview, mermaid, message_math, provider, transcript};
 use egui::{Key, RichText, Ui};
 
+pub(super) fn option<T: PartialEq>(ui: &mut Ui, selected: &mut T, value: T, label: impl Into<egui::WidgetText>) -> egui::Response {
+    let response = ui.selectable_value(selected, value, label.into());
+    if response.clicked() {
+        ui.close();
+    }
+    response
+}
+
 fn literal(ui: &mut Ui, text: &str, refs: &[&str]) {
     let mut job = egui::text::LayoutJob::default();
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -152,9 +160,9 @@ impl Wingman {
         }
         ui.add_enabled_ui(idle, |ui| {
             let mut idx = self.selected;
-            egui::ComboBox::from_label("Agent").selected_text(self.agents.get(idx).map_or("Choose an agent", |a| &a.name)).show_ui(ui, |ui| {
+            ui.menu_button(format!("Agent: {} ▾", self.agents.get(idx).map_or("Choose an agent", |a| &a.name)), |ui| {
                 for (i, a) in self.agents.iter().enumerate() {
-                    ui.selectable_value(&mut idx, i, &a.name).on_hover_text(format!("{} · {}", a.provider, a.model));
+                    option(ui, &mut idx, i, &a.name).on_hover_text(format!("{} · {}", a.provider, a.model));
                 }
             });
             if idx != self.selected {
@@ -167,9 +175,9 @@ impl Wingman {
             }
             ui.horizontal_wrapped(|ui| {
                 let mut mode = self.mode;
-                egui::ComboBox::from_label("Access").selected_text(mode.label()).show_ui(ui, |ui| {
+                ui.menu_button(format!("Access: {} ▾", mode.label()), |ui| {
                     for m in [Mode::Chat, Mode::Read, Mode::Edit, Mode::Mcp] {
-                        ui.selectable_value(&mut mode, m, m.label());
+                        option(ui, &mut mode, m, m.label());
                     }
                 });
                 self.change_mode(mode);
@@ -178,31 +186,28 @@ impl Wingman {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Approval").selected_text(self.approval.label()).show_ui(ui, |ui| {
+                ui.menu_button(format!("Approval: {} ▾", self.approval.label()), |ui| {
                     for p in [Approval::Ask, Approval::AlwaysAllow] {
-                        ui.selectable_value(&mut self.approval, p, p.label());
+                        option(ui, &mut self.approval, p, p.label());
                     }
                 });
                 let limit = |v: Option<usize>| v.map_or_else(|| "Unlimited".into(), |n| n.to_string());
-                egui::ComboBox::from_label("Tool rounds").selected_text(limit(self.tool_rounds.0)).show_ui(ui, |ui| {
+                ui.menu_button(format!("Tool rounds: {} ▾", limit(self.tool_rounds.0)), |ui| {
                     for n in [Some(4), Some(8), Some(12), Some(24), Some(48), None] {
-                        ui.selectable_value(&mut self.tool_rounds.0, n, limit(n));
+                        option(ui, &mut self.tool_rounds.0, n, limit(n));
                     }
                 });
             });
             if let Some(a) = self.agents.get_mut(idx) {
                 let auto = format!("{} · {}", if a.known_context().is_some() { "Automatic" } else { "Local estimate" }, a.default_context());
-                egui::ComboBox::from_label("Context").selected_text(a.context_choice.map_or_else(|| auto.clone(), |n| n.to_string())).show_ui(
-                    ui,
-                    |ui| {
-                        ui.selectable_value(&mut a.context_choice, None, auto);
-                        for n in [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152] {
-                            if a.allows_context_choice(n) {
-                                ui.selectable_value(&mut a.context_choice, Some(n), n.to_string());
-                            }
+                ui.menu_button(format!("Context: {} ▾", a.context_choice.map_or_else(|| auto.clone(), |n| n.to_string())), |ui| {
+                    option(ui, &mut a.context_choice, None, auto);
+                    for n in [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152] {
+                        if a.allows_context_choice(n) {
+                            option(ui, &mut a.context_choice, Some(n), n.to_string());
                         }
-                    },
-                );
+                    }
+                });
             }
         });
         if self.mode == Mode::Mcp {

@@ -195,20 +195,17 @@ impl Thinking {
         let label = ui.label(lang.tr("Thinking mode"));
         ui.add_enabled_ui(!self.disabled, |ui| {
             let value = if self.disabled { "Disabled by configuration" } else { self.selected.label() };
-            egui::ComboBox::from_id_salt("wingman_thinking")
-                .width(ui.available_width().min(170.0))
-                .truncate()
-                .selected_text(lang.tr(value))
-                .show_ui(ui, |ui| {
+            egui::containers::menu::MenuButton::from_button(egui::Button::new(format!("{} ▾", lang.tr(value))).truncate())
+                .ui(ui, |ui| {
                     if !self.listed {
                         ui.weak(why);
                         ui.separator();
                     }
                     for choice in std::iter::once(&Choice::Default).chain(&self.choices) {
-                        ui.selectable_value(&mut self.selected, choice.clone(), lang.tr(choice.label()));
+                        super::super::panel::option(ui, &mut self.selected, choice.clone(), lang.tr(choice.label()));
                     }
                 })
-                .response
+                .0
                 .labelled_by(label.id)
                 .on_hover_text(why)
                 .on_disabled_hover_text(why);

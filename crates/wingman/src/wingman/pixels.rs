@@ -6,6 +6,12 @@ use std::sync::Arc;
 /// A local, one-pixel-per-point text surface; no access to the desktop or GPU framebuffer.
 pub struct TextRaster(Fonts);
 
+impl Default for TextRaster {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TextRaster {
     pub fn new() -> Self {
         Self(Fonts::new(Default::default(), Default::default()))
