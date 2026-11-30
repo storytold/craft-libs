@@ -659,7 +659,8 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
     let (width, unit) = (rect(&fixture, "Width"), rect(&fixture, "Width Unit"));
-    assert!(width.width() - unit.width() < unit.width(), "the width's number is narrower than its unit list: {width:?} {unit:?}");
+    assert!(width.width() < unit.width(), "the width's number is narrower than its unit list: {width:?} {unit:?}");
+    assert!(width.right() <= unit.left(), "the unit list follows the number: {width:?} {unit:?}");
     let (height, artboards) = (rect(&fixture, "Height"), rect(&fixture, "Artboards"));
     assert!((height.top() - artboards.top()).abs() < 1.0, "Artboards shares the Height row");
     assert!(height.right() <= artboards.left(), "Artboards follows Height");
