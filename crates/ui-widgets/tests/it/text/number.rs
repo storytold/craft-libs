@@ -210,6 +210,87 @@ fn a_localised_decimal_types_in() {
     assert_eq!(typed(Some(host), None, "12,5"), Some(12.5));
 }
 
+/// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
+/// kept and the range alert the commit reported.
+fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    if let Some(host) = host {
+        frames.host(host);
+    }
+    let value = RefCell::new(Some(50.0));
+    let alert = RefCell::new(None);
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let out = NumberField::new("Opacity", Bind::bound(&mut *guard)).id_salt("opacity").range(1.0..=100.0).whole_only(true).show(ui);
+        at.set(out.response.rect.center());
+        if out.out_of_range.is_some() {
+            *alert.borrow_mut() = out.out_of_range.clone();
+        }
+        // Where Tab takes the focus, so the field commits.
+        NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), alert.into_inner())
+}
+
+/// A host whose number format is the region `tag`'s, whatever the machine's region is.
+fn region_host(tag: &str) -> Arc<Host> {
+    // English is the source language, not a catalog: one catalog loaded, the format set apart.
+    let (i18n, problems) = craft_i18n::I18n::from_owned(
+        [(
+            "de".to_owned(),
+            String::new(),
+            "@id	trial.save	Speichern
+"
+            .to_owned(),
+        )],
+        &["de"],
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())
+}
+
+/// A field that takes whole numbers only rounds a typed fraction to the nearest whole number, half up, and reports it
+/// as it reports a value past the range, written with the locale's decimal symbol; a zero fraction or a trailing
+/// separator is a whole number and reports nothing. A fraction past the range is held to its end.
+#[trial]
+fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
+    let comma = region_host("de");
+    for (text, kept) in [
+        ("12,3", 12.0),
+        ("12,4", 12.0),
+        ("12,5", 13.0),
+        ("12,7", 13.0),
+        ("1,5", 2.0),
+        ("99,5", 100.0),
+        ("50,01", 50.0),
+        ("0,4", 1.0),
+        ("150,5", 100.0),
+    ] {
+        let (value, alert) = whole_typed(Some(Arc::clone(&comma)), text);
+        assert_eq!(value, Some(kept), "{text}");
+        let alert = alert.unwrap_or_else(|| panic!("{text} is reported"));
+        assert!(alert.whole && alert.kept == kept && alert.typed != kept, "{text}: {alert:?}");
+    }
+    for (text, kept) in [("50,0", 50.0), ("50,00", 50.0), ("12,", 12.0)] {
+        assert_eq!(whole_typed(Some(Arc::clone(&comma)), text), (Some(kept), None), "{text} is a whole number");
+    }
+    for (text, kept) in [("12.3", 12.0), ("12.7", 13.0)] {
+        let (value, alert) = whole_typed(Some(region_host("en")), text);
+        assert_eq!(value, Some(kept), "{text} under a decimal point");
+        assert!(alert.is_some(), "{text} is reported");
+    }
+    assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
+}
+
 /// A field over 0 to 100 with a popup slider.
 fn with_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
     NumberField::new("Opacity", data.bind("value", Some(50.0))).range(0.0..=100.0).popup_slider(0.0..=100.0).show(ui).into()
