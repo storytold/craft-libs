@@ -224,7 +224,9 @@ impl<'a> Slider<'a> {
             .iter()
             .map(|v| ui.fonts_mut(|f| f.layout_no_wrap(self.text(*v, decimals, suffix), font.clone(), Color32::WHITE).size().x))
             .fold(0.0f32, f32::max);
-        widest + 2.0 * ui.spacing().button_padding.x + 4.0
+        // `DragValue` keeps at least the interactive size, so the row measurement reserves that
+        // too: `add_sized` cannot make it narrower than that.
+        (widest + 2.0 * ui.spacing().button_padding.x + 4.0).max(ui.spacing().interact_size.x)
     }
 
     fn show_row(self, ui: &mut Ui) -> Response {

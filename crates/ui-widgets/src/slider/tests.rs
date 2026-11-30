@@ -383,3 +383,27 @@ fn a_wrapping_parent_keeps_the_track_and_field_on_one_row() {
     assert!(rect.right() <= row.right() + 0.01, "inside the parent: {rect:?} in {row:?}");
     assert!(rect.top() >= row.top() + HEIGHT / 2.0, "the whole slider moved to the next row: {rect:?}");
 }
+
+/// The wrap check reserves the value field's minimum: a short field (a `0`–`1` range, no suffix)
+/// still needs the interactive width, so the slider moves to the next row rather than letting the
+/// field run past the row's edge.
+#[test]
+fn a_wrapping_parent_reserves_the_fields_minimum_width() {
+    let ctx = Context::default();
+    let style = SliderStyle::from_visuals(&egui::Visuals::light());
+    let mut v = 0.0;
+    let mut rect = None;
+    let mut row = Rect::NOTHING;
+    let mut out = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240.0, 200.0))), ..Default::default() }, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            row = ui.max_rect();
+            // Leave a room that fits the text-based field estimate but not the field's minimum.
+            let pad = (ui.available_width() - 160.0).max(0.0);
+            ui.add_space(pad);
+            rect = Some(Slider::new(&mut v, 0.0..=1.0, "Level", &style).width(110.0).editable(0, "").show(ui).rect);
+        });
+    });
+    out.textures_delta.clear();
+    let rect = rect.unwrap();
+    assert!(rect.right() <= row.right() + 0.01, "inside the parent: {rect:?} in {row:?}");
+}
