@@ -316,6 +316,17 @@ fn a_secondary_click_on_the_work_area_bar_reports_the_ruler_context() {
     assert!(ruler.seen.borrow().context.is_empty(), "a primary click on the bar asks for no menu");
 }
 
+/// The strip has no node of its own (it is the ruler's value), so AccessKit's context-menu action on the ruler's node
+/// asks for the ruler's menu, at the playhead, as a secondary click on the strip does at the pointer.
+#[trial]
+fn the_context_menu_action_on_the_rulers_node_reports_the_ruler_context() {
+    let mut ruler = ruler_with(Setup { playhead: secs(4.0), ..Setup::default() });
+    let node = ruler.fixture.by_label("Time ruler").expect("the ruler");
+    ruler.fixture.access(craft_ui::testing::focus::AccessActionKind::ShowContextMenu, &node).settle();
+    let context = ruler.seen.borrow().context.last().copied();
+    assert_eq!(context, Some(secs(4.0)), "the ruler asks for its menu at the playhead");
+}
+
 /// A work area shorter than a frame: a press at its In end that drags either way keeps the In end at the start and the
 /// Out end where it was, so no drag of it reports a time before the start.
 #[trial]
