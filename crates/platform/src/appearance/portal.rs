@@ -176,17 +176,19 @@ fn caption_reading(namespace: &str, key: &str, value: &Value<'_>, source: Layout
 }
 /// Waits until the desktop is found for the layout, which is once the layout is asked for, then reads its layout keys
 /// and publishes each answer: a value replaces the key's last one, a key the portal has no value for gives way to the
-/// next source, and a failed read keeps the last one. Whether any key answered.
+/// next source, and a failed read keeps the last one. A change the portal sent while a read was on its way is newer
+/// than the read's answer, which is then dropped. Whether any key answered.
 async fn read_captions(shared: &Shared, connection: &zbus::Connection) -> bool {
     shared.until_desktop_found().await;
     let mut answered = false;
     for (namespace, key, source) in caption_keys(shared) {
+        let since = shared.caption_version(source);
         match read_key(connection, namespace, key, |value| caption_reading(namespace, key, value, source)).await {
             Answer::Value(reading) => {
                 answered = true;
-                shared.publish_caption(source, Some(reading));
+                shared.publish_read_caption(source, since, Some(reading));
             }
-            Answer::Missing => shared.publish_caption(source, None),
+            Answer::Missing => shared.publish_read_caption(source, since, None),
             Answer::Failed => {}
         }
     }
@@ -357,8 +359,21 @@ pub(super) async fn watch(shared: Arc<Shared>) {
         if connected {
             retry = Duration::from_secs(5);
         }
-        // Keep the last valid answer during disconnect; a new explicit no-preference clears it.
-        async_io::Timer::after(retry).await;
+        // Keep the last valid answer during disconnect; a new explicit no-preference clears it. A session that ended
+        // before the window-button layout was asked for starts again at the ask, for a portal with only those keys.
+        let asked = shared.captions_wanted();
+        futures_lite::future::or(
+            async {
+                async_io::Timer::after(retry).await;
+            },
+            async {
+                if asked {
+                    std::future::pending::<()>().await;
+                }
+                shared.until_captions_wanted().await;
+            },
+        )
+        .await;
         retry = (retry * 2).min(Duration::from_secs(300));
     }
 }
@@ -546,6 +561,8 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
         if !(shared.captions_wanted() && read_captions(shared, &connection).await) {
             return None;
         }
+        // The theme's fallbacks have run: `wait_first` waits no longer, whatever they found.
+        shared.settle();
         *connected = true;
     }
     // Otherwise its layout keys are read once the layout is asked for and the desktop found, while the rest is followed.
@@ -866,11 +883,11 @@ mod tests {
     }
 
     /// `desktop`'s watcher state, with a source that runs `session` (each a fake portal served for the watcher's
-    /// connection) one after the other, sending each one's number on `ended` when it ends.
+    /// connection) one after the other, sending each one's number and the layout it left on `ended` when it ends.
     fn sessions(
         desktop: craft_host::caption_layout::LayoutDesktop,
         sessions: Vec<(super::super::fake_bus::Keys, async_channel::Receiver<super::super::fake_bus::Emit>)>,
-        ended: async_channel::Sender<usize>,
+        ended: async_channel::Sender<(usize, Option<crate::appearance::RawLayout>)>,
     ) -> Option<Watcher> {
         let shared = crate::appearance::Shared::new(false, Box::new(|| {}));
         shared.find_desktop(desktop);
@@ -888,9 +905,26 @@ mod tests {
                     },
                 )
                 .await;
-                let _ = ended.send(number).await;
+                let left = shared.captions.lock().unwrap_or_else(PoisonError::into_inner).iter().flatten().next().map(|reading| reading.raw.clone());
+                let _ = ended.send((number, left)).await;
             }
         })
+    }
+
+    /// The next session's end from `sessions`, within five seconds: its number and the layout it left.
+    fn next_end(
+        ended: &async_channel::Receiver<(usize, Option<crate::appearance::RawLayout>)>,
+    ) -> Option<(usize, Option<crate::appearance::RawLayout>)> {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(end) = ended.try_recv() {
+                return Some(end);
+            }
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     // A portal can give the window-button layout without either colour key: the standard placement and the desktop's
@@ -914,6 +948,8 @@ mod tests {
         assert!(eventually(|| desktop(&watcher).is_some()), "GNOME's own key was read too");
         assert_eq!(desktop(&watcher).map(|reading| reading.raw), Some(RawLayout::Names("appmenu:minimize,close".into())));
         assert_eq!(watcher.current(), None, "no colour key answered");
+        let settled = || *watcher.shared.settled.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(eventually(settled), "and the theme is settled as unknown, so `wait_first` does not wait out its time");
         Ok(())
     }
 
@@ -1064,15 +1100,13 @@ mod tests {
         let (ended, sessions_ended) = async_channel::unbounded();
         let watcher = sessions(LayoutDesktop::Unknown, vec![(first, emits), (failing, quiet), (Keys::default(), quieter)], ended)
             .ok_or("worker creation failed")?;
-        let wait = |number: usize| sessions_ended.recv_blocking().ok() == Some(number);
         assert!(eventually(|| watcher.caption_layout().is_some()), "the first portal answered");
         emit.send_blocking(Emit::OwnerChanged(super::DEST, ":1.1", ":1.2"))?;
-        assert!(wait(0), "the first session ended with its owner");
-        assert_eq!(watcher.caption_layout().map(|r| r.raw), Some(placement(&["close"], &[])), "kept through the disconnect");
-        assert!(wait(1), "the failing portal's session ended");
-        assert_eq!(watcher.caption_layout().map(|r| r.raw), Some(placement(&["close"], &[])), "a failed read keeps the layout");
-        assert!(wait(2), "the last portal's session ended");
-        assert_eq!(watcher.caption_layout(), None, "a portal without the key gives way");
+        // Each session's end, with the layout it left: the next one may already have started.
+        let kept = Some(placement(&["close"], &[]));
+        assert_eq!(next_end(&sessions_ended), Some((0, kept.clone())), "the first session ended with its owner, its layout kept");
+        assert_eq!(next_end(&sessions_ended), Some((1, kept)), "a failed read keeps the layout");
+        assert_eq!(next_end(&sessions_ended), Some((2, None)), "a portal without the key gives way");
         Ok(())
     }
 
@@ -1104,5 +1138,22 @@ mod tests {
         shared.publish_caption(LayoutSource::StandardPortal, None);
         assert_eq!(best(&shared), Some(LayoutSource::GtkConfig), "once it is gone the file's layout is back");
         assert!(wakes.load(Ordering::SeqCst) > woken);
+    }
+
+    // A read's answer gives way to a reading its source took while the read was on its way (a change the portal sent
+    // meanwhile), and is taken otherwise.
+    #[test]
+    fn a_reads_answer_gives_way_to_a_reading_taken_while_it_was_on_its_way() {
+        use crate::appearance::{LayoutReading, LayoutSource, RawLayout, Shared};
+        let shared = Shared::new(false, Box::new(|| {}));
+        let reading = |text: &str| Some(LayoutReading::new(LayoutSource::StandardPortal, RawLayout::Names(text.into()), "portal"));
+        let best = |shared: &Shared| shared.captions.lock().unwrap_or_else(PoisonError::into_inner).iter().flatten().next().map(|r| r.raw.clone());
+        let since = shared.caption_version(LayoutSource::StandardPortal);
+        shared.publish_caption(LayoutSource::StandardPortal, reading("close:"));
+        shared.publish_read_caption(LayoutSource::StandardPortal, since, reading(":close"));
+        assert_eq!(best(&shared), Some(RawLayout::Names("close:".into())), "the change stays");
+        let since = shared.caption_version(LayoutSource::StandardPortal);
+        shared.publish_read_caption(LayoutSource::StandardPortal, since, reading(":close"));
+        assert_eq!(best(&shared), Some(RawLayout::Names(":close".into())), "with no change meanwhile, the read's answer is taken");
     }
 }

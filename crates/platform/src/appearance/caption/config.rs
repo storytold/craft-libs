@@ -64,11 +64,11 @@ impl Watched {
     }
 }
 
-/// The files `desktop`'s window manager and GTK keep the layout in, for `env`.
+/// The files `desktop`'s window manager and GTK keep the layout in, for `env`: the user's, where there is a user
+/// folder, then the system's.
 pub(super) fn watched(env: &Env, desktop: LayoutDesktop) -> Vec<Watched> {
-    let Some(home) = env.config_home.as_deref() else { return Vec::new() };
-    let all =
-        |relative: &str| std::iter::once(home).chain(env.config_dirs.iter().map(PathBuf::as_path)).map(|dir| dir.join(relative)).collect::<Vec<_>>();
+    let home = env.config_home.as_deref();
+    let all = |relative: &str| home.into_iter().chain(env.config_dirs.iter().map(PathBuf::as_path)).map(|dir| dir.join(relative)).collect::<Vec<_>>();
     let built_in = |raw: RawLayout| (!env.sandboxed).then_some(raw);
     let mut sources = Vec::new();
     match desktop {
@@ -89,7 +89,9 @@ pub(super) fn watched(env: &Env, desktop: LayoutDesktop) -> Vec<Watched> {
             });
         }
         LayoutDesktop::BudgieLabwc => {
-            sources.push(Watched { kind: Kind::Labwc, paths: vec![home.join("budgie-desktop/labwc/rc.xml")], default: None })
+            if let Some(home) = home {
+                sources.push(Watched { kind: Kind::Labwc, paths: vec![home.join("budgie-desktop/labwc/rc.xml")], default: None })
+            }
         }
         _ => {}
     }
@@ -305,6 +307,15 @@ mod tests {
         std::fs::rename(fresh, path)
     }
 
+    // With no user folder (no `XDG_CONFIG_HOME`, no `HOME`), the system's files are still read.
+    #[test]
+    fn without_a_user_folder_the_systems_files_are_read() {
+        let system = Path::new("/craft-caption-system");
+        let env = Env { sandboxed: false, config_home: None, config_dirs: vec![system.to_owned()], path: None, x11: false };
+        let paths: Vec<_> = watched(&env, LayoutDesktop::Openbox).into_iter().flat_map(|source| source.paths).collect();
+        assert!(paths.contains(&system.join("openbox/rc.xml")) && paths.contains(&system.join("gtk-3.0/settings.ini")), "{paths:?}");
+    }
+
     // KWin's file is followed while the app runs, with no focus change: a change replaced by a rename, the user's file
     // removed (the system's then answers), every file gone (KWin's own defaults). The user's file wins over the
     // system's. A few seconds: each step waits for the once-a-second look at the files.
@@ -401,8 +412,10 @@ mod tests {
     impl Drop for Unblock {
         fn drop(&mut self) {
             if !self.dropped.load(std::sync::atomic::Ordering::Acquire) {
-                // A reader waits in its open: this one completes it, and the reader sees the end of the file.
-                let _ = std::fs::OpenOptions::new().write(true).open(&self.fifo);
+                // A reader waits in its open: this one completes it, and the reader sees the end of the file. It does
+                // not wait itself, for a reader gone by then.
+                use std::os::unix::fs::OpenOptionsExt as _;
+                let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.fifo);
             }
         }
     }

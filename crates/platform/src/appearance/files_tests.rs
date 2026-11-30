@@ -85,8 +85,10 @@ fn a_fifo_in_a_settings_files_place_is_not_waited_on() {
     });
     let answer = read.recv_timeout(std::time::Duration::from_secs(5));
     if answer.is_err() {
-        // The read waits in its open: a writer's open completes it, so the thread ends.
-        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        // The read waits in its open: a writer's open completes it, so the thread ends. This open does not wait
+        // itself, for a reader gone by then.
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(answer.ok(), Some(Some(true)), "the read did not wait for the FIFO, and GTK 4's file answered");

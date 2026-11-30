@@ -53,6 +53,9 @@ struct Shared {
     layout: Mutex<Option<String>>,
     /// The window-button layout each source gave, at its `LayoutSource::rank`; the best one present decides.
     captions: Mutex<[Option<LayoutReading>; craft_host::caption_layout::LAYOUT_SOURCES]>,
+    /// How many readings each source has taken, at its rank, to tell a read's answer from a newer reading.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    caption_versions: [AtomicU64; craft_host::caption_layout::LAYOUT_SOURCES],
     /// The desktop whose settings place the window buttons, found once (`caption::watch`) for every source, the portal's
     /// keys included; unset until then.
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
@@ -93,6 +96,8 @@ impl Shared {
             settled_changed: Condvar::new(),
             layout: Mutex::new(None),
             captions: Mutex::new(Default::default()),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            caption_versions: Default::default(),
             #[cfg(all(unix, not(target_os = "macos")))]
             layout_desktop: std::sync::OnceLock::new(),
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -181,7 +186,27 @@ impl Shared {
     /// reading changed.
     #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     fn publish_caption(&self, source: LayoutSource, reading: Option<LayoutReading>) {
+        self.take_caption(source, None, reading);
+    }
+    /// How many readings `source` has taken: what a read gives `publish_read_caption` with its answer.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    fn caption_version(&self, source: LayoutSource) -> u64 {
+        self.caption_versions[source.rank()].load(Ordering::Acquire)
+    }
+    /// As `publish_caption`, for the answer of a read made when `source`'s version was `since`: a reading taken since
+    /// then is newer, and stays.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    fn publish_read_caption(&self, source: LayoutSource, since: u64, reading: Option<LayoutReading>) {
+        self.take_caption(source, Some(since), reading);
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    fn take_caption(&self, source: LayoutSource, since: Option<u64>, reading: Option<LayoutReading>) {
         let mut captions = self.captions.lock().unwrap_or_else(PoisonError::into_inner);
+        let version = &self.caption_versions[source.rank()];
+        if since.is_some_and(|since| since != version.load(Ordering::Acquire)) {
+            return;
+        }
+        version.fetch_add(1, Ordering::AcqRel);
         let best = |captions: &[Option<LayoutReading>]| captions.iter().flatten().next().cloned();
         let before = best(&*captions);
         captions[source.rank()] = reading;

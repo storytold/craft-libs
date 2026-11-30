@@ -77,6 +77,18 @@ async fn answer(server: &zbus::Connection, keys: &Keys, call: &zbus::Message) ->
         return Ok(());
     }
     let member = header.member().map(|member| member.to_string()).unwrap_or_default();
+    // Only the calls the watcher makes, each at its own path and interface: the portal's `Read` and `ReadOne`, Xfconf's
+    // `GetProperty`. Any other is an unknown method, as a service answers it.
+    let path = header.path().map(|path| path.as_str().to_owned()).unwrap_or_default();
+    let interface = header.interface().map(|interface| interface.as_str().to_owned()).unwrap_or_default();
+    let served = matches!(
+        (path.as_str(), interface.as_str(), member.as_str()),
+        ("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read" | "ReadOne")
+            | ("/org/xfce/Xfconf", "org.xfce.Xfconf", "GetProperty")
+    );
+    if !served {
+        return server.reply_error(&header, "org.freedesktop.DBus.Error.UnknownMethod", &"the fake serves no such method").await;
+    }
     let Ok((namespace, key)) = call.body().deserialize::<(String, String)>() else { return Ok(()) };
     let found = {
         let keys = keys.0.lock().unwrap_or_else(PoisonError::into_inner);
