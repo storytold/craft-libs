@@ -65,7 +65,7 @@ impl TaskBarPlace {
 }
 
 /// The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of
-/// members and a More menu (Hide, Pin, Reset, then the host's rows). One place, pin and Hide setting for Crop and
+/// members and a More menu (Hide, Reset, Pin, then the host's rows). One place, pin and Hide setting for Crop and
 /// Frame.
 ///
 /// - Place: on `side` of the anchor's bounds on screen (below, centred, by default), a section gap away (or as far as
@@ -252,8 +252,8 @@ impl MoreMenu {
         let mut pick = None;
         let rows = [
             (MenuPick::Hide, "eye_off", &words.task_bar_hide, false),
-            (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
             (MenuPick::Reset, "reset", &words.task_bar_reset, false),
+            (MenuPick::Pin, "pin", &words.task_bar_pin, self.pinned),
         ];
         let host = &self.rows;
         let _ = Menu::new(words.task_bar_more.clone()).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
@@ -335,7 +335,7 @@ impl<'a> TaskBar<'a> {
         TaskBar::anchored(label, Hang::Points(anchor), TaskBarKind::Selection)
     }
 
-    /// Adds `rows` to the More menu after Hide, Pin and Reset and a divider: command rows take their label, chord, check
+    /// Adds `rows` to the More menu after Hide, Reset and Pin and a divider: command rows take their label, chord, check
     /// and enabled state from the command, and submenus show as in panel menus. A dock row (`PanelRow::Item`) is not
     /// offered.
     pub fn more_rows(mut self, rows: Vec<PanelRow>) -> Self {

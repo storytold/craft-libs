@@ -298,7 +298,7 @@ fn the_task_bar_follows_its_anchor_until_moved_and_stays_inside_the_area() {
     assert!(inside_area(&far), "a place far outside comes back inside {:?}: {:?}", far.area, far.rect);
 }
 
-/// The More menu lists Hide, Pin and Reset, then the host's rows in the order given; a submenu opens.
+/// The More menu lists Hide, Reset and Pin, then the host's rows in the order given; a submenu opens.
 #[trial]
 fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let scene = scene();
@@ -311,7 +311,7 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     fixture.settle();
     let more = fixture.by_label("More options").expect("the bar has its More button");
     fixture.click(&more).settle();
-    let tops: Vec<f32> = ["Hide bar", "Pin bar position", "Reset bar position", "Undo", "Arrange"]
+    let tops: Vec<f32> = ["Hide bar", "Reset bar position", "Pin bar position", "Undo", "Arrange"]
         .into_iter()
         .map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the More menu lists {label}")).rect.top())
         .collect();
