@@ -632,6 +632,55 @@ fn a_wheel_gesture_counts_only_the_shares_its_owner_claimed_and_an_app_modal_mar
     assert!(!fresh.modal && !fresh.claimed && fresh.claimed_gathered == Vec2::ZERO && fresh.claimed_spent == Vec2::ZERO, "{fresh:?}");
 }
 
+/// A value control that marks its gesture modal on the `End` share does not mark the gesture that begins in the same
+/// pass on another taker.
+#[trial]
+fn an_app_modal_mark_on_an_end_share_does_not_mark_the_next_gesture() {
+    let slider = Id::unique("end_mark_slider");
+    let canvas = Id::unique("end_mark_canvas");
+    let slider_rect = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(100.0, 20.0));
+    let canvas_rect = Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::splat(200.0));
+    let last: Cell<Option<Wheel>> = Cell::new(None);
+    let ends = Cell::new(0);
+    let mut show_frame = |ui: &mut Ui| {
+        register(ui.ctx(), WheelTaker::new(slider, slider_rect).vertical(true).value(true));
+        register(ui.ctx(), WheelTaker::new(canvas, canvas_rect).vertical(true).scrolls(true));
+        if take_share(ui.ctx(), slider).is_some_and(|share| share.phase == WheelPhase::End) {
+            ends.set(ends.get() + 1);
+            craft_ui::runtime::wheel::mark_modal(ui.ctx(), slider);
+        }
+        if let Some(share) = take_share(ui.ctx(), canvas) {
+            last.set(Some(share));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(70.0, 60.0))], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    frames.advance(GESTURE_GAP);
+    // The gap ends the slider's gesture in the pass whose wheel begins the canvas's.
+    frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0)), pointer::wheel(-30.0)], &mut show_frame);
+    let first = last.take().expect("the canvas takes the wheel");
+    assert_eq!(ends.take(), 1, "the slider reads its end in the same pass");
+    assert!(!first.modal, "{first:?}");
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    let next = last.take().expect("the canvas takes the rest of its gesture");
+    assert!(!next.modal, "the slider's mark on its end share stays off the canvas's gesture: {next:?}");
+
+    // Within the gap the gesture goes on on the canvas, and the mark on the slider's end share marks the rest of it.
+    frames.advance(GESTURE_GAP);
+    frames.idle(2, &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(70.0, 60.0))], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0)), pointer::wheel(-30.0)], &mut show_frame);
+    let handed = last.take().expect("the canvas takes the running gesture");
+    assert_eq!(ends.take(), 1, "the slider reads the end of its part in the same pass");
+    assert!(!handed.modal, "the mark comes after the share: {handed:?}");
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    let rest = last.take().expect("the canvas takes the rest of the gesture");
+    assert!(rest.modal, "the slider's mark reaches the gesture it handed on: {rest:?}");
+}
+
 /// An unread cancellation survives gesture close while its owner registers and is released when that owner leaves.
 #[trial]
 fn unread_claim_cancellations_follow_registered_owners() {

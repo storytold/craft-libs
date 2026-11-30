@@ -31,6 +31,8 @@ pub(crate) struct State {
     armed: Option<Id>,
     shares: Vec<(Id, Wheel)>,
     recipients: Vec<Id>,
+    /// The owner whose only share of this pass is the `End` of the gesture a press or the gap closed.
+    closed: Option<Id>,
     /// The wheel gesture the split tracks across passes.
     gesture: WheelGesture<Id>,
     /// The running gesture's gathered scroll in its owner's points, reset when the gesture closes.
@@ -69,6 +71,7 @@ impl Default for State {
             armed: None,
             shares: Vec::new(),
             recipients: Vec::new(),
+            closed: None,
             gesture: WheelGesture::default(),
             gathered: Vec2::ZERO,
             zoom_gathered: Vec2::ZERO,
@@ -192,9 +195,14 @@ pub fn claimed(ctx: &Context, id: Id) -> bool {
 
 /// Marks the wheel gesture `id` owns or received a share of in this pass as begun or gone on under an app's own
 /// modal window that the wheel service does not see as a modal layer. The gesture's later shares carry
-/// `Wheel::modal` until it ends.
+/// `Wheel::modal` until it ends. A mark made on the `End` share of a gesture that closed in this pass does not
+/// reach the gesture that runs now.
 pub fn mark_modal(ctx: &Context, id: Id) {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        // `id` read only the `End` share of the gesture this pass closed: the gesture that runs now is not its.
+        if state.closed == Some(id) {
+            return;
+        }
         let received = state.recipients.contains(&id);
         if state.gesture.owner == Some(id) || received {
             state.modal = true;
@@ -452,6 +460,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         let claim_before = state.claim;
         let ended = state.close_gesture(pressed_on.is_some(), now);
         let ended = ended.filter(|owner| state.last.iter().any(|taker| taker.owner == *owner && taker.value));
+        // The owner of this pass's `End` share for the gesture a press or the gap closed.
+        let mut closing = None;
         // A key tapped between the running gesture's wheel events counts as held for the rest of it, and one tapped
         // between a swipe's device end and its momentum run counts for the run that resumes it.
         if state.gesture.runs(now) {
@@ -471,6 +481,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             (end.held, end.modal) = (held_before, modal_before);
             claim_before.give(&mut end);
             state.shares.push((owner, end));
+            closing = Some(owner);
         }
         if let (Some(frame), Some(at)) = (&frame, hover)
             && !blocked
@@ -568,9 +579,11 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         {
             state.shares.remove(0);
             state.shares[at].1.phase = WheelPhase::Start;
+            closing = None;
         }
         state.recipients.clear();
         state.recipients.extend(state.shares.iter().map(|(owner, _)| *owner));
+        state.closed = closing;
         // A value control that owns the running gesture hears its end without a timer of its own: a pass at the gap.
         // An owed ease pays in the passes that follow.
         state.wake(now)
