@@ -2,7 +2,7 @@
 
 use crate::cache::Cache;
 use crate::color::{Color, ColorSpace, DefaultColorSpaces, Plate};
-use crate::context::{Context, InterpreterCache};
+use crate::context::{Context, InterpreterCache, drawing_within, forms_drawing};
 use crate::device::Device;
 use crate::font::Glyph;
 use crate::interpret::state::{ActiveTransferFunction, State};
@@ -13,6 +13,7 @@ use crate::{BlendMode, CacheKey, ClipPath, GlyphDrawMode, Image, PathDrawMode};
 use crate::{FillRule, InterpreterSettings, Paint, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::Dict;
+use hayro_syntax::object::ObjectIdentifier;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{
     BBOX, EXT_G_STATE, MATRIX, PAINT_TYPE, RESOURCES, SHADING, X_STEP, Y_STEP,
@@ -23,6 +24,10 @@ use hayro_syntax::xref::XRef;
 use kurbo::{Affine, BezPath, Rect, Shape};
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// PdfCraft patch (78): the source of [`TilingPattern::instance`].
+static NEXT_TILING_INSTANCE: AtomicU64 = AtomicU64::new(0);
 
 /// A PDF pattern.
 #[derive(Debug, Clone)]
@@ -158,7 +163,8 @@ impl CacheKey for ShadingPattern {
 #[derive(Clone)]
 pub struct TilingPattern<'a> {
     cache_key: u128,
-    ctx_bbox: Rect,
+    /// PdfCraft patch (78): see [`Self::instance`].
+    instance: u64,
     /// The bbox of the tiling pattern.
     pub bbox: Rect,
     /// The step in the x direction.
@@ -176,6 +182,9 @@ pub struct TilingPattern<'a> {
     pub(crate) settings: InterpreterSettings,
     pub(crate) xref: &'a XRef,
     nesting_depth: u32,
+    /// PdfCraft patch (89): the forms being drawn where the pattern was set; its cell is drawn
+    /// nested in them, not in the forms that paint with it.
+    forms_drawing: Vec<ObjectIdentifier>,
 }
 
 impl TilingPattern<'_> {
@@ -232,7 +241,6 @@ impl<'a> TilingPattern<'a> {
             .unwrap_or_default();
 
         let state = ctx.get().clone();
-        let ctx_bbox = ctx.bbox();
 
         let fill_cs = state
             .graphics_state
@@ -259,11 +267,11 @@ impl<'a> TilingPattern<'a> {
 
         Some(Self {
             cache_key,
+            instance: NEXT_TILING_INSTANCE.fetch_add(1, Ordering::Relaxed),
             bbox,
             x_step,
             y_step,
             matrix,
-            ctx_bbox,
             is_color,
             stream,
             stroke_paint,
@@ -273,11 +281,26 @@ impl<'a> TilingPattern<'a> {
             cache: ctx.interpreter_cache.clone(),
             xref: ctx.xref,
             nesting_depth,
+            forms_drawing: forms_drawing(),
         })
     }
 
     /// Interpret the contents of the pattern into the given device.
+    ///
+    /// PdfCraft patch (89): the cell draws inside the forms the pattern was set in, wherever the
+    /// device interprets it.
     pub fn interpret(
+        &self,
+        device: &mut impl Device<'a>,
+        initial_transform: Affine,
+        is_stroke: bool,
+    ) -> Option<()> {
+        drawing_within(&self.forms_drawing, || {
+            self.interpret_cell(device, initial_transform, is_stroke)
+        })
+    }
+
+    fn interpret_cell(
         &self,
         device: &mut impl Device<'a>,
         initial_transform: Affine,
@@ -294,8 +317,9 @@ impl<'a> TilingPattern<'a> {
 
         let mut context = Context::new_with(
             state.ctm,
-            // TODO: bbox?
-            (initial_transform * self.ctx_bbox.to_path(0.1)).bounding_box(),
+            // Shadings cover the cell's device bounds. The caller may be a differently
+            // scaled page, or a page tile with a different origin.
+            initial_transform.transform_rect_bbox(self.bbox),
             &self.cache,
             self.xref,
             self.settings.clone(),
@@ -335,6 +359,23 @@ impl<'a> TilingPattern<'a> {
         device.pop_clip_path();
 
         Some(())
+    }
+}
+
+impl TilingPattern<'_> {
+    /// PdfCraft patch (78): which setting of the pattern (`scn`/`SCN`) this is. Each setting is
+    /// numbered apart, and its copies keep the number. A coloured pattern's cell depends only on
+    /// what the setting captured (its stream, resources, settings and the bounding box then in
+    /// effect) and on the scale it is drawn at, so a renderer can draw the cell once per number
+    /// and scale for every fill of that setting. An uncoloured pattern's cell also takes the
+    /// colour and opacity of the paint, which copies can change.
+    pub fn instance(&self) -> u64 {
+        self.instance
+    }
+
+    /// Whether the pattern is coloured (`/PaintType 1`).
+    pub fn is_coloured(&self) -> bool {
+        self.is_color
     }
 }
 

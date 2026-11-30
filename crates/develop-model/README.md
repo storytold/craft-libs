@@ -39,7 +39,7 @@ Fixes made here that LightCraft `a75497d6` does not have. It gets them when it s
 - A preset at no amount adds no mask, and its Lens Blur focus mask follows its mask to the id the photo gives it.
 - `crs:` import: a brush dab that is not a finite number is dropped, brush runs that differ in `crs:MaskInverted` stay
   two components, `crs:RetouchInfo` is read only without `crs:RetouchAreas`, and an XMP preset keeps its masks.
-- `Homography::from_quads` (`craft-geom`) solves a mapping that sends the origin to infinity.
+- `Homography::from_quads` (`craft-crop-geom`) solves a mapping that sends the origin to infinity.
 
 ## Not here yet
 
