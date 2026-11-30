@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use chrono::{NaiveDate, NaiveTime};
-use qrcodegen::{QrCode, QrCodeEcc};
+use qrcodegen::{QrCode, QrCodeEcc, QrSegment};
 
 use crate::model::{Path, Point, Reader, SubPath};
 use crate::stream::{ObjId, Tag, Value};
@@ -39,8 +39,8 @@ const ADDRESS_WORK: usize = 5;
 const ADDRESS_PARTS: [&[u8; 4]; 7] = [b"poad", b"exad", b"adds", b"cits", b"regs", b"poss", b"cous"];
 
 /// A code's size in modules and its closed module outlines in module units (x, y from the top
-/// left), and the number of their points, kept for every further shape with the same content.
-pub(crate) type Traced = (u32, Rc<Vec<Vec<(u32, u32)>>>, usize);
+/// left), the number of their points, and an optional warning for each shape with that content.
+pub(crate) type Traced = (u32, Rc<Vec<Vec<(u32, u32)>>>, usize, Option<&'static str>);
 
 /// Outline of the QR code shape `shape` in the node box `b` = (x0, y0, x1, y1): one closed
 /// subpath per edge loop of the dark modules (outer edges and holes), to be filled even-odd.
@@ -50,20 +50,25 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
     // Keyed by the object that holds the content, so shapes that share one payload object build
     // its text and encode it once.
     let key = source(r, shape).ok_or(UNREADABLE)?;
-    let (size, loops, points): Traced = match r.qr_loops.get(&key) {
+    let (size, loops, points, warning): Traced = match r.qr_loops.get(&key) {
         Some(cached) => cached.clone().ok_or(UNREADABLE)?,
         None => {
             if r.budget.qr_trace_points == 0 {
                 return Err(TRACE_LIMIT);
             }
-            let entry = content(r, shape).and_then(|text| {
-                let code = QrCode::encode_text(&text, QrCodeEcc::Low).ok()?;
+            let entry = content(r, shape).and_then(|(text, warning)| {
+                let code = if text.is_ascii() {
+                    QrCode::encode_text(&text, QrCodeEcc::Low)
+                } else {
+                    QrCode::encode_segments(&[QrSegment::make_eci(26), QrSegment::make_bytes(text.as_bytes())], QrCodeEcc::Low)
+                }
+                .ok()?;
                 let size = u32::try_from(code.size()).ok()?;
                 let loops = trace(&code, size);
                 let points = loops.iter().map(Vec::len).sum();
-                Some((size, Rc::new(loops), points))
+                Some((size, Rc::new(loops), points, warning))
             });
-            let points = entry.as_ref().map_or(0, |&(_, _, points)| points);
+            let points = entry.as_ref().map_or(0, |&(_, _, points, _)| points);
             let remaining = r.budget.qr_trace_points;
             r.budget.qr_trace_points = remaining.saturating_sub(points);
             if points > remaining {
@@ -82,6 +87,9 @@ pub(crate) fn outline(r: &mut Reader, shape: ObjId, [x0, y0, x1, y1]: [f64; 4]) 
             entry.ok_or(UNREADABLE)?
         }
     };
+    if let Some(warning) = warning {
+        r.warn(warning);
+    }
     let (sx, sy) = ((x1 - x0) / f64::from(size), (y1 - y0) / f64::from(size));
     let at = |(x, y): (u32, u32)| Point { x: x0 + sx * f64::from(x), y: y0 + sy * f64::from(y) };
     // Inside an attached mask the points are charged to the document's work before the path is
@@ -143,18 +151,19 @@ fn source(r: &Reader, shape: ObjId) -> Option<ObjId> {
     }
 }
 
-/// The text a QR code shape carries, built from its payload object; `None` without a payload or
-/// for a payload of a kind this reader does not know.
-fn content(r: &Reader, shape: ObjId) -> Option<String> {
+/// The text a QR code shape carries and its optional omission warning, built from its payload
+/// object; `None` without a payload or for a payload of a kind this reader does not know.
+fn content(r: &Reader, shape: ObjId) -> Option<(String, Option<&'static str>)> {
     let s = r.s;
     let p = source(r, shape)?;
     if p == shape {
         let Some(Value::Str(text)) = last(r, shape, b"Payl") else { return None };
-        return (text.len() <= MAX_TEXT_BYTES).then(|| text.clone());
+        return (text.len() <= MAX_TEXT_BYTES).then(|| (text.clone(), None));
     }
     let f = |tag: &[u8; 4]| s.str(p, tag).unwrap_or_default();
     let class = s.class(p)?;
     let bounded = |value: &str| (value.len() <= MAX_TEXT_BYTES).then(|| value.to_owned());
+    let mut warning = None;
     let out = match &class.0.to_be_bytes() {
         b"QRTX" => bounded(f(b"text"))?,
         b"QRUR" => escape_url(trim(f(b"url ")))?,
@@ -201,6 +210,7 @@ fn content(r: &Reader, shape: ObjId) -> Option<String> {
                 let v = trim(v);
                 v.strip_prefix('+').unwrap_or(v)
             }
+            coordinates(f(b"lat "), f(b"long"), (!trim(f(b"hite")).is_empty()).then(|| f(b"hite")))?;
             let mut out = Bounded(String::from("geo:"));
             out.push_str(unsigned(f(b"lat ")))?;
             out.push(',')?;
@@ -234,8 +244,8 @@ fn content(r: &Reader, shape: ObjId) -> Option<String> {
             out.push(';')?;
             out.0
         }
-        b"QREV" => event(r, p)?,
-        b"QRCA" => vcard(r, p)?,
+        b"QREV" => event(r, p, &mut warning)?,
+        b"QRCA" => vcard(r, p, &mut warning)?,
         b"QRDM" => {
             // A data merge field shows its preview value; without one, the field's name.
             let preview = f(b"pvvl");
@@ -249,7 +259,7 @@ fn content(r: &Reader, shape: ObjId) -> Option<String> {
         }
         _ => return None,
     };
-    (out.len() <= MAX_TEXT_BYTES).then_some(out)
+    (out.len() <= MAX_TEXT_BYTES).then_some((out, warning))
 }
 
 /// Serializes a `mailto` URI with `subject` and `body` header fields (RFC 6068, section 2).
@@ -301,9 +311,10 @@ fn mailto<'a>(f: impl Fn(&[u8; 4]) -> &'a str) -> Option<String> {
 /// `URL` (3.8.4.6) and `DESCRIPTION` (3.8.1.5), then `DTSTART` (3.8.2.4) and `DTEND` (3.8.2.2)
 /// from the stored start and end. A `VEVENT` outside a calendar with a `METHOD` needs `DTSTART`
 /// (section 3.6.1), so an event whose start is not an RFC 5545 date or date-time is `None`; an end
-/// in another form is left out.
-fn event(r: &Reader, p: ObjId) -> Option<String> {
-    let f = |tag: &[u8; 4]| r.s.str(p, tag).unwrap_or_default();
+/// in another form or not later than the start is left out with a warning.
+fn event(r: &Reader, p: ObjId, warning: &mut Option<&'static str>) -> Option<String> {
+    let s = r.s;
+    let f = |tag: &[u8; 4]| s.str(p, tag).unwrap_or_default();
     let start = ical_time(trim(f(b"stim")))?;
     let mut out = Bounded(String::new());
     out.push_str("BEGIN:VEVENT\r\n")?;
@@ -324,6 +335,9 @@ fn event(r: &Reader, p: ObjId) -> Option<String> {
     // also requires matching UTC or floating forms (section 3.3.5).
     let end =
         ical_time(trim(f(b"etim"))).filter(|&(value, date)| date == start.1 && value.ends_with('Z') == start.0.ends_with('Z') && value > start.0);
+    if !f(b"etim").is_empty() && end.is_none() {
+        *warning = Some("event QR codes with an invalid end (imported without the end)");
+    }
     for (key, (value, date)) in [("DTSTART", Some(start)), ("DTEND", end)].into_iter().filter_map(|(k, t)| Some((k, t?))) {
         out.push_str(key)?;
         out.push_str(if date { ";VALUE=DATE:" } else { ":" })?;
@@ -334,10 +348,39 @@ fn event(r: &Reader, p: ObjId) -> Option<String> {
     Some(out.0)
 }
 
+/// `Some` when the stored contact fields together fit in [`MAX_TEXT_BYTES`], checked before any
+/// of them is trimmed, escaped or copied, and the name parts that make up the required `FN` hold
+/// no control characters other than tabs.
+fn vcard_fields_fit(r: &Reader, p: ObjId) -> Option<()> {
+    let s = r.s;
+    for tag in [b"pref", b"fnam", b"lnam", b"suff"] {
+        if s.str(p, tag).unwrap_or_default().bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+            return None;
+        }
+    }
+    let mut remaining = MAX_TEXT_BYTES;
+    for tag in [b"pref", b"fnam", b"lnam", b"suff", b"mail", b"webs", b"comp", b"jobt", b"tzon", b"revn", b"lang", b"bday", b"uid0", b"geo0", b"note"]
+    {
+        remaining = remaining.checked_sub(s.str(p, tag).unwrap_or_default().len())?;
+    }
+    for (tag, slots) in std::iter::once((b"fons", PHONE_SLOTS)).chain(ADDRESS_PARTS.iter().map(|tag| (*tag, ADDRESS_SLOTS))) {
+        if let Some(Value::Array(values)) = s.field(p, tag) {
+            for value in values.iter().take(slots) {
+                if let Value::Str(value) = value {
+                    remaining = remaining.checked_sub(value.len())?;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 /// A contact card (vCard 4.0, RFC 6350) from a `QRCA` payload, with CR LF line ends (section 3.2).
 /// The crate does not fold long lines, which section 3.2 recommends but does not require.
-fn vcard(r: &Reader, p: ObjId) -> Option<String> {
+fn vcard(r: &Reader, p: ObjId, warning: &mut Option<&'static str>) -> Option<String> {
+    const OMITTED: &str = "contact QR codes with properties that could not be written (imported without them)";
     let s = r.s;
+    vcard_fields_fit(r, p)?;
     let f = |tag: &[u8; 4]| trim(s.str(p, tag).unwrap_or_default());
     let slot = |tag: &[u8; 4], i: usize| match s.field(p, tag) {
         Some(Value::Array(a)) => match a.get(i) {
@@ -350,6 +393,10 @@ fn vcard(r: &Reader, p: ObjId) -> Option<String> {
     let mut out = Bounded(String::new());
     out.push_str("BEGIN:VCARD\r\nVERSION:4.0\r\n")?;
     let mut line = |key: &str, value: &str| {
+        if value.bytes().any(|b| b.is_ascii_control() && b != b'\t') || (key == "REV:" && !vcard_timestamp(value)) {
+            *warning = Some(OMITTED);
+            return Some(());
+        }
         out.push_str(key)?;
         out.push_str(value)?;
         out.push_str("\r\n")
@@ -393,9 +440,7 @@ fn vcard(r: &Reader, p: ObjId) -> Option<String> {
         if !f(tag).is_empty() {
             let value = f(tag);
             let value = if key == "REV:" { vcard_time(value) } else { value.to_owned() };
-            if key != "REV:" || vcard_timestamp(&value) {
-                line(key, &value)?;
-            }
+            line(key, &value)?;
         }
     }
     // BDAY (6.2.5) uses basic date and time forms.
@@ -410,23 +455,42 @@ fn vcard(r: &Reader, p: ObjId) -> Option<String> {
     // GEO (section 6.5.2) is a `geo` URI; a stored `latitude;longitude` pair becomes one, its
     // numbers without a `+` (RFC 5870, section 3.3).
     let geo = f(b"geo0");
-    if !geo.is_empty() {
-        vcard_geo(&mut out, geo)?;
+    if !geo.is_empty() && !vcard_geo(&mut out, geo)? {
+        *warning = Some(OMITTED);
     }
     // NOTE (section 6.7.2), with its line breaks at the start and end kept.
     let note = s.str(p, b"note").unwrap_or_default();
     if !note.is_empty() {
-        out.push_str("NOTE:")?;
-        text_into(&mut out, note)?;
-        out.push_str("\r\n")?;
+        if note.bytes().any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\r' | b'\n')) {
+            *warning = Some(OMITTED);
+        } else {
+            out.push_str("NOTE:")?;
+            text_into(&mut out, note)?;
+            out.push_str("\r\n")?;
+        }
     }
     out.push_str("END:VCARD\r\n")?;
     Some(out.0)
 }
 
-fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<()> {
+fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<bool> {
+    if geo.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+        return Some(false);
+    }
+    let prefixed = geo.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"geo:"));
+    let value = if prefixed { geo[4..].split(';').next()? } else { geo };
+    let mut numbers = value.split(if prefixed { &[','][..] } else { &[';', ','][..] });
+    let latitude = numbers.next().unwrap_or_default();
+    let longitude = numbers.next().unwrap_or_default();
+    let altitude = numbers.next();
+    if numbers.next().is_some() {
+        return None;
+    }
+    if coordinates(latitude, longitude, altitude).is_none() {
+        return Some(false);
+    }
     out.push_str("GEO:")?;
-    if geo.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"geo:")) {
+    if prefixed {
         out.push_str(geo)?;
     } else {
         out.push_str("geo:")?;
@@ -443,7 +507,23 @@ fn vcard_geo(out: &mut Bounded, geo: &str) -> Option<()> {
             return None;
         }
     }
-    out.push_str("\r\n")
+    out.push_str("\r\n")?;
+    Some(true)
+}
+
+fn coordinates(latitude: &str, longitude: &str, altitude: Option<&str>) -> Option<()> {
+    let latitude: f64 = trim(latitude).parse().ok()?;
+    let longitude: f64 = trim(longitude).parse().ok()?;
+    if !latitude.is_finite() || !(-90.0..=90.0).contains(&latitude) || !longitude.is_finite() || !(-180.0..=180.0).contains(&longitude) {
+        return None;
+    }
+    if let Some(altitude) = altitude {
+        let altitude: f64 = trim(altitude).parse().ok()?;
+        if !altitude.is_finite() {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// A vCard 4.0 date or timestamp in basic form (RFC 6350, sections 4.3.1, 4.3.4 and 4.3.5): a

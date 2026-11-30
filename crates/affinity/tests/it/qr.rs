@@ -6,7 +6,7 @@ use craft_affinity::{
     model::{Kind, Path},
     synth::{self, F, Method, tag},
 };
-use qrcodegen::{QrCode, QrCodeEcc};
+use qrcodegen::{QrCode, QrCodeEcc, QrSegment};
 
 /// A document whose one node is a QR code shape in the box (0, 0, 10, 20), with a payload object of
 /// `class` and `fields` (or, with `class` `None`, the shape's own `fields`).
@@ -77,11 +77,13 @@ fn modules(path: &Path, size: usize) -> Vec<Vec<bool>> {
     (0..size)
         .map(|row| {
             let y = (row as f64 + 0.5) * my;
+            let mut crossings: Vec<_> =
+                edges.iter().filter(|(a, b)| (a.y > y) != (b.y > y)).map(|(a, b)| a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)).collect();
+            crossings.sort_by(f64::total_cmp);
             (0..size)
                 .map(|col| {
                     let x = (col as f64 + 0.5) * mx;
-                    let crossings = edges.iter().filter(|(a, b)| (a.y > y) != (b.y > y) && a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y) > x).count();
-                    crossings % 2 == 1
+                    (crossings.len() - crossings.partition_point(|crossing| *crossing <= x)) % 2 == 1
                 })
                 .collect()
         })
@@ -95,7 +97,12 @@ fn carries(document: &Document, text: &str) {
     assert!(document.warnings.is_empty(), "{:?}", document.warnings);
     let Kind::Shape { path, even_odd, .. } = &document.spreads[0].nodes[0].kind else { panic!("no shape") };
     assert!(*even_odd);
-    let code = QrCode::encode_text(text, QrCodeEcc::Low).unwrap();
+    let code = if text.is_ascii() {
+        QrCode::encode_text(text, QrCodeEcc::Low)
+    } else {
+        QrCode::encode_segments(&[QrSegment::make_eci(26), QrSegment::make_bytes(text.as_bytes())], QrCodeEcc::Low)
+    }
+    .unwrap();
     let size = code.size() as usize;
     let want: Vec<Vec<bool>> = (0..code.size()).map(|y| (0..code.size()).map(|x| code.get_module(x, y)).collect()).collect();
     assert_eq!(modules(path, size), want, "the modules of {text:?}");
@@ -130,15 +137,33 @@ fn text_uses_the_complete_payload_and_its_encoding_mode() {
 }
 
 #[test]
+fn non_ascii_text_uses_a_utf8_eci_segment() {
+    let text = "caf\u{e9}";
+    let document = read(Some(b"QRTX"), vec![(b"text", s(text))]);
+    carries(&document, text);
+    let Kind::Shape { path, .. } = &document.spreads[0].nodes[0].kind else { panic!("no shape") };
+    let without_eci = QrCode::encode_text(text, QrCodeEcc::Low).unwrap();
+    let plain: Vec<Vec<bool>> = (0..without_eci.size()).map(|y| (0..without_eci.size()).map(|x| without_eci.get_module(x, y)).collect()).collect();
+    assert_ne!(modules(path, without_eci.size() as usize), plain);
+}
+
+#[test]
+fn utf8_eci_header_counts_toward_capacity() {
+    let text = format!("{}\u{e9}", "x".repeat(2951));
+    assert!(QrCode::encode_text(&text, QrCodeEcc::Low).is_ok());
+    unreadable(&read(Some(b"QRTX"), vec![(b"text", s(&text))]));
+}
+
+#[test]
 fn oversized_content_is_the_bounding_ellipse() {
     for value in ["7".repeat(7090), "A".repeat(4297), "x".repeat(2954), "\u{e9}".repeat(1500)] {
         unreadable(&read(Some(b"QRTX"), vec![(b"text", s(&value))]));
         unreadable(&read(None, vec![(b"Payl", s(&value))]));
     }
-    unreadable(&read(Some(b"QRUR"), vec![(b"url ", s(&format!("https://e.x/{}x", " ".repeat(4000))))]));
-    let mail = read(Some(b"QREM"), vec![(b"addr", s("a")), (b"subj", s(&" ".repeat(4000))), (b"body", s("b"))]);
+    unreadable(&read(Some(b"QRUR"), vec![(b"url ", s(&format!("https://e.x/{}x", " ".repeat(2363))))]));
+    let mail = read(Some(b"QREM"), vec![(b"addr", s("a")), (b"subj", s(&" ".repeat(2364))), (b"body", s("b"))]);
     unreadable(&mail);
-    let sms = read(Some(b"QRSM"), vec![(b"numb", s("12")), (b"mesg", s(&" ".repeat(4000)))]);
+    let sms = read(Some(b"QRSM"), vec![(b"numb", s("12")), (b"mesg", s(&" ".repeat(2364)))]);
     unreadable(&sms);
 }
 
@@ -291,7 +316,9 @@ fn location_network_and_event_codes() {
          DTSTART:20300101T090000\r\nDTEND:20300101T100000\r\nEND:VEVENT\r\n",
     );
     // A date is marked as one; properties without a value, and an end in another form, are left out.
-    let event = read(Some(b"QREV"), vec![(b"name", s("Meet")), (b"stim", s("20300102")), (b"etim", s("20300101Z"))]);
+    let mut event = read(Some(b"QREV"), vec![(b"name", s("Meet")), (b"stim", s("20300102")), (b"etim", s("20300101Z"))]);
+    assert_eq!(event.warnings, ["event QR codes with an invalid end (imported without the end)"]);
+    event.warnings.clear();
     carries(&event, "BEGIN:VEVENT\r\nSUMMARY:Meet\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT\r\n");
     // A data merge field shows its preview value (escaped when it is a web address), or its name.
     carries(&read(Some(b"QRDM"), vec![(b"dfld", s("Field")), (b"pvvl", s(""))]), "Field");
@@ -347,7 +374,12 @@ fn event_ends_require_a_matching_form_and_later_value() {
     ] {
         let parameter = if start.len() == 8 { ";VALUE=DATE" } else { "" };
         let end_line = if include { format!("DTEND{parameter}:{end}\r\n") } else { String::new() };
-        let document = read(Some(b"QREV"), vec![(b"stim", s(start)), (b"etim", s(end))]);
+        let mut document = read(Some(b"QREV"), vec![(b"stim", s(start)), (b"etim", s(end))]);
+        assert_eq!(document.warnings.is_empty(), include || end.is_empty());
+        if !include && !end.is_empty() {
+            assert_eq!(document.warnings, ["event QR codes with an invalid end (imported without the end)"]);
+            document.warnings.clear();
+        }
         carries(&document, &format!("BEGIN:VEVENT\r\nDTSTART{parameter}:{start}\r\n{end_line}END:VEVENT\r\n"));
     }
 }
@@ -421,7 +453,11 @@ fn contact_revisions_require_a_basic_timestamp_after_conversion() {
         ("\u{e9}9951031T222710Z", None),
     ] {
         let revision = expected.map_or_else(String::new, |value| format!("REV:{value}\r\n"));
-        carries(&read(Some(b"QRCA"), vec![(b"revn", s(stored))]), &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\n{revision}END:VCARD\r\n"));
+        let mut document = read(Some(b"QRCA"), vec![(b"revn", s(stored))]);
+        if !stored.is_empty() && expected.is_none() {
+            omitted_contact_properties(&mut document);
+        }
+        carries(&document, &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\n{revision}END:VCARD\r\n"));
     }
 }
 
@@ -433,9 +469,105 @@ fn contact_geo_supports_only_three_delimited_components() {
             &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nGEO:{expected}\r\nEND:VCARD\r\n"),
         );
     }
-    for stored in ["1;2;3;4".to_owned(), ";".repeat(100_000), "1".repeat(100_000), format!("geo:{}", "1".repeat(100_000))] {
+    for stored in ["1;2;3;4".to_owned(), ";".repeat(7090), "1".repeat(7090), format!("geo:{}", "1".repeat(7086))] {
         unreadable(&read(Some(b"QRCA"), vec![(b"geo0", s(&stored))]));
     }
+}
+
+#[test]
+fn location_coordinates_require_finite_values_in_range() {
+    for (latitude, longitude, altitude) in [
+        ("90.01", "0", ""),
+        ("-90.01", "0", ""),
+        ("0", "180.01", ""),
+        ("0", "-180.01", ""),
+        ("NaN", "0", ""),
+        ("0", "inf", ""),
+        ("0", "0", "-inf"),
+        ("0", "0", "NaN"),
+        ("", "0", ""),
+        ("0", "north", ""),
+    ] {
+        unreadable(&read(Some(b"QRLO"), vec![(b"lat ", s(latitude)), (b"long", s(longitude)), (b"hite", s(altitude))]));
+    }
+    carries(&read(Some(b"QRLO"), vec![(b"lat ", s("-90")), (b"long", s("180")), (b"hite", s("-10"))]), "geo:-90,180,-10");
+    carries(&read(Some(b"QRLO"), vec![(b"lat ", s("90")), (b"long", s("-180"))]), "geo:90,-180");
+}
+
+#[test]
+fn contact_geo_omits_invalid_coordinates() {
+    for stored in ["91;0", "-91;0", "0;181", "0;-181", "NaN;0", "0;inf", "0;0;NaN", "0;0;inf", "north;0", "1", "1;", "1;2;"] {
+        for value in [stored.to_owned(), format!("geo:{}", stored.replace(';', ","))] {
+            let mut document = read(Some(b"QRCA"), vec![(b"geo0", s(&value))]);
+            omitted_contact_properties(&mut document);
+            carries(&document, "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nEND:VCARD\r\n");
+        }
+    }
+    for (stored, expected) in [("-90;180;-10", "geo:-90,180,-10"), ("geo:90,-180", "geo:90,-180")] {
+        carries(
+            &read(Some(b"QRCA"), vec![(b"geo0", s(stored))]),
+            &format!("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nGEO:{expected}\r\nEND:VCARD\r\n"),
+        );
+    }
+}
+
+#[test]
+fn contact_stored_fields_must_fit_before_trimming_or_escaping() {
+    unreadable(&read(Some(b"QRCA"), vec![(b"fnam", s(&" ".repeat(7090)))]));
+    let padding = " ".repeat(3545);
+    unreadable(&read(Some(b"QRCA"), vec![(b"pref", s(&padding)), (b"lnam", s(&padding))]));
+    unreadable(&read(Some(b"QRCA"), vec![(b"fons", strs(&[&padding, &padding]))]));
+    unreadable(&read(Some(b"QRCA"), vec![(b"adds", strs(&[&padding])), (b"cits", strs(&[&padding]))]));
+}
+
+#[test]
+fn contact_cards_omit_properties_with_unescaped_control_characters() {
+    let mut card = read(
+        Some(b"QRCA"),
+        vec![
+            (b"lang", s("en\r\nEMAIL:extra@example.com")),
+            (b"tzon", s("-05:00\r\nEMAIL:tz@example.com")),
+            (b"bday", s("2000-01-02\r\nEMAIL:bday@example.com")),
+            (b"revn", s("2000-01-02T03:04:05Z\r\nEMAIL:rev@example.com")),
+            (b"geo0", s("geo:1,2;\r\nEMAIL:x@example.com")),
+        ],
+    );
+    let expected = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nEND:VCARD\r\n";
+    omitted_contact_properties(&mut card);
+    carries(&card, expected);
+    // A tab is white space a vCard value may hold (RFC 6350, section 3.3).
+    for control in (0u8..=31).filter(|&b| b != b'\t').chain(std::iter::once(127)) {
+        for tag in [b"lang", b"tzon", b"bday", b"revn", b"geo0", b"note"] {
+            if tag == b"note" && matches!(control, b'\r' | b'\n') {
+                continue;
+            }
+            let value = format!("{}{}extra", if tag == b"geo0" { "geo:1,2;" } else { "value" }, char::from(control));
+            let mut document = read(Some(b"QRCA"), vec![(tag, s(&value))]);
+            omitted_contact_properties(&mut document);
+            carries(&document, expected);
+        }
+    }
+}
+
+#[track_caller]
+fn omitted_contact_properties(document: &mut Document) {
+    assert_eq!(document.warnings, ["contact QR codes with properties that could not be written (imported without them)"]);
+    document.warnings.clear();
+}
+
+#[test]
+fn contact_names_with_control_characters_are_unreadable() {
+    for control in (0u8..=31).filter(|&b| b != b'\t').chain(std::iter::once(127)) {
+        for tag in [b"pref", b"fnam", b"lnam", b"suff"] {
+            for value in [format!("name{}extra", char::from(control)), format!("{}name", char::from(control))] {
+                unreadable(&read(Some(b"QRCA"), vec![(tag, s(&value))]));
+            }
+        }
+    }
+    carries(
+        &read(Some(b"QRCA"), vec![(b"fnam", s("given\tname"))]),
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:given\tname\r\nN:;given\tname;;;\r\nEND:VCARD\r\n",
+    );
 }
 
 #[test]
@@ -561,18 +693,60 @@ fn contact_and_event_codes_require_the_complete_text_to_fit() {
 
 #[test]
 fn a_contact_with_a_huge_escaped_note_is_the_bounding_ellipse() {
-    unreadable(&read(Some(b"QRCA"), vec![(b"note", s(&";\\\n".repeat(1_000_000)))]));
+    unreadable(&read(Some(b"QRCA"), vec![(b"note", s(&";\\\n".repeat(1500)))]));
 }
 
 #[test]
 fn shared_oversized_contacts_and_events_warn_for_every_shape() {
     for (class, field) in [(b"QRCA", b"note"), (b"QREV", b"desc")] {
-        let document = read_shared(Some(class), vec![(field, s(&"x".repeat(2954))), (b"stim", s("20300101"))], 3);
-        assert_eq!(document.spreads[0].nodes.len(), 3);
-        assert_eq!(document.warnings, ["a QR code whose content could not be read (imported as its bounding ellipse) (3×)"]);
+        let document = read_shared(Some(class), vec![(field, s(&"x".repeat(7090))), (b"stim", s("20300101"))], 2);
+        assert_eq!(document.spreads[0].nodes.len(), 2);
+        assert_eq!(document.warnings, ["a QR code whose content could not be read (imported as its bounding ellipse) (2×)"]);
         for node in &document.spreads[0].nodes {
             let Kind::Shape { path, even_odd, .. } = &node.kind else { panic!("no shape") };
             assert_eq!((path.subpaths.len(), *even_odd), (1, false));
         }
     }
+}
+
+#[test]
+fn shared_events_with_an_invalid_end_warn_for_every_shape() {
+    let mut document = read_shared(Some(b"QREV"), vec![(b"stim", s("20300102")), (b"etim", s("20300101"))], 2);
+    assert_eq!(document.spreads[0].nodes.len(), 2);
+    assert_eq!(document.warnings, ["event QR codes with an invalid end (imported without the end) (2×)"]);
+    document.warnings.clear();
+    let nodes = std::mem::take(&mut document.spreads[0].nodes);
+    for node in nodes {
+        document.spreads[0].nodes = vec![node];
+        carries(&document, "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20300102\r\nEND:VEVENT\r\n");
+    }
+}
+
+#[test]
+fn shared_contacts_with_omitted_properties_warn_for_every_shape() {
+    for fields in [vec![(b"geo0", s("91;0"))], vec![(b"lang", s("en\0extra")), (b"note", s("note\0extra"))]] {
+        let mut document = read_shared(Some(b"QRCA"), fields, 2);
+        assert_eq!(document.spreads[0].nodes.len(), 2);
+        assert_eq!(document.warnings, ["contact QR codes with properties that could not be written (imported without them) (2×)"]);
+        document.warnings.clear();
+        let nodes = std::mem::take(&mut document.spreads[0].nodes);
+        for node in nodes {
+            document.spreads[0].nodes = vec![node];
+            carries(&document, "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:\r\nN:;;;;\r\nEND:VCARD\r\n");
+        }
+    }
+}
+
+#[test]
+fn oversized_events_with_an_invalid_end_only_warn_that_the_content_is_unreadable() {
+    let document = read(Some(b"QREV"), vec![(b"stim", s("20300102")), (b"etim", s("20300101")), (b"desc", s(&"x".repeat(3000)))]);
+    unreadable(&document);
+    assert_eq!(document.warnings, ["a QR code whose content could not be read (imported as its bounding ellipse)"]);
+}
+
+#[test]
+fn oversized_contacts_with_omitted_properties_only_warn_that_the_content_is_unreadable() {
+    let document = read(Some(b"QRCA"), vec![(b"geo0", s("91;0")), (b"lang", s("en\0extra")), (b"note", s(&"x".repeat(3000)))]);
+    unreadable(&document);
+    assert_eq!(document.warnings, ["a QR code whose content could not be read (imported as its bounding ellipse)"]);
 }

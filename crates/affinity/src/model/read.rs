@@ -1137,7 +1137,7 @@ mod budget_tests {
         }
         assert!(r.qr_paths_built > 0);
         assert!(r.qr_paths_built <= starting_work / vertices);
-        assert!(r.qr_loops.values().flatten().any(|(_, _, points)| *points > starting_work));
+        assert!(r.qr_loops.values().flatten().any(|(_, _, points, _)| *points > starting_work));
         assert!(r.budget.work < vertices);
         Ok(())
     }
