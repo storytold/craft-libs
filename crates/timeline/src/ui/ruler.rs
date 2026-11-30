@@ -326,7 +326,8 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 ///   [`in_out_fixed`](Self::in_out_fixed) the band is drawn but nothing grabs it: a press there scrubs.
 /// - Keyboard: one Tab stop. Left and Right step the playhead one frame (Shift: five), Home and End go to the start
 ///   and the end; each a `Set`.
-/// - A secondary click reports the time under it in [`TimelineRulerResponse::context`].
+/// - A secondary click reports the time under it in [`TimelineRulerResponse::context`]; the Menu key, Shift+F10 or
+///   AccessKit's `ShowContextMenu` on the ruler's node report the playhead there.
 /// - A vertical wheel over the ruler zooms the enclosing `TimelineView` about the pointer, focused or not.
 /// - AccessKit: a slider named by the label, value the playhead's text, numeric value the playhead in seconds over
 ///   `0..=end`.
@@ -773,16 +774,11 @@ impl Component for TimelineRuler<'_> {
                 cx.commit();
             }
         }
-        // A secondary click on the strip or the work-area bar asks for the ruler's menu at the time under it.
+        // A context request on the strip or the work-area bar asks for the ruler's menu: at the time under a secondary
+        // click, else at the playhead.
         for key in [SCRUB, WORK_BAR] {
-            if cx.part_if_declared(key).is_none() {
-                continue;
-            }
-            let phase = cx.part(key).press.phase;
-            if let PressPhase::Release { start, pos, .. } = phase
-                && start.button == PointerButton::Secondary
-            {
-                self.context = Some(time_at(&axis, pos.x, left));
+            if let Some((pos, pointer)) = cx.part_context_menu(key) {
+                self.context = Some(if pointer { time_at(&axis, pos.x, left) } else { playhead });
             }
         }
 

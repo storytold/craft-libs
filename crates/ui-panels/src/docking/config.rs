@@ -124,6 +124,9 @@ pub struct DockConfig {
     /// What the icons of a docked column collapsed to icons open: flyouts, or with [`IconicMode::Rail`] the column
     /// itself, whose icons then stay beside it while it is expanded. Floating windows' icons open flyouts.
     pub iconic_mode: IconicMode,
+    /// The current group, the one showing the panel the host's commands act on (`DockArea::current_panel`, else the
+    /// group that last held key focus), shows a `line.focus` outline around its body, over the panel's own content.
+    pub current_outline: bool,
 }
 
 impl Default for DockConfig {
@@ -151,6 +154,7 @@ impl Default for DockConfig {
             panel_menu_always: false,
             panel_menu_icon: IconId::new("more"),
             iconic_mode: IconicMode::Flyouts,
+            current_outline: false,
         }
     }
 }
@@ -160,6 +164,13 @@ impl DockConfig {
     #[must_use]
     pub fn iconic_mode(mut self, mode: IconicMode) -> Self {
         self.iconic_mode = mode;
+        self
+    }
+
+    /// The current group's outline on or off ([`current_outline`](Self::current_outline)).
+    #[must_use]
+    pub fn current_outline(mut self, on: bool) -> Self {
+        self.current_outline = on;
         self
     }
 

@@ -82,7 +82,7 @@
         "state.pressed": "#c4c4c4",
         "state.selected": "#aac8f0",
         "surface.background": "#b4b4b4",
-        "surface.canvas": "#1d1d1d",
+        "surface.canvas": "#e8e8e8",
         "surface.chrome": "#d6d6d6",
         "surface.panel": "#e8e8e8",
         "surface.sunken": "#fafafa",

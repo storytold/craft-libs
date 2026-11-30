@@ -15,6 +15,8 @@ use crate::shortcuts::words::{Say, around_chord};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AreaId {
     All,
+    /// The application scope's commands ([`Options::scope_areas`]).
+    Application,
     /// A top menu, `paths[0][0]`.
     Menu(String),
     Tools,
@@ -34,6 +36,7 @@ impl AreaId {
     pub(crate) fn key_tail(&self) -> String {
         match self {
             AreaId::All => "all".into(),
+            AreaId::Application => "Application".into(),
             AreaId::Menu(menu) => format!("menu.{menu}"),
             AreaId::Tools => "tools".into(),
             AreaId::Panel(panel) => panel.clone(),
@@ -227,9 +230,16 @@ fn listed<'k>(keymap: &'k Keymap, options: &Options) -> impl Iterator<Item = &'k
 }
 
 /// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::own_areas`], only the app's own
-/// entries and Fixed Keys.
+/// entries and Fixed Keys; with [`Options::scope_areas`], Application and each declared panel scope in place of the
+/// built-in areas.
 pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEntry> {
-    let mut out = if options.own_areas { Vec::new() } else { built_in_areas(keymap, options, text) };
+    let mut out = if options.own_areas {
+        Vec::new()
+    } else if options.scope_areas {
+        scope_areas(keymap, text)
+    } else {
+        built_in_areas(keymap, options, text)
+    };
     let catalog = listed(keymap, options);
     for a in options.areas.iter().filter(|a| catalog.clone().any(a.rows)) {
         out.push(AreaEntry { id: AreaId::App(a.id), label: text.segment(a.label).into_owned() });
@@ -280,6 +290,13 @@ fn built_in_areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEnt
     out
 }
 
+/// Application, then each panel scope the keymap declares, in its order, whether it has rows yet or not.
+fn scope_areas(keymap: &Keymap, text: &Say) -> Vec<AreaEntry> {
+    let mut out = vec![AreaEntry { id: AreaId::Application, label: text.words().application.as_str().to_owned() }];
+    out.extend(keymap.scopes().panels().iter().map(|panel| AreaEntry { id: AreaId::Panel(panel.to_string()), label: panel_label(text, panel) }));
+    out
+}
+
 fn panel_label(text: &Say, panel: &str) -> String {
     text.words().panel_panel.fill(&[("panel", &text.segment(panel))])
 }
@@ -287,6 +304,7 @@ fn panel_label(text: &Say, panel: &str) -> String {
 fn in_area(area: &AreaId, b: &CommandDef, options: &Options) -> bool {
     match area {
         AreaId::All => true,
+        AreaId::Application => b.scope.is_app(),
         AreaId::Menu(m) => top_menu(b) == Some(m.as_str()),
         AreaId::Tools => is_tool(b),
         AreaId::Panel(p) => b.scope.as_str() == p,
@@ -325,7 +343,7 @@ pub(crate) fn group(area: &AreaId, b: &CommandDef, submenus: bool, text: &Say) -
             _ => (0, None, usize::MAX),
         },
         AreaId::Other => (0, Some(id_group(&b.command.id)), usize::MAX),
-        AreaId::Panel(_) | AreaId::App(_) | AreaId::Fixed => menu(1).unwrap_or((0, None, usize::MAX)),
+        AreaId::Application | AreaId::Panel(_) | AreaId::App(_) | AreaId::Fixed => menu(1).unwrap_or((0, None, usize::MAX)),
     }
 }
 

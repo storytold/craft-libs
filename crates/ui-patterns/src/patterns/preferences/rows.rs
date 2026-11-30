@@ -156,16 +156,19 @@ fn field_of(row: &ShownRow) -> Field {
     }
 }
 
-/// Shows `row` as `layout` lays rows out and records what it edited in `out`.
+/// Shows `row` as `layout` lays rows out and records what it edited in `out`. Under a window keyed `owner`, the row's
+/// control is keyed `<owner>.<row key>` (a colour row's hex field `<owner>.<row key>.hex`).
 pub(super) fn show_row<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
     host: &mut H,
     row: &ShownRow,
     units: &Units,
-    layout: PreferencesLayout,
+    (layout, owner): (PreferencesLayout, Option<&str>),
     out: &mut RowsOut,
 ) {
     let key = row.key.as_str();
+    let control_key = owner.map(|owner| crate::runtime::access::part_key(owner, key));
+    let control_key = control_key.as_deref();
     let label = &row.label;
     let cards = layout == PreferencesLayout::Cards;
     let field = || field_of(row);
@@ -178,7 +181,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
         Kind::Bool(value) => {
             let mut next = None;
             field().layout(FieldLayout::After).show(ui, |ui, _| {
-                next = Checkbox::new(Bind::given(*value)).show(ui).events.landed().cloned();
+                next = keyed(Checkbox::new(Bind::given(*value)), control_key).show(ui).events.landed().cloned();
             });
             record(next.map(PrefValue::Bool));
         }
@@ -195,9 +198,9 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             let segments = as_segments(options, *unit, row.pills, cards);
             control(ui, row, cards, |ui| {
                 next = if segments {
-                    Segmented::new(label.clone(), Bind::given(value.clone()), options).show(ui).value().cloned()
+                    keyed(Segmented::new(label.clone(), Bind::given(value.clone()), options), control_key).show(ui).value().cloned()
                 } else {
-                    Select::new(label.clone(), Bind::given(value.clone()), options).show(ui).events.landed().cloned()
+                    keyed(Select::new(label.clone(), Bind::given(value.clone()), options), control_key).show(ui).events.landed().cloned()
                 };
             });
             record(next.map(PrefValue::Choice));
@@ -207,7 +210,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             control(ui, row, cards, |ui| {
                 let shown =
                     number(units, label, *value as f64, *unit, unit_text.as_ref(), 0).range(*range.start() as f64..=*range.end() as f64).step(1.0);
-                next = shown.show(ui).edit.events.landed().cloned().flatten();
+                next = keyed(shown, control_key).show(ui).edit.events.landed().cloned().flatten();
             });
             record(next.map(|v| PrefValue::Int(v.round() as i64)));
         }
@@ -217,7 +220,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
                 let shown = number(units, label, *value, *unit, unit_text.as_ref(), usize::from(*decimals))
                     .range(range.clone())
                     .step(step.unwrap_or_else(|| step_for(range, *decimals)));
-                next = shown.show(ui).edit.events.landed().cloned().flatten();
+                next = keyed(shown, control_key).show(ui).edit.events.landed().cloned().flatten();
             });
             record(next.map(PrefValue::Float));
         }
@@ -225,7 +228,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             let mut next = None;
             field().show(ui, |ui, _| {
                 let shown = NumberField::length(label.clone(), Bind::given(Some(*value)), *lengths).range(range.clone());
-                next = shown.show(ui).edit.events.landed().cloned().flatten();
+                next = keyed(shown, control_key).show(ui).edit.events.landed().cloned().flatten();
             });
             record(next.map(PrefValue::Float));
         }
@@ -236,7 +239,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
                 if let Some(placeholder) = placeholder {
                     field = field.placeholder(placeholder.clone());
                 }
-                next = field.show(ui).events.landed().cloned();
+                next = keyed(field, control_key).show(ui).events.landed().cloned();
             });
             record(next.map(PrefValue::Text));
         }
@@ -244,9 +247,11 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             let mut next = None;
             let mut ask = None;
             let mut pair = |ui: &mut Ui| {
-                let swatch = Swatch::new(label.clone(), Srgba::from(*color)).picker(key).id_salt("choose").show(ui);
+                let swatch = keyed(Swatch::new(label.clone(), Srgba::from(*color)).picker(key).id_salt("choose"), control_key).show(ui);
                 ask = swatch.pick_color;
-                next = HexField::hex(label.clone(), Bind::given(*color)).id_salt("hex").show(ui).events.landed().cloned();
+                let hex = HexField::hex(label.clone(), Bind::given(*color)).id_salt("hex");
+                let hex_key = control_key.map(|control| crate::runtime::access::part_key(control, "hex"));
+                next = keyed(hex, hex_key.as_deref()).show(ui).events.landed().cloned();
             };
             // A card's line holds the swatch and the hex field after the label; a field holds them in a row.
             control(ui, row, cards, |ui| {
@@ -275,6 +280,14 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
                 Stack::new().show(ui, |ui, _| out.custom_changed |= host.custom_row(ui, key));
             });
         }
+    }
+}
+
+/// `component` keyed `key` when there is one.
+fn keyed<T: crate::contract::Props>(component: T, key: Option<&str>) -> T {
+    match key {
+        Some(key) => component.automation_key(key.to_owned()),
+        None => component,
     }
 }
 

@@ -2052,9 +2052,19 @@ pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
         let ids: Vec<Id> = chain.ids().collect();
         let keys = board.key_scopes(&ids)?;
         let hit = keys.press(&layout, &chord_input(chord), false, None)?;
-        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only
-        // a command of a scope around the focus counts.
-        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| keys.scopes.contains(&board.scope_of(command)))?.clone();
+        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
+        // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
+        // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
+        let platform = keys.keymap.platform();
+        let trigger = hit.trigger.effective(platform);
+        let bound_around = |command: &CommandRef| {
+            let home = board.scope_of(command);
+            keys.keymap.bindings(command).iter().any(|binding| {
+                let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
+                binding.trigger.effective(platform) == trigger && keys.scopes.iter().any(|around| *around == scope)
+            })
+        };
+        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| bound_around(command))?.clone();
         let instance = board.innermost(&chain, board.scope_of(&command));
         Some((command, instance, chain))
     });

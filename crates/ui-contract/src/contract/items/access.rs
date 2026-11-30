@@ -51,7 +51,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,
                 clickable: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
-                context_menu: false,
+                // The cell is part of its row, whose menu it opens (`toggle_by_access`).
+                context_menu: enabled && self.source.enabled(at),
                 active: false,
                 face: None,
                 label: "",
@@ -146,16 +147,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         }
                     }
                 }
-                // The context menu of the row the request names, not of the lead: the row becomes the lead first.
-                AccessAction::ShowContextMenu => {
-                    if self.lead.key.as_ref() != Some(&key) {
-                        self.move_lead(at, LeadSource::Keys);
-                    }
-                    let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
-                    crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
-                    let spot = self.on_screen(rect.left_bottom());
-                    self.ask_menu(ContextMenuRequest { key, at: spot, column: None, part: None });
-                }
+                AccessAction::ShowContextMenu => self.menu_by_access(cx, layout, place, at, None),
                 AccessAction::ScrollIntoView => {
                     self.reveal_with(layout, at);
                     if self.scrolls {
@@ -173,13 +165,29 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does.
+    /// The context menu of row `at` (in `column`, for a cell's request) asked through AccessKit, not of the lead: the
+    /// row becomes the lead first.
+    fn menu_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement, at: usize, column: Option<ColumnKey>) {
+        let key = self.source.key(at);
+        if self.lead.key.as_ref() != Some(&key) {
+            self.move_lead(at, LeadSource::Keys);
+        }
+        let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
+        crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
+        let spot = self.on_screen(rect.left_bottom());
+        self.ask_menu(ContextMenuRequest { key, at: spot, column, part: None });
+    }
+
+    /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does; its context-menu action
+    /// opens the row's menu in that cell's column, as a secondary click on the cell does.
     pub(super) fn toggle_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement) {
+        use craft_behavior::AccessAction;
         if !cx.core.resolved.enabled {
             return;
         }
         let wanted = |request: &craft_behavior::AccessRequest| {
-            request.action == craft_behavior::AccessAction::Click && request.target.is_some_and(|part| part.key == TOGGLE_CELL)
+            matches!(request.action, AccessAction::Click | AccessAction::ShowContextMenu)
+                && request.target.is_some_and(|part| part.key == TOGGLE_CELL)
         };
         while let Some(request) = cx.core.intents.take_access_where(wanted) {
             let Some(part) = request.target else { continue };
@@ -191,8 +199,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     .find(|(column, _)| TOGGLE_CELL.at(key_hash(&(&key, column))) == part)
                     .map(|(column, toggle)| (at, column, toggle))
             });
-            if let Some((at, column, toggle)) = found {
-                self.flip_toggle(cx, at, column, toggle);
+            match found {
+                Some((at, column, _)) if request.action == AccessAction::ShowContextMenu => {
+                    self.menu_by_access(cx, layout, place, at, Some(column));
+                }
+                Some((at, column, toggle)) => {
+                    self.flip_toggle(cx, at, column, toggle);
+                }
+                None => {}
             }
         }
     }

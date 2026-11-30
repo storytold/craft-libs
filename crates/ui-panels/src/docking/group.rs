@@ -17,7 +17,7 @@ use crate::contract::{
 use crate::display::{Shade, Text};
 use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
-use crate::primitives::{IconSpec, PaintShape};
+use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
@@ -353,6 +353,8 @@ pub struct DockGroupStyle {
     /// The ring around the drag band or the panel menu button while it has keyboard focus.
     #[style(focus)]
     focus: FocusLook,
+    /// The outline round the body of the dock's current group: `line.focus`.
+    current: StyleColor,
     header: f32,
     sizes: DockSizes,
 }
@@ -423,6 +425,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// sides take no drop, and its top, bottom and middle zones reach across them.
     #[prop(flag)]
     in_window: bool,
+    /// The group is the dock's current one (`DockConfig::current_outline`): its body shows the current outline.
+    #[prop(flag)]
+    current: bool,
     /// The shown panel's body is the app's own egui code (`PanelSpec::host_body`): a press on the body is the app's,
     /// and its widgets take egui focus themselves, so the press does not focus the group's tabs.
     #[prop(flag)]
@@ -459,6 +464,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The script name the host gives the panel-menu button; `None` leaves the button unkeyed.
     #[prop(optional)]
     menu_key: Option<Arc<str>>,
+    /// The key the panel menu's rows are keyed under (`<key>.<row part>`); `None` keys them under `menu_key`.
+    #[prop(optional)]
+    menu_rows_key: Option<Arc<str>>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
     /// The group's rect this pass, which the header registers with the group's layer for `DockTargets::panel_at`.
@@ -494,6 +502,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             dock: None,
             zones: ZoneRule::Fraction,
             in_window: false,
+            current: false,
             host_body: false,
             menu: None,
             panel_menu_shown: true,
@@ -505,6 +514,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             source_key: None,
             members: &[],
             menu_key: None,
+            menu_rows_key: None,
             size: Vec2::ZERO,
             rect: Rect::NOTHING,
             id: Id::NULL,
@@ -598,7 +608,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
 
     fn style(cx: &StyleCx<'_>, _: DockGroupStyleKey<P>) -> DockGroupStyle {
         let sizes = DockSizes::style(cx);
-        DockGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), header: sizes.strip, sizes }
+        DockGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), current: cx.color(cx.tokens.color.line.focus), header: sizes.strip, sizes }
     }
 
     fn sense(&self) -> Sense {
@@ -677,8 +687,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
         let rows = menu.rows();
-        // The rows are keyed under the panel-menu button's key (`<menu key>.<row part>`); the menu's own node takes none.
-        let rows_key = self.menu_key.clone();
+        // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
+        // node takes none.
+        let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
         let layer = crate::menu::layer(false).anchor(anchor);
         if let Some(item) = ui.show(popup, layer, |ui, _| {
             Menu::inline(name.clone())
@@ -692,12 +703,18 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     }
 
     /// The panel menu button, over the header's band, and the group's frame, over the tabs and the body so the strip's
-    /// tabs meet it.
+    /// tabs meet it. The current group's outline goes over the body, so no surface the panel paints hides it.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if cx.part_if_declared(MENU).is_some() {
             ui.face(MENU, self.menu_face(cx.words::<DockWords>().panel_menu.clone()));
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
+        if self.current && !self.minimized {
+            let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + cx.style.header), cx.rect.max);
+            if body.is_positive() {
+                ui.draw().stroke(&PaintShape::Rect(body, egui::CornerRadius::ZERO), StrokeWidth::Thin, cx.style.current);
+            }
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

@@ -221,6 +221,22 @@ fn underlined_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOu
         .into()
 }
 
+/// The dock's current group (`DockConfig::current_outline`, FilmCraft's dock): a `line.focus` outline round its body,
+/// over the panel's own content.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn the_current_group(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+        .menu(move || rows.clone())
+        .panel_menu_icon(IconId::new("menu"))
+        .tab_look(PanelTabLook::Underline)
+        .current()
+        .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
 #[story(GroupGrip<usize>, covers = [Default])]
 fn a_group_grip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     GroupGrip::new(DragUnit::Group(LAYERS), PanelKey::of(&LAYERS)).label("Move tab group").show(ui).into()
