@@ -486,7 +486,10 @@ impl<'a> Canvas<'a> {
     /// The target the app gave, fitted with the theme's margin (`space.inset.fit`).
     fn target(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
         let margin = f64::from(cx.style.fit_margin);
-        self.document.map(|target| ViewTarget { fit_margin: target.fit_margin_override.unwrap_or(margin), ..target })
+        self.document.map(|mut target| {
+            target.fit_margin = target.fit_margin_override.unwrap_or(margin);
+            target
+        })
     }
 
     /// The document's size, from the target the app gave; `None` for a document with no edges
