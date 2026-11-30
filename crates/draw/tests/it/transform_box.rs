@@ -352,16 +352,16 @@ fn a_drag_hands_back_the_hosts_value_and_the_box_from_its_press() {
 }
 
 #[trial]
-fn a_keyed_box_names_its_handles_by_compass_point_and_its_anchor_and_body() {
+fn a_keyed_box_numbers_its_corners_then_its_edges_and_names_its_anchor_and_box() {
     let h = upright();
-    let keys = ["transform.body", "transform.anchor", "transform.handle.nw", "transform.handle.se", "transform.handle.n", "transform.handle.w"];
+    let keys = ["transform.box", "transform.anchor", "transform.handle.0", "transform.handle.2", "transform.handle.4", "transform.handle.7"];
     let nodes: Vec<_> = keys.iter().map(|key| h.fixture.tree().find_key(key)).collect();
     for (key, found) in keys.iter().zip(&nodes) {
         assert_eq!(found.len(), 1, "{key}");
     }
     let centre = |at: usize| h.fixture.tree().bounds_of(nodes[at][0]).expect("bounds").center();
-    assert!(centre(2).x < centre(3).x && centre(2).y < centre(3).y, "nw stands above and left of se");
-    assert!(centre(4).y < centre(3).y && centre(5).x < centre(3).x, "n is the top side, w the left side");
+    assert!(centre(2).x < centre(3).x && centre(2).y < centre(3).y, "corner 0 stands above and left of corner 2");
+    assert!(centre(4).y < centre(3).y && centre(5).x < centre(3).x, "edge 4 is the top side, edge 7 the left side");
 }
 
 #[trial]
