@@ -654,6 +654,8 @@ pub(crate) struct RowOptions {
     codec: Option<NumberCodec>,
     /// The step arrows of a number row's field.
     step_arrows: Option<StepArrows>,
+    /// A number row takes whole numbers only ([`Param::whole_only`]).
+    whole_only: bool,
     /// The labelled marks of a range row's slider.
     marks: Vec<(f64, Label)>,
     /// The link the row's help button reports ([`Param::help_link`]).
@@ -709,6 +711,11 @@ impl RowOptions {
     /// The step arrows of a number row's field.
     pub(crate) fn step_arrows(&self) -> Option<StepArrows> {
         self.step_arrows
+    }
+
+    /// Whether a number row takes whole numbers only.
+    pub(crate) fn whole_only(&self) -> bool {
+        self.whole_only
     }
 
     /// The labelled marks of a range row's slider.
@@ -1175,6 +1182,17 @@ impl Param {
     #[must_use]
     pub fn step_arrows(mut self, arrows: StepArrows) -> Self {
         self.options.get_or_insert_default().step_arrows = Some(arrows);
+        self
+    }
+
+    /// The `Number` row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits
+    /// rounded to the nearest whole number with the range alert ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the
+    /// Enter that commits it leaves the dialog open, as one past the range does in such a row. It applies to a plain
+    /// number row and to one shown in a shared unit ([`Param::number_in_units`]); a row with a unit menu of its own
+    /// ([`Param::number_with_units`]) does not take it.
+    #[must_use]
+    pub fn whole_only(mut self) -> Self {
+        self.options.get_or_insert_default().whole_only = true;
         self
     }
 

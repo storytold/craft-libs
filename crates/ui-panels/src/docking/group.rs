@@ -398,7 +398,6 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
     /// single titled panel does: the panels are shown from a rail, not by tabs.
-    #[prop(flag)]
     titled: bool,
     /// The tab row takes key focus in this pass: [`take_focus`](DockGroup::take_focus).
     take_focus: bool,
@@ -478,6 +477,16 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         .label(title)
     }
 
+    /// Shows the active panel title with the standard panel inset, aligned with the body beneath it.
+    #[must_use]
+    pub fn titled(mut self) -> Self {
+        self.titled = true;
+        if let Some(header) = self.props.header.as_mut() {
+            header.inset = crate::contract::Pad::Regular;
+        }
+        self
+    }
+
     /// The shown panel's footer: the closure fills a footer bar pinned under the body, across the group, that stays in
     /// view while the body scrolls. A minimized group shows none.
     #[must_use]
@@ -499,7 +508,9 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// lie on a strip of `surface.canvas`, the others on the window's background.
     #[must_use]
     pub fn tab_look(mut self, look: PanelTabLook) -> Self {
-        self.props = self.props.header(HeaderRegion::new().fill(strip_surface(look)));
+        if let Some(header) = self.props.header.as_mut() {
+            *header = header.fill(strip_surface(look));
+        }
         self.tab_look = look;
         self
     }
