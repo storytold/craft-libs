@@ -15,10 +15,10 @@ use std::hash::Hash;
 #[non_exhaustive]
 pub enum DockCommands {
     /// Float the panel into its own frame.
-    #[command(label = "Float")]
+    #[command(label = "Undock Panel")]
     FloatPanel,
     /// Float the panel's tab group into its own frame.
-    #[command(label = "Float Tab Group")]
+    #[command(label = "Undock Panel Group")]
     FloatGroup,
     /// Dock the floating panel: back where it was docked, else as a tab of the first docked group that takes it.
     #[command(label = "Dock Panel")]
@@ -30,13 +30,13 @@ pub enum DockCommands {
     #[command(label = "Move Group To…")]
     MoveGroupTo,
     /// Close the panel.
-    #[command(label = "Close")]
+    #[command(label = "Close Panel")]
     ClosePanel,
     /// Close the other panels of the panel's group.
     #[command(label = "Close Other Panels in Group")]
     CloseOthers,
     /// Close the panel's tab group.
-    #[command(label = "Close Tab Group")]
+    #[command(label = "Close Panel Group")]
     CloseGroup,
     /// Move the panel's group up its column.
     #[command(label = "Move Group Up")]

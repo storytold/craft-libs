@@ -64,7 +64,7 @@ fn a_dock_that_shows_the_panel_menu_always_gives_every_group_the_button() {
     let (mut fixture, shown) = menu_buttons(DockConfig::default().panel_menu_always(true));
     assert_eq!(shown.len(), 2, "each group shows its panel menu button");
     fixture.click(&shown[0]).idle(2);
-    assert!(fixture.by_label("Float").is_some(), "the menu holds the dock's own rows");
+    assert!(fixture.by_label("Undock Panel").is_some(), "the menu holds the dock's own rows");
 }
 
 /// With the first group's tabs focused, Float in the second group's panel menu floats the second group's panel.
@@ -86,7 +86,7 @@ fn a_panel_menu_command_reaches_the_group_whose_button_opened_it() {
         fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
     assert_eq!(buttons.len(), 2, "each group shows its panel menu button");
     fixture.click(&buttons[1]).idle(2);
-    let float = fixture.by_label("Float").expect("the menu's Float row");
+    let float = fixture.by_label("Undock Panel").expect("the menu's Float row");
     fixture.click(&float).idle(2);
     let shown = workspace.borrow();
     let layout = shown.layout();
@@ -155,7 +155,7 @@ fn float_second_group(fixture: &mut Fixture) {
     let buttons: Vec<_> =
         fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
     fixture.click(&buttons[1]).idle(2);
-    let float = fixture.by_label("Float").expect("the menu's Float row");
+    let float = fixture.by_label("Undock Panel").expect("the menu's Float row");
     fixture.click(&float).idle(2);
 }
 
@@ -215,7 +215,7 @@ fn the_dock_rows_of_a_group_menu_are_keyed_under_its_menu_buttons_key() {
         .expect("the panel menu button");
     let button_key = fixture.tree().key_of(button.node).map(str::to_owned).expect("the button takes the host's key");
     fixture.click(&button).idle(2);
-    let float = fixture.by_label("Float").expect("the menu's Float row");
+    let float = fixture.by_label("Undock Panel").expect("the menu's Float row");
     let row_key = fixture.tree().key_of(float.node).map(str::to_owned).expect("the Float row is keyed");
     assert!(row_key.starts_with(&format!("{button_key}.")), "the row key {row_key} is under the button key {button_key}");
 }

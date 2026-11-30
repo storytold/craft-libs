@@ -266,7 +266,7 @@ fn front(layout: &Layout<u32>, panel: u32) -> u32 {
     *layout.group(&layout.place(&panel).unwrap()).unwrap().active_panel().unwrap()
 }
 
-/// Tabs closed in one batch (one at a time, as a preset does, or by Close Tab Group) come back together with whichever
+/// Tabs closed in one batch (one at a time, as a preset does, or by Close Panel Group) come back together with whichever
 /// of them reopens, in their order and with that one in front, after a save and a load; a tab closed in a batch of its
 /// own stays closed.
 #[test]

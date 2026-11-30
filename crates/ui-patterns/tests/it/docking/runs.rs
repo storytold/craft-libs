@@ -495,7 +495,7 @@ fn close_in_a_settled_groups_panel_menu_closes_the_panel() {
         fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
     assert_eq!(buttons.len(), 2, "each group shows its panel menu button");
     fixture.click(&buttons[1]).idle(2);
-    let close = fixture.by_label("Close").expect("the menu's Close row");
+    let close = fixture.by_label("Close Panel").expect("the menu's Close Panel row");
     fixture.click(&close);
     fixture.frame(vec![egui::Event::PointerGone]);
     assert!(workspace.borrow().layout().place(&2).is_none(), "Close closed the second group's panel");

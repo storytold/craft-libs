@@ -82,9 +82,9 @@ fn a_press_on_a_panel_tab_leaves_key_focus_where_it_was() {
 
     let tab = fixture.by_label("Panel 0").expect("a tab for the menu");
     secondary_click(&mut fixture, tab.center());
-    assert!(fixture.by_label("Float").is_some(), "the tab menu opened");
+    assert!(fixture.by_label("Undock Panel").is_some(), "the tab menu opened");
     fixture.key(Key::Escape, Modifiers::NONE).idle(2);
-    assert!(fixture.by_label("Float").is_none(), "Escape closed the menu");
+    assert!(fixture.by_label("Undock Panel").is_none(), "Escape closed the menu");
     assert!(fixture.focused_stop().is_none(), "with the tab menu closed, no key focus is left behind");
 }
 

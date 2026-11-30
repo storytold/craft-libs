@@ -138,7 +138,7 @@ fn float_in_a_docked_tabs_menu_shows_the_panels_os_window() {
     for event in [moved(tab), secondary(tab, true), secondary(tab, false)] {
         host.settle(event);
     }
-    let row = host.at("Float", Role::MENU_ITEM).expect("the tab menu's Float row");
+    let row = host.at("Undock Panel", Role::MENU_ITEM).expect("the tab menu's Undock Panel row");
     for event in [moved(row), press(row), release(row)] {
         host.settle(event);
     }
@@ -154,7 +154,7 @@ fn float_in_a_tab_menu_opened_by_the_keyboard_shows_the_panels_os_window() {
     let rows = host.tree().with_role(Role::MENU_ITEM).len();
     assert!(rows > 0, "the tab menu opened");
     for _ in 0..rows {
-        if name(host.tree(), focused_key(host.tree())) == Some("Float") {
+        if name(host.tree(), focused_key(host.tree())) == Some("Undock Panel") {
             break;
         }
         host.settle(key_press(Key::ArrowDown, Modifiers::NONE));
