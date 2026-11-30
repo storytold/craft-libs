@@ -57,7 +57,29 @@ pub struct Surface {
 /// twelve parts are summed exactly into a nonoverlapping expansion (Shewchuk's Grow-Expansion),
 /// so corners far from `p` do not cancel the digits that place `p` against the edge. The result
 /// has the sign of the exact value and is zero only when the exact value is zero.
+///
+/// The plain `f64` value is returned first when the error bound of Shewchuk's orient2d filter
+/// (under `4 · 2^-52` of the two products) is at most 1e-9 of it, so the expansion runs only
+/// when cancellation could change the sign or the leading digits of the result.
 fn edge(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    edge_bounded(a, b, p).0
+}
+
+/// [`edge`] with a bound on its absolute error: the filter's bound for the plain value, zero for
+/// the exact one.
+fn edge_bounded(a: DVec2, b: DVec2, p: DVec2) -> (f64, f64) {
+    let (l, r) = ((b.x - a.x) * (p.y - a.y), (b.y - a.y) * (p.x - a.x));
+    let det = l - r;
+    let magnitude = l.abs() + r.abs();
+    let bound = 4.0 * f64::EPSILON * magnitude;
+    // The filter's bound does not hold once a difference overflows or a product underflows.
+    if det.is_finite() && magnitude > 1e-250 && 1e-9 * det.abs() >= bound {
+        return (det, bound);
+    }
+    (edge_exact(a, b, p), 0.0)
+}
+
+fn edge_exact(a: DVec2, b: DVec2, p: DVec2) -> f64 {
     let products = [(b.x, p.y), (-b.x, a.y), (-a.x, p.y), (-b.y, p.x), (b.y, a.x), (a.y, p.x)];
     let mut expansion = [0.0f64; 12];
     let mut len = 0;
@@ -192,7 +214,8 @@ impl UvGBuffer {
                     if y0 >= y1 || x0 >= x1 {
                         continue;
                     }
-                    let area = edge(qa, qb, qc);
+                    // The area sets the slack cutoff, so it is taken exactly.
+                    let area = edge_exact(qa, qb, qc);
                     if area.abs() < 1e-12 {
                         continue;
                     }
@@ -205,7 +228,10 @@ impl UvGBuffer {
                     // 1e-3 of the triangle's smallest height, so a thin triangle is not widened.
                     let start = DVec2::new(f64::from(x0) + 0.5, f64::from(y0) + 0.5);
                     let edges = [(qb, qc), (qc, qa), (qa, qb)];
-                    let base = edges.map(|(a, b)| edge(a, b, start) * area.signum());
+                    let seeds = edges.map(|(a, b)| edge_bounded(a, b, start));
+                    let base = seeds.map(|(e, _)| e * area.signum());
+                    // The plain seed's own error is carried into each stepped value's bound.
+                    let seed_error = seeds.map(|(_, e)| e);
                     let step = edges.map(|(a, b)| DVec2::new(a.y - b.y, b.x - a.x) * area.signum());
                     let lengths = edges.map(|(a, b)| (b - a).length());
                     let lowest = area.abs() / lengths.iter().copied().fold(0.0, f64::max);
@@ -220,12 +246,12 @@ impl UvGBuffer {
                             let center = start + d;
                             let exact = |i: usize| {
                                 let (a, b) = edges[i];
-                                edge(a, b, center) * area.signum()
+                                edge_exact(a, b, center) * area.signum()
                             };
                             let stepped = [0, 1, 2].map(|i| {
                                 let (sx, sy) = (step[i].x * d.x, step[i].y * d.y);
                                 let w = base[i] + (sx + sy);
-                                let bound = 4.0 * f64::EPSILON * (base[i].abs() + sx.abs() + sy.abs());
+                                let bound = 4.0 * f64::EPSILON * (base[i].abs() + sx.abs() + sy.abs()) + seed_error[i];
                                 // From the threshold up to zero both the coverage and the sign
                                 // that picks the segment test below depend on it.
                                 if w >= eps[i] - bound && w <= bound { (exact(i), 0.0) } else { (w, bound) }
@@ -280,7 +306,59 @@ impl UvGBuffer {
                                     *held &= !bit
                                 }
                                 let inv = 1.0 / area.abs();
-                                *bw = [(w1 * inv) as f32, (w2 * inv) as f32];
+                                let (mut b1, mut b2) = (w1 * inv, w2 * inv);
+                                if !strict {
+                                    // Project the center onto the closest edge segment or corner.
+                                    let mut nearest = f64::INFINITY;
+                                    for (i, &(a, b)) in edges.iter().enumerate() {
+                                        let (from_a, from_b) = (center - a, center - b);
+                                        let (da, db) = (from_a.dot(b - a), from_b.dot(a - b));
+                                        let (wa, wb, distance) = if da <= 0.0 {
+                                            (1.0, 0.0, from_a.length_squared())
+                                        } else if db <= 0.0 {
+                                            (0.0, 1.0, from_b.length_squared())
+                                        } else {
+                                            // Compute the smaller distance along the segment from
+                                            // its nearer corner. Use the exact edge value for the
+                                            // normal distance.
+                                            let length_squared = (b - a).length_squared();
+                                            let (wa, wb) = if from_a.length_squared() <= from_b.length_squared() {
+                                                let t = (da / length_squared).clamp(0.0, 1.0);
+                                                (1.0 - t, t)
+                                            } else {
+                                                let t = (db / length_squared).clamp(0.0, 1.0);
+                                                (t, 1.0 - t)
+                                            };
+                                            let distance = exact(i) / lengths[i];
+                                            (wa, wb, distance * distance)
+                                        };
+                                        if distance < nearest {
+                                            nearest = distance;
+                                            (b1, b2) = match i {
+                                                0 => (wa, wb),
+                                                1 => (0.0, wa),
+                                                _ => (wb, 0.0),
+                                            };
+                                        }
+                                    }
+                                }
+                                let (mut b1, mut b2) = (b1 as f32, b2 as f32);
+                                // The two weights round apart in `f32`. While the weight that
+                                // `surface_at` takes for vertex 0, `1 - b1 - b2`, is negative,
+                                // the larger weight steps down by one `f32` step, so a small
+                                // weight is kept. Each step moves the sum by at least half a
+                                // step of 1, so a few steps reach it.
+                                for _ in 0..8 {
+                                    if 1.0 - b1 - b2 >= 0.0 {
+                                        break;
+                                    }
+                                    if b1 >= b2 {
+                                        b1 = b1.next_down();
+                                    } else {
+                                        b2 = b2.next_down();
+                                    }
+                                }
+                                *bw = [b1, b2];
                             }
                         }
                     }
@@ -660,5 +738,65 @@ mod tests {
                 assert!(s.nrm.dot(s.pos.normalize()) > 0.99);
             }
         }
+    }
+
+    #[test]
+    fn strict_hit_near_a_corner_keeps_its_small_weight() {
+        // The center lies on the edge from vertex 0 to vertex 2, so close to vertex 1 that its
+        // weight for vertex 1 rounds to 1 in `f32`; vertex 2 keeps its weight of about 2^-26.
+        let m = mesh_with_uvs([[0.0, 0.0], [0.5, 0.5 - 2.0_f32.powi(-25)], [0.5, 2.5]]);
+        let m = Mesh { positions: vec![Vec3::ZERO, Vec3::Y, Vec3::new(2.0_f32.powi(26), 0.0, 0.0)], ..m };
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        let [b1, b2] = g.bary[0];
+        assert!(b2 > 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!(s.pos.x > 0.5, "{:?}", s.pos);
+    }
+
+    #[test]
+    fn slack_only_hit_projects_onto_the_nearest_uv_segment() {
+        let y = 0.5 + 2.0_f32.powi(-23);
+        let far = 2.0_f32.powi(20);
+        let m = mesh_with_uvs([[far, y + 2.0_f32.powi(-12)], [-1.0, y], [far, y]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!((s.uv.x - 0.5).abs() < 1e-5, "{:?}", s.uv);
+        assert_eq!(s.uv.y, y);
+    }
+
+    #[test]
+    fn exact_edge_at_the_slack_cutoff_covers_the_center() {
+        let y = 0.5 + 3.0 * 2.0_f32.powi(-24);
+        let m = mesh_with_uvs([[-3.0 * 2.0_f32.powi(-53), y], [1.003_f32, y], [0.5, y + 3000.0 * 2.0_f32.powi(-24)]]);
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+    }
+
+    #[test]
+    fn slack_only_hit_stores_weights_on_the_triangle() {
+        // The center (0.5, 0.5) lies 2^-23 texel outside the edge from vertex 1 to vertex 2,
+        // within the slack of a triangle 2^-12 texel high, so vertex 0's exact weight is -2^-11.
+        let y = 0.5 + 2.0_f32.powi(-23);
+        let mut m = mesh_with_uvs([[0.5, y + 2.0_f32.powi(-12)], [-1.0, y], [2.0, y]]);
+        m.positions = vec![Vec3::ZERO, Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0)];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b1 >= 0.0 && b2 >= 0.0 && b1 + b2 <= 1.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!(s.pos.is_finite(), "{:?}", s.pos);
+        // With an asymmetric edge the two stored weights round apart in `f32`; the weight that
+        // `surface_at` takes for vertex 0 stays nonnegative.
+        let mut m = mesh_with_uvs([[0.5, y + 2.0_f32.powi(-12)], [-6.0, y], [6.0, y]]);
+        m.positions = vec![Vec3::new(-f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(f32::MAX, 1.0, 0.0)];
+        let g = UvGBuffer::new(&m, 0, 1, 1).unwrap();
+        assert!(g.covered(0));
+        let [b1, b2] = g.bary[0];
+        assert!(b1 >= 0.0 && b2 >= 0.0 && 1.0 - b1 - b2 >= 0.0, "{b1} {b2}");
+        let s = g.surface(&m, 0).unwrap();
+        assert!(s.pos.is_finite(), "{:?}", s.pos);
     }
 }
