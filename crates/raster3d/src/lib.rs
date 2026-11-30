@@ -23,21 +23,28 @@
 //! - **Textures.** [`Scene::texels`] holds linear straight RGBA, row-major from the top row;
 //!   [`TexInfo`] gives each texture's span and wrap modes.
 //!
-//! [`try_render`], [`try_render_cpu`] and [`try_shadow_maps`] check the scene against [`Limits`] and return a
-//! [`RenderError`] before they allocate a target: malformed indices, references and spans,
-//! values that are not finite, sizes, triangle counts, light counts and the coverage work of
-//! setup. A light kind or falloff mode outside 0 to 2 returns [`RenderError::BadLight`].
-//! A pass that runs over `max_work` while rendering also returns
-//! [`RenderError::TooMuchWork`]. [`try_resolve`], [`try_encode`] and [`try_env_shadow_map`] check
-//! their own inputs and sizes before they allocate. Buffers whose size grows with the raster,
-//! the vertex or triangle count or a shadow map's texels are reserved fallibly and give
-//! [`RenderError::OutOfMemory`] when the reservation fails. A triangle's clipped polygon (at most
-//! nine corners) and the shadow pass's lists of lights and maps (a few entries per light of the
-//! scene) are allocated as usual. Rows and shadow maps are computed on several threads only with
-//! the `parallel` feature. The outputs are the same either way. When several bands or shadow maps
-//! fail, the serial build returns the first one's error and the threaded build the error of one
-//! of them, and the `needed` count of [`RenderError::TooMuchWork`] can differ, since each thread
-//! stops counting at its own point.
+//! [`try_render`], [`try_render_with_aux`], [`try_render_cpu`], [`try_render_cpu_with_aux`] and
+//! [`try_shadow_maps`] check the scene against [`Limits`] and return a [`RenderError`] before they
+//! allocate a target: malformed indices, references and spans, values that are not finite, sizes,
+//! triangle counts, light counts and the coverage work of setup. A light kind or falloff mode
+//! outside 0 to 2 returns [`RenderError::BadLight`]. A pass that runs over `max_work` while
+//! rendering also returns [`RenderError::TooMuchWork`]. [`try_resolve`], [`try_resolve_aux`],
+//! [`try_encode`] and [`try_env_shadow_map`] check their own inputs and sizes before they allocate.
+//! Buffers whose size grows with the raster, the vertex or triangle count or a shadow map's texels
+//! are reserved fallibly and give [`RenderError::OutOfMemory`] when the reservation fails. A
+//! triangle's clipped polygon (at most nine corners) and the shadow pass's lists of lights and maps
+//! (a few entries per light of the scene) are allocated as usual. Rows and shadow maps are computed
+//! on several threads only with the `parallel` feature. The outputs are the same either way. When
+//! several bands or shadow maps fail, the serial build returns the first one's error and the
+//! threaded build the error of one of them, and the `needed` count of [`RenderError::TooMuchWork`]
+//! can differ, since each thread stops counting at its own point.
+//!
+//! **Auxiliary outputs.** [`try_render_with_aux`], [`try_resolve_aux`] and
+//! [`try_render_cpu_with_aux`] also return, for each pixel, the camera depth, the unit view-space
+//! normal and the part ID ([`Scene::part_ids`]) of one surface: the nearest opaque surface drawn
+//! there, or a nearer transparent fragment that added color. Each plane is row-major from the top
+//! row at the color's size; an empty pixel holds infinity, `[0, 0, 0]` and [`NO_PART`]. The
+//! renderers without them do not allocate these planes.
 //!
 //! [`Camera::fit`] and [`Camera::fit_scene`] frame a box or a scene's drawn vertices from a view
 //! direction, and [`Camera::apply`] writes a camera's clip and view transforms into a scene.
@@ -55,9 +62,9 @@ mod shadow;
 use rayon::prelude::*;
 
 pub use camera::{Bounds, Camera, CameraError, FIT_FOV_Y, Projection};
-pub use raster::{GUARD_BAND, Target, try_render};
-pub use resolve::{Image, try_encode, try_render_cpu, try_resolve};
-pub use scene::{EnvInfo, Light, Material, Scene, ShadowMap, TexInfo, Vertex};
+pub use raster::{AuxPlanes, AuxTarget, GUARD_BAND, Target, try_render, try_render_with_aux};
+pub use resolve::{AuxImage, Image, try_encode, try_render_cpu, try_render_cpu_with_aux, try_resolve, try_resolve_aux};
+pub use scene::{EnvInfo, Light, Material, NO_PART, Scene, ShadowMap, TexInfo, Vertex};
 pub use shade::{linear_to_srgb, sample, srgb_to_linear};
 pub use shadow::{MAX_SHADOW_TEXELS, shadow_map_size, shadow_point_face_size, shadow_sizes, try_env_shadow_map, try_shadow_maps};
 
@@ -98,9 +105,17 @@ pub enum RenderError {
     /// A vertex's clip-space position is not finite.
     #[error("vertex {0} is outside the range the clip transform can hold")]
     BadClipPosition(usize),
-    /// The clip or view transform, the eye or the camera direction is not finite.
-    #[error("the camera transform is not finite")]
+    /// The clip or view transform, the eye or the camera direction is not finite, or (for the
+    /// auxiliary outputs of a scene with a triangle) the upper-left 3 × 3 of the view transform,
+    /// which turns normals to view space, is singular.
+    #[error("the camera transform is not finite or cannot turn normals to view space")]
     BadTransform,
+    /// [`Scene::part_ids`] does not hold one ID per triangle (auxiliary outputs).
+    #[error("the scene holds {found} part ids where {expected} triangles need one each")]
+    BadPartIdCount { expected: usize, found: usize },
+    /// The part ID of a triangle (by index) is [`NO_PART`], which marks a pixel with no surface.
+    #[error("triangle {0} has the part id reserved for an empty pixel")]
+    ReservedPartId(usize),
     /// A material value is not finite or out of range (an alpha mode other than 0 to 2, or a
     /// metallic, roughness or occlusion strength outside 0 to 1, for example), or names a texture
     /// that does not exist. [`try_render`] also returns it for a visible transparent material
@@ -116,7 +131,7 @@ pub enum RenderError {
     /// A light has a kind or falloff mode other than 0 to 2, a value that is not finite, a cone cosine outside −1
     /// to 1, (a spot light) an inner cone cosine below the outer one, a shadow darkness outside 0
     /// to 1, or (a parallel or spot light) a direction whose length differs from 1 by more than
-    /// 0.001.
+    /// 0.001, or (a point or spot light) an unknown falloff mode.
     #[error(
         "light {0} has an unknown kind or falloff mode, a value that is not finite, a cone cosine outside -1 to 1 or out of order, a shadow darkness outside 0 to 1 or a direction that is not unit length"
     )]
@@ -167,7 +182,7 @@ pub enum RenderError {
     BadDataLength { expected: usize, found: usize },
     /// A pixel's color is not finite, or its alpha is negative or over 1. [`try_render`] returns
     /// it for a rendered pixel whose color or depth overflowed `f32` (finite inputs near the top
-    /// of its range).
+    /// of its range), and [`try_render_with_aux`] also for an auxiliary depth or normal that did.
     #[error("pixel {0} has a color that is not finite or an alpha out of range")]
     BadPixel(usize),
     /// A camera could not be fitted or could not form a scene's transforms.
@@ -258,7 +273,36 @@ impl Limits {
         }
         Ok(())
     }
+
+    /// [`Limits::check`] for a render with auxiliary outputs, which also holds
+    /// [`AUX_BYTES_PER_PIXEL`] more bytes per raster pixel, including concurrent band buffers,
+    /// and, when it is resolved by `k` per side (`resolve` is `Some(k)`),
+    /// [`AUX_BYTES_PER_OUTPUT`] per output pixel: the sum of all of them
+    /// must fit `isize::MAX`. Nothing is allocated.
+    pub(crate) fn check_aux(&self, w: u32, h: u32, resolve: Option<u32>) -> Result<usize, RenderError> {
+        let pixels = self.check(w, h)?;
+        let raster = u64::from(w) * u64::from(h);
+        let out = resolve.map_or(0, |k| raster / u64::from(k.max(1)).pow(2));
+        let bytes = raster
+            .checked_mul(BYTES_PER_PIXEL + AUX_BYTES_PER_PIXEL)
+            .and_then(|b| b.checked_add(out.checked_mul(AUX_BYTES_PER_OUTPUT)?))
+            .ok_or(RenderError::TooLarge(w, h))?;
+        if bytes > MAX_ALLOC_BYTES {
+            return Err(RenderError::TooLarge(w, h));
+        }
+        Ok(pixels)
+    }
 }
+
+/// Extra bytes reserved per raster pixel for auxiliary renders: depth (4), normal (12), part ID (4),
+/// band depth comparisons (`size_of::<Option<raster::AuxSurface>>()`, currently 56), and
+/// fallback triangle indices and weights (16), currently totaling 96 bytes.
+/// The band buffers are bounded by the full raster, including when bands run in parallel.
+const AUX_BYTES_PER_PIXEL: u64 = 20 + std::mem::size_of::<Option<raster::AuxSurface>>() as u64 + 16;
+
+/// Bytes a resolve with auxiliary outputs holds per output pixel: color (16), depth (4),
+/// normal (12) and part ID (4).
+const AUX_BYTES_PER_OUTPUT: u64 = 36;
 
 /// An empty `Vec` with room for `len` items, or [`RenderError::OutOfMemory`] when the
 /// reservation fails.
@@ -290,6 +334,69 @@ where
     return a.par_chunks_mut(len).zip(b.par_chunks_mut(len)).enumerate().try_for_each(|(i, (a, b))| f(i, a, b));
     #[cfg(not(feature = "parallel"))]
     a.chunks_mut(len).zip(b.chunks_mut(len)).enumerate().try_for_each(|(i, (a, b))| f(i, a, b))
+}
+
+/// [`for_each_chunk_pair`] over one slice.
+fn for_each_chunk<A, F>(a: &mut [A], len: usize, f: F) -> Result<(), RenderError>
+where
+    A: Send,
+    F: Fn(usize, &mut [A]) -> Result<(), RenderError> + Sync + Send,
+{
+    let len = len.max(1);
+    #[cfg(feature = "parallel")]
+    return a.par_chunks_mut(len).enumerate().try_for_each(|(i, a)| f(i, a));
+    #[cfg(not(feature = "parallel"))]
+    a.chunks_mut(len).enumerate().try_for_each(|(i, a)| f(i, a))
+}
+
+/// [`for_each_chunk_pair`] over three slices.
+fn for_each_chunk_triple<A, B, C, F>(a: &mut [A], b: &mut [B], c: &mut [C], len: usize, f: F) -> Result<(), RenderError>
+where
+    A: Send,
+    B: Send,
+    C: Send,
+    F: Fn(usize, &mut [A], &mut [B], &mut [C]) -> Result<(), RenderError> + Sync + Send,
+{
+    let len = len.max(1);
+    #[cfg(feature = "parallel")]
+    return a.par_chunks_mut(len).zip(b.par_chunks_mut(len)).zip(c.par_chunks_mut(len)).enumerate().try_for_each(|(i, ((a, b), c))| f(i, a, b, c));
+    #[cfg(not(feature = "parallel"))]
+    a.chunks_mut(len).zip(b.chunks_mut(len)).zip(c.chunks_mut(len)).enumerate().try_for_each(|(i, ((a, b), c))| f(i, a, b, c))
+}
+
+/// The five slices [`for_each_chunk_five`] splits: a band's color, depth and auxiliary depth,
+/// normal and part ID rows.
+type FiveChunks<'a, A, B, C, D, E> = (&'a mut [A], &'a mut [B], &'a mut [C], &'a mut [D], &'a mut [E]);
+
+/// [`for_each_chunk_pair`] over five slices.
+fn for_each_chunk_five<A, B, C, D, E, F>(s: FiveChunks<'_, A, B, C, D, E>, len: usize, f: F) -> Result<(), RenderError>
+where
+    A: Send,
+    B: Send,
+    C: Send,
+    D: Send,
+    E: Send,
+    F: Fn(usize, FiveChunks<'_, A, B, C, D, E>) -> Result<(), RenderError> + Sync + Send,
+{
+    let len = len.max(1);
+    let (a, b, c, d, e) = s;
+    #[cfg(feature = "parallel")]
+    return a
+        .par_chunks_mut(len)
+        .zip(b.par_chunks_mut(len))
+        .zip(c.par_chunks_mut(len))
+        .zip(d.par_chunks_mut(len))
+        .zip(e.par_chunks_mut(len))
+        .enumerate()
+        .try_for_each(|(i, ((((a, b), c), d), e))| f(i, (a, b, c, d, e)));
+    #[cfg(not(feature = "parallel"))]
+    a.chunks_mut(len)
+        .zip(b.chunks_mut(len))
+        .zip(c.chunks_mut(len))
+        .zip(d.chunks_mut(len))
+        .zip(e.chunks_mut(len))
+        .enumerate()
+        .try_for_each(|(i, ((((a, b), c), d), e))| f(i, (a, b, c, d, e)))
 }
 
 /// `f` of each item, in the order of `items`, on several threads with the `parallel` feature.
@@ -350,6 +457,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auxiliary_byte_check_counts_concurrent_band_buffers() {
+        let limits = Limits { max_pixels: u64::MAX, ..Limits::default() };
+        #[cfg(target_pointer_width = "64")]
+        let (w, h) = (1 << 30, 80_000_000);
+        #[cfg(target_pointer_width = "32")]
+        let (w, h) = (1 << 20, 20);
+        let pixels = u64::from(w) * u64::from(h);
+        assert!(limits.check(w, h).is_ok());
+        assert!(pixels * (40 + 20 + 8 + 16) <= MAX_ALLOC_BYTES);
+        assert!(pixels * (BYTES_PER_PIXEL + AUX_BYTES_PER_PIXEL) > MAX_ALLOC_BYTES);
+        assert_eq!(limits.check_aux(w, h, None), Err(RenderError::TooLarge(w, h)));
+        assert_eq!(limits.check_aux(w, h, Some(2)), Err(RenderError::TooLarge(w, h)));
+    }
 
     #[test]
     fn a_buffer_that_cannot_be_reserved_is_out_of_memory() {

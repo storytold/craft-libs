@@ -95,8 +95,8 @@ app.
   `TexInfo` gives a texture's offset, size and wrap modes (repeat, clamp or mirror). `sample` is a
   bilinear lookup with texel centers at +0.5.
 - **Shadow maps.** `try_shadow_maps(&mut scene, draft, &limits)` renders the light-space depth of
-  every triangle whose material casts shadows into one map per parallel or spot light, six per
-  point light and one orthographic map for the environment light's dominant direction, for every
+  every triangle whose material casts shadows into one map per parallel light, one per spot light
+  (six for a wide spot light, below), six per point light and one orthographic map for the environment light's dominant direction, for every
   light whose `shadow` is 0 or more. The shader compares each receiver with the nearest depth in the map
   (<https://developer.nvidia.com/gpugems/gpugems/part-ii-lighting-and-shadows/chapter-11-shadow-map-antialiasing>)
   over a jittered grid of 5 × 5 to 10 × 10 taps, each a bilinear comparison against the receiver's
@@ -131,6 +131,33 @@ app.
   value the same way. Pixels with alpha of 1e-6 or less are left as they are. `try_render_cpu` renders and
   resolves by `Scene::ssaa`, and rejects a factor that does not divide the raster size before it
   renders.
+- **Auxiliary outputs.** `try_render_with_aux`, `try_resolve_aux` and `try_render_cpu_with_aux`
+  return the same color as `try_render`, `try_resolve` and `try_render_cpu`, bit for bit, and
+  `AuxPlanes`: three planes at the color's size, row-major from the top row, that describe one
+  surface per pixel. `depth` is the surface's camera depth (`f32`, the units of `Scene::view`),
+  infinity where empty. `normal` is its unit normal in view space, `[0, 0, 0]` where empty: the
+  vertex normal interpolated in `f64`, with exact expansion terms through the transform on cancellation
+  (one of length 1e-20 or less is read as `[0, 0, −1]`),
+  reversed on a back face, turned by the inverse transpose of the upper-left 3 × 3 of `Scene::view` and
+  normalized, so it stays perpendicular to the surface when the view scales axes unequally or
+  shears; normal textures are not applied. `part_id` is the `Scene::part_ids` entry of the
+  surface's triangle (`u32`), or `NO_PART` (`u32::MAX`) where empty; a triangle cut by clipping keeps its ID. Only a fragment that
+  adds alpha above 0 can be the surface: the nearest opaque surface drawn at the pixel, including
+  the one found under a discarded fragment, or a nearer transparent fragment; of several such
+  fragments the nearest is kept. Equal `f32` camera depths are compared in `f64` with a rounding
+  bound and an exact expansion fallback. Normalized depths are compared by cross-multiplying
+  their total original-vertex weights, without the view translation during rendering.
+  Equal normalized depths keep the earlier surface.
+  `depth` therefore differs from `Target::depth`, which holds opaque surfaces only. The
+  resolve copies the depth, normal and part ID of one subsample of each block, the one with the
+  smallest depth (the first in row-major order on ties), so it does not average depths across
+  surfaces or mix IDs; a pixel holds one ID, not every surface that covers part of it. The auxiliary
+  resolve does not allocate a mean-depth buffer.
+  `try_render_with_aux` and `try_render_cpu_with_aux` need one part ID per triangle, none of them
+  `NO_PART`, and, for a scene with a triangle, a view whose upper-left 3 × 3 is invertible.
+  `try_resolve_aux` takes no scene: it needs a factor that divides both sides, as `try_resolve`
+  does, and planes that each hold width × height values. The other functions do not read
+  `Scene::part_ids` and do not allocate the planes.
 - **Limits.** `Limits` caps the raster pixels (`MAX_RENDER_PIXELS`, 2^24), the triangles of a
   scene (`MAX_RENDER_TRIANGLES`, 2^24), its vertices, used or not (`MAX_RENDER_VERTICES`, 2^24), the lights
   (1024) and the coverage tests of the visibility, transparent and fallback passes (`MAX_RENDER_WORK`, 2^31).
@@ -163,11 +190,21 @@ app.
   division by alpha overflows, and changes no pixel then; the error names the first such pixel. The renderer holds 40 bytes per raster
   pixel (color, depth and visibility) and up to seven clipped triangles of about 140 bytes per
   scene triangle. A band of 16 rows that has a discarded opaque pixel also holds 29 bytes per pixel
-  (a discard flag and a candidate fragment) while its opaque pixels are shaded. Targets, images,
-  shadow maps and the working buffers that grow with the raster or the vertex or triangle count
-  are reserved fallibly: when a reservation fails, the `try_` function returns `OutOfMemory`. A
-  triangle's clipped polygon, at most nine corners, and the shadow pass's lists of lights and
-  maps, a few entries per light, are allocated as usual. The search for a
+  (a discard flag and a candidate fragment) while its opaque pixels are shaded. With auxiliary
+  outputs, each active band holds `size_of::<Option<AuxSurface>>()` bytes per pixel for depth
+  comparisons (currently 56) and another 16 bytes per pixel during fallback shading for triangle
+  indices and weights. The auxiliary planes hold
+  20 bytes more per raster pixel, and `try_render_cpu_with_aux` also holds 36 bytes per output pixel
+  for the resolve. The byte check reserves the 72 band bytes for every raster pixel, for a total
+  of 136 bytes per raster pixel plus 36 bytes per resolved output pixel. This sum must fit
+  `isize::MAX` bytes, or the call returns `TooLarge` before it allocates. `try_render_with_aux`
+  returns `BadPartIdCount`, `ReservedPartId` or `BadTransform` for the part IDs and view above, and
+  `BadPixel` when an auxiliary depth overflows `f32`; `try_resolve_aux` returns `BadDataLength` for
+  a plane of the wrong length. Targets, images, auxiliary planes, shadow maps and the working
+  buffers that grow with the raster or the vertex or triangle count are reserved fallibly: when a
+  reservation fails, the `try_` function returns `OutOfMemory`. A triangle's clipped polygon, at
+  most nine corners, and the shadow pass's lists of lights and maps, a few entries per light, are
+  allocated as usual. The search for a
   surviving fragment under discarded opaque pixels visits each opaque triangle's bounding box
   once more, so it runs no more coverage tests than the visibility pass. Its tests count toward
   `max_work`, and it can return `TooMuchWork` after the target is allocated.
@@ -246,7 +283,7 @@ Changes from those files:
   sign kept, as CSS Color 4's conversion code does. EffectCraft put every negative value on the
   linear segment, so red −0.25 encoded to −3.23 instead of about −0.537.
 - A normal whose squared length overflows `f32`, and the direction to a point or spot light whose
-  squared distance overflows `f32`, are normalized in `f64`. EffectCraft divided them by an
+  coordinate difference or squared distance overflows `f32`, are normalized in `f64`. EffectCraft divided them by an
   infinite length, so the surface took no direct light.
 - A caster corner or a receiver whose light-space coordinate times the map's focal length overflows
   `f32` is projected in `f64`. EffectCraft's map coordinates for it were infinite.
@@ -353,6 +390,8 @@ copy of PdfCraft's code on the same inputs. Changes from those files:
 EffectCraft replaces `adv::raster::render` with `try_render`, `adv::resolve` with `try_resolve`,
 `adv::encode` with `try_encode`, `adv::render_cpu` with `try_render_cpu`, and
 `raster::shadow_maps` with `try_shadow_maps`, and maps a `RenderError` to a render failure. Its
-scene builder fills `craft_raster3d::Scene`, whose fields are those of its `adv::scene::Scene`.
+scene builder fills `craft_raster3d::Scene`, whose fields are those of its `adv::scene::Scene`
+plus `part_ids`. A struct literal for the baseline renderers sets `part_ids: Vec::new()`; a caller
+of the auxiliary renderers supplies one ID per triangle.
 The BRDF and the environment BRDF stay as they are here until a separate change moves them to
 `craft-pbr`, whose results differ (a roughness floor of 0.032 and a clamped environment BRDF).
