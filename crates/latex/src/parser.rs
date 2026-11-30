@@ -25,6 +25,20 @@ fn opt_arg_reads(n: usize) {
     let _ = n;
 }
 
+// Each token visited while looking for the `}` that closes a `{…}` argument.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static ARG_TOKEN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` tokens visited while looking for an argument's closing `}`.
+fn arg_token_reads(n: usize) {
+    #[cfg(test)]
+    ARG_TOKEN_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 /// `s` without its leading whitespace. Counts the whitespace and the byte after it as read.
 fn skip_blank(s: &str) -> &str {
     let rest = s.trim_start();
@@ -372,6 +386,7 @@ impl<'a> Parser<'a> {
                         Tok::Close => {
                             depth -= 1;
                             if depth == 0 {
+                                arg_token_reads(i + 1 - self.pos);
                                 self.pos = i + 1;
                                 return self.t.get(start..i).unwrap_or_default();
                             }
@@ -380,6 +395,7 @@ impl<'a> Parser<'a> {
                     }
                     i += 1;
                 }
+                arg_token_reads(i - self.pos);
                 self.pos = self.t.len();
                 self.t.get(start..).unwrap_or_default()
             }

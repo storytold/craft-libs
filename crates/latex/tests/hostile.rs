@@ -4,7 +4,6 @@
 
 use craft_latex::{export, import, linear_to_latex};
 use craft_wordmodel::Document;
-use std::time::{Duration, Instant};
 
 fn text(tex: &str) -> String {
     import(tex.as_bytes()).plain_text(Default::default())
@@ -19,12 +18,11 @@ fn deep_nesting_is_bounded() {
     // `*{n}{…}` column specs nested 100k deep, and repeats multiplying past what a table holds.
     assert!(text(&format!("\\begin{{tabular}}{{{}l{}}}x\\end{{tabular}}", "*{1}{".repeat(100_000), "}".repeat(100_000))).contains('x'));
     assert!(text(&format!("\\begin{{tabular}}{{{}p{{1cm}}{}}}x\\end{{tabular}}", "*{64}{".repeat(30), "}".repeat(30))).contains('x'));
-    // An equation of unmatched `(` and one nested 100k deep convert in linear time.
-    let started = Instant::now();
+    // An equation of unmatched `(` and one nested 100k deep convert (craft-math's
+    // `hostile_math_is_linear_and_carries_no_commands` counts the characters read).
     assert_eq!(linear_to_latex(&"(".repeat(200_000)).len(), 200_000);
     let nested = format!("{}x{}", "(".repeat(100_000), ")".repeat(100_000));
     assert_eq!(linear_to_latex(&nested).len(), 200_001);
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     assert_eq!(linear_to_latex("(a)/(b)"), "\\frac{a}{b}");
     assert_eq!(linear_to_latex("((a)/(b))/(c)"), "\\frac{\\frac{a}{b}}{c}");
 }
