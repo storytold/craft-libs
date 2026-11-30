@@ -1160,6 +1160,8 @@ impl ResetFooter {
             for (button, original) in buttons.iter_mut().zip(&originals) {
                 if accepts_button(original) {
                     button.set_enabled(original.is_enabled() && ok);
+                } else if original.role() == DialogRole::Accept && button.role() == DialogRole::Accept {
+                    button.set_enabled(button.is_enabled() && ok);
                 }
             }
         })

@@ -541,6 +541,26 @@ fn a_form_without_ok_shows_none_and_enter_picks_its_accept_extra() {
     assert!(!closed.get(), "the extra keeps the dialog open");
 }
 
+// In a form without OK, an Accept extra that stays open is disabled while the body reports its values invalid.
+#[trial]
+fn a_form_without_ok_disables_its_accept_extra_while_the_values_are_invalid() {
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let picks = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        let form = FormDialog::own("Mark Entry").buttons(FormButtons::Close).extra_buttons([FooterButton::new("Mark", DialogRole::Accept)]);
+        let shown = form.show(ui, |ui, _, value: &mut bool| {
+            Checkbox::new(Bind::bound(value)).label("Bold").show(ui);
+            false
+        });
+        picks.borrow_mut().extend(shown.picked);
+    });
+    fixture.idle(10);
+    let mark = fixture.by_label("Mark").expect("the extra button");
+    assert!(fixture.tree().is_disabled_key(mark.node), "Mark is disabled while the values are invalid");
+    fixture.click(&mark).idle(4);
+    assert!(picked.borrow().is_empty(), "a disabled Mark is not picked: {:?}", picked.borrow());
+}
+
 /// A note the host's job gives the dialog.
 const CHECKING: &str = "Checking pages…";
 
