@@ -511,6 +511,23 @@ fn a_sym_character_round_trips_as_w_sym() {
 }
 
 #[test]
+fn a_tracked_formatting_change_on_a_sym_character_keeps_the_symbol_in_the_formatting_before_it() {
+    // A symbol's font is its `w:sym` element's own (ECMA-376 Part 1 §17.3.3.30): run content,
+    // which the formatting before a tracked change (`w:rPrChange`, §17.13.5.31) has no place
+    // for. A change of the run's font leaves the symbol as it is, so rejecting the change must
+    // too, also after the file is saved and opened again.
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/><w:rPrChange w:id="1" w:author="Reviewer" w:date="2026-11-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:sym w:font="Wingdings" w:char="F0E0"/></w:r></w:p>"#;
+    let d = read_body(body);
+    let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    for doc in [&d, &again] {
+        let now = paras(doc)[0].props_of_char(0);
+        let before = &now.fmt_change.as_deref().expect("the tracked change").old;
+        assert_ne!(before.font, now.font, "the change is still the run's font change");
+        assert_eq!(before.shown_font(), now.shown_font(), "before the change the symbol is shown in its own font too");
+    }
+}
+
+#[test]
 fn hostile_sym_fonts_never_panic() {
     // Built in the model (an XML file couldn't even hold some of these names).
     let huge = "W".repeat(100_000);

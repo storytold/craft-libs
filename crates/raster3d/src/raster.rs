@@ -256,8 +256,16 @@ fn clip_wide(poly: &[Corner], planes: &[usize]) -> Vec<WideCorner> {
 
 /// Where the edge from `a` (plane distance `da`) to `b` (`db`) crosses the plane, interpolated in
 /// `f64` from the corner nearer the plane, so both directions of an edge give the same corner.
+/// When both corners are equally near, the interpolation starts from the corner that sorts first
+/// by its coordinates and then its weights.
 fn crossing_f64(a: ([f64; 4], [f64; 3]), b: ([f64; 4], [f64; 3]), da: f64, db: f64) -> ([f64; 4], [f64; 3]) {
-    let (p, q, t) = if da.abs() <= db.abs() { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
+    let a_first = if da.abs() == db.abs() {
+        let order = a.0.iter().chain(&a.1).zip(b.0.iter().chain(&b.1)).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne());
+        order.is_none_or(std::cmp::Ordering::is_lt)
+    } else {
+        da.abs() < db.abs()
+    };
+    let (p, q, t) = if a_first { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
     let c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
     let w: [f64; 3] = std::array::from_fn(|k| p.1[k] + (q.1[k] - p.1[k]) * t);
     (c, w)
@@ -364,9 +372,8 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     let scr: Vec<ScreenCorner> = poly
         .iter()
         .map(|(c, wt)| {
-            let iw = 1.0 / c[3];
-            let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx as f64 + 1.0) * 0.5 * w, (1.0 - ny as f64) * 0.5 * h], ndc_z(c[2] * iw), f64::from(iw), *wt)
+            let (p, z) = narrow_screen(c, w, h);
+            (p, z, f64::from(1.0 / c[3]), *wt)
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
@@ -393,12 +400,32 @@ fn project_wide(s: &Scene, poly: &[WideCorner]) -> Option<(Vec<ScreenCorner>, bo
         .iter()
         .zip(&iw)
         .map(|((c, wt), &iw)| {
-            let (nx, ny) = (c[0] * iw, c[1] * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32), iw / top, wt.map(|v| v as f32))
+            // A corner that `project` could have projected from f32 clip coordinates is projected
+            // the same way here, so a corner shared with a triangle projected there lands on the
+            // same screen point and depth. The screen point depends on the corner alone, never on
+            // the rest of the polygon, so neighboring triangles always meet.
+            let narrow = c.map(|v| v as f32);
+            let (p, z) = match narrow_screen(&narrow, w, h) {
+                (p, z) if narrow.map(f64::from) == *c && p.iter().all(|v| v.is_finite()) && z.is_finite() => (p, z),
+                _ => {
+                    let (nx, ny) = (c[0] * iw, c[1] * iw);
+                    ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32))
+                }
+            };
+            (p, z, iw / top, wt.map(|v| v as f32))
         })
         .collect();
     let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
     scr.iter().all(ok).then_some((scr, true))
+}
+
+/// The screen position and ndc depth of a clip corner divided by its `w` in `f32`, as
+/// [`project`] takes them; not finite when `1/w` overflows.
+#[inline]
+fn narrow_screen(c: &[f32; 4], w: f64, h: f64) -> ([f64; 2], f32) {
+    let iw = 1.0 / c[3];
+    let (nx, ny) = (c[0] * iw, c[1] * iw);
+    ([(f64::from(nx) + 1.0) * 0.5 * w, (1.0 - f64::from(ny)) * 0.5 * h], ndc_z(c[2] * iw))
 }
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
@@ -590,6 +617,9 @@ struct Band<'a> {
     /// The sign of the determinant of the view's upper-left 3 × 3, which keeps an auxiliary
     /// normal on its side.
     view_sign: f64,
+    /// The coverage tests [`Band::fallback`] has run in this render.
+    #[cfg(test)]
+    fallback_tests: &'a AtomicU64,
 }
 
 /// The screen triangles of one pass and the indices of those in the current band.
@@ -847,7 +877,7 @@ impl Band<'_> {
                     return Err(over());
                 }
                 #[cfg(test)]
-                tests::FALLBACK_TESTS.fetch_add(tests, Ordering::Relaxed);
+                self.fallback_tests.fetch_add(tests, Ordering::Relaxed);
                 for &(i, x, y) in entries {
                     if let Some((z, l2)) = cover(t2, x as f64 + 0.5, y as f64 + 0.5)
                         && nearer(z, best[i].map_or(EMPTY, |b| b.ndc_z))
@@ -921,8 +951,18 @@ impl Band<'_> {
 }
 
 /// Rasterize and shade set-up screen triangles into a target of `pixels` pixels, with the
-/// auxiliary planes when `aux` is true (empty planes otherwise).
-fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, aux: bool, work: u64, limit: u64) -> Result<(Target, AuxPlanes), RenderError> {
+/// auxiliary planes when `aux` is true (empty planes otherwise). `budget` is the work already
+/// charged and [`Limits::max_work`].
+fn raster(
+    s: &Scene,
+    opaque: &[STri],
+    trans: &[STri],
+    pixels: usize,
+    aux: bool,
+    budget: (u64, u64),
+    #[cfg(test)] fallback_tests: &AtomicU64,
+) -> Result<(Target, AuxPlanes), RenderError> {
+    let (work, limit) = budget;
     let (w, h) = (s.width as usize, s.height as usize);
     let bands = (h as i32 + BAND - 1) / BAND;
     let ob = bin(opaque, bands)?;
@@ -933,7 +973,17 @@ fn raster(s: &Scene, opaque: &[STri], trans: &[STri], pixels: usize, aux: bool, 
     let band_rows = w * BAND as usize;
     let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(1.0);
     let render = |band: usize, crow: &mut [[f32; 4]], drow: &mut [f32], mut arow: Option<AuxRow>| -> Result<(), RenderError> {
-        let b = Band { s, y0: band as i32 * BAND, rows: crow.len() / w, w, spent: &spent, limit, view_sign };
+        let b = Band {
+            s,
+            y0: band as i32 * BAND,
+            rows: crow.len() / w,
+            w,
+            spent: &spent,
+            limit,
+            view_sign,
+            #[cfg(test)]
+            fallback_tests,
+        };
         let (op, tp) = (Pass { tris: opaque, bins: &ob[band] }, Pass { tris: trans, bins: &tb[band] });
         let mut vis = b.visibility(op)?;
         b.shade_opaque(op, &mut vis, crow, drow, &mut arow)?;
@@ -987,8 +1037,28 @@ fn bad_pixel(t: &Target) -> Option<usize> {
 /// The scene is checked first (see [`Limits`]); an empty scene gives a transparent target with
 /// infinite depth. A triangle whose clipped polygon has zero area draws nothing.
 pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
+    render(
+        s,
+        limits,
+        #[cfg(test)]
+        &AtomicU64::new(0),
+    )
+}
+
+/// [`try_render`], adding the coverage tests of the search under discarded pixels to
+/// `fallback_tests` in test builds.
+fn render(s: &Scene, limits: &Limits, #[cfg(test)] fallback_tests: &AtomicU64) -> Result<Target, RenderError> {
     let (pixels, opaque, trans, work) = prepare(s, limits, false)?;
-    let (t, _) = raster(s, &opaque, &trans, pixels, false, work, limits.max_work)?;
+    let (t, _) = raster(
+        s,
+        &opaque,
+        &trans,
+        pixels,
+        false,
+        (work, limits.max_work),
+        #[cfg(test)]
+        fallback_tests,
+    )?;
     match bad_pixel(&t) {
         Some(i) => Err(RenderError::BadPixel(i)),
         None => Ok(t),
@@ -1008,7 +1078,16 @@ pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
 /// must fit `isize::MAX` bytes.
 pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, RenderError> {
     let (pixels, opaque, trans, work) = prepare(s, limits, true)?;
-    let (target, aux) = raster(s, &opaque, &trans, pixels, true, work, limits.max_work)?;
+    let (target, aux) = raster(
+        s,
+        &opaque,
+        &trans,
+        pixels,
+        true,
+        (work, limits.max_work),
+        #[cfg(test)]
+        &AtomicU64::new(0),
+    )?;
     let bad_aux = || aux.depth.iter().zip(&aux.normal).position(|(d, n)| d.is_nan() || !n.iter().all(|v| v.is_finite()));
     match bad_pixel(&target).or_else(bad_aux) {
         Some(i) => Err(RenderError::BadPixel(i)),
@@ -1020,12 +1099,12 @@ pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, Rend
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{AuxRow, Band, FallbackFragment, Pass, STri, cover, f32_crossing, fan, project, try_render};
+    use super::{AuxRow, Band, FallbackFragment, Pass, STri, cover, crossing_f64, f32_crossing, fan, project, render, try_render};
     use crate::scene::{Material, Scene, Vertex};
     use crate::{Limits, RenderError};
 
-    /// The coverage tests the search under discarded pixels has run.
-    pub(super) static FALLBACK_TESTS: AtomicU64 = AtomicU64::new(0);
+    /// The coverage-test counter of the bands these tests build by hand.
+    static FALLBACK_TESTS: AtomicU64 = AtomicU64::new(0);
 
     fn point_triangle(tri: u32) -> STri {
         STri {
@@ -1046,7 +1125,7 @@ mod tests {
         let mut s = Scene { vertices: vertices.collect(), indices: (0..9).collect(), ..Scene::default() };
         s.view[2] = [0.0, 0.0, 1.0, 0.0];
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let triangles = [0, 1, 2].map(point_triangle);
         let surface = |i: usize| (&triangles[i], [1.0, 0.0, 0.0]);
         let mut depth = [f32::INFINITY];
@@ -1099,9 +1178,9 @@ mod tests {
         let full = 4 * (32 * 16 + 1) + 3 * 32 * 16;
         let limit = |max_work| Limits { max_work, ..Limits::default() };
         assert!(try_render(&s, &limit(full)).is_ok());
-        FALLBACK_TESTS.store(0, Ordering::Relaxed);
-        assert!(matches!(try_render(&s, &limit(full - 1)), Err(RenderError::TooMuchWork { .. })));
-        let ran = FALLBACK_TESTS.load(Ordering::Relaxed);
+        let fallback_tests = AtomicU64::new(0);
+        assert!(matches!(render(&s, &limit(full - 1), &fallback_tests), Err(RenderError::TooMuchWork { .. })));
+        let ran = fallback_tests.load(Ordering::Relaxed);
         assert!(ran < 3 * 32 * 16, "{ran}");
     }
 
@@ -1120,6 +1199,26 @@ mod tests {
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);
+        }
+    }
+
+    #[test]
+    fn a_shared_edge_projects_to_the_same_screen_points_on_both_paths() {
+        // Both triangles share the edge from `v` to `p`. The second has a corner whose 1/w
+        // overflows f32, so it is projected in f64; the first is projected from f32 clip
+        // coordinates. 1/3 is not exact in f32, so a corner divided by w = 3 shows a difference.
+        let s = Scene { width: 1000, height: 1000, indices: vec![0, 1, 2], ..Scene::default() };
+        let v = [1.0, 1.0, 1.5, 3.0];
+        let p = [-0.7, 0.2, 0.5, 1.0];
+        let narrow = [v, p, [0.4, -0.6, 0.5, 1.0]];
+        let tiny = 1e-40f32;
+        let wide = [v, p, [0.1 * tiny, -0.9 * tiny, 0.5 * tiny, tiny]];
+        let (a, a_wide) = project(&s, &narrow, 0).unwrap();
+        let (b, b_wide) = project(&s, &wide, 0).unwrap();
+        assert!(!a_wide && b_wide);
+        for k in 0..2 {
+            assert_eq!(a[k].0, b[k].0, "corner {k}");
+            assert_eq!(a[k].1, b[k].1, "corner {k} depth");
         }
     }
 
@@ -1148,7 +1247,7 @@ mod tests {
             bbox: [0; 4],
         };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let l = [0.5, 0.25, 0.25 + 2f32.powi(-22)];
         assert_eq!(b.view_normal(&t, l), [1.0, 0.0, 0.0]);
         let back = STri { front: false, ..t };
@@ -1171,7 +1270,7 @@ mod tests {
             bbox: [0; 4],
         };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         assert_eq!(b.view_normal(&t, [0.5, 0.25, 0.25]), [1.0, 0.0, 0.0]);
     }
 
@@ -1191,7 +1290,7 @@ mod tests {
             bbox: [0; 4],
         };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let n = b.view_normal(&t, [0.25, 0.5, 0.25]);
         assert!(n.iter().all(|x| x.is_finite()));
         assert!(n[0] > 0.0);
@@ -1218,7 +1317,7 @@ mod tests {
         };
         let spent = AtomicU64::new(0);
         let view_sign = crate::scene::det_sign3(&s.view).unwrap();
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign, fallback_tests: &FALLBACK_TESTS };
         let n = b.view_normal(&t, [0.5, 0.25, 0.25]);
         let expected = [std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2, 0.0];
         assert!(n.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-5), "{n:?}");
@@ -1233,7 +1332,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Option<FallbackFragment>>(), std::mem::size_of::<Option<BaselineFragment>>());
         let s = Scene::default();
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 2, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 2, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let pass = Pass { tris: &[], bins: &[] };
         let vis = vec![(u32::MAX, super::EMPTY, [0.0; 3]); 2];
         let baseline = b.fallback(pass, &vis, &[true; 2], false).unwrap();
@@ -1261,7 +1360,7 @@ mod tests {
         };
         let far = STri { tri: 1, ..near };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let l = [0.5, 0.5, 0.0];
         assert!(b.fragment_depth_tie_key(near.tri, &near.w, l).is_nearer_than(&b.fragment_depth_tie_key(far.tri, &far.w, l)));
     }
@@ -1285,7 +1384,7 @@ mod tests {
         };
         let far = STri { tri: 1, ..near };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let near_l = [0.5 + 2f32.powi(-24), 0.25 + 2f32.powi(-25), 0.25];
         let far_l = [0.5 - 2f32.powi(-25), 0.25 - 2f32.powi(-26), 0.25];
         let unnormalized = |z, l: [f32; 3]| crate::scene::sum_of_products(l.map(|w| (f64::from(z), f64::from(w))));
@@ -1304,7 +1403,7 @@ mod tests {
         let s =
             Scene { vertices: vec![Vertex { pos: [0.0, 0.0, 0.1], ..Vertex::default() }; 6], indices: (0..6).collect(), view, ..Scene::default() };
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         let triangles = [0, 1].map(point_triangle);
         let weights = [[0.47058824, 0.5, 0.029411765], [0.7352941, 0.25, 0.014705882]];
         let rounded =
@@ -1329,7 +1428,7 @@ mod tests {
         let mut s = Scene { vertices, indices: (0..6).collect(), ..Scene::default() };
         s.view[2] = [1.0, 0.0, 1.0, 0.0];
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         assert_eq!(b.cam_z(far), b.cam_z(near));
         assert!(b.depth_tie_key(near) < b.depth_tie_key(far));
         let mut depth = [f32::INFINITY];
@@ -1360,7 +1459,7 @@ mod tests {
         let mut s = Scene { vertices, indices: (0..6).collect(), ..Scene::default() };
         s.view[2] = [0.0, 0.0, 1.0, 2f32.powi(60)];
         let spent = AtomicU64::new(0);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0 };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign: 1.0, fallback_tests: &FALLBACK_TESTS };
         assert_eq!(b.cam_z(near), b.cam_z(far));
         let mut depth = [f32::INFINITY];
         let mut normal = [[0.0; 3]];
@@ -1399,14 +1498,24 @@ mod tests {
         };
         let spent = AtomicU64::new(0);
         let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(f64::NAN);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign, fallback_tests: &FALLBACK_TESTS };
         assert_eq!(b.view_normal(&t, [1.0 / 3.0; 3]), [1.0, 0.0, 0.0]);
         // A normal whose normalized components round by different amounts still turns exactly.
         let view = [[1.0, 3.0, 0.0, 0.0], [1.0, 3.0, e, 0.0], [0.0, e, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         let v = Vertex { normal: [1.0, 3.0, 0.0], ..Vertex::default() };
         let s = Scene { vertices: vec![v; 3], indices: vec![0, 1, 2], view, ..Scene::default() };
         let view_sign = crate::scene::det_sign3(&s.view).unwrap_or(f64::NAN);
-        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign };
+        let b = Band { s: &s, y0: 0, rows: 1, w: 1, spent: &spent, limit: u64::MAX, view_sign, fallback_tests: &FALLBACK_TESTS };
         assert_eq!(b.view_normal(&t, [1.0 / 3.0; 3]), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn both_directions_of_an_edge_cross_at_the_same_corner_when_the_distances_tie() {
+        let a = ([3.0, 0.1, 0.5, 1.0], [1.0, 0.0, 0.0]);
+        let b = ([2f64.powi(54), 0.7, 0.5, 1.0], [0.0, 0.3, 0.7]);
+        let ab = crossing_f64(a, b, 1.0, -1.0);
+        let ba = crossing_f64(b, a, -1.0, 1.0);
+        assert_eq!(ab.0.map(f64::to_bits), ba.0.map(f64::to_bits));
+        assert_eq!(ab.1.map(f64::to_bits), ba.1.map(f64::to_bits));
     }
 }
