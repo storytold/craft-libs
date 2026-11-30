@@ -345,24 +345,26 @@ impl Component for MarkerStrip<'_> {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (height, half) = (cx.style.height.min(rect.height()), cx.style.reach / 2.0);
         let mut any = false;
+        let reached = (rect.left() - half)..=(rect.right() + half);
         for marker in self.sorted() {
             let x = axis.x_of(marker.start, rect.left());
-            if x < rect.left() - half || x > rect.right() + half {
-                continue;
+            // A range marker whose flag is out of view keeps its end and band in view: only the flag goes.
+            if reached.contains(&x) {
+                let hit = Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.top() + height));
+                let tip =
+                    [marker.name.as_str(), marker.comment.as_str()].iter().filter(|text| !text.is_empty()).copied().collect::<Vec<_>>().join("\n");
+                let part = cx
+                    .part(MARKER.at(marker.id.0), hit)
+                    .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .focusable()
+                    .deletes();
+                if !tip.is_empty() {
+                    part.tooltip(tip);
+                }
+                any = true;
             }
-            let hit = Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.top() + height));
-            let tip = [marker.name.as_str(), marker.comment.as_str()].iter().filter(|text| !text.is_empty()).copied().collect::<Vec<_>>().join("\n");
-            let part = cx
-                .part(MARKER.at(marker.id.0), hit)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .focusable()
-                .deletes();
-            if !tip.is_empty() {
-                part.tooltip(tip);
-            }
-            any = true;
-            if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| (rect.left() - half..=rect.right() + half).contains(end)) {
+            if let Some(end) = Self::end_x(&axis, marker, rect.left()).filter(|end| reached.contains(end)) {
                 let hit = Rect::from_min_max(pos2(end - half, rect.top()), pos2(end + half, rect.top() + height));
                 cx.part(MARKER_END.at(marker.id.0), hit)
                     .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
@@ -568,11 +570,14 @@ impl Component for MarkerStrip<'_> {
                 node.automation_key(&tail);
             }
         };
+        // A flag, end or band out of view is no node, as a list's rows out of view are none.
         for (at, marker) in sorted.iter().enumerate() {
-            let node = access.node(MARKER.at(marker.id.0), Role::LIST_BOX_OPTION);
-            node.name = Name::Text(format!("{}, {}", marker.name, format_time(marker.start, &axis.format)));
-            node.position = Some(SetPosition::new(at).of(sorted.len()));
-            key(node, format!("marker.{}", marker.id.0));
+            if cx.part_if_declared(MARKER.at(marker.id.0)).is_some() {
+                let node = access.node(MARKER.at(marker.id.0), Role::LIST_BOX_OPTION);
+                node.name = Name::Text(format!("{}, {}", marker.name, format_time(marker.start, &axis.format)));
+                node.position = Some(SetPosition::new(at).of(sorted.len()));
+                key(node, format!("marker.{}", marker.id.0));
+            }
             if cx.part_if_declared(MARKER_END.at(marker.id.0)).is_some() {
                 let node = access.node(MARKER_END.at(marker.id.0), Role::SLIDER);
                 node.name = Name::Text(cx.words::<MarkerWords>().end_of.fill(&[("name", marker.name.as_str())]));

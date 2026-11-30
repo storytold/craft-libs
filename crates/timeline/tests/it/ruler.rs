@@ -521,6 +521,35 @@ fn a_right_click_on_a_range_band_opens_its_markers_menu() {
     assert!(edits.borrow().iter().all(|edit| !matches!(edit, MarkerEdit::Pressed(_))), "a primary click on the band presses no marker");
 }
 
+/// A range marker whose flag is scrolled out of view keeps its end and band in view, and a right-click on the end still
+/// opens that marker's menu.
+#[trial]
+fn a_range_marker_scrolled_past_its_flag_keeps_its_end_and_band() {
+    let markers = vec![Marker { id: MarkerId(5), start: secs(2.0), duration: secs(20.0), name: "Swell".into(), ..Marker::default() }];
+    let contexts = Rc::new(RefCell::new(Vec::new()));
+    let seen = contexts.clone();
+    let mut view = TimeView::new(secs(10.0), POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let out = MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui);
+            seen.borrow_mut().extend(out.context);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let tree = fixture.tree();
+    let strip = fixture.by_label("Markers").expect("strip").rect;
+    assert!(tree.find_key("markers.marker.5").is_empty(), "the flag out of view is no node");
+    assert_eq!(tree.find_key("markers.markerRange.5").len(), 1, "the band stays");
+    let end = tree.find_key("markers.markerEnd.5");
+    assert_eq!(end.len(), 1, "the end stays");
+    let at = tree.bounds_of(end[0]).expect("the end's bounds").center();
+    assert!(strip.contains(at), "the end is in view");
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    assert_eq!(contexts.borrow().last().copied(), Some(MarkerId(5)), "the end's right-click asks for its marker's menu");
+}
+
 #[trial]
 fn a_secondary_press_reports_its_marker_on_each_held_pass() {
     let marker = Marker { id: MarkerId(9), start: secs(3.0), name: "Marker".into(), ..Marker::default() };
