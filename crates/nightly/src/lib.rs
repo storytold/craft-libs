@@ -114,7 +114,7 @@ mod tests {
 
         let expected_canonical = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         assert_eq!(launch.profile, Profile::NightlyV1(expected_canonical.clone()));
-        assert_eq!(launch.passthrough_args, vec![OsString::from("--"), OsString::from("sample.doc")]);
+        assert_eq!(launch.passthrough_args, vec![OsString::from("sample.doc")]);
         assert_eq!(current(), Some(&Profile::NightlyV1(expected_canonical.clone())));
         assert_eq!(current_root(), Some(expected_canonical.as_path()));
 

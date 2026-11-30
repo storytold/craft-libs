@@ -2,15 +2,16 @@
 
 Shared nightly-v1 startup and profile-root validation, for use by desktop apps and the launcher.
 
+`launch_arguments` forwards literal filenames, including `--version` and `-V`.
+The parsed launch retains the explicit separator via `passthrough_args_with_launcher_separator`
+for downstream option parsers. A version query instead uses the bare flag, or the
+profile header followed directly by the flag without that separator.
+
 ## Rollout contract
 
 - Call `prepare_launch` before opening any application-owned settings, cache, logs, databases,
   or other persistent state. Propagate the selected root to helpers that access those paths.
   Exit on version-only queries before opening data paths; they intentionally install no global profile.
-- `launch_arguments` is for literal file arguments. `prepare_launch` preserves the `--`
-  separator, including for a file named `--version` or `-V`. A version query uses the bare
-  flag or the profile header followed directly by the flag, without the separator.
-  Do not append a second delimiter when forwarding parsed arguments.
 - Stable builds retain their existing data paths; nightly builds use the selected profile root.
   Do not redirect stable data into a nightly profile or use a stable root as a fallback when
   validation fails.
@@ -21,6 +22,9 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
   overwrite a populated destination or silently abandon a populated source. Direct launches and
   launcher launches must agree on the selected root after migration; the Flatpak sandbox uses
   its own XDG data scope, not a host filesystem path passed blindly into the sandbox.
+- Nightly startup must establish stable storage boundaries before creating its root. The validator
+  requires `HOME` on Unix and `APPDATA`/`LOCALAPPDATA` on Windows, and refuses invalid configured
+  platform directories. Resolving a default nightly path is not a substitute for this validation.
 - Validate each app's actual stable paths and environment overrides, not just its package ID.
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
   literal arguments, and platform-specific storage behavior before rollout.

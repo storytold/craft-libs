@@ -918,26 +918,64 @@ pub(crate) fn over_part(ctx: &Context, viewport: ViewportId, root: Id, part: Par
     OverPart { widgets, above }
 }
 
+/// The hit areas, in screen points and clipped to where each shows, of the press-taking shapes of the root whose egui widgets include `widget` in the
+/// running pass: where a press over that widget goes to the root's parts (8.3). `None` when no root recorded it, so it
+/// is a plain egui widget that takes a press anywhere in its rect.
+pub(crate) fn press_shapes_of_widget(ctx: &Context, viewport: ViewportId, widget: Id) -> Option<Vec<egui::Rect>> {
+    let layers: Vec<(Layer, Vec<egui::Rect>)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let mut found = None::<Vec<(Layer, Vec<egui::Rect>)>>;
+        for (layer, roots) in &record.this {
+            for entry in roots.values().filter(|entry| entry.widgets.contains(&widget)) {
+                // A press reaches a shape across its hit area, grown to its least size across (`Shape::hits`), and only
+                // where it shows through its clip (`find_under`).
+                let bounds = entry
+                    .shapes
+                    .iter()
+                    .zip(&entry.placed)
+                    .filter(|(shape, _)| shape.sense.takes_press())
+                    .map(|(shape, placed)| {
+                        let bounds = shape.shape.bounds();
+                        let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
+                        bounds.expand2(grow).intersect(placed.clip)
+                    })
+                    .filter(|rect| rect.is_positive())
+                    .collect();
+                found.get_or_insert_with(Vec::new).push((*layer, bounds));
+            }
+        }
+        found
+    })?;
+    Some(
+        layers
+            .into_iter()
+            .flat_map(|(layer, bounds)| {
+                let to_screen = areas::layer_to_screen(ctx, layer);
+                bounds.into_iter().map(move |rect| to_screen * rect)
+            })
+            .collect(),
+    )
+}
+
 /// The hit areas the running pass has registered so far for the components `of` takes, in screen points: each shape's
-/// bounds grown to its least size across, with the component and part it belongs to.
-pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect)> {
+/// bounds before and after growing to its least size across, with its component and part.
+pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect)> {
     let viewport = pass::current_viewport(ctx);
-    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut found = Vec::new();
         for (layer, roots) in &record.this {
             for shape in roots.values().flat_map(|root| root.shapes.iter()).filter(|shape| of(shape.owner)) {
                 let bounds = shape.shape.bounds();
                 let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
-                found.push((*layer, shape.owner, shape.part, bounds.expand2(grow)));
+                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow)));
             }
         }
         found
     });
     found
         .into_iter()
-        .map(|(layer, owner, part, rect)| {
+        .map(|(layer, owner, part, bounds, rect)| {
             let to_screen = areas::layer_to_screen(ctx, layer);
-            (owner, part, to_screen * rect)
+            (owner, part, to_screen * bounds, to_screen * rect)
         })
         .collect()
 }
