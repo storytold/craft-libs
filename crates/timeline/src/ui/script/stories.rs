@@ -1,15 +1,16 @@
 //! Stories of the lined script: a short scene's rows beside the setups shot for it, their takes and marks. Each story
-//! keeps the selection, the open editor, the margins and the take scroll as its data and applies the script's events
+//! keeps the selection, the open editor, the margins and both scrolls as its data and applies the script's events
 //! to them, so it drives as the panel does.
 //!
-//! The script reports events and edits no value of its own, so the runner's value drives have nothing to change:
-//! every story is `Drive::Never`.
+//! The script's one value is the rows' scroll, a view: the Takes story's drive turns the wheel over the rows, and the
+//! other stories show a state.
 
 use craft_theme::Srgba;
-use craft_ui::contract::{Bind, EditResponse, Show as _};
+use craft_ui::contract::{Bind, EditResponse, Show as _, Validity};
 use craft_ui::primitives::{ContentPainterCx, PaintShape};
+use craft_ui::runtime::env::Message;
 use craft_ui::style::DataColor;
-use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
+use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use egui::{Color32, CornerRadius, Rect, Ui};
 
 use super::{
@@ -46,6 +47,10 @@ const ROW_COLORS: &[(usize, Option<Srgba>)] = &[(4, Some(AMBER))];
 
 /// The room of the Narrow story.
 const NARROW: f32 = 300.0;
+/// The wheel turn the Takes story's drive scrolls the rows by, in points.
+const WHEEL_TURN: f32 = 40.0;
+/// The furthest the Invalid story lets the rows scroll, in points.
+const SCROLL_LIMIT: f32 = 1.0;
 
 /// A line of the script as the story holds it.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +80,7 @@ struct Shown {
     mark: Option<u64>,
     setups: Vec<u64>,
     take_scroll: f32,
+    rows_scroll: f32,
     margins: ScriptMargins,
     editor: Option<Editing>,
 }
@@ -93,6 +99,7 @@ impl Shown {
             mark: None,
             setups: Vec::new(),
             take_scroll: 0.0,
+            rows_scroll: 0.0,
             margins: ScriptMargins::default(),
             editor: None,
         }
@@ -201,23 +208,40 @@ fn many_setups() -> Vec<ScriptSetupInfo<'static>> {
         .collect()
 }
 
-/// The script over the story's data, in a room `NARROW` wide when `narrow`.
-fn script(ui: &mut Ui, data: &mut StoryData, init: Shown, setups: &[ScriptSetupInfo<'_>], narrow: bool) -> StoryOutput {
+/// Turns the wheel down over the rows: the rows scroll.
+fn scroll_the_rows(fixture: &mut Fixture) {
+    let at = fixture.shown().center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::wheel(-WHEEL_TURN)]);
+    fixture.idle(2);
+}
+
+/// Refuses a rows' scroll past `SCROLL_LIMIT`.
+fn within_the_limit(scroll: &f32) -> Validity<f32> {
+    if *scroll > SCROLL_LIMIT { Validity::Refuse(Message::new("The script cannot scroll that far")) } else { Validity::Ok }
+}
+
+/// The script over the story's data, in a room `NARROW` wide when `narrow`, its rows' scroll refused past
+/// `SCROLL_LIMIT` when `limited`.
+fn script(ui: &mut Ui, data: &mut StoryData, init: Shown, setups: &[ScriptSetupInfo<'_>], narrow: bool, limited: bool) -> StoryOutput {
     if narrow {
         ui.set_max_width(NARROW.min(ui.available_width()));
     }
-    let state = data.value("script", init);
-    let Shown { lines, rows, take, mark, setups: chosen, take_scroll, margins, editor } = &mut *state;
+    let (state, at) = data.value_at("script", init);
+    let Shown { lines, rows, take, mark, setups: chosen, take_scroll, rows_scroll, margins, editor } = &mut *state;
+    let rows_scroll = at.bind(rows_scroll);
+    let rows_scroll = if limited { rows_scroll.check(within_the_limit) } else { rows_scroll };
     let infos: Vec<ScriptRowInfo<'_>> = lines
         .iter()
         .enumerate()
         .map(|(at, line)| ScriptRowInfo::new(at as u64 + 1, &line.text).scene(line.scene.as_deref()).page(line.page.as_deref()))
         .collect();
     let selection = ScriptSelection::default().rows(*rows).take(*take).mark(*mark).setups(chosen);
-    let editing = editor.as_mut().map(|editing| {
-        ScriptEditor::new(editing.row, editing.field, Bind::bound(&mut editing.text)).caret(Bind::bound(&mut editing.caret)).focus(editing.focus)
-    });
-    let output = LinedScript::new("Script", &infos, setups, &selection, Bind::bound(take_scroll))
+    let editing = editor
+        .as_mut()
+        .map(|editing| ScriptEditor::new(editing.row, editing.field, Bind::bound(&mut editing.text)).caret(Bind::bound(&mut editing.caret)).focus(editing.focus));
+    let output = LinedScript::new("Script", &infos, setups, &selection, at.bind(take_scroll))
+        .rows_scroll(rows_scroll)
         .view(ScriptView::default().margins(*margins))
         .editor(editing)
         .pictures(&picture)
@@ -228,38 +252,44 @@ fn script(ui: &mut Ui, data: &mut StoryData, init: Shown, setups: &[ScriptSetupI
 
 #[story(LinedScript<'static>, covers = [Empty], drive = Drive::Never, title = "Empty")]
 fn lined_script_empty(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    script(ui, data, Shown::new(true), &[], false)
+    script(ui, data, Shown::new(true), &[], false, false)
 }
 
-#[story(LinedScript<'static>, covers = [Default], drive = Drive::Never, title = "Takes")]
+#[story(LinedScript<'static>, covers = [Default], drive = Drive::Custom(scroll_the_rows), title = "Takes")]
 fn lined_script_takes(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    script(ui, data, Shown::new(false), &two_setups(false), false)
+    script(ui, data, Shown::new(false), &two_setups(false), false, false)
+}
+
+/// The rows' scroll refused past a limit: the script keeps the scroll it had.
+#[story(LinedScript<'static>, covers = [Invalid], drive = Drive::Never, title = "Scroll refused")]
+fn lined_script_scroll_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    script(ui, data, Shown::new(false), &two_setups(false), false, true)
 }
 
 #[story(LinedScript<'static>, covers = [], drive = Drive::Never, title = "Selected")]
 fn lined_script_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let init = Shown { rows: Some((3, 5)), take: Some(21), mark: Some(2), setups: vec![1], ..Shown::new(false) };
-    script(ui, data, init, &two_setups(false), false)
+    script(ui, data, init, &two_setups(false), false, false)
 }
 
 #[story(LinedScript<'static>, covers = [], drive = Drive::Never, title = "Editing")]
 fn lined_script_editing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut init = Shown::new(false);
     init.open(3, ScriptField::Text);
-    script(ui, data, init, &two_setups(false), false)
+    script(ui, data, init, &two_setups(false), false, false)
 }
 
 #[story(LinedScript<'static>, covers = [], drive = Drive::Never, title = "Off-screen")]
 fn lined_script_offscreen(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    script(ui, data, Shown::new(false), &two_setups(true), false)
+    script(ui, data, Shown::new(false), &two_setups(true), false, false)
 }
 
 #[story(LinedScript<'static>, covers = [Many], drive = Drive::Never, title = "Many setups")]
 fn lined_script_many_setups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    script(ui, data, Shown::new(false), &many_setups(), false)
+    script(ui, data, Shown::new(false), &many_setups(), false, false)
 }
 
 #[story(LinedScript<'static>, covers = [LongText], drive = Drive::Never, title = "Narrow")]
 fn lined_script_narrow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    script(ui, data, Shown::new(false), &two_setups(false), true)
+    script(ui, data, Shown::new(false), &two_setups(false), true, false)
 }

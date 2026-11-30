@@ -640,6 +640,12 @@ impl ScriptGeometry {
         (self.take_room, self.body.width())
     }
 
+    /// What scrolls through the body, where the scrolls put it: the rows down and the setups' room across.
+    pub(super) fn content_rect(&self) -> Rect {
+        let left = self.body.left() - self.take_scroll;
+        Rect::from_min_size(pos2(left, self.origin), vec2(self.take_room, self.content_height().max(self.body.height())))
+    }
+
     /// The rows' content height.
     pub(super) fn content_height(&self) -> f32 {
         self.measured.tops.last().copied().unwrap_or(0.0)
