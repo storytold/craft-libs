@@ -355,9 +355,10 @@ pub const MAX_LAYOUT_BYTES: usize = 4096;
 ///   and a `[$i]` line the whole file; under a locked group, and after a file's `[$i]` line, each entry is then locked
 ///   as it is read, so the file's first entry of a key stays. The line also ends the group it stands in. A locked
 ///   group or file keeps out every entry of the files after it, of keys it does not set too, while the entries of
-///   less important files stay; a header with other options (`[Group][$d]`) names another group. One form reads
-///   otherwise than with KDE: in the user's own file `kreadconfig6` also locks a deletion under such a lock, so a later
-///   entry of that key there does not replace it, while here it does, as in a system file.
+///   less important files stay; a header with other options (`[Group][$d]`) names another group. How a deletion
+///   stands against a later entry of its key in the same file reads otherwise than with KDE: `kreadconfig6` keeps it
+///   in the user's own file whenever a lock covers it (its own `[$i]`, the group's or the file's), and in a system
+///   file lets the later entry replace it, its own lock included; here it stands exactly when it locks itself.
 /// - `[$d]` behind a key deletes it: what less important files and earlier lines set is gone, so the key is unset. A
 ///   deletion is locked only by its own `[$i]`. It counts in the key's first bracket only, whose letters after it are
 ///   not read: `[$id]` and `[$d][$i]` delete and lock, `[$di]` only deletes, and an entry with a deletion in a later
