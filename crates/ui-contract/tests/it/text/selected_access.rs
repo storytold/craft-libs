@@ -585,6 +585,23 @@ fn a_surrounding_delete_before_an_access_selection_maps_it_through_the_deletion(
 }
 
 #[trial]
+fn a_surrounding_delete_after_composing_text_maps_a_selection_past_that_text() {
+    let (mut fixture, value, id) = field(TextOptions::default(), false);
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    let events = select(&fixture, id, 3, 3);
+    fixture.frame(events).settle();
+    fixture.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "XY".into(), active_range_chars: None })]).settle();
+    // The part shows "BefXYore"; the input method deletes the o after the composing text and commits that text, then a
+    // request replaces the X it showed at 3.
+    let mut events =
+        vec![Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 1 }), Event::Ime(egui::ImeEvent::Commit("XY".into()))];
+    events.extend(select(&fixture, id, 3, 4));
+    events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Q")));
+    fixture.frame(events).settle();
+    assert_eq!(&*value.borrow(), "BefQYre");
+}
+
+#[trial]
 fn a_deferred_request_to_a_removed_run_does_not_edit_a_new_target() {
     let (mut fixture, values, target, id) = rebound_field();
     let (mut control, control_values, control_target, _) = rebound_field();

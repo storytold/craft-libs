@@ -601,7 +601,9 @@ fn apply_ime_before(
             let removed = count.saturating_sub(text.chars().count());
             let before = lo.saturating_sub(new_lo).min(removed);
             changes.extend((before > 0).then_some(Splice { start: new_lo, removed: before, inserted: 0 }));
-            changes.extend((removed > before).then_some(Splice { start: new_hi, removed: removed - before, inserted: 0 }));
+            // The part shows the composing text at its place, so the stretch after it starts past that text.
+            let shown_hi = new_hi + state.preedit.as_ref().map_or(0, |preedit| preedit.text.chars().count());
+            changes.extend((removed > before).then_some(Splice { start: shown_hi, removed: removed - before, inserted: 0 }));
         }
     }
     if changed {
