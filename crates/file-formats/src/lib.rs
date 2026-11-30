@@ -630,6 +630,12 @@ fn raster_signature(name: &str, bytes: &[u8]) -> Option<Format> {
     if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
         return Some(Format::WebP);
     }
+    // Reuse the codec's bounded ftyp brand probe rather than treating every ISO-BMFF
+    // container as HEIF. In particular, AVIF takes precedence over generic HEIF brands.
+    #[cfg(feature = "raster-codecs")]
+    if head.get(4..8) == Some(b"ftyp") && craft_image_codecs::detect(bytes) == Some(craft_image_codecs::Format::Heif) {
+        return Some(Format::Heif);
+    }
     None
 }
 

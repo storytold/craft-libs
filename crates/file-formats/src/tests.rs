@@ -57,6 +57,23 @@ fn bounded_probes_prefer_signatures_and_resolve_extensions() {
     assert_eq!(super::detect("unknown", b""), None);
 }
 
+#[cfg(feature = "raster-codecs")]
+#[test]
+fn heif_signature_identifies_still_images_not_other_iso_bmff_formats() {
+    // An ordinary HEIC ftyp and a generic HEIF major brand with HEIC compatibility.
+    let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+    let heif = b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic";
+    for bytes in [heic, heif] {
+        assert_eq!(super::detect("artwork", bytes), Some(Format::Heif));
+        assert_eq!(super::detect("artwork.jpg", bytes), Some(Format::Heif));
+    }
+    let mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isommp41";
+    let avif = b"\0\0\0\x18ftypavif\0\0\0\0mif1avif";
+    for bytes in [mp4, avif] {
+        assert_ne!(super::detect("artwork", bytes), Some(Format::Heif));
+    }
+}
+
 #[test]
 fn jpeg_ls_is_told_from_jpeg_and_resolves_its_extension() {
     assert_eq!(super::from_extension("JLS"), Some(Format::JpegLs));
