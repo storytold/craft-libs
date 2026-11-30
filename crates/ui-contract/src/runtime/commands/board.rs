@@ -759,7 +759,7 @@ impl Board {
         let viewport = pass::current_viewport(ctx);
         let around = || {
             let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
-            let published = |id: &&Id| [&self.this, &self.last].iter().any(|states| states.contains_key(&(number, Some(**id))));
+            let published = |id: &&Id| self.published.contains_key(&(number, Some(**id)));
             chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
         };
         let Some(edit) = self.registry.edit_of(&command.id) else { return around() };

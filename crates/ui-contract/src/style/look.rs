@@ -53,8 +53,6 @@ pub enum FieldLook {
     /// The field's own fill and edge, and the faint placeholder.
     #[default]
     Normal,
-    /// A field without a surface until it is edited.
-    Inline,
     /// A field in a bar (a title bar's search box): [`StyleCx::quiet_field`](crate::style::StyleCx::quiet_field)'s
     /// fill and edge, and the muted placeholder, which reads on the window background (`surface.background`) where
     /// the faint one does not.

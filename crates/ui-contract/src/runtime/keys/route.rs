@@ -216,7 +216,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         if !claims_escape && target.as_ref().is_some_and(|rec| focus::leave_row(ctx, rec.stop.key()).is_some()) {
             continue;
         }
-        let source = Some(Source { place: escape.place, shift: false });
+        let source = Some(Source { place: escape.place, shift: false, mods: escape.mods });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, horizontal: false, source });
         cancel_mods = Some(escape.mods);
     }
@@ -264,7 +264,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         released += route_releases(batch.releases.get(released..).unwrap_or_default(), Some(*place), release_to, &mut routed);
         let before = lengths(&routed);
         route_access(ctx, request, &nodes, &mut routed, &mut activated, &scalar_rows, press_captured);
-        stamp_since(&mut routed, &before, Source { place: *place, shift: false });
+        stamp_since(&mut routed, &before, Source { place: *place, shift: false, mods: Mods::NONE });
         if released < batch.releases.len() {
             release_to = focus::focused_rec(ctx).map(|rec| rec.stop.id);
         }
@@ -343,7 +343,7 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let Some(focused) = focused.filter(|_| count > 0) else { return count };
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
-        let source = Some(Source { place: release.place, shift: false });
+        let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE });
         items.push(Item { intent: Intent::release(release.key, release.pointer), horizontal: false, source });
     }
     count

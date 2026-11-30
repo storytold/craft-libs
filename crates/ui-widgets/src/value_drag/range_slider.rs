@@ -302,7 +302,7 @@ impl Component for RangeSlider<'_> {
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));
         let (lower, upper) = self.shown(&scale, &pair);
         if self.form == RangeSliderForm::Span {
-            let xs = [lower, upper].map(|value| along.x(scale.position(value)));
+            let xs = [lower, upper].map(|value| along.at(scale.position(value)));
             let bar = Rect::from_x_y_ranges(xs[0].min(xs[1])..=xs[0].max(xs[1]), along.area.y_range());
             for (key, rect) in [(TRACK, bar), (UPPER, along.thumb_rect(scale.position(upper)))] {
                 let part = cx.part(key, rect).sense(Sense::DRAG | Sense::TAKE_FOCUS).focus_shape(FocusShape::Rect).value_part().focusable();
@@ -570,7 +570,7 @@ impl Component for RangeSlider<'_> {
             if self.form == RangeSliderForm::Axis {
                 track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), None);
             } else {
-                let xs = [lower, upper].map(|value| along.x(scale.position(value)));
+                let xs = [lower, upper].map(|value| along.at(scale.position(value)));
                 let bar = Rect::from_center_size(
                     Pos2::new((xs[0] + xs[1]) / 2.0, along.area.center().y),
                     Vec2::new((xs[1] - xs[0]).abs(), style.bar_height),

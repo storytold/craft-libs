@@ -19,11 +19,6 @@ const LAYER_LONG: &str = "A layer name long enough to scroll inside the field wh
 const LONG: &str = "A name that runs on well past the end of the field, so the field scrolls its text under the caret";
 
 #[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
-fn text_field_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    TextField::new("Name", data.bind("inline", String::from("Layer"))).look(crate::text::FieldLook::Inline).show(ui).into()
-}
-
-#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
 fn text_field_keeps_on_escape(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     TextField::new("Name", data.bind("keeps", String::from("Layer"))).escape_keeps().show(ui).into()
 }
