@@ -5,14 +5,20 @@ use egui::Context;
 /// Asks for one more pass after this one. The repaint cause names the caller.
 #[track_caller]
 pub(crate) fn request(ctx: &Context) {
-    crate::runtime::replay::note_unsettled(ctx);
+    // A transport or worker may wake this context while its UI thread owns the pass state.
+    if crate::runtime::frame::running(ctx).is_some() {
+        crate::runtime::replay::note_unsettled(ctx);
+    }
     ctx.request_repaint();
 }
 
 /// Asks for a pass of `viewport` at once. The repaint cause names the caller.
 #[track_caller]
 pub(crate) fn request_of(ctx: &Context, viewport: egui::ViewportId) {
-    crate::runtime::replay::note_unsettled(ctx);
+    // A transport or worker may wake this context while its UI thread owns the pass state.
+    if crate::runtime::frame::running(ctx).is_some() {
+        crate::runtime::replay::note_unsettled(ctx);
+    }
     ctx.request_repaint_of(viewport);
 }
 
