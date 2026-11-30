@@ -8,11 +8,12 @@ use craft_behavior::placement::Placement;
 use craft_host::target::{Backend, Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::Role;
-use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
+use craft_ui::contract::{Bind, BodyCx, DropMark, Entry, PlainData, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{DockConfig, DockGrid, DockPanels, GroupAt, PanelSpec, PanelSpecs};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::pickers::Select;
 use craft_ui::popover::DropVeil;
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FirePhase, Scope};
@@ -2156,4 +2157,193 @@ fn a_native_palettes_title_row_menu_stays_where_it_opened() {
     let menu = open_menu(&mut dock, &mut at, ROW_AT - Vec2::new(40.0, 0.0));
     let moved = window_rect(&dock, menu);
     assert!(moved.min.x < opened.min.x - 1.0, "it hangs at the second click: {moved:?}, first {opened:?}");
+}
+
+/// Palette panels whose body holds a select over One to Four, the picked one kept between frames. The panel has a
+/// version, as an app's panels have, so its column repaints its last run while nothing reaches it.
+struct SelectPalette(u8);
+
+impl DockPanels<u32> for SelectPalette {
+    fn content(&self, _: &u32) -> Option<u64> {
+        Some(u64::from(self.0))
+    }
+
+    fn body(&mut self, _: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
+        Select::new("Blend", Bind::bound(&mut self.0), &entries).show(ui);
+    }
+}
+
+/// A click on an entry of a select's list in a native palette picks it. The list shows in a popup OS window of its
+/// own, whose pass runs inside the palette's: while nothing reaches the palette's window its column, which has a
+/// version, would repaint its last run, which shows no popup window, so the window closed and the click on the entry
+/// was lost (photocraft#17190).
+#[trial]
+fn a_click_on_an_entry_of_a_selects_list_in_a_native_palette_picks_it() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    dock.windows.root_info(scaled(true, MAIN_AT, COLLAPSED_SCALE));
+    dock.windows.child_info(scaled(true, at, COLLAPSED_SCALE));
+    let mut panels = SelectPalette(1);
+    let out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    let palette = dock.palette.expect("the palette's window opened");
+    let field = node_rect(tree_of_viewport(&out, palette), "Blend", Role::COMBO_BOX).expect("the palette shows the select").center();
+    // The pointer opens the list and leaves the palette's window for it.
+    for events in [vec![moved(field)], vec![press(field)], vec![release(field)], vec![gone()]] {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], events);
+    }
+    let mut out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    for _ in 0..4 {
+        out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    let list = popups(&dock, &out)
+        .into_iter()
+        .find(|viewport| !tree_of_viewport(&out, *viewport).keys().is_empty())
+        .expect("the list shows in a popup window");
+    let tree = tree_of_viewport(&out, list);
+    let row = tree
+        .keys()
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Three"))
+        .and_then(|key| tree.bounds_of(key))
+        .expect("the list shows the entry Three")
+        .center();
+    assert_eq!(panels.0, 1, "opening the list picks nothing");
+    for events in [vec![moved(row)], vec![press(row)], vec![release(row)]] {
+        dock.windows.send(list, events);
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    for _ in 0..4 {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    assert_eq!(panels.0, 3, "the click picks the entry it landed on");
+}
+
+/// Palette panels with empty bodies and a version, so their column repaints its last run while nothing reaches it.
+struct VersionedPalettes;
+
+impl DockPanels<u32> for VersionedPalettes {
+    fn content(&self, _: &u32) -> Option<u64> {
+        Some(0)
+    }
+
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+}
+
+/// One frame of `dock` with `panels` and the panel menu button on every group, `child` events for the palette's
+/// window, whose OS window follows its commands at `at`: the frame's output.
+fn menu_button_frame(dock: &mut NativeDock, panels: &mut dyn DockPanels<u32>, at: &mut Rect, child: Vec<Event>) -> Out {
+    let (workspace, specs) = (&mut dock.workspace, &dock.specs);
+    let out = dock.windows.frame(vec![], child, |ui| {
+        let config = DockConfig::default().panel_menu_always(true);
+        let _ = DockArea::new("Native dock", Bind::bound(workspace), specs, &mut *panels, config).show(ui);
+    });
+    let palette = dock.palette;
+    let commands: Vec<ViewportCommand> =
+        out.commands.iter().filter(|(viewport, _)| Some(*viewport) == palette).map(|(_, command)| command.clone()).collect();
+    *at = placed_by(&commands, *at);
+    dock.windows.child_info(scaled(true, *at, COLLAPSED_SCALE));
+    out
+}
+
+/// A click on a row of a native palette's group menu runs it, whether a right click on the tab or a click on the Panel
+/// Menu button opened it: Dock Panel docks the panel. The menu shows in a popup OS window whose pass runs inside the
+/// palette's, as a select's list does (photocraft#17190).
+#[trial]
+fn a_click_on_a_row_of_a_native_palettes_group_menu_runs_it() {
+    for by_button in [false, true] {
+        let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+        let mut at = FLOAT_AT;
+        dock.windows.root_info(scaled(true, MAIN_AT, COLLAPSED_SCALE));
+        dock.windows.child_info(scaled(true, at, COLLAPSED_SCALE));
+        let mut panels = VersionedPalettes;
+        let mut frame = |dock: &mut NativeDock, events: Vec<Event>| menu_button_frame(dock, &mut panels, &mut at, events);
+        let out = frame(&mut dock, vec![]);
+        let palette = dock.palette.expect("the palette's window opened");
+        let tree = tree_of_viewport(&out, palette);
+        let opener = if by_button { node_rect(tree, "Panel Menu", Role::BUTTON) } else { node_rect(tree, PALETTE_TITLE, Role::TAB) };
+        let opener = opener.expect("the palette shows the menu's opener").center();
+        let opens = if by_button { [press(opener), release(opener)] } else { [secondary(opener, true), secondary(opener, false)] };
+        // The pointer opens the menu and leaves the palette's window for it.
+        let [down, up] = opens;
+        for events in [vec![moved(opener)], vec![down], vec![up], vec![gone()]] {
+            frame(&mut dock, events);
+        }
+        let mut out = frame(&mut dock, vec![]);
+        for _ in 0..4 {
+            out = frame(&mut dock, vec![]);
+        }
+        let menu = popups(&dock, &out)
+            .into_iter()
+            .find(|viewport| !tree_of_viewport(&out, *viewport).with_role(Role::MENU).is_empty())
+            .unwrap_or_else(|| panic!("by button {by_button}: the menu shows in a popup window"));
+        let row = node_rect(tree_of_viewport(&out, menu), "Dock Panel", Role::MENU_ITEM).expect("the menu shows Dock Panel").center();
+        assert!(!dock.workspace.layout().floating.is_empty(), "by button {by_button}: opening the menu runs nothing");
+        for events in [vec![moved(row)], vec![press(row)], vec![release(row)]] {
+            dock.windows.send(menu, events);
+            frame(&mut dock, vec![]);
+        }
+        for _ in 0..4 {
+            frame(&mut dock, vec![]);
+        }
+        let layout = dock.workspace.layout();
+        assert!(layout.floating.is_empty(), "by button {by_button}: the click ran Dock Panel, which docks the panel: {layout:?}");
+    }
+}
+
+/// Palette panels whose body holds a button with a context menu of one row, counting the row's runs. The panel has a
+/// version, so its column repaints its last run while nothing reaches it.
+#[derive(Default)]
+struct VersionedMenuTarget(usize);
+
+impl DockPanels<u32> for VersionedMenuTarget {
+    fn content(&self, _: &u32) -> Option<u64> {
+        Some(self.0 as u64)
+    }
+
+    fn body(&mut self, _: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let target = Button::new("Target").show(ui);
+        let _ = Menu::context("Target menu", &target).show(ui, |ui, _| {
+            if MenuItem::new("Run").show(ui).ran {
+                self.0 += 1;
+            }
+        });
+    }
+}
+
+/// A click on a row of a menu that a panel's body opens in a native palette runs the row: the menu shows in a popup OS
+/// window whose pass runs inside the palette's, where the column would repaint its last run, which shows no popup
+/// window, so the window closed and the click was lost (photocraft#17190).
+#[trial]
+fn a_click_on_a_row_of_a_menu_from_a_native_palettes_body_runs_it() {
+    let mut dock = NativeDock::on(Os::Windows, Arc::new(FakeSystem::new()));
+    let mut at = FLOAT_AT;
+    dock.windows.root_info(scaled(true, MAIN_AT, COLLAPSED_SCALE));
+    dock.windows.child_info(scaled(true, at, COLLAPSED_SCALE));
+    let mut panels = VersionedMenuTarget::default();
+    let out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    let palette = dock.palette.expect("the palette's window opened");
+    let target = node_rect(tree_of_viewport(&out, palette), "Target", Role::BUTTON).expect("the palette shows the target").center();
+    // The pointer opens the menu and leaves the palette's window for it.
+    for events in [vec![moved(target)], vec![secondary(target, true)], vec![secondary(target, false)], vec![gone()]] {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], events);
+    }
+    let mut out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    for _ in 0..4 {
+        out = collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    let menu = popups(&dock, &out)
+        .into_iter()
+        .find(|viewport| !tree_of_viewport(&out, *viewport).with_role(Role::MENU).is_empty())
+        .expect("the menu shows in a popup window");
+    let row = node_rect(tree_of_viewport(&out, menu), "Run", Role::MENU_ITEM).expect("the menu shows its row").center();
+    assert_eq!(panels.0, 0, "opening the menu runs nothing");
+    for events in [vec![moved(row)], vec![press(row)], vec![release(row)]] {
+        dock.windows.send(menu, events);
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    for _ in 0..4 {
+        collapsed_frame(&mut dock, &mut panels, &mut at, vec![], vec![]);
+    }
+    assert_eq!(panels.0, 1, "the click runs the row once");
 }
