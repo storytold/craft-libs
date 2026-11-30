@@ -5,6 +5,7 @@
 mod bounds;
 mod differential;
 mod moved;
+mod near_plane;
 mod opacity;
 mod work;
 

@@ -49,6 +49,9 @@ struct STri {
 /// A polygon corner: clip coordinates and weights over the original triangle's vertices.
 type Corner = ([f32; 4], [f32; 3]);
 
+/// A [`Corner`] held in `f64`.
+type WideCorner = ([f64; 4], [f64; 3]);
+
 /// A screen-space corner: position, ndc z, 1/w and weights.
 type ScreenCorner = ([f64; 2], f32, f64, [f32; 3]);
 
@@ -110,7 +113,12 @@ pub(crate) fn f32_crossing(da: f32, db: f32) -> (bool, f32) {
 /// Clip a polygon against `planes` (see [`plane_distance`]), interpolating in `f64` from the
 /// corner nearer the plane.
 fn clip_f64(poly: &[Corner], planes: &[usize]) -> Vec<Corner> {
-    let mut p: Vec<([f64; 4], [f64; 3])> = poly.iter().map(|(c, w)| (c.map(f64::from), w.map(f64::from))).collect();
+    clip_wide(poly, planes).iter().map(|(c, w)| (c.map(|v| v as f32), w.map(|v| v as f32))).collect()
+}
+
+/// [`clip_f64`] without narrowing the result to `f32`.
+fn clip_wide(poly: &[Corner], planes: &[usize]) -> Vec<WideCorner> {
+    let mut p: Vec<WideCorner> = poly.iter().map(|(c, w)| (c.map(f64::from), w.map(f64::from))).collect();
     for &plane in planes {
         if p.is_empty() {
             break;
@@ -124,44 +132,7 @@ fn clip_f64(poly: &[Corner], planes: &[usize]) -> Vec<Corner> {
                 out.push(a);
             }
             if (da >= 0.0) != (db >= 0.0) {
-                let (p, q, t) = if da.abs() <= db.abs() { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
-                let c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
-                let w: [f64; 3] = std::array::from_fn(|k| p.1[k] + (q.1[k] - p.1[k]) * t);
-                out.push((c, w));
-            }
-        }
-        p = out;
-    }
-    p.iter().map(|(c, w)| (c.map(|v| v as f32), w.map(|v| v as f32))).collect()
-}
-
-/// Clip a polygon (clip coords + original weights) against `0 ≤ z ≤ w`.
-fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
-    let mut p = poly;
-    for plane in 0..2 {
-        if p.is_empty() {
-            break;
-        }
-        let d = |c: &[f32; 4]| if plane == 0 { c[2] } else { c[3] - c[2] };
-        let mut out = Vec::with_capacity(p.len() + 2);
-        for i in 0..p.len() {
-            let (a, b) = (p[i], p[(i + 1) % p.len()]);
-            let (da, db) = (d(&a.0), d(&b.0));
-            if da >= 0.0 {
-                out.push(a);
-            }
-            if (da >= 0.0) != (db >= 0.0) {
-                let (from_b, t) = f32_crossing(da, db);
-                let (p, q) = if from_b { (b, a) } else { (a, b) };
-                let mut c = [0.0; 4];
-                let mut w = [0.0; 3];
-                for k in 0..4 {
-                    c[k] = p.0[k] + (q.0[k] - p.0[k]) * t;
-                }
-                for k in 0..3 {
-                    w[k] = p.1[k] + (q.1[k] - p.1[k]) * t;
-                }
-                out.push((c, w));
+                out.push(crossing_f64(a, b, da, db));
             }
         }
         p = out;
@@ -169,12 +140,89 @@ fn clip_poly(poly: Vec<Corner>) -> Vec<Corner> {
     p
 }
 
+/// Where the edge from `a` (plane distance `da`) to `b` (`db`) crosses the plane, interpolated in
+/// `f64` from the corner nearer the plane, so both directions of an edge give the same corner.
+fn crossing_f64(a: ([f64; 4], [f64; 3]), b: ([f64; 4], [f64; 3]), da: f64, db: f64) -> ([f64; 4], [f64; 3]) {
+    let (p, q, t) = if da.abs() <= db.abs() { (a, b, da / (da - db)) } else { (b, a, db / (db - da)) };
+    let c: [f64; 4] = std::array::from_fn(|k| p.0[k] + (q.0[k] - p.0[k]) * t);
+    let w: [f64; 3] = std::array::from_fn(|k| p.1[k] + (q.1[k] - p.1[k]) * t);
+    (c, w)
+}
+
+/// Where the edge from `a` (plane distance `da`) to `b` (`db`) crosses the plane, in `f32` (see
+/// [`f32_crossing`]).
+fn f32_corner(a: Corner, b: Corner, da: f32, db: f32) -> Corner {
+    let (from_b, t) = f32_crossing(da, db);
+    let (p, q) = if from_b { (b, a) } else { (a, b) };
+    let mut c = [0.0; 4];
+    let mut w = [0.0; 3];
+    for k in 0..4 {
+        c[k] = p.0[k] + (q.0[k] - p.0[k]) * t;
+    }
+    for k in 0..3 {
+        w[k] = p.1[k] + (q.1[k] - p.1[k]) * t;
+    }
+    (c, w)
+}
+
+/// Whether a finite clip corner's ndc depth lies further outside `0..=1` than [`ndc_z`] moves back.
+fn off_plane(c: &[f32; 4]) -> bool {
+    c.iter().all(|v| v.is_finite()) && !(-NDC_ROUNDING..=1.0 + NDC_ROUNDING).contains(&(f64::from(c[2]) / f64::from(c[3])))
+}
+
+/// Clip a polygon (clip coords + original weights) against `0 ≤ z ≤ w`.
+fn clip_poly(poly: Vec<Corner>) -> Option<Vec<Corner>> {
+    if poly.iter().all(|(c, _)| c[2] >= 0.0 && c[2] <= c[3]) {
+        return Some(poly);
+    }
+    // Each corner carries whether it was clipped in f64.
+    let mut p: Vec<(Corner, bool)> = poly.into_iter().map(|c| (c, false)).collect();
+    for plane in 0..2 {
+        if p.is_empty() {
+            break;
+        }
+        let d = |c: &[f32; 4]| if plane == 0 { c[2] } else { c[3] - c[2] };
+        let mut out = Vec::with_capacity(p.len() + 2);
+        for i in 0..p.len() {
+            let ((a, a_wide), (b, b_wide)) = (p[i], p[(i + 1) % p.len()]);
+            let (da, db) = (d(&a.0), d(&b.0));
+            if da >= 0.0 {
+                out.push((a, a_wide));
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                // A finite crossing whose depth lands further off the plane than `ndc_z` moves
+                // back, in either direction of the edge, is clipped again in f64, and so is an
+                // edge from a corner clipped in f64. The f64 crossing does not depend on the
+                // direction, so the triangles on both sides of the edge get the same corner.
+                let corner = f32_corner(a, b, da, db);
+                if a_wide || b_wide || off_plane(&corner.0) || off_plane(&f32_corner(b, a, db, da).0) {
+                    let wide = |x: &Corner| (x.0.map(f64::from), x.1.map(f64::from));
+                    let (a, b) = (wide(&a), wide(&b));
+                    let dist = |c: &[f64; 4]| plane_distance(c, plane);
+                    let (c, w) = crossing_f64(a, b, dist(&a.0), dist(&b.0));
+                    if c.iter().any(|v| *v != 0.0 && v.abs() < f64::from(f32::MIN_POSITIVE)) {
+                        return None;
+                    }
+                    out.push(((c.map(|v| v as f32), w.map(|v| v as f32)), true));
+                } else {
+                    out.push((corner, false));
+                }
+            }
+        }
+        p = out;
+    }
+    Some(p.into_iter().map(|(c, _)| c).collect())
+}
+
+/// How far past 0 or 1 [`ndc_z`] moves an ndc depth back to the end of the range.
+const NDC_ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
+
 /// The ndc depth of a corner clipped to `0 ≤ z ≤ w`, moved back to the end of the range when the
 /// division by `w` rounds past it by a few ulps (a corner on the near plane can give 1 + 2^-23). A
 /// depth further out is kept, and the depth test rejects it.
 #[inline]
 fn ndc_z(z: f32) -> f32 {
-    const ROUNDING: f32 = 4.0 * f32::EPSILON;
+    const ROUNDING: f32 = NDC_ROUNDING as f32;
     if (1.0..=1.0 + ROUNDING).contains(&z) {
         1.0
     } else if (-ROUNDING..0.0).contains(&z) {
@@ -192,7 +240,9 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     let tri = vec![(clip[ids[0]], [1.0, 0.0, 0.0]), (clip[ids[1]], [0.0, 1.0, 0.0]), (clip[ids[2]], [0.0, 0.0, 1.0])];
     let finite = |p: &[Corner]| p.iter().all(|(c, wt)| c.iter().chain(wt).all(|v| v.is_finite()));
     // The depth range in f32; when that overflows between far-apart corners, every plane in f64.
-    let poly = clip_poly(tri.clone());
+    let Some(poly) = clip_poly(tri.clone()) else {
+        return project_wide(s, &clip_wide(&tri, &ALL_PLANES));
+    };
     let poly = if finite(&poly) { clip_guard(poly) } else { clip_f64(&tri, &ALL_PLANES) };
     if poly.len() < 3 || !finite(&poly) {
         return None;
@@ -212,16 +262,28 @@ fn project(s: &Scene, clip: &[[f32; 4]], t: usize) -> Option<(Vec<ScreenCorner>,
     // A tiny w overflows 1/w in f32: project in f64, with 1/w scaled by a common factor so the
     // largest is 1 (the interpolation weights use only their ratios). The scaled values stay in
     // f64, since a ratio below the f32 range would round to 0 and drop the corner's weight.
-    let iw: Vec<f64> = poly.iter().map(|(c, _)| 1.0 / f64::from(c[3])).collect();
+    let poly: Vec<WideCorner> = poly.iter().map(|(c, wt)| (c.map(f64::from), wt.map(f64::from))).collect();
+    project_wide(s, &poly)
+}
+
+/// The screen corners of a clipped polygon projected in `f64`, or `None` when fewer than three
+/// corners are left or one is not finite.
+fn project_wide(s: &Scene, poly: &[WideCorner]) -> Option<(Vec<ScreenCorner>, bool)> {
+    if poly.len() < 3 || !poly.iter().all(|(c, wt)| c.iter().chain(wt).all(|v| v.is_finite())) {
+        return None;
+    }
+    let (w, h) = (s.width as f64, s.height as f64);
+    let iw: Vec<f64> = poly.iter().map(|(c, _)| 1.0 / c[3]).collect();
     let top = iw.iter().fold(0.0f64, |a, &b| a.max(b));
     let scr: Vec<ScreenCorner> = poly
         .iter()
         .zip(&iw)
         .map(|((c, wt), &iw)| {
-            let (nx, ny) = (f64::from(c[0]) * iw, f64::from(c[1]) * iw);
-            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((f64::from(c[2]) * iw) as f32), iw / top, *wt)
+            let (nx, ny) = (c[0] * iw, c[1] * iw);
+            ([(nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h], ndc_z((c[2] * iw) as f32), iw / top, wt.map(|v| v as f32))
         })
         .collect();
+    let ok = |s: &ScreenCorner| s.0.iter().all(|v| v.is_finite()) && s.1.is_finite() && s.2.is_finite();
     scr.iter().all(ok).then_some((scr, true))
 }
 
