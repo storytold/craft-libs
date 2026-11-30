@@ -1842,7 +1842,7 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
 Wheel gesture values, as craft-behavior's copy of egui's types so the wheel split is egui-free.
 
 - `craft_behavior::wheel::GESTURE_GAP`: `pub const GESTURE_GAP: f64`. The seconds between wheel events that still belong to one gesture.
-- `craft_behavior::wheel::Wheel`: `pub struct Wheel { pub scroll: Vec2, pub lines: Vec2, pub zoom: f32, pub zoom_lines: Vec2, pub zoom_gathered: Vec2, pub mods: Mods, pub unit: WheelUnit, pub phase: WheelPhase, pub source: WheelSource, pub at: Option<Pos2>, pub zooms: bool, pub touch_zoom: f32, pub rotation: f32, pub touch_rotation: f32, pub touch_pan: Vec2, pub gathered: Vec2, pub moved: bool, pub held: Mods, pub modal: bool }`. One wheel event, or the sum of one pass's, as a taker reads it with `take_wheel`.
+- `craft_behavior::wheel::Wheel`: `pub struct Wheel { pub scroll: Vec2, pub lines: Vec2, pub zoom: f32, pub zoom_lines: Vec2, pub zoom_gathered: Vec2, pub mods: Mods, pub unit: WheelUnit, pub phase: WheelPhase, pub source: WheelSource, pub at: Option<Pos2>, pub zooms: bool, pub touch_zoom: f32, pub rotation: f32, pub touch_rotation: f32, pub touch_pan: Vec2, pub gathered: Vec2, pub moved: bool, pub held: Mods, pub modal: bool, pub claimed: bool, pub claimed_gathered: Vec2, pub claimed_zoom_gathered: Vec2, pub claimed_spent: Vec2 }`. One wheel event, or the sum of one pass's, as a taker reads it with `take_wheel`.
   - `pub const fn new(scroll: Vec2, mods: Mods, unit: WheelUnit, phase: WheelPhase) -> Self`. A scroll of `scroll` points with no zoom.
   - `pub const fn zoom(mut self, zoom: f32) -> Self`. The same gesture with zoom factor `zoom`.
   - `pub const fn zoom_lines(mut self, lines: Vec2) -> Self`. The same gesture with `lines` wheel lines of motion that zoom (`Wheel::zoom_lines`).
@@ -4603,6 +4603,14 @@ The toast queues: one per window (`WindowKey`), filled from any code with a `Con
 - `craft_ui::runtime::toast::set_progress`: `pub fn set_progress(ctx: &Context, id: ToastId, fraction: f32, message: Option<Label>)`. Sets the fraction done of the toast `id` and, when given, its message, in whichever viewport holds it; the card keeps no timer from then on.
 - `craft_ui::runtime::toast::shown`: `pub fn shown(ctx: &Context, id: ToastId, text: &str, held: bool)`. The host shows `id` in this pass; `held` says the pointer or focus is on it.
 - `craft_ui::runtime::toast::snapshot`: `pub fn snapshot(ctx: &Context) -> Vec<(WindowKey, Card)>`. Every live viewport's cards with their windows, oldest first, for `ui.inspect`; `cards` is the running viewport's.
+
+## `craft_ui::runtime::wheel`
+
+The wheel service (8.6): takers register their view rects, the begin hook splits the pass's wheel input among them from last pass's registrations, and each taker reads its share once.
+
+- `craft_ui::runtime::wheel::claim`: `pub fn claim(ctx: &Context, id: Id, spent: Vec2) -> bool`. Claims for `id` this pass's share of the wheel gesture it owns, and records `spent`, the part of the claimed motion it used up, in its own unit, returning whether the claim succeeded.
+- `craft_ui::runtime::wheel::claimed`: `pub fn claimed(ctx: &Context, id: Id) -> bool`. Returns whether `id` claimed the running gesture or has an unread cancellation from a claim, and consumes that cancellation.
+- `craft_ui::runtime::wheel::mark_modal`: `pub fn mark_modal(ctx: &Context, id: Id)`. Marks the wheel gesture `id` owns as begun or gone on under a modal: an app's own modal window that the wheel service does not see as a modal layer.
 
 ## `craft_ui::runtime::windows`
 

@@ -37,6 +37,14 @@ pub(crate) struct State {
     modal: bool,
     /// The time of the last wheel event a modal held; −∞ before the first.
     modal_last: f64,
+    /// The owner's claims on the running gesture, reset when the gesture closes.
+    claim: Claim,
+    /// The owner and motion of the running gesture's last share, which a claim in the same pass takes.
+    last_share: Option<(Id, Vec2, Vec2)>,
+    /// This pass's claim of the last share, with the motion it spent; it joins `claim` when the next share gathers.
+    pending: Option<(Vec2, Vec2, Vec2)>,
+    /// Each registered owner remains here until it reads the cancellation of its claimed motion.
+    cancellations: IdMap<()>,
     /// The last gesture the device ended, which a momentum run of the same owner within `GESTURE_GAP` resumes.
     device_ended: Option<Ended>,
     /// The wheel ease each owner holds.
@@ -59,6 +67,10 @@ impl Default for State {
             held: Mods::NONE,
             modal: false,
             modal_last: f64::NEG_INFINITY,
+            claim: Claim::default(),
+            last_share: None,
+            pending: None,
+            cancellations: IdMap::default(),
             device_ended: None,
             eases: IdMap::default(),
         }
@@ -75,6 +87,32 @@ struct Ended {
     moved: bool,
     held: Mods,
     modal: bool,
+    claim: Claim,
+}
+
+/// What the owner of a gesture claimed of it: whether it claimed a share, the claimed shares' scroll and zoom lines,
+/// and the motion it said it spent.
+#[derive(Clone, Copy, Default)]
+struct Claim {
+    claimed: bool,
+    gathered: Vec2,
+    zoom_gathered: Vec2,
+    spent: Vec2,
+}
+
+impl Claim {
+    /// Gives `share` the claims made before it.
+    fn give(self, share: &mut Wheel) {
+        share.claimed = self.claimed;
+        share.claimed_gathered = self.gathered;
+        share.claimed_zoom_gathered = self.zoom_gathered;
+        share.claimed_spent = self.spent;
+    }
+
+    /// These claims and one more, of a share of `scroll` and `zoom_lines` that spent `spent`.
+    fn with(self, scroll: Vec2, zoom_lines: Vec2, spent: Vec2) -> Self {
+        Claim { claimed: true, gathered: self.gathered + scroll, zoom_gathered: self.zoom_gathered + zoom_lines, spent: self.spent + spent }
+    }
 }
 
 /// The modifiers held in `a` or in `b`.
@@ -91,6 +129,61 @@ pub(crate) fn mark_moved(ctx: &Context, id: Id) {
         // The swipe the device ended in this pass goes on in its momentum run, which must see the mark too.
         if let Some(ended) = state.device_ended.as_mut().filter(|ended| ended.owner == id) {
             ended.moved = true;
+        }
+    });
+}
+
+/// Claims for `id` this pass's share of the wheel gesture it owns, and records `spent`, the part of the claimed motion
+/// it used up, in its own unit, returning whether the claim succeeded. The shares that follow in the gesture carry
+/// `claimed` and the claimed motion (`Wheel::claimed_gathered`, `claimed_zoom_gathered` and `claimed_spent`); a share
+/// the owner does not claim is not counted in them. A second claim in the same pass replaces the first, so a body
+/// that runs twice claims once. Without a share for `id` in the running pass, or if `id` does not own the gesture,
+/// it returns `false` without changing the claims.
+pub fn claim(ctx: &Context, id: Id, spent: Vec2) -> bool {
+    if !spent.is_finite() {
+        return false;
+    }
+    let Some(running) = crate::runtime::frame::running(ctx) else { return false };
+    PerViewport::<State>::with(ctx, running.viewport, |state| {
+        let Some((owner, scroll, zoom_lines)) = state.last_share else { return false };
+        if owner != id {
+            return false;
+        }
+        if state.gesture.owner != Some(id) {
+            return false;
+        }
+        state.pending = Some((scroll, zoom_lines, spent));
+        state.cancellations.insert(id, ());
+        // The eased wheel's owed motion stops with the claim: the owner's view moves no further by the gesture.
+        state.eases.remove(&id);
+        let now = crate::runtime::frame::clock(ctx);
+        // The swipe the device ended in this pass goes on in its momentum run, which must see the claim too.
+        let claimed = state.claim.with(scroll, zoom_lines, spent);
+        if let Some(ended) = state.device_ended.as_mut().filter(|ended| ended.owner == id && ended.at == now) {
+            ended.claim = claimed;
+        }
+        true
+    })
+}
+
+/// Returns whether `id` claimed the running gesture or has an unread cancellation from a claim, and consumes that
+/// cancellation. A cancellation persists after the gesture closes until the owner reads it or stops registering.
+pub fn claimed(ctx: &Context, id: Id) -> bool {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        let canceled = state.cancellations.remove(&id).is_some();
+        canceled || (state.gesture.owner == Some(id) && (state.claim.claimed || state.pending.is_some()))
+    })
+}
+
+/// Marks the wheel gesture `id` owns as begun or gone on under a modal: an app's own modal window that the wheel
+/// service does not see as a modal layer. The gesture's later shares carry `Wheel::modal` until it ends.
+pub fn mark_modal(ctx: &Context, id: Id) {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        if state.gesture.owner == Some(id) {
+            state.modal = true;
+        }
+        if let Some(ended) = state.device_ended.as_mut().filter(|ended| ended.owner == id) {
+            ended.modal = true;
         }
     });
 }
@@ -142,6 +235,7 @@ impl State {
         }
         let last = &self.last;
         self.eases.retain(|id, _| last.iter().any(|taker| taker.owner == *id));
+        self.cancellations.retain(|id, _| last.iter().any(|taker| taker.owner == *id));
         let open = self.gesture.last.is_finite();
         let ended = self.gesture.end(if pressed { f64::INFINITY } else { now });
         if open && !self.gesture.last.is_finite() {
@@ -150,6 +244,7 @@ impl State {
             self.moved = false;
             self.held = Mods::NONE;
             self.modal = false;
+            self.clear_claim(Claim::default());
         }
         ended
     }
@@ -166,7 +261,23 @@ impl State {
             swipe.map_or((Vec2::ZERO, Vec2::ZERO, false, Mods::NONE), |ended| (ended.gathered, ended.zoom_gathered, ended.moved, ended.held));
         // A turn that went on under a modal until just now goes on under it after the modal closes.
         self.modal = swipe.is_some_and(|ended| ended.modal) || now - self.modal_last < GESTURE_GAP;
+        self.clear_claim(swipe.map_or(Claim::default(), |ended| ended.claim));
         swipe.map(|ended| ended.owner)
+    }
+
+    /// Starts the running gesture's claims at `claim`, with no claim pending.
+    fn clear_claim(&mut self, claim: Claim) {
+        self.claim = claim;
+        self.last_share = None;
+        self.pending = None;
+    }
+
+    /// Adds this pass's claim, if any, to the running gesture's claims.
+    fn settle_claim(&mut self) {
+        if let Some((scroll, zoom_lines, spent)) = self.pending.take() {
+            self.claim = self.claim.with(scroll, zoom_lines, spent);
+        }
+        self.last_share = None;
     }
 
     /// Adds `share`, in its owner's points, to the gesture it belongs to and gives it the gesture's gathered scroll,
@@ -181,6 +292,8 @@ impl State {
         }
         share.modal = self.modal;
         if self.gesture.owner == Some(owner) {
+            self.claim.give(share);
+            self.last_share.get_or_insert((owner, share.scroll, share.zoom_lines));
             self.gathered += share.scroll;
             self.zoom_gathered += share.zoom_lines;
             share.gathered = self.gathered;
@@ -290,6 +403,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         state.last = std::mem::take(&mut state.this);
         state.last_layers = std::mem::take(&mut state.this_layers);
         state.shares.clear();
+        // Last pass's claim joins the gesture's; a claim in this pass takes only a share of this pass.
+        state.settle_claim();
         if let Some(winner) = pressed_on {
             state.armed = winner.filter(|id| state.last.iter().any(|taker| taker.gated && taker.owner == *id));
         }
@@ -312,6 +427,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         let held_before = if closing_press { either(state.held, press_mods) } else { state.held };
         // A wheel a modal held in the pass before that press arrived during the gesture too.
         let modal_before = state.modal || (closing_press && wheel_before_press && (blocked || modal_family.is_some()));
+        let claim_before = state.claim;
         let ended = state.close_gesture(pressed_on.is_some(), now);
         let ended = ended.filter(|owner| state.last.iter().any(|taker| taker.owner == *owner && taker.value));
         // A key tapped between the running gesture's wheel events counts as held for the rest of it, and one tapped
@@ -331,6 +447,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             // The end carries the metadata of the gesture it ends.
             let mut end = Wheel::new(Vec2::ZERO, mods, WheelUnit::Point, WheelPhase::End);
             (end.held, end.modal) = (held_before, modal_before);
+            claim_before.give(&mut end);
             state.shares.push((owner, end));
         }
         if let (Some(frame), Some(at)) = (&frame, hover)
@@ -384,12 +501,17 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                         })
                     })
                     .collect();
-                let (previous_owner, held, modal) = (state.gesture.owner, state.held, state.modal);
+                let (previous_owner, held, modal, claimed) = (state.gesture.owner, state.held, state.modal, state.claim);
                 let shares = split(&eligible, at, share, focus, state.armed, &mut state.gesture, now);
                 // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
                 if swipe.is_some() && state.gesture.owner != swipe {
                     (state.gathered, state.zoom_gathered, state.moved, state.held) = (Vec2::ZERO, Vec2::ZERO, false, Mods::NONE);
                     state.modal = now - state.modal_last < GESTURE_GAP;
+                    state.clear_claim(Claim::default());
+                }
+                // A running gesture the split hands to another owner starts its claims again: the new owner claimed none.
+                if previous_owner.is_some() && state.gesture.owner != previous_owner {
+                    state.clear_claim(Claim::default());
                 }
                 state.held = either(state.held, either(mods, held_mods));
                 state.device_ended = None;
@@ -405,12 +527,15 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     state.gather(owner, &mut share);
                     if share.phase == WheelPhase::End && Some(owner) == previous_owner && state.gesture.owner != previous_owner {
                         (share.held, share.modal) = (held, modal);
+                        claimed.give(&mut share);
                     }
                     state.shares.push((owner, share));
                 }
                 if device_end {
-                    let (gathered, zoom_gathered, moved, held, modal) = (state.gathered, state.zoom_gathered, state.moved, state.held, state.modal);
-                    state.device_ended = state.gesture.owner.map(|owner| Ended { owner, at: now, gathered, zoom_gathered, moved, held, modal });
+                    let (gathered, zoom_gathered, moved, held, modal, claim) =
+                        (state.gathered, state.zoom_gathered, state.moved, state.held, state.modal, state.claim);
+                    state.device_ended =
+                        state.gesture.owner.map(|owner| Ended { owner, at: now, gathered, zoom_gathered, moved, held, modal, claim });
                 }
             }
         }
