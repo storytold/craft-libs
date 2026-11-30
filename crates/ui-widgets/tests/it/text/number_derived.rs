@@ -81,3 +81,44 @@ fn a_blank_derived_number_shows_no_parentheses() {
     fixture.type_text("12").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(12.0), "a number typed over the blank is the field's value");
 }
+
+/// A derived, automatic field with no number to show (an automatic leading over several font sizes) reads the
+/// automatic word in parentheses, "(Auto)", with no unit after it; a number typed over it is the field's value.
+#[trial]
+fn a_blank_derived_automatic_field_reads_auto_in_parentheses() {
+    let value = Rc::new(Cell::new(None::<f64>));
+    let id = Rc::new(Cell::new(egui::Id::NULL));
+    let (shown, seen) = (value.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        let out = NumberField::new("Leading", Bind::bound(&mut current))
+            .id_salt("leading")
+            .unit_kind(UnitKind::Points)
+            .derived(true)
+            .automatic(true)
+            .show(ui);
+        seen.set(out.response.id);
+        shown.set(current);
+    });
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "(Auto)"), "the field reads (Auto): {texts:?}");
+    assert!(!texts.iter().any(|text| text == "pt"), "no unit follows the word: {texts:?}");
+
+    let field = fixture.by_label("Leading").expect("the Leading number field");
+    fixture.click(&field).settle();
+    fixture.type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(12.0), "a number typed over (Auto) is the field's value");
+}
+
+/// Without `derived`, an automatic blank field keeps its plain "Auto" placeholder.
+#[trial]
+fn a_blank_automatic_field_that_is_not_derived_reads_auto() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = None::<f64>;
+        NumberField::new("Resolution", Bind::bound(&mut current)).automatic(true).show(ui);
+    });
+    fixture.settle();
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(texts.iter().any(|text| text == "Auto") && !texts.iter().any(|text| text == "(Auto)"), "plain Auto: {texts:?}");
+}

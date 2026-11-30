@@ -204,7 +204,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
     commit_decimals: Option<usize>,
-    /// An empty field means automatic: it shows the "Auto" word as its placeholder.
+    /// An empty field means automatic: it shows the "Auto" word as its placeholder. A `derived` field shows it in
+    /// parentheses, "(Auto)", with no unit after it (an automatic leading with no one font size to work it out from).
     #[prop]
     automatic: bool,
     /// A mixed field shows the word "Mixed" as its placeholder, not the dash (a size field over a selection of
@@ -216,7 +217,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A blank, mixed or named value is shown as it would be without this.
+    /// A mixed or named value is shown as it would be without this, and so is a blank one unless the field is also
+    /// `automatic`, which shows "(Auto)".
     #[prop]
     derived: bool,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
@@ -441,6 +443,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
     }
 
+    /// Whether the field shows its automatic word in parentheses: it is `derived` and `automatic`, and `value` is a
+    /// blank, not a mixed value, a number or a name.
+    fn derived_auto(&self, value: Option<&V>) -> bool {
+        self.derived && self.automatic && value.is_some_and(|value| value.named().is_none() && value.number().is_none())
+    }
+
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
     /// already carries its unit.
     fn derived_text(&self, number: &str, units: &Units) -> String {
@@ -613,8 +621,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// content-sized field's unit is as wide as the widest of its column group's.
     fn after_text(&self, cx: &MeasureCx<'_, Self>, chevrons: &[(PartKey, Label)]) -> Vec<Adornment> {
         let shared = content_sized(cx);
-        // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
-        let worded = self.mixed_word && cx.value().is_none();
+        // A mixed field that reads "Mixed", or a derived automatic one that reads "(Auto)", has no number for a unit to
+        // follow: the word takes the room.
+        let worded = (self.mixed_word && cx.value().is_none()) || self.derived_auto(cx.value());
         let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
             let unit = Adornment::text(unit, cx.style.unit.role).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
@@ -836,7 +845,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             } else if self.shows_blank(shown) {
                 self.options.placeholder = Some(BLANK.into());
             } else if self.automatic {
-                self.options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
+                let automatic = cx.words::<TextWords>().automatic.clone();
+                self.options.placeholder = Some(if self.derived_auto(shown) { Label::from(format!("({})", automatic.as_str())) } else { automatic });
             }
         }
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
