@@ -127,7 +127,7 @@ fn icon_ink_on_reaches_non_text_contrast_minimum_under_standard_and_high_contras
 fn a_tool_palette_keeps_square_corners_and_a_close_shadow() {
     let ctx = egui::Context::default();
     let tokens = tokens(Mode::Light, Contrast::Standard);
-    with_cx(&ctx, &tokens, Variant::default(), ControlSize::Md, |cx| {
+    with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
         let palette = cx.surface(SurfaceKind::ToolPalette);
         let window = cx.surface(SurfaceKind::Floating);
         assert_eq!(palette.radius, egui::CornerRadius::ZERO);
