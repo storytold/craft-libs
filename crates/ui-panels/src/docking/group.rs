@@ -242,6 +242,8 @@ fn host_items_key(body: Id) -> Id {
 
 /// The panel menu button at the header's end edge.
 pub(super) const MENU: PartKey = PartKey::new("panel_menu");
+/// A titled header's close button, at the header's end edge past the band and the panel menu button.
+const CLOSE: PartKey = PartKey::new("close");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
 const MENU_AT: &str = "menu_at";
 /// The point of a context request on a tab in the last pass, which opens the group menu.
@@ -525,6 +527,27 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).popup(PopupKind::Menu).label(name)
     }
 
+    /// The shown panel a titled header's close button closes, when it shows one.
+    fn titled_close(&self) -> Option<&PanelTitle> {
+        let shown = self.panels.as_slice().iter().find(|panel| panel.key == self.active);
+        shown.filter(|panel| self.titled && self.closable && panel.closable)
+    }
+
+    /// The name of a titled header's close button: "Close" and the panel's title.
+    fn close_name(panel: &PanelTitle, words: &DockWords) -> Label {
+        Label::from(words.close_panel.fill(&[("name", panel.title.as_str())]))
+    }
+
+    /// A titled header's close button's face, named for the panel it closes.
+    fn close_face(panel: &PanelTitle, words: &DockWords) -> IconButton<'static> {
+        IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(Self::close_name(panel, words))
+    }
+
+    /// The room a titled header's close button takes at the end, with the gap before it; none when it does not show.
+    fn close_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        self.titled_close().map_or(0.0, |panel| cx.tokens.space.gap.item + cx.face(Self::close_face(panel, &cx.words::<DockWords>())).x)
+    }
+
     /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.
     fn menu_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
         if self.shows_menu_button() { cx.tokens.space.gap.item + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
@@ -581,6 +604,22 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
+        // A titled header's close button sits at the end edge, inset as the title is at the start.
+        let close_room = self.close_room(cx);
+        let (slot, flow) = if let Some(panel) = self.titled_close() {
+            let (end, rest) = flow.take_end(close_room);
+            let side = (close_room - cx.tokens.space.gap.item).max(0.0);
+            let end = craft_behavior::Flow::new(end, cx.flow.is_rtl()).take_end(side).0;
+            let button = Rect::from_center_size(end.center(), Vec2::new(side, side.min(slot.height())));
+            let _ = cx
+                .header_part(HeaderEdge::End, CLOSE, button)
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .focusable()
+                .tooltip(Self::close_name(panel, &words));
+            (rest.rect(), rest)
+        } else {
+            (slot, flow)
+        };
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
         let width = (slot.width() - self.menu_room(cx)).clamp(0.0, grip_width(cx.tokens));
         let (band, rest) = flow.take_start(width);
@@ -612,6 +651,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let words = cx.words::<DockWords>();
         if cx.part_if_declared(GRIP).is_some() {
             access.node(GRIP, Role::BUTTON).name = Name::Text(words.move_group.fill(&[]));
+        }
+        if let Some(panel) = self.titled_close().filter(|_| cx.part_if_declared(CLOSE).is_some()) {
+            access.node(CLOSE, Role::BUTTON).name = Name::Text(Self::close_name(panel, &words).as_str().to_owned());
         }
         if cx.part_if_declared(MENU).is_some() {
             access.node(MENU, Role::BUTTON).name = Name::Text(words.panel_menu.as_str().to_owned());
@@ -650,6 +692,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         if cx.part_if_declared(MENU).is_some() {
             ui.face(MENU, self.menu_face(cx.words::<DockWords>().panel_menu.clone()));
         }
+        if let Some(panel) = self.titled_close().filter(|_| cx.part_if_declared(CLOSE).is_some()) {
+            ui.face(CLOSE, Self::close_face(panel, &cx.words::<DockWords>()));
+        }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
     }
 
@@ -667,6 +712,13 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // A titled header has no tab row: its drag band is the group's stop.
         if self.take_focus && self.titled && cx.part_if_declared(GRIP).is_some() {
             focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, GRIP.into()));
+        }
+        if let Some(panel) = self.titled_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
+            let key = panel.key;
+            match self.panels.document_of(key) {
+                Some(document) => self.reported.closed_documents.push(document),
+                None => self.reported.closed.push(key),
+            }
         }
         if let Some(grip) = cx.part_if_declared(GRIP).map(|grip| grip.press) {
             self.reported.toggle_minimized |= grip.double_pressed();
@@ -749,7 +801,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
         let button = self.menu_room(cx);
-        let parts = HeaderParts::NONE.end(grip_width(cx.tokens) + button);
+        let parts = HeaderParts::NONE.end(grip_width(cx.tokens) + button + self.close_room(cx));
         if self.titled {
             return parts;
         }
@@ -813,15 +865,6 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     layout_memory::emit_width(ui.ctx(), host_items_key(cx.id), took.max(0.0));
                 }
                 if titled {
-                    let close_name = cx.words::<DockWords>().close_panel.clone();
-                    if let Some(panel) = shown.filter(|panel| self.closable && panel.closable) {
-                        let name = Label::from(close_name.fill(&[("name", panel.title.as_str())]));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::contract::clicked(&IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name).show(ui)) {
-                                sent.push(TabEvent::Closed(panel.key));
-                            }
-                        });
-                    }
                     return None;
                 }
                 // The panels' toggle commands resolve here, outside the memoized row, so the marks are part of its key

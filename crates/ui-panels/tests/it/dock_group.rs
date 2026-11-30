@@ -118,6 +118,9 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(title.rect.left() > 10.0, "the title clears the panel edge");
     assert!(fixture.by_label("Pages").is_none(), "no tab for the other panel");
     let Some(close) = fixture.by_label("Close Accessibility Checker") else { panic!("a close button shows") };
+    // The close button sits at the end edge, inset as the title is at the start.
+    let (start, end) = (title.rect.left() - 10.0, 310.0 - close.rect.right());
+    assert!((end - start).abs() <= 6.0, "the close button's inset {end} matches the title's {start}");
     fixture.click(&close).settle();
     assert!(closed.get(), "it closes the shown panel");
 }
