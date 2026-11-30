@@ -425,6 +425,38 @@ fn a_keyed_row_names_its_own_node_and_holds_its_keyed_parts() {
     assert!(events.borrow().contains(&(RowKey::new(1), RowEvent::Open(true))), "the keyed twirl opens its group: {:?}", events.borrow());
 }
 
+/// The divider between the list and the lanes: the host's key names it, it stands at the list's end over the rows,
+/// and a drag on it reports the list's new width, wider by the drag.
+#[trial]
+fn the_list_lane_divider_takes_the_hosts_key_and_resizes_the_list() {
+    let widths: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let seen = widths.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::property(Some(false), None, None, true), "Scale".to_owned()),
+            PropertyRowInfo::new(RowKey::new(2), RowKind::property(Some(false), None, None, true), "Rotation".to_owned()),
+        ];
+        let selection = Selection::default();
+        let out = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .divider_key("fx.divider")
+            .show(ui, |_, _, _| {});
+        if let Some(&width) = out.list_width.as_ref().and_then(EditEvent::value) {
+            seen.borrow_mut().push(width);
+        }
+    });
+    fixture.room(ROOM).settle();
+    let keyed = fixture.tree().find_key("fx.divider");
+    let [node] = keyed.as_slice() else { panic!("fx.divider names one node, not {}", keyed.len()) };
+    let divider = fixture.target(*node).expect("the divider is on screen");
+    assert!(divider.rect.height() > 30.0, "the divider stands over the rows, not in a header strip: {:?}", divider.rect);
+    fixture.drag(&divider, vec2(60.0, 0.0)).settle();
+    let last = widths.borrow().last().copied().expect("the drag reports the list's width");
+    assert!(last > LIST_WIDTH + 40.0, "the list widened by the drag: {last}");
+}
+
 /// A property row whose value widget the host keys with the row's key gives the key to it: the key names the value
 /// widget alone, inside its row, and the row's parts still compose from it. A group row keeps the key on its own node.
 #[trial]
