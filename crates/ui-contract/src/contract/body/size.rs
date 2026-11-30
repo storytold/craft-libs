@@ -132,7 +132,7 @@ impl<'b> BodyHooks<'b> {
     /// Whether the container fills the width of a content-sized column it sits in: the column holds it at its measured
     /// width and shows it across the width the column settles on (step 6).
     pub(super) fn held(&self, props: &ContainerProps, env: &Env) -> bool {
-        env.content_column && matches!(props.mount, Mount::Inline) && !self.sizing(props).content_width()
+        env.content_column && matches!(props.mount, Mount::Inline) && self.sizing(props).fills_width()
     }
 
     /// The axes the container is given where `env` is its parent's: a rect it is shown at gives both; an inline
@@ -148,9 +148,11 @@ impl<'b> BodyHooks<'b> {
         let fills_line = sizing == Sizing::FillWidth && unwrapped_row(props) && env.row_line.is_some();
         let fits_bar = props.content_in_bar && env.values.get::<crate::contract::InBar>().0;
         let (x, y) = (!sizing.content_width() && !fits_bar, sizing.fills_height() || fills_line);
+        // A role's width is its own, whatever the parent gives.
+        let role = sizing.role_width().is_some();
         match (at, &props.mount) {
             (ShowAt::Rect(_), _) => (true, true),
-            (ShowAt::Flow, Mount::Inline) => (x && env.gives_width(), y && !env.content.1),
+            (ShowAt::Flow, Mount::Inline) => (x && (role || env.gives_width()), y && !env.content.1),
             (ShowAt::Flow, _) => (x, y),
         }
     }
@@ -362,7 +364,7 @@ impl<'b> BodyHooks<'b> {
                     let room = crate::layout::flow_room(ui, env);
                     // A row that shrinks its children to fit gives a body among them a width: it measures and shows
                     // in that room. A body that fills a bounded row takes the rest of it instead.
-                    let fills = !self.sizing(props).content_width() && room.x.is_finite();
+                    let fills = self.sizing(props).fills_width() && room.x.is_finite();
                     let cap = match env.shrink {
                         Some(crate::layout::Shrink::Apply(row)) if !fills => crate::layout::shrink_cap(ui.ctx(), row, id).map(|cap| cap.width),
                         _ => None,
@@ -373,7 +375,12 @@ impl<'b> BodyHooks<'b> {
                     let y = shares_view.then(|| crate::layout::view_room(ui, env, craft_behavior::Axis::Y)).flatten().unwrap_or(room.y);
                     // A body that fills the height of the row line it stands on runs in that line.
                     let y = self.line_height(props, env, at).unwrap_or(y);
-                    Vec2::new(cap.map_or(room.x, |cap| room.x.min(cap)), props.room_height.unwrap_or(y))
+                    // A body a role's width wide runs in that width.
+                    let x = match self.sizing(props).role_width() {
+                        Some(role) => super::regions::least_of(tokens, Some(role)),
+                        None => cap.map_or(room.x, |cap| room.x.min(cap)),
+                    };
+                    Vec2::new(x, props.room_height.unwrap_or(y))
                 }
             },
         }

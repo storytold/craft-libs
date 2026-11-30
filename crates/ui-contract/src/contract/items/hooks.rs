@@ -206,17 +206,19 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         let sizing = comp.props(Internal::new()).sizing;
         // A collection that measured its width from its content takes that width; the column it sits in holds it.
-        let width = if self.content_sized(comp) || self.from_content.0 {
+        let width = if let Some(role) = sizing.role_width() {
+            role.points(place.tokens.tokens())
+        } else if self.content_sized(comp) || self.from_content.0 {
             size.x
         } else {
             crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true)
         };
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
-            (true, Sizing::Fill | Sizing::FillHeight) if !self.from_content.1 && !self.capped => {
+            (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_)) if !self.from_content.1 && !self.capped => {
                 crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true)
             }
-            (true, Sizing::Fill | Sizing::FillHeight) => size.y.min(self.room.y),
+            (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_)) => size.y.min(self.room.y),
             (true, Sizing::Content | Sizing::FillWidth) => size.y.min(self.room.y),
             (false, _) => size.y,
         };
@@ -1379,7 +1381,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         match comp.props(Internal::new()).sizing {
             // Under a body sized from its content along the height, the rows take up to the room, as a content-sized
             // collection's do: the body has no room of its own to hand it.
-            Sizing::Fill | Sizing::FillHeight => Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 }),
+            Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) => Vec2::new(wide, if self.from_content.1 || self.capped { height.min(room.y) } else { 0.0 }),
             Sizing::Content | Sizing::FillWidth => Vec2::new(wide, height.min(room.y)),
         }
     }

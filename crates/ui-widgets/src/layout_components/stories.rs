@@ -83,6 +83,27 @@ fn stack_fill_height(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// Mixer strips a role's width wide: each column is a strip wide whatever its content asks, one word or a field that
+/// fills, and as tall as the row.
+#[story(Stack<'static>, covers = [], title = "Role width")]
+fn stack_role_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    outlined(ui, |ui| {
+        // design: allow[contract/allocate, literal-size/vec2](the story gives the strips a fixed stage box to show their height)
+        ui.allocate_ui(egui::vec2(360.0, 200.0), |ui| {
+            Row::new().fill().show(ui, |ui, _| {
+                let strip = || Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Strip)).gap(Gap::Tight).pad(Pad::Control);
+                strip().show(ui, |ui, _| words(ui, 0..1));
+                strip().show(ui, |ui, _| {
+                    words(ui, 1..2);
+                    NumberField::new("Gain", Bind::given(Some(0.0))).sizing(Sizing::FillWidth).show(ui);
+                });
+            })
+        })
+        .inner
+        .into()
+    })
+}
+
 /// The two width roles of a content-sized stack: a side menu held at its least width with short items, and a column
 /// of settings whose paragraph breaks at the column's line length instead of widening it. The column also holds a
 /// dialog's least width, wider than its line length: where a paragraph's lines break moves with the text size, and the

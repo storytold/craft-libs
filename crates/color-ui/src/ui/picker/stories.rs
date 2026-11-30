@@ -137,6 +137,14 @@ fn color_picker_system_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_readout(data, shown)
 }
 
+/// The system-panel row where the host holds the panel itself: Choose Color reports its press for the host to open it.
+#[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
+fn color_picker_hosted_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (color, color_at) = data.value_at("color", start());
+    let shown = ColorPicker::new("Foreground color", color_at.bind(color)).layout(ColorPickerLayout::SystemPanel).hosted_panel(true).show(ui);
+    with_readout(data, shown)
+}
+
 /// The compact fallback after a panel error.
 #[story(ColorPicker<'static>, covers = [], drive = Drive::Never)]
 fn color_picker_system_panel_failed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

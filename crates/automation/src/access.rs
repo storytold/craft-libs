@@ -132,7 +132,7 @@ pub fn inject_focus(host: &WindowHost, viewport: ViewportId, target: &NodeTarget
 }
 
 /// The one reported, enabled node of `tree` that declares `action` and that `target` names; an error names none,
-/// several, disabled or undeclared. An id must be a reported node; a key must be the automation key of exactly one
+/// several, disabled or undeclared. A click by key also resolves to a disabled node, which refuses the press. An id must be a reported node; a key must be the automation key of exactly one
 /// reported node; a label matches the reported, enabled nodes that declare `action` and whose label equals it,
 /// ignoring case, and exactly one must match.
 pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Result<NodeKey, String> {
@@ -170,7 +170,15 @@ pub fn resolve(tree: &AccessTree, target: &NodeTarget, action: Declared) -> Resu
             }
         }
     };
-    if tree.is_disabled_key(key) {
+    // A click on the one widget a key names is delivered even while it is disabled, and the widget refuses the press,
+    // as a user's click on it is; `ui.inspect` reports it disabled. A disabled node declares no action, so its click
+    // is not checked against the actions it declares.
+    let disabled = tree.is_disabled_key(key);
+    let delivered = disabled && matches!(target, NodeTarget::Key(_)) && matches!(action, Declared::Click);
+    if delivered {
+        return Ok(key);
+    }
+    if disabled {
         return Err(format!("widget {} ({}) is disabled", key.raw(), label_of(key)));
     }
     if !tree.declares_key(key, action) {

@@ -310,6 +310,30 @@ fn a_key_names_exactly_one_reported_node() {
     assert_eq!(saves.get(), 2, "the click by id activated Save");
 }
 
+/// A click by key on a disabled widget is delivered and the widget refuses it, as a user's click is: nothing acts,
+/// `ui.inspect` still reports it disabled, and a click by its label is still refused.
+#[trial]
+fn a_click_by_key_reaches_a_disabled_widget_which_refuses_it() {
+    let archives = Rc::new(Cell::new(0));
+    let counted = archives.clone();
+    let mut fx = Fixture::new(move |ui| {
+        if Button::new("Archive").automation_key("archive").enabled(false).show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+    });
+    let host = WindowHost::of(fx.ctx());
+    host.keep_access_tree();
+    fx.settle();
+    let none = |_: usize, _: Pos2| None;
+    let click = |params: &Value| input_method("ui.click", params, &host, ViewportId::ROOT, &none).expect("an input method");
+
+    click(&json!({"id": "archive"})).expect("a click by key is delivered to the disabled widget");
+    fx.run_injected().settle();
+    assert_eq!(archives.get(), 0, "the disabled widget refused the press");
+    assert_eq!(widget(&listed(&host, json!({})), "Archive")["enabled"], false, "inspect reports it disabled");
+    click(&json!({"label": "Archive"})).expect_err("a click by label is refused");
+}
+
 /// A part declared with `SubNode::automation_key` is keyed `<owner key>.<part>` once the owner has a key (a segment
 /// of a keyed `Segmented`, its entry keyed `ok`), and a click by that key resolves to the part; the same part under an
 /// owner with no key reports no key at all.

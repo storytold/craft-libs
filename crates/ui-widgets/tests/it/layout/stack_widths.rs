@@ -93,6 +93,44 @@ fn a_side_menu_in_a_row_keeps_its_least_width() {
     assert!(menu.height() > 800.0, "the menu is as tall as the row: {menu:?}");
 }
 
+/// `Sizing::RoleWidth`: a column exactly a role's width (a mixer's track strip), whatever its content asks and whatever
+/// room its row has. A long paragraph lays out in it instead of widening it, and a child that fills takes its width.
+#[trial]
+fn a_role_width_stack_keeps_the_roles_width_whatever_its_content_and_room() {
+    let shown = |width: f32| {
+        let seen = Rc::new(Cell::new([Rect::NOTHING; 5]));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let rects = [(); 5].map(|()| Cell::new(Rect::NOTHING));
+            let _ = Row::new().fill().show(ui, |ui, _| {
+                let strip = || Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Strip));
+                let short = strip().show(ui, |ui, _| rects[1].set(Button::new("M").show(ui).rect));
+                rects[0].set(short.output.rect);
+                let long = strip().show(ui, |ui, _| {
+                    rects[3].set(Text::new(LONG).show(ui).rect);
+                    rects[4].set(Button::new("Gain").sizing(Sizing::FillWidth).show(ui).rect);
+                });
+                rects[2].set(long.output.rect);
+            });
+            if !ui.is_sizing_pass() {
+                out.set(rects.each_ref().map(Cell::get));
+            }
+        });
+        fixture.room(Vec2::new(width, 600.0)).settle();
+        seen.get()
+    };
+    let [short, button, long, text, fill] = shown(1600.0);
+    let dump = format!("short {short:?} with {button:?}, long {long:?} with {text:?} and {fill:?}");
+    assert!(short != Rect::NOTHING && long != Rect::NOTHING, "both strips showed: {dump}");
+    assert!(short.width() > button.width() + 20.0, "narrow content does not narrow the strip: {dump}");
+    assert!((short.width() - long.width()).abs() < 0.5, "long content does not widen the strip: {dump}");
+    assert!(long.expand(0.5).contains_rect(text), "the paragraph lays out in the strip: {dump}");
+    assert!((fill.width() - long.width()).abs() < 1.0, "the child that fills takes the strip's width: {dump}");
+    assert!(short.height() > 500.0, "the strip is as tall as the row: {dump}");
+    let [narrow, ..] = shown(260.0);
+    assert!((narrow.width() - short.width()).abs() < 0.5, "a narrower row keeps the strip's width: {narrow:?} against {short:?}");
+}
+
 /// A page's padding stands its content off the edges by two and a half roomy pads: a File page's margin.
 #[trial]
 fn a_pages_padding_is_two_and_a_half_roomy_pads() {
