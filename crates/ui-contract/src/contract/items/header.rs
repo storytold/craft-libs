@@ -665,6 +665,8 @@ impl Header {
         let (toward_start, toward_end) = (at > 0, at + 1 < self.cells.len());
         match command {
             ColumnCommands::Resize => spec.resizable,
+            // Without a header row the columns have no cells to move.
+            ColumnCommands::MoveLeft | ColumnCommands::MoveRight if self.headless => false,
             ColumnCommands::MoveLeft => spec.movable && if rtl { toward_end } else { toward_start },
             ColumnCommands::MoveRight => spec.movable && if rtl { toward_start } else { toward_end },
         }
@@ -916,6 +918,10 @@ impl Header {
     /// remove control leaves, in the header's roving group. The cell's label component shows it from its own paint,
     /// where the `PaintUi` the hosting needs exists.
     pub(super) fn paint<C: Collection>(&self, ui: &mut Ui, cx: &Cx<'_, C>, comp: &mut C, env: &Env, id: Id, rtl: bool) {
+        // With the header row off there are no labels; the grips paint after the rows (`paint_grips`).
+        if self.headless {
+            return;
+        }
         let ctx = ui.ctx().clone();
         let group = crate::contract::steps::parts_group(&ctx, id, env.roving.filter(|_| cx.core.roving_member));
         for cell in &self.cells {
