@@ -2,12 +2,12 @@
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Size};
-use craft_ui::canvas::{Canvas, NavigationOptions};
+use craft_ui::canvas::{Canvas, NavigationOptions, WheelScheme, canvas_space};
 use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, ShowContainer as _};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Response, Vec2};
+use egui::{Response, TouchPhase, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -80,4 +80,264 @@ fn the_wheel_over_a_canvas_under_a_modal_moves_nothing() {
             );
         }
     }
+}
+
+/// A body that claims a wheel gesture (`CanvasSpace::claim_wheel`) reads the rest of it alone: the later shares reach
+/// the body, and the view does not move by them.
+#[trial]
+fn the_rest_of_a_wheel_gesture_the_body_claimed_does_not_move_the_view() {
+    for eased in [false, true] {
+        claimed_gesture_keeps_the_view(eased);
+    }
+}
+
+/// The claimed rest of a gesture of point scroll, or with `eased` of eased wheel lines whose first notch still owes
+/// motion when the body claims the gesture.
+fn claimed_gesture_keeps_the_view(eased: bool) {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel = eased;
+    let event = move || if eased { pointer::wheel_lines(-1.0) } else { pointer::wheel(-30.0) };
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let claims = Rc::new(Cell::new(false));
+    let read = Rc::new(Cell::new(0_u32));
+    let (shown, claiming, reads) = (Rc::clone(&view), Rc::clone(&claims), Rc::clone(&read));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |ui, body| {
+            if let Some(space) = canvas_space(&body.env)
+                && space.wheel().is_some()
+            {
+                reads.set(reads.get() + 1);
+                if claiming.get() {
+                    assert!(space.claim_wheel(ui.ctx(), Vec2::ZERO), "the canvas owns this gesture");
+                }
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    let at = view.get().rect.center() + Vec2::new(0.0, 150.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    let start = view.get();
+    fixture.frame(vec![event()]);
+    fixture.idle(40);
+    assert!(view.get().center.y > start.center.y + 1.0, "eased {eased}: precondition: an unclaimed share scrolls the canvas");
+
+    // The first share of the gesture moves the view before the body claims it; an eased notch still owes motion.
+    claims.set(true);
+    fixture.frame(vec![event()]);
+    let claimed = view.get();
+    // The motion the claimed notch still owed is dropped, with no more wheel input too.
+    fixture.idle(5);
+    let still = view.get();
+    assert!((still.center.y - claimed.center.y).abs() < 1e-3, "eased {eased}: owed motion moved the view: {claimed:?} -> {still:?}");
+    read.set(0);
+    for _ in 0..3 {
+        fixture.frame(vec![event()]);
+    }
+    assert_eq!(read.get(), 3, "eased {eased}: the body reads every share of the claimed gesture");
+    claims.set(false);
+    fixture.idle(40);
+    let after = view.get();
+    assert!(
+        (after.center.y - claimed.center.y).abs() < 1e-3 && after.zoom == claimed.zoom,
+        "eased {eased}: the view moved: {claimed:?} -> {after:?}"
+    );
+}
+
+/// A canvas reports a rejected claim when a nested scroller owns the diagonal gesture.
+#[trial]
+fn a_canvas_cannot_claim_the_horizontal_share_of_a_nested_scrollers_gesture() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let read = Rc::new(Cell::new(0_u32));
+    let (shown, reads) = (Rc::clone(&view), Rc::clone(&read));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |ui, body| {
+            let scroller = egui::Id::unique("nested_wheel_scroller");
+            let rect = egui::Rect::from_center_size(given.rect.center(), Vec2::splat(200.0));
+            craft_ui::testing::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(scroller, rect).vertical(true).scrolls(true));
+            if let Some(space) = canvas_space(&body.env)
+                && let Some(wheel) = space.wheel()
+            {
+                assert!(wheel.scroll.x != 0.0 && wheel.scroll.y == 0.0, "the canvas receives only horizontal motion");
+                let vertical = craft_ui::testing::wheel::take_share(ui.ctx(), scroller).expect("the nested scroller receives vertical motion");
+                assert!(vertical.scroll.y != 0.0 && vertical.scroll.x == 0.0);
+                assert!(!space.claim_wheel(ui.ctx(), Vec2::ZERO), "the nested scroller owns the gesture");
+                reads.set(reads.get() + 1);
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let diagonal = || egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-20.0, -30.0),
+        phase: TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.frame(vec![diagonal()]);
+    let first = view.get();
+    fixture.frame(vec![diagonal()]);
+    assert_eq!(read.get(), 2, "the canvas receives both horizontal shares");
+    assert!(view.get().center.x > first.center.x, "a rejected claim leaves later horizontal panning enabled");
+}
+
+/// A body that first claims the device End stops the canvas glide after the gesture closes.
+#[trial]
+fn claiming_the_device_end_stops_the_canvas_glide() {
+    for claim_end in [false, true] {
+        let mut options = NavigationOptions::default();
+        options.touchpad_glide = true;
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let claimed = Rc::new(Cell::new(false));
+        let (shown, claims) = (Rc::clone(&view), Rc::clone(&claimed));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |ui, body| {
+                if claim_end
+                    && let Some(space) = canvas_space(&body.env)
+                    && space.wheel().is_some_and(|wheel| wheel.phase == craft_behavior::WheelPhase::End)
+                {
+                    space.claim_wheel(ui.ctx(), Vec2::ZERO);
+                    claims.set(true);
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+        let event = |phase, dy| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, dy),
+            phase,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+        fixture.frame(vec![event(TouchPhase::Start, -30.0)]);
+        for _ in 0..4 {
+            fixture.frame(vec![event(TouchPhase::Move, -30.0)]);
+        }
+        fixture.frame(vec![event(TouchPhase::End, 0.0)]);
+        assert_eq!(claimed.get(), claim_end, "the body claims only the device End");
+        let lifted = view.get();
+        fixture.idle(5);
+        let after = view.get();
+        if claim_end {
+            assert!((after.center.y - lifted.center.y).abs() < 1e-3, "the claimed End left a glide: {lifted:?} -> {after:?}");
+        } else {
+            assert!(after.center.y > lifted.center.y + 1.0, "precondition: the unclaimed End starts a glide");
+        }
+    }
+}
+
+/// A fresh notch and its eased tail move the view after the body claims the previous device End.
+#[trial]
+fn a_fresh_notch_eases_after_a_claimed_device_end() {
+    for zoom in [false, true] {
+        let mut options = NavigationOptions::default();
+        options.eased_wheel = true;
+        options.eased_wheel_zoom = true;
+        options.touchpad_glide = true;
+        options.wheel = WheelScheme::Acrobat;
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |ui, body| {
+                if let Some(space) = canvas_space(&body.env)
+                    && space.wheel().is_some_and(|wheel| wheel.phase == craft_behavior::WheelPhase::End)
+                {
+                    space.claim_wheel(ui.ctx(), Vec2::ZERO);
+                }
+            });
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.settle();
+        fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+        let swipe = |phase, dy| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, dy),
+            phase,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+        fixture.frame(vec![swipe(TouchPhase::Start, -30.0)]);
+        fixture.frame(vec![swipe(TouchPhase::End, 0.0)]);
+        let before = view.get();
+        fixture.frame(vec![egui::Event::MouseWheel {
+            unit: if zoom { egui::MouseWheelUnit::Point } else { egui::MouseWheelUnit::Line },
+            delta: Vec2::new(0.0, if zoom { -60.0 } else { -1.0 }),
+            phase: TouchPhase::Move,
+            modifiers: if zoom { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE },
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        let first = view.get();
+        fixture.idle(5);
+        let after = view.get();
+        if zoom {
+            assert!(
+                first.zoom < before.zoom && after.zoom < first.zoom,
+                "the fresh zoom notch and its tail move the view: {before:?} -> {first:?} -> {after:?}"
+            );
+        } else {
+            assert!(
+                first.center.y > before.center.y && after.center.y > first.center.y,
+                "the fresh scroll notch and its tail move the view: {before:?} -> {first:?} -> {after:?}"
+            );
+        }
+    }
+}
+
+/// A partial zoom notch from a claimed gesture does not combine with the next gesture's first half notch.
+#[trial]
+fn claiming_a_gesture_clears_its_partial_zoom_notch() {
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let claim = Rc::new(Cell::new(true));
+    let (shown, claiming) = (Rc::clone(&view), Rc::clone(&claim));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |ui, body| {
+            if let Some(space) = canvas_space(&body.env)
+                && space.wheel().is_some()
+                && claiming.replace(false)
+            {
+                space.claim_wheel(ui.ctx(), Vec2::ZERO);
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let half = || egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 0.5),
+        phase: TouchPhase::Move,
+        modifiers: egui::Modifiers::SHIFT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let before = view.get().zoom;
+    fixture.frame(vec![half()]);
+    assert!(!claim.get(), "the body claimed the first half notch");
+    assert_eq!(view.get().zoom, before, "a half notch does not zoom");
+    fixture.frame(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::ZERO,
+        phase: TouchPhase::End,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    }]);
+    fixture.frame(vec![half()]);
+    assert_eq!(view.get().zoom, before, "the new gesture has only half a notch");
+    fixture.frame(vec![half()]);
+    assert!(view.get().zoom > before, "the new gesture's two half notches complete a rung");
 }

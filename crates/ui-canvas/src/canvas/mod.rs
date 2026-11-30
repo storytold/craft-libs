@@ -480,7 +480,15 @@ impl<'a> Canvas<'a> {
         let mut zoom_anchor = None;
         let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
-        if let Some(wheel) = &wheel {
+        // A share of a gesture the body claimed (`CanvasSpace::claim_wheel`) goes to the body alone: the view stays, and
+        // the motion the eased wheel and the eased wheel zoom still owe is dropped.
+        if crate::runtime::wheel::claimed(&ctx, id) || wheel.as_ref().is_some_and(|wheel| wheel.claimed) {
+            motion.glide.stop();
+            cx.stop_wheel_ease();
+            motion.wheel_zoom.stop_if(true);
+            motion.wheel = WheelNavigation::default();
+        }
+        if let Some(wheel) = wheel.as_ref().filter(|wheel| !wheel.claimed) {
             let read = self.read_wheel(cx, &mut motion, &mut view, wheel, now);
             line_pan = read.line_pan;
             jumped |= read.jumped;

@@ -298,6 +298,28 @@ impl CanvasSpace {
         nudge
     }
 
+    /// Claims this pass's wheel share ([`wheel`](Self::wheel)) for the canvas's body, recording `spent`, the part of
+    /// the claimed motion the body used up, in its own unit, and returning whether the claim succeeded. The gesture's
+    /// later shares carry `Wheel::claimed` and count only the claimed shares in `claimed_gathered`,
+    /// `claimed_zoom_gathered` and `claimed_spent`, so a body that turns a gesture into steps keeps no state of its
+    /// own. A second claim in the same pass replaces the first.
+    /// The canvas must own the gesture and have a share in the running pass. A share returned by `wheel` can belong
+    /// to a gesture another scroller owns; that share cannot be claimed. The body should act only on an accepted claim.
+    pub fn claim_wheel(&self, ctx: &egui::Context, spent: Vec2) -> bool {
+        if let (Some(canvas), Some(_)) = (self.canvas, self.wheel) {
+            return crate::runtime::wheel::claim(ctx, canvas, spent);
+        }
+        false
+    }
+
+    /// Marks the running wheel gesture as begun or gone on under a modal, for one of the app's own modal windows that
+    /// the wheel service does not see. The gesture's later shares carry `Wheel::modal` until it ends.
+    pub fn mark_wheel_modal(&self, ctx: &egui::Context) {
+        if let Some(canvas) = self.canvas {
+            crate::runtime::wheel::mark_modal(ctx, canvas);
+        }
+    }
+
     /// Device pixels per document unit (1 is 100 %) of the view at this scale.
     pub fn zoom_device(&self) -> f64 {
         zoom::device(&self.view, self.pixels_per_point)
