@@ -185,7 +185,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
-            areas::show_cover_layer(ctx, areas::CoverLayer { id: cover_id, tier, screen: bounds, scrim, through, absorbs: !layer.exiting });
+            // Work-area constraints place the dialog. Its modal cover spans the whole
+            // client region, including the part on a neighbouring monitor.
+            let screen = layer.region.map_or_else(|| ctx.content_rect(), |region| region.intersect(ctx.content_rect()));
+            areas::show_cover_layer(ctx, areas::CoverLayer { id: cover_id, tier, screen, scrim, through, absorbs: !layer.exiting });
             Some(areas::layer_of(tier, cover_id))
         }
         _ => None,
