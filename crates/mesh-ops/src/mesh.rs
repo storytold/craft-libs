@@ -529,6 +529,9 @@ impl Mesh {
     /// Remap the UVs of material `m`'s triangles with `f`. Vertices they share with other
     /// materials are duplicated first, so the other triangles keep their UVs and tangents. The
     /// tangents of the material's vertices are then computed again from the new UVs.
+    ///
+    /// A mesh with an out-of-range index is left unchanged: a vertex appended by a split could
+    /// otherwise take that index and make the triangle valid.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) {
         self.remap_material_uvs(m, false, |_, uv| f(uv));
     }
@@ -542,6 +545,9 @@ impl Mesh {
 
     /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
     fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) {
+        if self.indices.iter().any(|&index| index as usize >= self.positions.len()) {
+            return;
+        }
         let mut material_triangles: Vec<usize> = self.listed_triangles(m).collect();
         if per_corner {
             material_triangles.sort_unstable();
@@ -576,6 +582,9 @@ impl Mesh {
             }
         }
 
+        // UVs compare by their bits, so a NaN UV left as it was is unchanged. Signed zeros compare
+        // equal.
+        let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
         if !per_corner {
             // Each vertex once; a map without the centroid cannot split a vertex.
             let mut vertices: Vec<usize> = material_triangles.iter().filter_map(|t| self.tri(*t)).flatten().collect();
@@ -585,7 +594,7 @@ impl Mesh {
             for &v in &vertices {
                 if let Some(uv) = self.uvs.get_mut(v) {
                     let new = f(Vec2::ZERO, *uv);
-                    changed |= new != *uv;
+                    changed |= key(new) != key(*uv);
                     *uv = new;
                 }
             }
@@ -598,8 +607,7 @@ impl Mesh {
 
         // Each corner is mapped from the UVs before any is replaced: new UVs are written at the
         // end. A vertex whose corners map to different UVs (a tile border under a piecewise map)
-        // gets one copy per distinct result. Signed zeros compare equal.
-        let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+        // gets one copy per distinct result.
         let mut first_uvs = vec![None; self.positions.len()];
         let mut splits: std::collections::HashMap<(usize, [u32; 2]), u32> = std::collections::HashMap::new();
         let mut new_uvs = Vec::new();
@@ -635,7 +643,7 @@ impl Mesh {
         let mut changed = !new_uvs.is_empty();
         for (i, uv) in first_uvs.into_iter().enumerate().filter_map(|(v, first)| first.map(|(_, uv)| (v as u32, uv))).chain(new_uvs) {
             if let Some(x) = self.uvs.get_mut(i as usize) {
-                changed |= *x != uv;
+                changed |= key(*x) != key(uv);
                 *x = uv;
             }
         }
@@ -2791,6 +2799,35 @@ mod tests {
         assert_eq!(m.tangents, before.tangents);
         m.map_material_uvs_with(0, |_, uv| uv);
         assert_eq!(m.tangents, before.tangents);
+    }
+
+    #[test]
+    fn material_uv_remaps_that_change_nothing_keep_the_tangents_with_a_nan_uv() {
+        let mut m = quad();
+        m.uvs[0] = Vec2::new(f32::NAN, 0.0);
+        m.tangents = vec![Vec4::new(0.6, 0.8, 0.0, -1.0); m.vertex_count()];
+        let before = m.clone();
+        m.map_material_uvs(0, |uv| uv);
+        assert_eq!(m.tangents, before.tangents);
+        m.map_material_uvs_with(0, |_, uv| uv);
+        assert_eq!(m.tangents, before.tangents);
+    }
+
+    #[test]
+    fn material_uv_remaps_keep_an_out_of_range_index_out_of_range() {
+        // As in the mirrored-side test below, plus a triangle whose index 4 is the slot the first
+        // vertex a split appends would take. The mesh is left unchanged.
+        let positions = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+        let uvs = positions.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        let mirror = |c: Vec2, uv: Vec2| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) };
+        let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
+        m.indices.extend([2, 3, 4]);
+        m.submeshes = vec![SubMesh { name: "m".into(), material: 0, start: 0, count: 9 }];
+        let before = m.clone();
+        m.map_material_uvs_with(0, mirror);
+        m.map_material_uvs(0, |uv| Vec2::new(-uv.x, uv.y));
+        assert_eq!(m, before);
+        assert!(m.indices[8] as usize >= m.vertex_count());
     }
 
     #[test]
