@@ -210,6 +210,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// A click on a preset picks it and keeps the popover open; a double click or Enter picks it and closes.
     #[prop(flag)]
     keep_open: bool,
+    /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
+    /// head's field raised shows over it, and it is still open after OK.
+    #[prop(flag)]
+    stays_under_modal: bool,
     /// The browser's footer.
     #[prop]
     footer: Option<PresetFooterOptions<'a>>,
@@ -274,6 +278,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: self.tooltip.clone(),
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
+            stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
             edit_face: self.edit_face,
@@ -316,6 +321,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: None,
             head: None,
             keep_open: false,
+            stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
             edit_face: false,
@@ -373,6 +379,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip,
             mut head,
             keep_open,
+            stays_under_modal,
             footer,
             thumb_range,
             edit_face,
@@ -422,6 +429,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     (popover, Some(edit), edit_requested)
                 }
             };
+            let popover = if stays_under_modal { popover.stays_under_modal() } else { popover };
             let current = match value.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => None,
