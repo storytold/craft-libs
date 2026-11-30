@@ -601,6 +601,8 @@ pub(crate) struct RowOptions {
     short_slider: bool,
     /// A radio row's options stand in one row with no caption ([`Param::options_in_row`]).
     options_in_row: bool,
+    /// A radio row's options stand in one row after its caption ([`Param::options_after_caption`]).
+    options_after_caption: bool,
     /// A radio row's options stand in a column with no caption, in a document dialog too ([`Param::stacked_options`]).
     stacked_options: bool,
     /// A radio row's options are keyed under the dialog's key, not the row's ([`Param::options_keyed_by_dialog`]).
@@ -674,6 +676,8 @@ pub(crate) enum Head {
     },
     /// A check box over the rows, which take input only while it is checked.
     Check,
+    /// A divider line over the rows, with no title.
+    Rule,
 }
 
 impl RowOptions {
@@ -1051,6 +1055,15 @@ impl Param {
         head
     }
 
+    /// A section head that is a divider line with no title: it sets the rows that follow, up to the next section, apart
+    /// from those before it (production's line over Paste Attributes' Scale Attribute Times). `key` tells two of them
+    /// in one form apart.
+    pub fn separator(key: impl Into<String>) -> Self {
+        let mut head = Self::new(key, "", ParamKind::Section);
+        head.options.get_or_insert_default().head = Head::Rule;
+        head
+    }
+
     /// A section head whose title is a disclosure, open by default: its rows hide while it is closed and keep their
     /// values.
     pub fn group(label: impl Into<Label>) -> Self {
@@ -1364,6 +1377,15 @@ impl Param {
         self
     }
 
+    /// For a [`ParamKind::Radio`] row: the options stand side by side in one row after the row's caption, as a field's
+    /// control does; where the rows share a label column, the caption stands in it and the options in the control
+    /// column (production's AAF export Audio: and Sample Rate:). Other kinds are unchanged.
+    #[must_use]
+    pub fn options_after_caption(mut self) -> Self {
+        self.options.get_or_insert_default().options_after_caption = true;
+        self
+    }
+
     /// For a [`ParamKind::Radio`] row: the options stand in a column with no caption over or beside them, in a document
     /// dialog too (production's Split); the label still names the group for assistive technology. Other kinds are
     /// unchanged.
@@ -1646,6 +1668,11 @@ impl RowOptions {
     /// Whether a radio row's options stand in one row with no caption.
     pub(crate) fn options_in_row(&self) -> bool {
         self.options_in_row
+    }
+
+    /// Whether a radio row's options stand in one row after its caption.
+    pub(crate) fn options_after_caption(&self) -> bool {
+        self.options_after_caption
     }
 
     /// Whether a radio row's options stand in a column with no caption.

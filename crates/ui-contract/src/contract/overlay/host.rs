@@ -181,7 +181,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
             let scrim = match backdrop {
-                Backdrop::Scrim => crate::style::scrim_color(&layer.env.tokens).gamma_multiply(layer.fade),
+                Backdrop::Scrim => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
                 Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
@@ -392,7 +392,7 @@ fn show_in_popup(
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
             let scrim = match backdrop {
-                Backdrop::Scrim => crate::style::scrim_color(&layer.env.tokens).gamma_multiply(layer.fade),
+                Backdrop::Scrim => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
                 Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let cover_id = sub(layer.id, "cover");

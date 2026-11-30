@@ -801,6 +801,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             comp.empty(&mut empty_ui, &mut bcx);
             Env::restore(&ctx, installed);
         }
+        self.header.paint_grips(ui, cx, env, rtl);
         if self.scrolls {
             let look = scroll_bar_look(&env.tokens);
             // The rows blend into the surface they sit on.
