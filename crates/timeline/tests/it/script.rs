@@ -126,7 +126,8 @@ fn show(ui: &mut egui::Ui, doc: &mut Doc, seen: &Shared<Vec<ScriptEvent>>) {
             .setups
             .iter()
             .map(|setup| {
-                let takes = setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
+                let takes =
+                    setup.takes.iter().map(|take| ScriptTakeInfo::new(take.id, take.first, take.last, take.id.to_string()).marks(&take.marks));
                 ScriptSetupInfo::new(setup.id, setup.anchor, takes.collect()).caption(format!("Setup {}", setup.id))
             })
             .collect();

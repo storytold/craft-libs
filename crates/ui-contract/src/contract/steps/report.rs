@@ -98,6 +98,32 @@ fn note_command(core: &CxCore<'_>) {
     }
 }
 
+/// Fills what a node's `access` leaves unset from the pass: each part's open state from its toggle, the access key,
+/// the grid place, and the input's live, expanded and position facts. Its custom actions' labels are resolved.
+fn fill_from_pass(core: &CxCore<'_>, input: &ReportIn<'_>, access: &mut Access) {
+    for node in &mut access.nodes {
+        if let Some(toggle) = core.toggles.iter().find(|toggle| toggle.part == node.part) {
+            node.expanded = Some(toggle.open);
+        }
+    }
+    access.access_key = access.access_key.or(core.resolved.access_key);
+    if access.grid == access::GridPlace::default() {
+        access.grid = core.grid;
+    }
+    for (_, label) in &mut access.custom_actions {
+        *label = core.env.resolve(label);
+    }
+    if access.live.is_none() {
+        access.live = input.live;
+    }
+    if access.expanded.is_none() {
+        access.expanded = input.expanded;
+    }
+    if access.position.is_none() {
+        access.position = input.position;
+    }
+}
+
 /// `validity` is the validity message as text: the node's description when the component gives none.
 fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>, validity: Option<String>) {
     let core = p.core_ref();
@@ -152,30 +178,10 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     }
     // Facts that only a node shows are built after the node check.
     let carried = scope::carried_name(ctx, id);
-    for node in &mut access.nodes {
-        if let Some(toggle) = core.toggles.iter().find(|toggle| toggle.part == node.part) {
-            node.expanded = Some(toggle.open);
-        }
-    }
-    access.access_key = access.access_key.or(core.resolved.access_key);
-    if access.grid == access::GridPlace::default() {
-        access.grid = core.grid;
-    }
+    fill_from_pass(core, input, &mut access);
     let (hint, shortcut) = core.command.as_deref().map_or((None, None), |command| command_facts(ctx, command));
-    for (_, label) in &mut access.custom_actions {
-        *label = core.env.resolve(label);
-    }
     let tooltip_text = resolved.tooltip.map(|tooltip| core.env.resolve(&tooltip.spec().text));
     let tooltip = tooltip_text.as_ref().map(Label::as_str);
-    if access.live.is_none() {
-        access.live = input.live;
-    }
-    if access.expanded.is_none() {
-        access.expanded = input.expanded;
-    }
-    if access.position.is_none() {
-        access.position = input.position;
-    }
     // A member of a roving group that gives no place of its own takes it from the group's owner, which knows the
     // members of the pass only after they all ran; its item facts' place stands until then.
     let group_place = input.group.filter(|_| access.position.is_none());

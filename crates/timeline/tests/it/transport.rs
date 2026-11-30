@@ -89,6 +89,23 @@ fn a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_th
     assert_eq!(saved.borrow().hidden, vec![TransportButton::MarkIn], "reset uses the supplied settings");
 }
 
+/// With `play_pressed`, Play-Stop reports pressed while playing and released while stopped; without it (the default) it
+/// reports no pressed state while playing.
+#[trial]
+fn play_pressed_shows_play_stop_pressed_while_playing_and_the_default_does_not() {
+    let toggled = |play_pressed: bool, playing: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = TransportBar::new("Transport", &TransportButton::PROGRAM).playing(playing).play_pressed(play_pressed).show(ui);
+        });
+        fixture.room(vec2(900.0, 80.0)).settle();
+        let play = fixture.by_label("Play-Stop Toggle (Space)").expect("the Play-Stop button");
+        fixture.tree().toggled_of(play.node)
+    };
+    assert_eq!(toggled(true, true), Some(Mixed::Same(true)), "Play-Stop is pressed while playing");
+    assert_ne!(toggled(true, false), Some(Mixed::Same(true)), "and released while stopped");
+    assert_eq!(toggled(false, true), None, "by default Play-Stop is a plain button, with no pressed state");
+}
+
 /// Button keys name each button `<prefix>.<id>` and leave the prefix itself to no node of the bar, so a picture above
 /// can hold it.
 #[trial]

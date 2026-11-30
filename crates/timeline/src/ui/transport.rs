@@ -469,6 +469,10 @@ pub struct TransportBar<'a> {
     /// Whether playback is running; Play shows as Pause while it is.
     #[prop]
     playing: bool,
+    /// Play-Stop is a toggle, shown pressed while `playing` (an editor whose Play button stays down during playback).
+    /// Off by default: Play-Stop is a plain button that swaps its icon.
+    #[prop]
+    play_pressed: bool,
     /// Whether Loop is on; the Loop button shows pressed.
     #[prop]
     looping: bool,
@@ -513,6 +517,7 @@ impl<'a> TransportBar<'a> {
             buttons,
             settings: None,
             playing: false,
+            play_pressed: false,
             looping: false,
             editable: true,
             recording: false,
@@ -533,6 +538,7 @@ impl<'a> TransportBar<'a> {
             buttons,
             settings,
             playing,
+            play_pressed,
             looping,
             editable,
             recording,
@@ -611,6 +617,7 @@ impl<'a> TransportBar<'a> {
                 .filter(|button| !shown.hidden.contains(button))
                 .map(|button| {
                     let toggle = match button {
+                        TransportButton::PlayStop if play_pressed => Some(playing),
                         TransportButton::Loop => Some(looping),
                         TransportButton::Record => Some(recording),
                         TransportButton::Custom { toggle: true, .. } => Some(toggled.contains(button)),

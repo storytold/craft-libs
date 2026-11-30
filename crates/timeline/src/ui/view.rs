@@ -9,7 +9,7 @@ use crate::clock::{Follow, FollowMode};
 use crate::time::{Tick, TimeRange, TimeView, VIEW_EXTENT_PAST_END};
 use crate::timecode::TimeFormat;
 use craft_behavior::scroll::ScrollSpan;
-use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, NavMove, PartKey, Sense, Wheel};
+use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, Wheel};
 use craft_ui::contract::tooltip::TipStyle;
 use craft_ui::contract::{
     Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
@@ -636,12 +636,13 @@ impl<'a> TimelineView<'a> {
         let from = rate.frame_at(self.playhead);
         let words = cx.words::<TimelineWords>();
         let label = words.move_playhead.as_str().to_owned();
-        while let Some((step, mods)) = cx.intents().take_move() {
-            // Alt+arrow is a nudge of a clip, and Cmd+arrow is not Premiere's: only the bare and Shift chords.
+        // Alt+arrow is a nudge of a clip, and Cmd+arrow is not Premiere's: only the bare and Shift chords are taken, so
+        // the others reach the shortcuts scoped around the view (the host's clip nudge).
+        let ours = |step: NavMove, mods: MoveMods| {
             let arrow = matches!(step, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
-            if mods.fine || mods.lead || (arrow && mods.by != Granularity::Unit) {
-                continue;
-            }
+            !(mods.fine || mods.lead || (arrow && mods.by != Granularity::Unit))
+        };
+        while let Some((step, mods)) = cx.intents().take_move_where(ours) {
             let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
             let to = match step {
                 NavMove::Back => Some(rate.tick_of(from.saturating_sub(frames))),
